@@ -828,14 +828,15 @@ func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Cli
 }
 
 // commitHead is the head a commit read is filed under: its commit, its base branch, whether the
-// pull request is merged, and where the base came from. A commit list names no base, so a head
-// whose base came from neither GitHub's answer of the same read (baseRead) nor the event that
-// carries it (baseEvent) files no keys at all.
+// pull request is merged, and where the base came from: GitHub's answer of the same read
+// (baseRead), or the event that carries the head (baseEvent), which can also name the base commit
+// (baseSHA). trunk is whether the base branch is known to be the repository's default branch.
 type commitHead struct {
-	sha, base string
-	merged    bool
-	baseRead  bool
-	baseEvent bool
+	sha, base, baseSHA string
+	merged             bool
+	baseRead           bool
+	baseEvent          bool
+	trunk              bool
 }
 
 var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
@@ -844,19 +845,11 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 // the list of the commits at: a merged pull request's list is its final head's, since GitHub moves
 // no merged head, and any other list is at's only when all its commits came from the first page
 // and its last commit is at's commit. Nonempty later pages may join commits GitHub answered at
-// different heads; empty continuation probes cannot. A list that names no last commit, one of
-// no commits included, names no head: GitHub answers the commits of the head the pull request
-// stands at when it reads them, which a head or base move can change under the read. Where the
-// list proves nothing, the head's own commits are read through GitHub's comparison of the base
-// and the head (readAt), which names both.
+// different heads; empty continuation probes cannot. GitHub answers the commits of the head the
+// pull request stands at when it reads them, which a head or base move can change under the read.
 //
-// The list names no base either. The reconcile's refresh and the results read-through take the
-// base from GitHub's answer of the same read (baseRead, payloadCommitHead), so their pair is one
-// read's and their keys are filed under it. An intake takes the base from its envelope
-// (baseEvent): GitHub may have retargeted the pull request between the event and this read, so
-// the list can be of another base. It decides that event's own issue, as every read before the
-// stored keys did, and the write files no keys from it (readCommitKeys), so no later event is
-// attributed from a pair no read named.
+// The list names no base either. It decides the issue of an event all the same, but its keys are
+// filed only where the base is of the same read, or where a comparison names the same commits (readAt).
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
 		list.FirstPageOnly && list.Last == at.sha
@@ -874,13 +867,11 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
-// record-time read-through, the reconcile and the intakes. An intake reads no commit list for a
-// head and base whose commits' keys a write stored (storedCommitKeys).
+// record-time read-through, the reconcile and the intakes. An intake reads no commits for a head and
+// base whose commits' keys a write stored (storedCommitKeys).
 //
-// Each attribution files the messages only under the head the list proves (commitHead.proves);
-// where the list proves another head or none, readAt reads the head's own commits through GitHub's
-// comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
-// two pull requests of one read whose commits are of one head and base compare once.
+// It holds the comparisons by a base branch's name (compare) in the same way, by that pair, so two
+// pull requests of one read whose commits are of one head and base compare once.
 type CommitMessageReads struct {
 	mu       sync.Mutex
 	reads    map[pullRequestKey]*commitMessageRead
@@ -928,22 +919,67 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	return list, held.err
 }
 
-func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
-	list, err := m.read(ctx, waits, client, token, owner, repo, number)
-	if err != nil {
-		return nil, err
+// readAt reads the messages of at's commits. comparedBase is the base commit they are known to be
+// counted from, "" where the read names none.
+//
+// GitHub counts a pull request's list from the base commit it records, so for an event that names
+// that commit the comparison from it holds the list's commits, and names both ends, which the list
+// does not. Four kinds of head need more than that comparison:
+//
+//   - A merged one is read from its list: a base that holds the merge holds its commits too.
+//   - One whose commit dates run back has its list in another order, and the first key decides the
+//     issue. So the list gives the messages, and the comparison the base commit.
+//   - One of more commits than a page is never proved by its list, and the comparison from the base
+//     branch's name decides. On the default branch both comparisons hold the same commits. Another
+//     branch can hold commits of the pull request since, so its name is asked at each event.
+//   - One whose comparison GitHub does not give is read as if the event named no base commit. That
+//     comparison is asked once, so the list has the time that is left of the message's deadline.
+func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) (messages []string, comparedBase string, err error) {
+	var compared githubapp.CommitList
+	if at.baseEvent && !at.merged && at.sha != "" && commitid.Valid(at.baseSHA) {
+		pages := 1
+		if at.trunk {
+			pages = maxCommitPages
+		}
+		// The row keeps this answer, which can be over a megabyte. A copy in the client's cache would
+		// push out answers that GitHub confirms for free.
+		compared, err = client.CompareCommits(githubapp.Unconditional(ctx), owner, repo, at.baseSHA, at.sha, pages, commitPageLimit, token, nil)
+		if limited, ok := githubapp.AsRateLimit(err); ok {
+			return nil, "", limited
+		}
+		if err != nil {
+			compared = githubapp.CommitList{}
+		}
 	}
-	if at.proves(list) {
-		return list.Messages, nil
+	whole := len(compared.SHAs) > 0 && len(compared.SHAs) == compared.Total && compared.Last == at.sha
+	paged := len(compared.SHAs) > 0 && (!compared.FirstPageOnly || compared.Total > len(compared.SHAs))
+	switch {
+	case paged && at.trunk && (whole || compared.Pages == maxCommitPages), !paged && whole && !compared.DatesRunBack:
+		return compared.Messages, at.baseSHA, nil
+	case !paged:
+		list, err := m.read(ctx, waits, client, token, owner, repo, number)
+		if err != nil {
+			return nil, "", err
+		}
+		if at.proves(list) {
+			if whole && sameCommits(list, compared) {
+				comparedBase = at.baseSHA
+			}
+			return list.Messages, comparedBase, nil
+		}
 	}
 	if at.sha == "" || at.base == "" {
-		return nil, errCommitsOfNoHead
+		return nil, "", errCommitsOfNoHead
 	}
-	compared, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
+	named, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return append([]string{}, compared.Messages...), nil
+	return append([]string{}, named.Messages...), "", nil
+}
+
+func sameCommits(a, b githubapp.CommitList) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a.SHAs)), slices.Sorted(slices.Values(b.SHAs)))
 }
 
 func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {

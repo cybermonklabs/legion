@@ -553,27 +553,41 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 // the commit reads GitHub refuses for good.
 var ErrCommitPageUndecodable = errors.New("decode commits")
 
-// CommitList is the commits one read of GitHub listed, in commit order: their messages, the SHA
-// of the last (Last), "" where it listed none, and the pages it read, a page that failed to read
-// included but not a token mint that failed before it.
+// CommitList is the commits one read of GitHub listed, in commit order: their ids (SHAs), their
+// messages, the SHA of the last (Last), "" where it listed none, and the pages it read, a page that
+// failed to read included but not a token mint that failed before it.
 // FirstPageOnly is true only for a nonempty list whose commits all came from its first page:
 // an empty continuation probe counts in Pages but cannot mix commits from another head.
+//
+// Two facts are a comparison's alone (CompareCommits). Total is how many commits GitHub says it
+// holds, which can be more than the pages gave. DatesRunBack is true where one of them has an
+// earlier committer date than a parent of it: a pull request's list then gives the same commits in
+// another order, since GitHub puts parents first in a comparison and not in a list.
 type CommitList struct {
-	Messages      []string
-	Last          string
-	Pages         int
-	FirstPageOnly bool
+	SHAs, Messages []string
+	Last           string
+	Pages          int
+	FirstPageOnly  bool
+	Total          int
+	DatesRunBack   bool
 }
 
 type listedCommit struct {
 	SHA    string `json:"sha"`
 	Commit struct {
-		Message string `json:"message"`
+		Message   string `json:"message"`
+		Committer struct {
+			Date string `json:"date"`
+		} `json:"committer"`
 	} `json:"commit"`
+	Parents []struct {
+		SHA string `json:"sha"`
+	} `json:"parents"`
 }
 
 func (l *CommitList) add(commits []listedCommit) {
 	for _, commit := range commits {
+		l.SHAs = append(l.SHAs, commit.SHA)
 		l.Messages = append(l.Messages, commit.Commit.Message)
 		l.Last = commit.SHA
 	}
@@ -592,19 +606,35 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 
 // CompareCommits reads the commits of head that base does not hold, GitHub's three-dot comparison
 // (`GET /repos/{o}/{r}/compare/{base}...{head}`), at most maxPages pages of 100: the commits of a
-// pull request whose head is head and whose base branch is base, named by the head itself, which
-// a pull request's own list (PullRequestCommits) is not. GitHub pages a comparison only when asked
+// pull request whose head is head and whose base is base, a branch or a commit, named by the head
+// itself, which a pull request's own list (PullRequestCommits) is not. GitHub pages a comparison only when asked
 // for pages, and answers at most 250 commits otherwise.
 func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
 	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
-	return c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
+	var total int
+	var datesRunBack bool
+	// GitHub writes each date in UTC to the second, so the texts compare as the times do.
+	dates := map[string]string{}
+	list, err := c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
 		func(body []byte) ([]listedCommit, error) {
 			var comparison struct {
+				Total   int            `json:"total_commits"`
 				Commits []listedCommit `json:"commits"`
 			}
-			err := json.Unmarshal(body, &comparison)
-			return comparison.Commits, err
+			if err := json.Unmarshal(body, &comparison); err != nil {
+				return nil, err
+			}
+			total = comparison.Total
+			for _, commit := range comparison.Commits {
+				dates[commit.SHA] = commit.Commit.Committer.Date
+				for _, parent := range commit.Parents {
+					datesRunBack = datesRunBack || dates[parent.SHA] > commit.Commit.Committer.Date
+				}
+			}
+			return comparison.Commits, nil
 		})
+	list.Total, list.DatesRunBack = total, datesRunBack
+	return list, err
 }
 
 func (c *Client) readCommits(ctx context.Context, path, what string, maxPages int, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {

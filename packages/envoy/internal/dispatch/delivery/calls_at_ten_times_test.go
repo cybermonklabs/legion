@@ -519,7 +519,7 @@ func TestAPushsIntakeCallsAtTenTimes(t *testing.T) {
 				"html_url": "https://github.com/acme/widgets/pull/1", "user": map[string]any{"login": "author"},
 				"state": "open", "merged": false, "draft": false, "updated_at": time.Now().UTC().Format(time.RFC3339),
 				"head": map[string]any{"sha": strings.Repeat("d", 40), "ref": branch, "repo": map[string]any{"full_name": callsRepo}},
-				"base": map[string]any{"ref": "main", "sha": "base", "repo": map[string]any{"full_name": callsRepo, "id": testRepositoryID(callsRepo)}},
+				"base": map[string]any{"ref": "main", "sha": strings.Repeat("b", 40), "repo": map[string]any{"full_name": callsRepo, "id": testRepositoryID(callsRepo)}},
 			},
 		}
 	}
@@ -534,7 +534,7 @@ func TestAPushsIntakeCallsAtTenTimes(t *testing.T) {
 			"repository":  map[string]any{"full_name": callsRepo, "default_branch": "main"},
 			"head_commit": map[string]any{"message": "the work (#1)"},
 		}, 0},
-		{"to a pull request", "pull_request", toPull("branch-1"), 2},
+		{"to a pull request", "pull_request", toPull("branch-1"), 1},
 		{"to a pull request that names an issue", "pull_request", toPull(fmt.Sprintf("HEAD-%d", issue)), 0},
 	} {
 		t.Run(push.name, func(t *testing.T) {
@@ -551,6 +551,9 @@ func TestAPushsIntakeCallsAtTenTimes(t *testing.T) {
 				fake := newFakeGitHub(t)
 				fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 					encodeCommitPage(t, w, []string{"the work"})
+				})
+				fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, map[string]any{"total_commits": 1, "commits": []any{headReadCommit(strings.Repeat("d", 40), "the work")}})
 				})
 				var counts gitHubCallCounts
 				intake := newIntake(tuningFor(t), nil, pool, nil, counts.client(fake), events.NewBroker(), nil, NewAttributor())

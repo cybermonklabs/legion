@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -23,6 +26,8 @@ const (
 	headReadXB    = "2222222222222222222222222222222222222222"
 	headReadFirst = "3333333333333333333333333333333333333333"
 	headReadMerge = "4444444444444444444444444444444444444444"
+	headReadBase  = "5555555555555555555555555555555555555555"
+	headReadMoved = "6666666666666666666666666666666666666666"
 )
 
 func headReadPullJSON(number int, merged bool) map[string]any {
@@ -40,6 +45,515 @@ func headReadPullJSON(number int, merged bool) map[string]any {
 
 func headReadCommit(sha, message string) map[string]any {
 	return map[string]any{"sha": sha, "commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-12-01T00:00:00Z"}}}
+}
+
+// headReadHistory is commits in the order a comparison gives them, each the parent of the next, the
+// last of them head. The dates are a commit's distance in minutes from the first.
+func headReadHistory(head, message string, minutes ...int) []map[string]any {
+	commits := make([]map[string]any, len(minutes))
+	for i, minute := range minutes {
+		sha := head
+		if i < len(minutes)-1 {
+			sha = fmt.Sprintf("%s%04x", head[:36], i)
+		}
+		commits[i] = headReadCommit(sha, message)
+		commits[i]["commit"].(map[string]any)["committer"] = map[string]any{
+			"date": time.Date(2026, 11, 1, 0, minute, 0, 0, time.UTC).Format(time.RFC3339),
+		}
+		if i > 0 {
+			commits[i]["parents"] = []any{map[string]any{"sha": commits[i-1]["sha"]}}
+		}
+	}
+	return commits
+}
+
+func headReadTrailer(issue string) string { return "feat: the work\n\nDispatch: " + issue }
+
+// comparisonAnswer is GitHub's answer for one comparison: a refusal's status, or the pages of its
+// commits and how many commits it says it holds beyond them.
+type comparisonAnswer struct {
+	status  int
+	pages   [][]map[string]any
+	missing int
+}
+
+// headCommitAnswers is GitHub's answers about the commits of pull requests of acme/gadgets: the
+// pages of a pull request's list, and of each comparison by its base...head. A comparison it does
+// not hold is of a base or a head GitHub does not know. It records what it was asked.
+type headCommitAnswers struct {
+	mu       sync.Mutex
+	listed   [][]map[string]any
+	compared map[string]comparisonAnswer
+	asked    []string
+}
+
+func (a *headCommitAnswers) serve(t *testing.T, fake *fakeGitHub) {
+	t.Helper()
+	answer := func(w http.ResponseWriter, r *http.Request, what string, pages [][]map[string]any, body func([]map[string]any) any) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 1 || page > len(pages) {
+			refuseRequest(t, w, "%s was asked for page %d of %d", what, page, len(pages))
+			return
+		}
+		if page < len(pages) {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			w.Header().Set("Link", fmt.Sprintf(`<%s://%s%s?per_page=100&page=%d>; rel="next"`, scheme, r.Host, r.URL.EscapedPath(), page+1))
+		}
+		mustEncode(t, w, body(pages[page-1]))
+	}
+	fake.handle("GET /repos/acme/gadgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.asked = append(a.asked, "list")
+		answer(w, r, "the list", a.listed, func(page []map[string]any) any { return page })
+	})
+	fake.handle("GET /repos/acme/gadgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		basehead := r.PathValue("basehead")
+		a.asked = append(a.asked, basehead)
+		if base, _, _ := strings.Cut(basehead, "..."); base == headReadBase || base == headReadMoved {
+			w.Header().Set("ETag", `"`+basehead+`"`)
+			if r.Header.Get("If-None-Match") != "" {
+				t.Errorf("the client keeps its own copy of the comparison %s, want none", basehead)
+			}
+		}
+		compared, known := a.compared[basehead]
+		switch {
+		case !known:
+			compared.status = http.StatusNotFound
+		case compared.status == http.StatusTooManyRequests:
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		}
+		if compared.status != 0 {
+			w.WriteHeader(compared.status)
+			mustEncode(t, w, map[string]any{"message": http.StatusText(compared.status)})
+			return
+		}
+		answer(w, r, basehead, compared.pages, func(page []map[string]any) any {
+			return map[string]any{"total_commits": commitCount(compared.pages) + compared.missing, "commits": page}
+		})
+	})
+}
+
+func commitCount(pages [][]map[string]any) (total int) {
+	for _, page := range pages {
+		total += len(page)
+	}
+	return total
+}
+
+func (a *headCommitAnswers) set(listed [][]map[string]any, compared map[string]comparisonAnswer) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.listed, a.compared = listed, compared
+}
+
+func (a *headCommitAnswers) take() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	asked := a.asked
+	a.asked = nil
+	return asked
+}
+
+func oneCommitPage(commits ...map[string]any) [][]map[string]any { return [][]map[string]any{commits} }
+
+func compareOf(base, head string) string { return base + "..." + head }
+
+// headEvents delivers the events of pull requests of acme/gadgets to an intake, each a minute
+// after the one before.
+type headEvents struct {
+	t       *testing.T
+	ctx     context.Context
+	pool    *store.Pool
+	intake  *Intake
+	answers *headCommitAnswers
+	minutes int
+}
+
+func newHeadEvents(t *testing.T) *headEvents {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	fake, answers := newFakeGitHub(t), &headCommitAnswers{}
+	answers.serve(t, fake)
+	client := fake.newTestClient(githubapp.WithConditionalReads(githubapp.NewConditionalReads()))
+	return &headEvents{
+		t: t, ctx: ctx, pool: pool, answers: answers,
+		intake: newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor()),
+	}
+}
+
+func (e *headEvents) deliver(action string, pull map[string]any) (credited string, asked []string) {
+	e.t.Helper()
+	e.minutes++
+	return e.deliverAt(action, e.minutes, pull)
+}
+
+func (e *headEvents) deliverAt(action string, minute int, pull map[string]any) (credited string, asked []string) {
+	e.t.Helper()
+	pull["updated_at"] = time.Date(2026, 12, 1, 0, minute, 0, 0, time.UTC).Format(time.RFC3339)
+	number := pull["number"].(int)
+	payload := envelopePayload(e.t, map[string]any{
+		"action": action, "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": pull,
+	})
+	if payload["kind"] != "pr" {
+		e.t.Fatalf("the listener made no pull request envelope of the %s event of #%d", action, number)
+	}
+	if _, err := e.intake.recordPullRequestHead(e.ctx, payload, number); err != nil {
+		e.t.Fatalf("record the %s event of #%d: %v", action, number, err)
+	}
+	return creditedTo(readHead(e.t, e.ctx, e.pool, "acme/gadgets", number).IssueKey), e.answers.take()
+}
+
+func pullAt(number int, head, baseRef, baseSHA string) map[string]any {
+	pull := headReadPullJSON(number, false)
+	pull["head"].(map[string]any)["sha"] = head
+	pull["base"].(map[string]any)["ref"], pull["base"].(map[string]any)["sha"] = baseRef, baseSHA
+	return pull
+}
+
+func (e *headEvents) recordDefaultBranch(branch string) {
+	e.t.Helper()
+	if _, err := e.pool.Exec(e.ctx, `insert into repository_default_branches (repo, default_branch, read_at)
+		values ('acme/gadgets', $1, now())`, branch); err != nil {
+		e.t.Fatalf("record the default branch: %v", err)
+	}
+}
+
+func (e *headEvents) want(what, credited, wantCredited string, asked, wantAsked []string) {
+	e.t.Helper()
+	if credited != wantCredited {
+		e.t.Errorf("%s: credited to %q, want %q", what, credited, wantCredited)
+	}
+	if !slices.Equal(asked, wantAsked) {
+		e.t.Errorf("%s: GitHub was asked for %q, want %q", what, asked, wantAsked)
+	}
+}
+
+// TestTheIntakeComparesEachHeadOnce: a pull request that names its issue only in a commit costs
+// requests at the first event of each head alone, and holds the issue of its head after each event.
+// Only a head of more than a page on a branch that is not the default one costs them at each event,
+// because its issue follows that branch.
+func TestTheIntakeComparesEachHeadOnce(t *testing.T) {
+	t.Parallel()
+	inOrder := func(commits int) []int {
+		minutes := make([]int, commits)
+		for i := range minutes {
+			minutes[i] = i
+		}
+		return minutes
+	}
+	for _, kind := range []struct {
+		name         string
+		base         string
+		minutes      []int
+		first, later func(fromCommit, fromBranch string) []string
+	}{
+		{name: "a usual head", base: "main", minutes: inOrder(3),
+			first: func(commit, _ string) []string { return []string{commit} }},
+		{name: "a commit dated before its parent", base: "main", minutes: []int{0, 2, 1},
+			first: func(commit, _ string) []string { return []string{commit, "list"} }},
+		{name: "150 commits on the default branch", base: "main", minutes: inOrder(150),
+			first: func(commit, _ string) []string { return slices.Repeat([]string{commit}, 2) }},
+		{name: "600 commits on the default branch", base: "main", minutes: inOrder(600),
+			first: func(commit, _ string) []string { return slices.Repeat([]string{commit}, 5) }},
+		{name: "150 commits on another branch", base: "lower", minutes: inOrder(150),
+			first: func(commit, branch string) []string { return []string{commit, branch, branch} },
+			later: func(commit, branch string) []string { return []string{commit, branch, branch} }},
+	} {
+		for _, pulls := range []int{1, 10} {
+			t.Run(fmt.Sprintf("%s, %d pull requests", kind.name, pulls), func(t *testing.T) {
+				t.Parallel()
+				e := newHeadEvents(t)
+				e.recordDefaultBranch("main")
+				own, moved := seedGadgetsIssue(t, e.ctx, e.pool, 1), seedGadgetsIssue(t, e.ctx, e.pool, 3)
+				requests := 0
+				for number := 1; number <= pulls; number++ {
+					first, second := fmt.Sprintf("%038xa1", number), fmt.Sprintf("%038xb2", number)
+					for _, event := range []struct {
+						action, head, issue string
+						asked               func(fromCommit, fromBranch string) []string
+					}{
+						{"opened", first, own, kind.first},
+						{"edited", first, own, kind.later},
+						{"labeled", first, own, kind.later},
+						{"synchronize", second, moved, kind.first},
+						{"edited", second, moved, kind.later},
+						{"labeled", second, moved, kind.later},
+					} {
+						fromCommit, fromBranch := compareOf(headReadBase, event.head), compareOf(kind.base, event.head)
+						pages := slices.Collect(slices.Chunk(headReadHistory(event.head, headReadTrailer(event.issue), kind.minutes...), 100))
+						e.answers.set(pages, map[string]comparisonAnswer{fromCommit: {pages: pages}, fromBranch: {pages: pages}})
+						var want []string
+						if event.asked != nil {
+							want = event.asked(fromCommit, fromBranch)
+						}
+						credited, asked := e.deliver(event.action, pullAt(number, event.head, kind.base, headReadBase))
+						e.want(fmt.Sprintf("#%d %s", number, event.action), credited, event.issue, asked, want)
+						requests += len(asked)
+					}
+				}
+				t.Logf("%s: %d pull requests, two heads of three events each: %d requests for commits", kind.name, pulls, requests)
+			})
+		}
+	}
+}
+
+// TestTheIntakeCreditsAHeadByTheCommitsItsListHolds: the comparison of a pull request's base commit
+// and its head gives an event the issue GitHub's list gives it, also where a comparison from the
+// base branch's name would not. A head of more than a page is credited by the comparison from that
+// name, unless its base is the default branch. A read that names no base commit files nothing, so
+// the next event asks again.
+func TestTheIntakeCreditsAHeadByTheCommitsItsListHolds(t *testing.T) {
+	t.Parallel()
+	const own, other = "GDGT-1", "GDGT-3"
+	fromCommit, fromBranch := compareOf(headReadBase, headReadX), compareOf("main", headReadX)
+	atX := func(issue string) map[string]any { return headReadCommit(headReadX, headReadTrailer(issue)) }
+	first := func(issue string) map[string]any { return headReadCommit(headReadFirst, headReadTrailer(issue)) }
+	dated := func(commit map[string]any, minute int) map[string]any {
+		commit["commit"].(map[string]any)["committer"] = map[string]any{"date": time.Date(2026, 11, 1, 0, minute, 0, 0, time.UTC).Format(time.RFC3339)}
+		return commit
+	}
+	late := func(issue string) map[string]any { return dated(headReadCommit(headReadXB, headReadTrailer(issue)), 9) }
+	after := func(commit map[string]any, parent string) map[string]any {
+		commit["parents"] = []any{map[string]any{"sha": parent}}
+		return dated(commit, 1)
+	}
+	for _, row := range []struct {
+		name     string
+		listed   [][]map[string]any
+		compared map[string]comparisonAnswer
+		trunk    string
+		change   func(pull map[string]any)
+		credited string
+		asked    []string
+		filed    []string
+	}{
+		{
+			name: "a stacked pull request whose base branch took in a commit of it", listed: oneCommitPage(first(own), atX(other)),
+			compared: map[string]comparisonAnswer{fromCommit: {pages: oneCommitPage(first(own), atX(other))}, fromBranch: {pages: oneCommitPage(atX(other))}},
+			credited: own, asked: []string{fromCommit}, filed: []string{own, other},
+		},
+		{
+			name: "a base branch that is gone", listed: oneCommitPage(atX(own)),
+			compared: map[string]comparisonAnswer{fromCommit: {pages: oneCommitPage(atX(own))}},
+			credited: own, asked: []string{fromCommit}, filed: []string{own},
+		},
+		{
+			name: "a head that a force-push has replaced", listed: oneCommitPage(headReadCommit(headReadXB, headReadTrailer(other))),
+			compared: map[string]comparisonAnswer{fromCommit: {pages: oneCommitPage(atX(own))}},
+			credited: own, asked: []string{fromCommit}, filed: []string{own},
+		},
+		{
+			name: "a base changed since the event", listed: oneCommitPage(first(other), atX(own)),
+			compared: map[string]comparisonAnswer{fromCommit: {pages: oneCommitPage(atX(own))}},
+			credited: own, asked: []string{fromCommit}, filed: []string{own},
+		},
+		{
+			name: "a list that orders a commit before its parent", listed: oneCommitPage(first(other), late(own), atX(own)),
+			compared: map[string]comparisonAnswer{fromCommit: {pages: oneCommitPage(late(own), after(first(other), headReadXB), after(atX(own), headReadFirst))}},
+			credited: other, asked: []string{fromCommit, "list"}, filed: []string{other, own},
+		},
+		{
+			name: "such an order in a list of another base", listed: oneCommitPage(first(other), atX(own)),
+			compared: map[string]comparisonAnswer{fromCommit: {pages: oneCommitPage(late(own), after(first(other), headReadXB), after(atX(own), headReadFirst))}},
+			credited: other, asked: []string{fromCommit, "list"},
+		},
+		{
+			name: "more than a page of commits on the default branch", listed: [][]map[string]any{{first(other)}, {atX(other)}}, trunk: "main",
+			compared: map[string]comparisonAnswer{fromCommit: {pages: [][]map[string]any{{first(own)}, {atX(other)}}}},
+			credited: own, asked: []string{fromCommit, fromCommit}, filed: []string{own, other},
+		},
+		{
+			name: "more pages on the default branch than a read takes", listed: [][]map[string]any{{first(other)}, {atX(other)}}, trunk: "main",
+			compared: map[string]comparisonAnswer{fromCommit: {pages: append(slices.Repeat([][]map[string]any{{first(own)}}, 5), []map[string]any{atX(other)})}},
+			credited: own, asked: slices.Repeat([]string{fromCommit}, 5), filed: []string{own},
+		},
+		{
+			name: "pages on the default branch that give fewer commits than GitHub counts", listed: [][]map[string]any{{first(other)}, {atX(other)}}, trunk: "main",
+			compared: map[string]comparisonAnswer{
+				fromCommit: {pages: [][]map[string]any{{first(other)}, {atX(other)}}, missing: 1},
+				fromBranch: {pages: oneCommitPage(atX(own))},
+			},
+			credited: own, asked: []string{fromCommit, fromCommit, fromBranch},
+		},
+		{
+			name: "more than a page of commits on a branch that took in one of them", listed: [][]map[string]any{{first(other)}, {atX(own)}}, trunk: "trunk",
+			compared: map[string]comparisonAnswer{
+				fromCommit: {pages: [][]map[string]any{{first(other)}, {atX(own)}}},
+				fromBranch: {pages: oneCommitPage(atX(own))},
+			},
+			credited: own, asked: []string{fromCommit, fromBranch},
+		},
+		{
+			name: "more than a page of commits in a repository whose default branch is not known", listed: [][]map[string]any{{first(other)}, {atX(own)}},
+			compared: map[string]comparisonAnswer{
+				fromCommit: {pages: [][]map[string]any{{first(other)}, {atX(own)}}},
+				fromBranch: {pages: oneCommitPage(atX(own))},
+			},
+			credited: own, asked: []string{fromCommit, fromBranch},
+		},
+		{
+			name: "a comparison of no commits", listed: oneCommitPage(atX(own)),
+			compared: map[string]comparisonAnswer{fromCommit: {pages: oneCommitPage()}},
+			credited: own, asked: []string{fromCommit, "list"},
+		},
+		{
+			name: "an event that names no base commit", listed: oneCommitPage(atX(own)),
+			change:   func(pull map[string]any) { delete(pull["base"].(map[string]any), "sha") },
+			credited: own, asked: []string{"list"},
+		},
+		{
+			name: "an event whose base commit is no commit", listed: oneCommitPage(atX(own)),
+			change:   func(pull map[string]any) { pull["base"].(map[string]any)["sha"] = "main" },
+			credited: own, asked: []string{"list"},
+		},
+		{
+			name: "a head in a fork",
+			change: func(pull map[string]any) {
+				pull["head"].(map[string]any)["repo"] = map[string]any{"full_name": "stranger/gadgets"}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := newHeadEvents(t)
+			seedGadgetsIssue(t, e.ctx, e.pool, 1)
+			seedGadgetsIssue(t, e.ctx, e.pool, 3)
+			e.answers.set(row.listed, row.compared)
+			if row.trunk != "" {
+				e.recordDefaultBranch(row.trunk)
+			}
+			const number = 61
+			pull := func() map[string]any {
+				pull := pullAt(number, headReadX, "main", headReadBase)
+				if row.change != nil {
+					row.change(pull)
+				}
+				return pull
+			}
+			credited, asked := e.deliver("opened", pull())
+			e.want("opened", credited, row.credited, asked, row.asked)
+			if keys := storedCommitKeysAt(t, e.ctx, e.pool, number, headReadX); !slices.Equal(keys, row.filed) {
+				t.Errorf("the intake filed the commit keys %v, want %v", keys, row.filed)
+			}
+			again := row.asked
+			if row.filed != nil {
+				again = nil
+			}
+			credited, asked = e.deliver("labeled", pull())
+			e.want("labeled", credited, row.credited, asked, again)
+		})
+	}
+}
+
+// TestAHeadWithAnotherBaseCommitIsAskedAgain: GitHub counts a pull request's commits from the base
+// commit it records, so a head that keeps its commit and gets another base commit can hold other
+// commits. The keys of the first base commit answer no event of the second, also after an event
+// that was attributed from them.
+func TestAHeadWithAnotherBaseCommitIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, action, before, after string }{
+		{"a reopened pull request", "reopened", "main", "main"},
+		{"the lower pull request of a stack merged", "edited", "lower", "main"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := newHeadEvents(t)
+			own, lower := seedGadgetsIssue(t, e.ctx, e.pool, 1), seedGadgetsIssue(t, e.ctx, e.pool, 3)
+			const number = 61
+			atX := headReadCommit(headReadX, headReadTrailer(own))
+			before, after := oneCommitPage(atX), oneCommitPage(headReadCommit(headReadFirst, headReadTrailer(lower)), atX)
+			compared := map[string]comparisonAnswer{
+				compareOf(headReadBase, headReadX):  {pages: before},
+				compareOf(headReadMoved, headReadX): {pages: after},
+			}
+			e.answers.set(before, compared)
+			credited, asked := e.deliver("opened", pullAt(number, headReadX, row.before, headReadBase))
+			e.want("opened", credited, own, asked, []string{compareOf(headReadBase, headReadX)})
+			credited, asked = e.deliver("labeled", pullAt(number, headReadX, row.before, headReadBase))
+			e.want("labeled", credited, own, asked, nil)
+
+			e.answers.set(after, compared)
+			credited, asked = e.deliver(row.action, pullAt(number, headReadX, row.after, headReadMoved))
+			e.want(row.action+" on another base commit", credited, lower, asked, []string{compareOf(headReadMoved, headReadX)})
+			credited, asked = e.deliver("labeled", pullAt(number, headReadX, row.after, headReadMoved))
+			e.want("labeled on it", credited, lower, asked, nil)
+		})
+	}
+}
+
+// TestALateEventStoresNoKeysOverANewerHead: an event of a head the pull request has left reaches
+// the intake after an event of the newer head. The row keeps the newer head, its issue and its
+// keys, and the newer head's next event asks nothing.
+func TestALateEventStoresNoKeysOverANewerHead(t *testing.T) {
+	t.Parallel()
+	e := newHeadEvents(t)
+	own, moved := seedGadgetsIssue(t, e.ctx, e.pool, 1), seedGadgetsIssue(t, e.ctx, e.pool, 3)
+	const number = 61
+	newer := oneCommitPage(headReadCommit(headReadXB, headReadTrailer(moved)))
+	e.answers.set(newer, map[string]comparisonAnswer{
+		compareOf(headReadBase, headReadX):  {pages: oneCommitPage(headReadCommit(headReadX, headReadTrailer(own)))},
+		compareOf(headReadBase, headReadXB): {pages: newer},
+	})
+	credited, asked := e.deliverAt("synchronize", 10, pullAt(number, headReadXB, "main", headReadBase))
+	e.want("synchronize", credited, moved, asked, []string{compareOf(headReadBase, headReadXB)})
+	credited, asked = e.deliverAt("edited", 5, pullAt(number, headReadX, "main", headReadBase))
+	e.want("the late event", credited, moved, asked, []string{compareOf(headReadBase, headReadX)})
+	if keys := storedCommitKeysAt(t, e.ctx, e.pool, number, headReadXB); !slices.Equal(keys, []string{moved}) {
+		t.Errorf("after the late event the row holds the commit keys %v for the newer head, want [%s]", keys, moved)
+	}
+	credited, asked = e.deliverAt("labeled", 11, pullAt(number, headReadXB, "main", headReadBase))
+	e.want("the newer head's next event", credited, moved, asked, nil)
+}
+
+// TestAnEventOfTheSameSecondStoresNoKeysOverTheRowsBaseCommit: GitHub dates events to the second, so
+// two events of one head can have one time and name two base commits, and nothing says which is the
+// newer. The row keeps the base commit that it has, and the keys that belong to it.
+func TestAnEventOfTheSameSecondStoresNoKeysOverTheRowsBaseCommit(t *testing.T) {
+	t.Parallel()
+	e := newHeadEvents(t)
+	own, lower := seedGadgetsIssue(t, e.ctx, e.pool, 1), seedGadgetsIssue(t, e.ctx, e.pool, 3)
+	const number = 61
+	atX := headReadCommit(headReadX, headReadTrailer(own))
+	e.answers.set(nil, map[string]comparisonAnswer{
+		compareOf(headReadBase, headReadX):  {pages: oneCommitPage(atX)},
+		compareOf(headReadMoved, headReadX): {pages: oneCommitPage(headReadCommit(headReadFirst, headReadTrailer(lower)), atX)},
+	})
+	credited, asked := e.deliverAt("opened", 1, pullAt(number, headReadX, "main", headReadBase))
+	e.want("opened", credited, own, asked, []string{compareOf(headReadBase, headReadX)})
+	if _, asked = e.deliverAt("reopened", 1, pullAt(number, headReadX, "main", headReadMoved)); !slices.Equal(asked, []string{compareOf(headReadMoved, headReadX)}) {
+		t.Errorf("reopened in the same second: GitHub was asked for %q, want the comparison from its own base commit", asked)
+	}
+	if keys := storedCommitKeysAt(t, e.ctx, e.pool, number, headReadX); !slices.Equal(keys, []string{own}) {
+		t.Errorf("the row holds the commit keys %v, want [%s], those of the base commit that it keeps", keys, own)
+	}
+	credited, asked = e.deliverAt("labeled", 2, pullAt(number, headReadX, "main", headReadBase))
+	e.want("labeled at the row's base commit", credited, own, asked, nil)
+}
+
+// TestAMergedPullRequestKeepsItsCommitList: a base commit that holds the merge holds the pull
+// request's commits too, so a comparison from it names none of them.
+func TestAMergedPullRequestKeepsItsCommitList(t *testing.T) {
+	t.Parallel()
+	e := newHeadEvents(t)
+	own := seedGadgetsIssue(t, e.ctx, e.pool, 1)
+	e.answers.set(oneCommitPage(headReadCommit(headReadX, headReadTrailer(own))), map[string]comparisonAnswer{
+		compareOf(headReadBase, headReadX): {pages: oneCommitPage()},
+		compareOf("main", headReadX):       {pages: oneCommitPage()},
+	})
+	merged := headReadPullJSON(61, true)
+	merged["base"].(map[string]any)["sha"] = headReadBase
+	credited, asked := e.deliver("closed", merged)
+	e.want("the merge", credited, own, asked, []string{"list"})
+	if keys := storedCommitKeysAt(t, e.ctx, e.pool, 61, headReadX); keys != nil {
+		t.Errorf("the merge's event filed the commit keys %v, want none: its list names no base", keys)
+	}
 }
 
 func storedCommitKeysAt(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) []string {
@@ -347,6 +861,92 @@ func TestAnIntakeCommitReadStoresNothingItsBaseCannotName(t *testing.T) {
 	record("main", "2026-12-01T01:00:00Z")
 	if reads := commitReads.Load(); reads != 2 {
 		t.Errorf("the second event, of the same base and the same inputs, read #%d's commits %d times in all, want 2: it may keep nothing of a read whose base is no read's", number, reads)
+	}
+}
+
+// TestAFailedComparisonIsReadAgain: where GitHub does not give the comparison, the event is credited
+// by the pull request's list. The list names no base, so the write files no keys and stores the mark
+// that stands for no inputs, and the next event asks for the comparison again. A rate limit asks for
+// nothing more and leaves the row unread, for the reconcile.
+func TestAFailedComparisonIsReadAgain(t *testing.T) {
+	t.Parallel()
+	comparison := compareOf(headReadBase, headReadX)
+	for _, row := range []struct {
+		name    string
+		failed  comparisonAnswer
+		limited bool
+	}{
+		{name: "404", failed: comparisonAnswer{status: http.StatusNotFound}},
+		{name: "422", failed: comparisonAnswer{status: http.StatusUnprocessableEntity}},
+		{name: "500", failed: comparisonAnswer{status: http.StatusInternalServerError}},
+		{name: "502", failed: comparisonAnswer{status: http.StatusBadGateway}},
+		{name: "a page over the limit", failed: comparisonAnswer{pages: oneCommitPage(headReadCommit(headReadX, strings.Repeat("x", commitPageLimit)))}},
+		{name: "a rate limit", failed: comparisonAnswer{status: http.StatusTooManyRequests}, limited: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := newHeadEvents(t)
+			own := seedGadgetsIssue(t, e.ctx, e.pool, 1)
+			const number = 67
+			commits := oneCommitPage(headReadCommit(headReadX, headReadTrailer(own)))
+			e.answers.set(commits, map[string]comparisonAnswer{comparison: row.failed})
+			if row.limited {
+				credited, asked := e.deliver("opened", pullAt(number, headReadX, "main", headReadBase))
+				e.want("the limited event", credited, "", asked, []string{comparison})
+				if head := readHead(t, e.ctx, e.pool, "acme/gadgets", number); head.CheckedAt != nil {
+					t.Errorf("the row was read at %v, want unread: GitHub answered a rate limit", head.CheckedAt)
+				}
+				return
+			}
+			for _, action := range []string{"opened", "labeled"} {
+				credited, asked := e.deliver(action, pullAt(number, headReadX, "main", headReadBase))
+				e.want(action, credited, own, asked, []string{comparison, "list"})
+				var base, digest *string
+				if err := e.pool.QueryRow(e.ctx, `select commit_keys_base, read_inputs_digest from pull_request_heads
+					where repo = 'acme/gadgets' and number = $1`, number).Scan(&base, &digest); err != nil {
+					t.Fatalf("read what #%d stores of its read: %v", number, err)
+				}
+				if base != nil || digest == nil || *digest != "" {
+					t.Errorf("after the %s event the row stores keys of the base %v and the read inputs %v, want no keys and the mark that stands for no inputs", action, base, digest)
+				}
+			}
+			e.answers.set(nil, map[string]comparisonAnswer{comparison: {pages: commits}})
+			credited, asked := e.deliver("unlabeled", pullAt(number, headReadX, "main", headReadBase))
+			e.want("after GitHub answers again", credited, own, asked, []string{comparison})
+			credited, asked = e.deliver("labeled", pullAt(number, headReadX, "main", headReadBase))
+			e.want("the event after it", credited, own, asked, nil)
+		})
+	}
+}
+
+// TestAComparisonThatHangsLeavesTheListItsTime: GitHub holds the comparison open past the client's
+// bound for one request. It is asked once, and the list then decides within the message's deadline.
+func TestAComparisonThatHangsLeavesTheListItsTime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	own := seedGadgetsIssue(t, ctx, pool, 1)
+	const number = 68
+	var compares atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/gadgets/compare/{basehead}", func(_ http.ResponseWriter, r *http.Request) {
+		compares.Add(1)
+		<-r.Context().Done()
+	})
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{headReadCommit(headReadX, headReadTrailer(own))})
+	})
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(githubapp.WithRequestTimeout(time.Second)), events.NewBroker(), nil, NewAttributor())
+	payload := envelopePayload(t, map[string]any{
+		"action": "edited", "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": pullAt(number, headReadX, "main", headReadBase),
+	})
+	if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+		t.Fatalf("record #%d's event: %v", number, err)
+	}
+	if got := creditedTo(readHead(t, ctx, pool, "acme/gadgets", number).IssueKey); got != own {
+		t.Errorf("#%d is credited to %q, want %s, which its list names", number, got, own)
+	}
+	if got := compares.Load(); got != 1 {
+		t.Errorf("GitHub was asked %d times for the comparison it holds, want 1", got)
 	}
 }
 

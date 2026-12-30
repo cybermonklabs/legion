@@ -333,8 +333,9 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 	mentioned := cutPull{title: "feat: the work", body: cutProse, head: "x", commits: []string{"feat: the work for LINK-1"}}
 	missing := cutPull{title: "feat: the work", body: cutProse + "\n\nDispatch: MISSING-1", head: "x", commits: []string{"feat: the work\n\nDispatch: LINK-1"}}
 	const (
-		pulls   = "GET /repos/" + cutRepo + "/pulls/20"
-		commits = "GET /repos/" + cutRepo + "/pulls/20/commits"
+		pulls    = "GET /repos/" + cutRepo + "/pulls/20"
+		commits  = "GET /repos/" + cutRepo + "/pulls/20/commits"
+		compared = "GET /repos/" + cutRepo + "/compare/{base}...{head}"
 	)
 	for _, row := range []struct {
 		name          string
@@ -387,7 +388,7 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 		{name: "a cut auto-merge of a pull request whose last refresh GitHub refused the commit list of", before: committed,
 			after: with(committed, func(p *cutPull) { p.commitsRefused = true }), clear: clearKeys, refresh: true,
 			event:  &cutEvent{kind: "pr", action: "auto_merge_enabled", at: 1},
-			intake: []string{commits},
+			intake: []string{compared, commits},
 			head:   cutHead{issue: "LINK-1", read: false, complete: false}, first: cutFree, writes: [2]int{1, 0},
 			reads: []string{pulls, commits}},
 		{name: "a cut auto-merge at a head whose push GitHub refused the commit list of", before: committed,
@@ -396,7 +397,7 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 			}),
 			prior:  &cutEvent{kind: "pr", action: "synchronize", at: 1, refuses: true},
 			event:  &cutEvent{kind: "pr", action: "auto_merge_enabled", at: 2},
-			intake: []string{commits},
+			intake: []string{compared},
 			head:   cutHead{issue: "LINK-3", read: true, complete: true}, first: cutHeld, writes: [2]int{1, 0}},
 		{name: "a cut ready for review of a pull request its commits credit", before: committed, after: committed,
 			event: &cutEvent{kind: "pr", action: "ready_for_review", at: 1},
@@ -410,42 +411,42 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 		{name: "a cut edit of the base of a pull request its commits credit", before: committed,
 			after:  with(committed, func(p *cutPull) { p.base = "release" }),
 			event:  &cutEvent{kind: "pr", action: "edited", at: 1},
-			intake: []string{commits},
+			intake: []string{compared},
 			head:   cutHead{issue: "LINK-1", read: true, complete: true}, first: cutFree, writes: [2]int{1, 0}},
 		{name: "a cut push whose commits name another issue", before: committed,
 			after: with(committed, func(p *cutPull) {
 				p.head, p.commits = "xb", []string{"feat: more of the work\n\nDispatch: LINK-3"}
 			}),
 			event:  &cutEvent{kind: "pr", action: "synchronize", at: 1},
-			intake: []string{commits},
+			intake: []string{compared},
 			head:   cutHead{issue: "LINK-3", read: true, complete: true}, first: cutHeld, writes: [2]int{1, 0}},
 		{name: "a cut push whose commit list GitHub refuses", before: committed,
 			after: with(committed, func(p *cutPull) {
 				p.head, p.commits, p.commitsRefused = "xb", []string{"feat: more of the work\n\nDispatch: LINK-3"}, true
 			}),
 			event:  &cutEvent{kind: "pr", action: "synchronize", at: 1},
-			intake: []string{commits},
+			intake: []string{compared, commits},
 			head:   cutHead{issue: "LINK-1", read: false, complete: false}, first: cutFree, writes: [2]int{1, 0},
 			reads: []string{pulls, commits}},
 		{name: "a cut edit that adds a body mention to a pull request a commit mention credits, whose row stores no commit keys", before: mentioned,
 			after: with(mentioned, func(p *cutPull) { p.body, p.edited = p.body+" It builds on LINK-3.", 1 }),
 			clear: clearKeys, event: &cutEvent{kind: "pr", action: "edited", at: 1},
-			intake: []string{commits},
+			intake: []string{compared},
 			head:   cutHead{issue: "LINK-3", read: true, complete: true}, first: cutHeld, writes: [2]int{1, 0}},
 		{name: "a body edit whose event never reached Dispatch, then a label, on a row that stores no commit keys", before: mentioned,
 			after: with(mentioned, func(p *cutPull) { p.body, p.edited = p.body+" It builds on LINK-3.", 1 }),
 			clear: clearKeys, event: &cutEvent{kind: "pr", action: "labeled", at: 2},
-			intake: []string{commits},
+			intake: []string{compared},
 			head:   cutHead{issue: "LINK-3", read: true, complete: true}, first: cutHeld, writes: [2]int{1, 0}},
 		{name: "a body edit whose event never reached Dispatch, then a label, on a row that stores neither commit keys nor read inputs", before: mentioned,
 			after: with(mentioned, func(p *cutPull) { p.body, p.edited = p.body+" It builds on LINK-3.", 1 }),
 			clear: clearKeysAndInputs, event: &cutEvent{kind: "pr", action: "labeled", at: 2},
-			intake: []string{commits},
+			intake: []string{compared},
 			head:   cutHead{issue: "LINK-3", read: true, complete: true}, first: cutHeld, writes: [2]int{1, 0}},
 		{name: "an edit whose event never reached Dispatch drops a Dispatch line naming no issue, then a label, on a row that stores neither commit keys nor read inputs", before: missing,
 			after: with(missing, func(p *cutPull) { p.body, p.edited = cutProse, 1 }),
 			clear: clearKeysAndInputs, event: &cutEvent{kind: "pr", action: "labeled", at: 2},
-			intake: []string{commits},
+			intake: []string{compared},
 			head:   cutHead{issue: "LINK-1", read: true, complete: true}, first: cutFree, writes: [2]int{1, 0}},
 		{name: "an uncut edit older than the event the row holds", before: trailedShort,
 			after: with(trailedShort, func(p *cutPull) { p.body = "A clearer opening. " + p.body }),
@@ -521,8 +522,12 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 				intake.Route(t, "delivery-event", w.envelope(t, "delivery-event", *row.event, row.after))
 			}
 			w.refuseCommits(row.after.commitsRefused)
-			if got := requestLines(w.requests()[sent:]); !slices.Equal(got, linesOr(row.intake)) {
-				t.Errorf("the intake sent GitHub %q for #20's event, want %q", got, linesOr(row.intake))
+			intakeReads := []string{}
+			for _, line := range row.intake {
+				intakeReads = append(intakeReads, strings.NewReplacer("{base}", w.base, "{head}", w.heads[row.after.head]).Replace(line))
+			}
+			if got := requestLines(w.requests()[sent:]); !slices.Equal(got, intakeReads) {
+				t.Errorf("the intake sent GitHub %q for #20's event, want %q", got, intakeReads)
 			}
 			want := row.head
 			want.head = w.heads[row.after.head]
@@ -640,7 +645,7 @@ func TestACutEditMadeBeforeAPushKeepsTheReadOfItsOwnHead(t *testing.T) {
 	}
 	sent = len(w.requests())
 	intake.Route(t, "delivery-push", w.envelope(t, "delivery-push", cutEvent{kind: "pr", action: "synchronize", at: 2}, pushed))
-	if got, want := requestLines(w.requests()[sent:]), []string{"GET /repos/" + cutRepo + "/pulls/20/commits"}; !slices.Equal(got, want) {
+	if got, want := requestLines(w.requests()[sent:]), []string{"GET /repos/" + cutRepo + "/compare/" + w.base + "..." + w.heads["xb"]}; !slices.Equal(got, want) {
 		t.Errorf("the intake sent GitHub %q for the push to xb, want %q", got, want)
 	}
 	if got, want := w.head(t), (cutHead{issue: "LINK-3", claim: "none", head: w.heads["xb"], read: true, complete: true}); got != want {

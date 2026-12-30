@@ -222,8 +222,9 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // they all end the same way and a connection-level outage reaches the earlier ones first.
 // recordPullRequestHead's path to the write is the read of the claim, a few more reads and the write:
 // where the commits can decide the issue, the read of the commit keys a write stored at the
-// envelope's head and base (storedCommitKeys) and the read of whether the row's read stands for the
-// envelope (keptHeadRead); and the attribution's own read of the issues its candidates name
+// envelope's head and base (storedCommitKeys), the read of whether the row's read stands for the
+// envelope (keptHeadRead) and the read of the default branch (baseIsDefaultBranch); and the
+// attribution's own read of the issues its candidates name
 // (headAttribution, through resolveAttributionCandidates). A head row lost because Postgres
 // refused any of them is as lost as one lost at the insert, so recordPullRequestHead marks it
 // (markHeadNotStored). Before it, for an `edited` envelope of a
@@ -274,12 +275,11 @@ func markHeadNotStored(err error) error {
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
 // them at (storeCommitKeys) and attributiontext.Version, where it applies and the row stands at that head
-// and base. The messages are that head's: a merged pull request's own list, a list whose commits
-// all came from the first page and whose last commit is the head, or else GitHub's comparison
-// of the base and the head (commitHead.proves, CommitMessageReads.readAt). A later envelope of
-// that head and base is attributed from them and reads no commit list (storedCommitKeys). The keys
-// name the head they were read at, so a write that moves the head leaves them standing, and they
-// answer no other head.
+// and base, and where the read names the base they belong to (readCommitKeys). Keys that a comparison
+// from the event's base commit named are stored with that commit too, and answer only an envelope
+// that names it. A later envelope of that head and base is attributed from them and reads no commits
+// (storedCommitKeys). The keys name the head they were read at, so a write that moves the head
+// leaves them standing, and they answer no other head.
 //
 // A complete write, one that read every source its issue can come from and stamps the row read,
 // stores the digest of the inputs other than the commits (read_inputs_digest, readInputsDigest).
@@ -598,7 +598,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			}
 		}
 		if keys := head.commitKeys; keys != nil {
-			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version); err != nil {
+			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version, keys.baseSHA); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
@@ -2344,6 +2344,7 @@ type headAttributionResult struct {
 	rank                 int
 	named                bool
 	messages             []string
+	comparedBase         string
 	commits              *commitKeys
 	ownHead              bool
 	complete             bool
@@ -2478,6 +2479,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 type headCommitRead struct {
 	at     commitHead
 	stored func() (*commitKeys, error)
+	trunk  func() (bool, error)
 	kept   func(keptRead) (bool, error)
 	bound  func(context.Context) (context.Context, context.CancelFunc)
 }
@@ -2526,13 +2528,18 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	if err != nil {
 		return headAttributionResult{source: string(sourceNone)}, err
 	}
+	if read.trunk != nil {
+		if read.at.trunk, err = read.trunk(); err != nil {
+			return headAttributionResult{source: string(sourceNone)}, err
+		}
+	}
 	readCtx := ctx
 	if read.bound != nil {
 		var cancel context.CancelFunc
 		readCtx, cancel = read.bound(ctx)
 		defer cancel()
 	}
-	messagesRead, readErr := messages.readAt(readCtx, waits, client, func() (string, error) { return token(readCtx) }, owner, repo, number, read.at)
+	messagesRead, comparedBase, readErr := messages.readAt(readCtx, waits, client, func() (string, error) { return token(readCtx) }, owner, repo, number, read.at)
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
@@ -2546,7 +2553,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	}
 	facts.CommitMessages = messagesRead
 	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
-	attributed.messages = messagesRead
+	attributed.messages, attributed.comparedBase = messagesRead, comparedBase
 	return attributed, err
 }
 
@@ -2565,11 +2572,14 @@ func repositoryIDUnrecorded(ctx context.Context, db store.Queryer, repositoryID 
 	return !recorded, nil
 }
 
+// readInputsOf is the digest that a write stores of what it read. A row's kept read answers for a
+// head and a base branch and knows no base commit (keptHeadRead), so an event's own commits, read or
+// stored, leave the mark that no later event keeps.
 func readInputsOf(attributed headAttributionResult, checkedAt *time.Time, named bool) *string {
 	if checkedAt == nil || !attributed.complete {
 		return nil
 	}
-	if attributed.messages != nil && !named {
+	if (attributed.messages != nil || attributed.commits != nil) && !named {
 		return &standsForNoInputs
 	}
 	return &attributed.inputsDigest
@@ -2593,7 +2603,7 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		ReadVia:          readVia,
 		PullRepositoryID: payload.Base.Repo.ID, PullRequestID: payload.ID,
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
-		MergedAt: payload.MergedAt, commitKeys: readCommitKeys(payloadCommitHead(payload), attributed.messages),
+		MergedAt: payload.MergedAt, commitKeys: readCommitKeys(payloadCommitHead(payload), attributed),
 		readInputs: readInputsOf(attributed, checkedAt, true),
 		keptForID:  attributed.keptForID, creditableByID: attributed.creditableByID,
 	}
@@ -2607,30 +2617,33 @@ func payloadCommitHead(payload pullRequestPayload) commitHead {
 }
 
 type headCommitKeys struct {
-	head, base string
+	head, base, baseSHA string
 	commitKeys
 }
 
-func readCommitKeys(at commitHead, messages []string) *headCommitKeys {
-	if messages == nil || at.sha == "" || !at.baseRead {
+func readCommitKeys(at commitHead, attributed headAttributionResult) *headCommitKeys {
+	messages := attributed.messages
+	if messages == nil || at.sha == "" || !at.baseRead && attributed.comparedBase == "" {
 		return nil
 	}
-	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
+	return &headCommitKeys{head: at.sha, base: at.base, baseSHA: attributed.comparedBase,
+		commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
 }
 
 const storeCommitKeys = `
 	update pull_request_heads set commit_keys_head = $3, commit_keys_base = $4, commit_keys = $5, commit_trailer_keys = $6,
-		commit_keys_version = $7
-	where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4`
+		commit_keys_version = $7, commit_keys_base_sha = nullif($8, '')
+	where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4 and ($8 = '' or base_sha = $8)`
 
 const storeReadInputs = `update pull_request_heads set read_inputs_digest = $3 where repo = $1 and number = $2`
 
-func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string) (*commitKeys, error) {
+func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base, baseSHA string) (*commitKeys, error) {
 	var keys commitKeys
 	err := db.QueryRow(ctx, `
 		select commit_keys, commit_trailer_keys from pull_request_heads
 		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
-		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version).Scan(&keys.keys, &keys.trailerKeys)
+			and (commit_keys_base_sha is null or commit_keys_base_sha = $6)
+		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version, baseSHA).Scan(&keys.keys, &keys.trailerKeys)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -2638,6 +2651,15 @@ func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, nu
 		return nil, fmt.Errorf("read the stored commit keys of %s#%d at %s: %w", repoFull, number, head, err)
 	}
 	return &keys, nil
+}
+
+func baseIsDefaultBranch(ctx context.Context, db store.Queryer, repoFull, base string) (bool, error) {
+	var trunk bool
+	if err := db.QueryRow(ctx, `select coalesce(`+store.RepositoryDefaultBranch+` = $2, false)
+		from (values ($1::text)) h(repo) `+store.PullRequestDefaultBranchJoins, repoFull, base).Scan(&trunk); err != nil {
+		return false, fmt.Errorf("read whether %s is the default branch of %s: %w", base, repoFull, err)
+	}
+	return trunk, nil
 }
 
 func headRepositoryOf(payload pullRequestPayload, repoFull string) string {
@@ -3305,8 +3327,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	}
 	state, stated := envelopeHeadState(payload)
 	attributed := headAttributionResult{source: string(sourceNone)}
-	head, base := payload["head_sha"], payload["base_ref"]
-	at := commitHead{sha: head, base: base, merged: payload["merged"] == "true", baseEvent: true}
+	head, base, baseSHA := payload["head_sha"], payload["base_ref"], payload["base_sha"]
+	at := commitHead{sha: head, base: base, baseSHA: baseSHA, merged: payload["merged"] == "true", baseEvent: true}
 	switch {
 	case deleted:
 		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, ""); err != nil {
@@ -3330,9 +3352,12 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		}
 	default:
 		commits := headCommitRead{
-			at:     at,
-			stored: func() (*commitKeys, error) { return storedCommitKeys(ctx, w.pool, repoFull, number, head, base) },
-			bound:  w.boundCommitRead,
+			at: at,
+			stored: func() (*commitKeys, error) {
+				return storedCommitKeys(ctx, w.pool, repoFull, number, head, base, baseSHA)
+			},
+			trunk: func() (bool, error) { return baseIsDefaultBranch(ctx, w.pool, repoFull, base) },
+			bound: w.boundCommitRead,
 		}
 		if stated {
 			commits.kept = func(kept keptRead) (bool, error) {
@@ -3382,7 +3407,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check, keptForID: attributed.keptForID, creditableByID: attributed.creditableByID,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
-		commitKeys: readCommitKeys(at, attributed.messages),
+		commitKeys: readCommitKeys(at, attributed),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
 	})
 }
