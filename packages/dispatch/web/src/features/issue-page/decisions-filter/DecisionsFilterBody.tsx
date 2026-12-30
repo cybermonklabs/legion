@@ -483,7 +483,7 @@ export function DecisionsFilterBody({
   const drawnBody = (
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2.5"
+      className="mx-auto mt-3 mb-8 flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2"
       data-decisions-body=""
       onBlur={releaseFocus}
       onFocus={(event) => {

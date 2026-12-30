@@ -457,7 +457,7 @@ export function SpecFilterBody({
     };
   };
   const drawnBody = (
-    <div className="mt-3.5 mb-[120px] flex w-full min-w-0 flex-col" data-spec-body="">
+    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col" data-spec-body="">
       {}
       {unreadable.map(({ failed, line, message, refusals, speaks }) => (
         <FailedReadLine

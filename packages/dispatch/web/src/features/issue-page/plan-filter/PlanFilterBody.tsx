@@ -268,10 +268,7 @@ export function PlanFilterBody({
   };
 
   const drawnBody = (
-    <div
-      className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
-      data-plan-body=""
-    >
+    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
       {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
