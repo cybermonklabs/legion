@@ -40,10 +40,17 @@ type roomState struct {
 	shadow            *roomShadow
 	settle            clock.Timer
 	settleDue         roomSettleDue
+	settleNotBefore   time.Time
+	unsettledSince    time.Time
+	settlementPlace   settlementPlace
+	settlementWaiting *settlement
+	settlementRunning *settlement
 	unrecorded        map[pmdoc.MarkRef]time.Time
 	departed          map[string]time.Time
 	durableAppends    atomic.Int64
 	roomGeneration    uint64
+	editsFrom         uint64
+	editsThrough      uint64
 	liveWriter        *liveWrite
 	settleDeferred    bool
 	settleWarming     int
@@ -89,6 +96,18 @@ type queuedClass struct {
 	shadowChanged bool
 	queuedAt      time.Time
 	committedAt   atomic.Int64
+}
+
+func (state *roomState) raiseByEditLocked(generation uint64) {
+	if state.roomGeneration != state.editsThrough {
+		state.editsFrom = state.roomGeneration
+	}
+	state.roomGeneration, state.editsThrough = generation, generation
+}
+
+func (state *roomState) onlyEditsSinceLocked(generation uint64) bool {
+	return state.roomGeneration == generation ||
+		state.roomGeneration == state.editsThrough && generation >= state.editsFrom
 }
 
 func (s *Service) lockState(room string) *roomState {

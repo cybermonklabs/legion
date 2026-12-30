@@ -130,16 +130,25 @@ func TestSettlingAnIssueReportsADocumentPastTheItemLimit(t *testing.T) {
 func TestTheResumptionLetsAFullDocumentRest(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name   string
-		stored string
-		typed  string
+		name    string
+		stored  string
+		typed   string
+		stopped bool
 	}{
 		{name: "its block ids do not fit", stored: limitedText, typed: typedThree},
 		{name: "its repair does not fit", stored: limitedText + limitedAsk, typed: "Typed one.\n"},
+		{name: "its settlement was stopped before", stored: limitedText, typed: typedThree, stopped: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			full := newLimitedDocument(t, testItemLimit, test.stored, test.typed, 1)
+			if test.stopped {
+				if _, err := full.database.Pool.Exec(t.Context(), `
+					update doc_settlements_pending set stops = 1, retry_at = now() - interval '1 minute' where artifact_id = $1
+				`, full.id); err != nil {
+					t.Fatal(err)
+				}
+			}
 			full.requireResumed(true, "before its first settlement")
 
 			settleNow(full.service, full.id)
