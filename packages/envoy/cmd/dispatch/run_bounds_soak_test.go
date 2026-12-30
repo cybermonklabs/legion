@@ -15,9 +15,11 @@ import (
 const (
 	// soakRuns is the runs of the soak that end with a plan that waits, and soakWarm those of the
 	// runs before it that fill the caches the runs fill; the runs of the other cases go beside
-	// them (soakSchedule).
+	// them (soakSchedule). The approvals and their undoing change the issues the runs list, and
+	// the server keeps a list answer for each state of them it answered (listAnswerCacheBytes):
+	// its heap grows over the first 250 plans of the round and no more after them.
 	soakRuns = 1000
-	soakWarm = 40
+	soakWarm = 250
 	// soakPerRun is the most the server's live heap may grow for each plan that waits at the
 	// soak's end, so for each run of the soak.
 	soakPerRun = 1 << 10
@@ -80,12 +82,12 @@ func soakControls(t *testing.T) []string {
 // decision is in flight; a run that spends the model calls of its level and stops at that bound
 // of R10; a run that reads a spec of about 1 MiB, the most one read answers; a run that loses its
 // lease, is claimed again and waits; and a run at whose first decision the agent panics, which
-// fails. Each run ends as its case says. After 40 plans of runs like them have filled the caches
-// the runs fill, the live heap of the server, and that of its agent, grows by less than 1 KiB for
-// each of the 1,000 plans that wait at the soak's end, so by less than 1 KiB for each run of it;
-// and goleak, run inside each of them against the goroutines it ran before the soak, finds none
-// beyond them, so the ended runs and waiting plans hold no goroutine and the goroutines come back
-// to their count at the start. The agent is the one process the server started for the whole
+// fails. Each run ends as its case says. After 250 plans of runs like them have filled the
+// caches the runs fill (soakWarm), the live heap of the server, and that of its agent, grows by
+// less than 1 KiB for each of the 1,000 plans that wait at the soak's end, so by less than 1 KiB
+// for each run of it; and goleak, run inside each of them against the goroutines it ran before
+// the soak, finds none beyond them, so the ended runs and waiting plans hold no goroutine and the
+// goroutines come back to their count at the start. The agent is the one process the server started for the whole
 // test, so no restart of it gave back what the runs held, and its panics did not end it.
 func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it measures one server's heap, so it runs with no other test beside it
 	env := append([]string{runBoundsLeaksEnv + "=1", "GODEBUG=memprofilerate=" + strconv.Itoa(soakProfileRate),
