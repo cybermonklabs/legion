@@ -199,7 +199,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		subject = message.msg.Subject
 	}
 	var stopped []store.Interest
-	for _, spelling := range spellings {
+	for _, spelling := range spellings[:1] {
 		stopped = append(stopped, cfg.registry.MatchStopped(spelling)...)
 	}
 	if len(owned) == 0 && len(stopped) == 0 {
