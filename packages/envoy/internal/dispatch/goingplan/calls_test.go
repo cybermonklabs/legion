@@ -15,6 +15,7 @@ import (
 type callWorld struct {
 	catalogue goingapi.Catalogue
 	records   map[string]string
+	tags      map[string]string
 	reads     []string
 }
 
@@ -23,7 +24,7 @@ func newCallWorld(t *testing.T) *callWorld {
 	edit := goingapi.Operation{
 		Name: "PATCH /api/v2/comments/{id}", Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}", Group: "comments",
 		Body:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"body":{"type":"string","minLength":1}}}`),
-		Since: goingapi.Since{Read: "GET /api/v2/comments/{id}", Members: []string{"body"}},
+		Since: goingapi.Since{Read: "GET /api/v2/comments/{id}", Members: []string{"body"}, Match: true},
 		Undo:  goingapi.Undo{Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}", Earlier: []string{"body"}},
 	}
 	post := goingapi.Operation{
@@ -46,19 +47,19 @@ func newCallWorld(t *testing.T) *callWorld {
 	return &callWorld{catalogue: catalogue, records: map[string]string{
 		"/api/v2/comments/c1":   `{"id":"c1","body":"Old words."}`,
 		"/api/v2/issues/DEMO-1": `{"key":"DEMO-1"}`,
-	}}
+	}, tags: map[string]string{"/api/v2/comments/c1": `"v1"`, "/api/v2/issues/DEMO-1": `"i1"`}}
 }
 
 func (w *callWorld) lookups() Lookups {
 	return Lookups{
 		Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &w.catalogue,
-		Get: func(_ context.Context, target string) (int, json.RawMessage, error) {
+		Get: func(_ context.Context, target string) (int, json.RawMessage, string, error) {
 			w.reads = append(w.reads, target)
 			record, held := w.records[target]
 			if !held {
-				return http.StatusNotFound, json.RawMessage(`{"code":"NOT_FOUND"}`), nil
+				return http.StatusNotFound, json.RawMessage(`{"code":"NOT_FOUND"}`), "", nil
 			}
-			return http.StatusOK, json.RawMessage(record), nil
+			return http.StatusOK, json.RawMessage(record), w.tags[target], nil
 		},
 	}
 }
@@ -82,6 +83,9 @@ func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
 	}
 	if !SameValue(shown.Before, json.RawMessage(`{"body":"Old words."}`)) || !SameValue(shown.After, json.RawMessage(`{"body":"New words."}`)) {
 		t.Fatalf("the row shows %s then %s, want the comment's words before and after", shown.Before, shown.After)
+	}
+	if shown.Tag != `"v1"` {
+		t.Errorf("the row holds the ETag %q, want the one its Since read answered", shown.Tag)
 	}
 	row.Observation = shown
 	calls, err := Translate(ctx, world.lookups(), row)
@@ -108,16 +112,16 @@ func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
 	if effect.Undo.Method != http.MethodPatch || effect.Undo.Path != "/api/v2/comments/c1" || effect.Undo.Body["body"] != "Old words." {
 		t.Errorf("the undo is %+v, want the comment's earlier words written back", *effect.Undo)
 	}
-	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"New words."}`
-	if stands, err := UndoStands(ctx, world.lookups(), effect); err != nil || !stands {
-		t.Errorf("the Undo of a comment that still holds the row's words does not stand (%v)", err)
+	world.records["/api/v2/comments/c1"], world.tags["/api/v2/comments/c1"] = `{"id":"c1","body":"New words."}`, `"v2"`
+	if stands, tag, err := UndoStands(ctx, world.lookups(), effect); err != nil || !stands || tag != `"v2"` {
+		t.Errorf("the Undo of a comment that still holds the row's words stands=%t under %q (%v), want it to stand under the ETag it read", stands, tag, err)
 	}
 	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Later words."}`
-	if stands, err := UndoStands(ctx, world.lookups(), effect); err != nil || stands {
+	if stands, _, err := UndoStands(ctx, world.lookups(), effect); err != nil || stands {
 		t.Errorf("the Undo would write over words another writer put in after the row (%v)", err)
 	}
 	delete(world.records, "/api/v2/comments/c1")
-	if _, err := UndoStands(ctx, world.lookups(), effect); err == nil {
+	if _, _, err := UndoStands(ctx, world.lookups(), effect); err == nil {
 		t.Error("the Undo of a comment the person can no longer read was offered")
 	}
 }
@@ -256,5 +260,34 @@ func TestAReviewOfCallRowsReadsOnlyWhatItSawBeforeItsTransaction(t *testing.T) {
 	sights.See(ctx, world.lookups(), hidden)
 	if err := CheckVisibility(ctx, inside, hidden); err == nil || errors.Is(err, ErrUnseen) {
 		t.Errorf("a row whose record the person could not read answered %v inside the transaction, want the refusal its read gave", err)
+	}
+}
+
+func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
+	t.Parallel()
+	row := Row{Tool: agentwire.ToolDispatch, Editable: []string{"include", "limit", "exact"},
+		Arguments: json.RawMessage(`{"method":"POST","path":"/api/v2/projects/DEMO/searches","query":{"limit":"5"},"body":{"limit":3}}`),
+		Values: []goingapi.Value{
+			{In: "query", Name: "include", Type: "string", Editable: true},
+			{In: "query", Name: "limit", Type: "integer", Editable: true},
+			{In: "query", Name: "exact", Type: "boolean", Editable: true},
+		}}
+	edited, err := editCall(row, map[string]json.RawMessage{
+		"include": json.RawMessage(`"blocks"`), "limit": json.RawMessage(`7`), "exact": json.RawMessage(`false`)})
+	if err != nil {
+		t.Fatalf("edit the query: %v", err)
+	}
+	call, err := goingapi.ParseCall(edited.Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.Query["include"] != "blocks" || call.Query["limit"] != "7" || call.Query["exact"] != "false" {
+		t.Errorf("the edited call sends the query %v, want include blocks, limit 7 and exact false", call.Query)
+	}
+	if limit, _ := call.Body["limit"].(json.Number); limit.String() != "3" {
+		t.Errorf("the body member that shares the query key's name became %v, want it kept at 3", call.Body["limit"])
+	}
+	if _, err := editCall(row, map[string]json.RawMessage{"include": json.RawMessage(`{"kind":"blocks"}`)}); err == nil {
+		t.Error("a review put a record in a query value")
 	}
 }

@@ -245,7 +245,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 				return unless(err, "the row's target is no longer available")
 			}
 		}
-		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, calls[0], backend.lookups)
+		call := calls[0]
+		call.IfMatch = resolved.Observation.Tag
+		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.lookups)
 	}
 	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID, made: slices.Collect(maps.Values(created))}
 	if row.Class == goingtools.Link {

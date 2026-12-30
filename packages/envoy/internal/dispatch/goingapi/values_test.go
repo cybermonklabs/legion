@@ -57,3 +57,57 @@ func TestARowShowsEachValueInWordsAndLetsThePersonEditWhatItsSchemaTypes(t *test
 		t.Errorf("the row says %q, want %q", said, words)
 	}
 }
+
+func TestARowShowsTheQueryItSendsAndLetsThePersonEditWhatItsSchemaTypes(t *testing.T) {
+	t.Parallel()
+	search := Operation{
+		Name: "POST /api/v2/projects/{key}/searches", Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/searches",
+		Description: "Search a project.",
+		Query: []Parameter{
+			{Name: "include", Schema: json.RawMessage(`{"type":"string","enum":["text","blocks"]}`)},
+			{Name: "limit", Schema: json.RawMessage(`{"type":"integer"}`)},
+			{Name: "exact", Schema: json.RawMessage(`{"type":"boolean"}`)},
+			{Name: "title", Schema: json.RawMessage(`{"type":"string"}`)},
+			{Name: "unsent", Schema: json.RawMessage(`{"type":"string"}`)},
+		},
+		QueryDefaults: map[string]string{"include": "text"},
+		Body:          json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"}}}`),
+	}
+	catalogue, err := New([]Operation{search}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := Call{Method: http.MethodPost, Path: "/api/v2/projects/DEMO/searches",
+		Query: map[string]string{"limit": "5", "exact": "true", "title": "Ferry"}, Body: map[string]any{"title": "Ferry"}}
+	want := map[string]struct {
+		in, kind, value string
+		editable        bool
+	}{
+		"key": {"path", "string", `"DEMO"`, false}, "title": {"body", "string", `"Ferry"`, true},
+		"include": {"query", "string", `"text"`, true}, "limit": {"query", "integer", `5`, true},
+		"exact": {"query", "boolean", `true`, true},
+	}
+	values := catalogue.Values(search, call, map[string]string{"key": "DEMO"})
+	shown := map[string]bool{}
+	for _, value := range values {
+		if value.In == "query" && value.Name == "title" {
+			if value.Editable {
+				t.Error("a query key that shares its name with a body member is editable")
+			}
+			continue
+		}
+		expected, held := want[value.Name]
+		if !held || value.In != expected.in || value.Type != expected.kind || string(value.Value) != expected.value || value.Editable != expected.editable {
+			t.Errorf("%s shows in %q, type %q, value %s, editable %t; want %+v", value.Name, value.In, value.Type, value.Value, value.Editable, expected)
+		}
+		shown[value.Name] = true
+	}
+	for name := range want {
+		if !shown[name] {
+			t.Errorf("the row does not show %s", name)
+		}
+	}
+	if shown["unsent"] {
+		t.Error("the row shows a query key the call does not send")
+	}
+}

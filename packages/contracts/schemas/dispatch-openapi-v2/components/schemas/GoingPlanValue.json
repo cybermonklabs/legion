@@ -11,7 +11,8 @@
     "in": {
       "enum": [
         "path",
-        "body"
+        "body",
+        "query"
       ],
       "type": "string"
     },

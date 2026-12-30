@@ -62,6 +62,9 @@ func (s *server) sendGoingWrite(ctx context.Context, caller resolvedCaller, call
 	for name, values := range header {
 		r.Header[name] = values
 	}
+	if call.IfMatch != "" {
+		r.Header.Set("If-Match", call.IfMatch)
+	}
 	if len(call.Body) != 0 {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -122,6 +125,9 @@ func (a *AgentListener) carryOutCall(
 		return retry(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
 	}
 	told := goingAnswerMessage(answer)
+	if call.IfMatch != "" && code == apicode.PreconditionFailed.Name() {
+		told = goingRowMovedWords
+	}
 	if !named && answer.Status >= 500 {
 		code, told = apicode.InternalError.Name(), goingRowUnwrittenWords
 		if try.named != nil {
@@ -202,7 +208,7 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	if err != nil {
 		return line, false, err
 	}
-	stands, err := goingplan.UndoStands(ctx, reader.lookups, effect)
+	stands, tag, err := goingplan.UndoStands(ctx, reader.lookups, effect)
 	var hidden goingplan.Refusal
 	switch {
 	case errors.As(err, &hidden):
@@ -225,8 +231,15 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return line, false, err
 	}
 	call := goingplan.Call{Method: effect.Undo.Method, Path: effect.Undo.Path, Body: undo}
-	if operation, _, err := s.goingAPI.Resolve(*effect.Undo); err == nil {
+	if operation, values, err := s.goingAPI.Resolve(*effect.Undo); err == nil {
 		call.Keyed = operation.Keyed
+		if operation.Since.Match {
+			_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+			if read, err := goingapi.Path(pattern, values); err != nil || read != effect.Read {
+				return line, false, fmt.Errorf("the Undo of row %d takes If-Match from %s, a read the row did not check", l.Row, operation.Since.Read)
+			}
+			call.IfMatch = tag
+		}
 	}
 	answer := s.serveGoingCall(ctx, goingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
 	code := goingAnswerCode(answer)
@@ -237,6 +250,10 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		}
 	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == contracts.IdempotencyKeyInFlight || goingPassingCodes[code]:
 		return line, false, fmt.Errorf("the write route did not reverse row %d (HTTP %d %s)", l.Row, answer.Status, code)
+	case call.IfMatch != "" && code == apicode.PreconditionFailed.Name():
+		for _, field := range effect.Fields {
+			line.Fields = append(line.Fields, keptGoingField(field, nil))
+		}
 	case goingUndoRefusalPasses(answer.Status, code):
 		return line, false, errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 	default:

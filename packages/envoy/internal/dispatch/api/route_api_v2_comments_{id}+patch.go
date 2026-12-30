@@ -29,10 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
-		Going: goingapi.Declared{
-			Since: goingapi.Since{Read: "GET /comments/{id}", Members: []string{"body"}},
-			Undo:  goingapi.Undo{Method: http.MethodPatch, Pattern: "/comments/{id}", Earlier: []string{"body"}},
-		},
+		Going:  goingapi.Declared{LeftOut: "PUT /api/v2/comments/{id}/body makes the same edit over the body its editor read"},
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
 			bodyDecisionBlockRefusal, postDeletedRefusal, documentPastSizeBoundRefusal,
