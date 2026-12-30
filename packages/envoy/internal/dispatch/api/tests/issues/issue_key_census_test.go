@@ -200,7 +200,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 		twin.route = route.Method + " /api/v1" + step.Pattern
 		var v1 *core.ApiRouteForTest
 		if !twins[twin.route] {
-			for _, mounted := range api.ServerRoutesForTest(tour.Served) {
+			for _, mounted := range testserver.ServedRoutes(tour.Served) {
 				if mounted.Method+" "+mounted.Pattern == twin.route {
 					twins[twin.route], v1 = true, &mounted
 				}
@@ -401,7 +401,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	wanted := map[string]bool{}
 	seen := map[string]map[string]bool{}
 	var unclassified []string
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range testserver.ServedRoutes(served) {
 		name := route.Method + " " + route.Pattern
 		if route.Method == http.MethodGet {
 			continue

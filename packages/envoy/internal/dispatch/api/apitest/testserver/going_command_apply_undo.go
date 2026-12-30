@@ -35,17 +35,24 @@ type CommandWitness struct {
 
 func NewCommandWitness(t *testing.T) CommandWitness {
 	t.Helper()
-	return NewCookieCommandWitness(t, storetest.Open(t), false)
+	return newCommandWitnessOn(t, TestServerOptions{Store: storetest.Open(t)})
 }
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
 	t.Helper()
+	return newCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
+}
+
+func newCommandWitnessOn(t *testing.T, serving TestServerOptions) CommandWitness {
+	t.Helper()
+	db := serving.Store
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
-	mux, _, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: db, TestHooks: testHooks, Identity: identity.CookieIdentity{
+	serving.Identity = identity.CookieIdentity{
 		SigningKey: apitest.TestSigningKey, Sessions: sessions,
 		Membership: &identity.Membership{People: people},
-	}})
+	}
+	mux, _, _, served := NewRegisteredTestServer(t, serving)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
 		if err := people.SignIn(t.Context(), login, "fixture-refresh-token", login); err != nil {
