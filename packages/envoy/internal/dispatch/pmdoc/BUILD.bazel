@@ -139,6 +139,7 @@ go_library(
         "tasks.go",
         "testhooks.go",
         "token.go",
+        "typed_addresses.go",
         "update.go",
         "valid_document.go",
         "version_source.go",

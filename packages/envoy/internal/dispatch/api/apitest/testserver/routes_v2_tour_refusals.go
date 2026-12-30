@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -47,11 +48,18 @@ func (contract *TourContract) HoldStatusOrDefault(t *testing.T, route core.ApiRo
 		contract.Hold(t, route, response)
 		return
 	}
-	if apitest.OpenAPIAt(operation, "responses", "default", "content", "application/json") == nil {
-		t.Fatalf("%s %s answered %s %s, and declares neither a response at %s nor a default JSON one",
-			route.Method, route.Pattern, status, response.Body, status)
+	mediaType := "application/json"
+	if core.ApiRouteRefusalFormForTest(route) == apirefusal.V2Problem {
+		mediaType = apirefusal.ProblemContentType
 	}
-	schema := contract.SchemaAt(t, "paths", route.Pattern, method, "responses", "default", "content", "application/json", "schema")
+	if apitest.OpenAPIAt(operation, "responses", "default", "content", mediaType) == nil {
+		t.Fatalf("%s %s answered %s %s, and declares neither a response at %s nor a default %s one",
+			route.Method, route.Pattern, status, response.Body, status, mediaType)
+	}
+	schema, err := contract.CompileAt("paths", route.Pattern, method, "responses", "default", "content", mediaType, "schema")
+	if err != nil {
+		t.Fatal(err)
+	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response.Body.Bytes()))
 	if err != nil {
 		t.Fatalf("answered %s %s, which is no JSON: %v", status, response.Body.String(), err)
