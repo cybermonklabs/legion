@@ -643,6 +643,7 @@ func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {
 		"a refusal after 40 seconds":               {40 * time.Second, acp.NewInvalidRequest(nil), []string{silent, answers}},
 		"after 40 seconds, and nobody can read it": {40 * time.Second, errors.New("json: cannot unmarshal"), []string{silent, answers}},
 		"at once, and nobody can read any of them": {0, errors.New("json: cannot unmarshal"), nil},
+		"none, because the program ended":          {40 * time.Second, acpclient.ErrLost, []string{silent}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -659,7 +660,7 @@ func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {
 				r.launch()
 				v := r.view("watch")
 				pass(10 * time.Minute)
-				if n := asked.Load(); n < 25 {
+				if n := asked.Load(); n < 25 && !errors.Is(tc.err, acpclient.ErrLost) {
 					t.Errorf("the program was asked %d times in ten minutes, want a question every 20 seconds", n)
 				}
 				v.mu.Lock()
@@ -774,7 +775,12 @@ func TestTheRunEndsWhenOnlyTheAdapterIsLeft(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		var gone atomic.Bool
-		r.agent.Gone = gone.Load
+		r.agent.Answer = func() *acp.RequestError {
+			if gone.Load() {
+				return agentruntest.Gone()
+			}
+			return nil
+		}
 		r.launch()
 		v := r.view("watch")
 		pass(time.Hour)

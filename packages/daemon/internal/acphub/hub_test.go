@@ -916,11 +916,15 @@ func TestAClientThatTakesSlowlyStaysConnected(t *testing.T) {
 }
 
 func TestAnAnswerComesAfterTheLinesBeforeIt(t *testing.T) {
-	for method, params := range map[string]any{
-		"session/unknown":              map[string]any{},
-		legionacp.MethodSessionHistory: map[string]any{"sessionId": session, "from": 1, "to": 3},
+	for name, tc := range map[string]struct {
+		method string
+		params any
+	}{
+		"a refusal":                   {"session/unknown", map[string]any{}},
+		"a part with the newest line": {legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 3}},
+		"a part of older lines":       {legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 1}},
 	} {
-		t.Run(method, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := opened(t)
 				c := r.dial()
@@ -931,7 +935,7 @@ func TestAnAnswerComesAfterTheLinesBeforeIt(t *testing.T) {
 				r.says("one")
 				synctest.Wait()
 				r.says("two", "three")
-				asked := c.ask(method, params)
+				asked := c.ask(tc.method, tc.params)
 				synctest.Wait()
 				c.listen()
 				if got := texts([]line{c.line(), c.line(), c.line()}); got != "one two three" {

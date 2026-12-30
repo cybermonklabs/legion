@@ -262,7 +262,7 @@ func TestTheQuestionSaysWhenCodexIsNotStartedAgain(t *testing.T) {
 		"the list of the conversations": {nil, false},
 	} {
 		program, _ := prepare(t)
-		conn := agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: t.TempDir(), Refuse: func(string) *acp.RequestError { return tc.refusal }})
+		conn := agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: t.TempDir(), Answer: func() *acp.RequestError { return tc.refusal }})
 		err := program.Ask(t.Context(), conn, nil)
 		if gone := errors.Is(err, agentrun.ErrNoFurtherTurn); gone != tc.gone || (err == nil) != (tc.refusal == nil) {
 			t.Errorf("%s: the question gave %v, want that the program can run no further turn: %t", name, err, tc.gone)
