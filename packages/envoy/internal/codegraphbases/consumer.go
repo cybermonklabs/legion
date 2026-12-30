@@ -397,6 +397,9 @@ func ensureStoreRoot(ctx context.Context, root string) error {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return fmt.Errorf("create directory %s: %w", path, err)
 	}
+	if err := syncDirectory(path); err != nil {
+		return fmt.Errorf("sync store root %s: %w", path, err)
+	}
 	var directory unix.Stat_t
 	if err := unix.Stat(path, &directory); err != nil {
 		return fmt.Errorf("stat directory %s: %w", path, err)
