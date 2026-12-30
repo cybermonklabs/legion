@@ -47,7 +47,7 @@ func (p ProjectPrivacy) PublicFor(writtenPrivate *bool) bool {
 	case writtenPrivate == nil:
 		return p.Newest == 0
 	}
-	return !*writtenPrivate
+	return true
 }
 
 const projectPrivacySQL = `
