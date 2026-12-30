@@ -25,12 +25,13 @@ const (
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
 // (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the snippet
-// cache's publication lock, a pending GitHub link's row lock and a person's passkey links and
-// passkey account locks wait for their holder past the role's default statement_timeout and give
-// their transaction back the bound in force before (lockOwnersAt, ExecLockWait): the owner's writer
-// - a block-index pass over a large document among them - holds its lock through its whole
-// transaction, as a search items batch, a BM25 counts fill batch, a snippet publication, a link
-// completion, a new passkey link and a passkey enrollment hold theirs. The role's default is
+// cache's publication lock, a pending GitHub link's row lock, a person's passkey links and
+// passkey account locks and an enrollment's passkey link row lock wait for their holder past the
+// role's default statement_timeout and give their transaction back the bound in force before
+// (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large document
+// among them - holds its lock through its whole transaction, as a search items batch, a BM25
+// counts fill batch, a snippet publication, a link completion, a new passkey link, a passkey
+// enrollment and an access write that withdraws a link hold theirs. The role's default is
 // lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs
 // the wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend
 // queued behind it. The wait answers nil, and its transaction reads the role's default again. A
@@ -87,6 +88,16 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, _, err := lockPasskeyAccountTx(ctx, tx, "waiter@example.test")
 		return err
 	}
+	const enrollee = "enrollee@example.test"
+	enrolleeLink := makeTestPasskeyLink(t, s, enrollee)
+	linkRow := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select 1 from passkey_links where token_sha256 = $1 for no key update`, enrolleeLink[:])
+		return err
+	}
+	enrollment := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := NewPgPasskeys(slow.Pool).EnrollTx(ctx, tx, enrolleeLink, enrollee, testPasskeyCredential("lock-wait"))
+		return err
+	}
 	var primaryBound int64
 	for _, row := range []struct {
 		name       string
@@ -122,6 +133,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
 		{name: "a person's passkey links (MakeLinkTx)", hold: passkeyLink(1), wait: passkeyLink(2)},
 		{name: "a person's passkey account (lockPasskeyAccountTx)", hold: passkeyAccount, wait: passkeyAccount},
+		{name: "a passkey link's row behind its withdrawal (EnrollTx)", hold: linkRow, wait: enrollment},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holder, waiter := beginLockWaitPair(t, slow.Pool, row.hold, lockWaitConnection(t, slow.Pool), row.wait)
