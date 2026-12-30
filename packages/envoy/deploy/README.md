@@ -144,6 +144,7 @@ A plugin pair from before the change keeps every live delivery, because its card
 
 `envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry.
 It holds `answer` (`open` while nothing in Dispatch is private and `restricted` otherwise) and reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which the grants let Dispatch's user alone write.
+No server of this release reads or writes `session_use_floor`.
 Every listener reads `answer` from the stream leader every two seconds, edge, static-user and webhook listeners among them, and no Dispatch of this release writes it.
 While no answer was ever stored, or it is `open`, a listener delivers Dispatch's items without asking Dispatch.
 A missing bucket counts as no stored answer, except with `ENVOY_STREAMS_OPERATOR_MADE=1`: there the listener cannot tell the answer until the topology Job has made the bucket.

@@ -1472,14 +1472,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Delayed Raft replies can keep renewing that former leader's contact timestamps, so the server gives no fixed upper bound on these stale answers.
   These reads do not establish current-leader authority.
   A missing bucket is an error too where `ENVOY_STREAMS_OPERATOR_MADE=1`, as it is for the private projects; elsewhere it reads as an answer that was never stored.
-  The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
+  A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
+
+- The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
   The bucket also reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which no server reads or writes.
   The grants let Dispatch's user alone write that key and subscribe to `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`), so nobody else sees the address of a request about it.
   Every listener's user, an edge listener's included, and every host's user can read the key, since the leader read that they hold for `answer` covers the whole bucket.
   A stored answer that carries the server's own headers (`bus.LeaderServerWritten`) is no value.
-  While the hub's clients share one account, a listener or a host user can name a key of this bucket as the reply address of a request, and the server then stores a value of that user's choice, which can look like Dispatch's own.
-  Where the bucket's keys are imported from another account, the import's wildcard keeps such a value out.
-  A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
+  While the hub's clients share one account, the server itself can change a key of this bucket for a user that may not publish it, since it answers an API request on whatever reply subject the request names.
+  A listener or a host user can store `open` in a bucket that it writes and ask for a direct get of it without the server's headers and with the answer's key as the reply address, and the copy reads as Dispatch's own answer.
+  An edge listener can name the answer's key as the reply address of a stream's info request: the JSON that is stored reads as an unknown answer, and a listener then holds every message of Dispatch.
+  A session's user can do neither.
+  The split into accounts closes the direct get, since the wildcard that imports the bucket's keys from another account keeps such a value out (`TestAListenersReplyAddressWritesNoPrivacyAnswer`).
+  Before that split, `TestOnlyTheNamedLoginsCanMakeAListenerReadOpen` holds every grant to it: a login that can have `open` stored by itself reads each message of Dispatch on the stream already, so the forged answer shows it nothing new.
 
 ## Delegated credentials
 
