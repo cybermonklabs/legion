@@ -6,7 +6,7 @@ FAILOVER_REGIONAL_SECONDS=3600
 FAILOVER_MATCH_SECONDS=7200
 FAILOVER_EXIT_FAILED=3 FAILOVER_EXIT_NOT_JUDGED=4
 FAILOVER_WEBS=3 FAILOVER_WORKERS=2
-FAILOVER_FILES=(failover.json failover.md failover.log operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz failover-run.log.gz)
+FAILOVER_FILES=(failover.json failover.md failover.log operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz people.jsonl.gz failover-run.log.gz)
 
 cmd_failover() {
   local inst part delete_after reuse f total mean

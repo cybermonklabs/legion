@@ -190,6 +190,75 @@ in_order "${order[@]}" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' las
 pass "in one shape run the stop step, a restart and a second restart follow one another with the real runs' settings, each once the step before it is reported and handed over; the stopped instance is started again and accepts a fresh connection before anything follows; each step's files are in the Job's log and in the handover's list under its own id, its report counts from its own restart's request, and the run's clean-up follows the last"
 }
 
+agents_load() {
+  jq --argjson target "$1" --arg s "$(sha256sum <"$replay_schedule_file" | cut -d' ' -f1)" '
+    3600 as $n | {schema: 2, families_version, source,
+      routes: [.routes[] | select(.method == "GET" and (.route == "/api/v1/priorities" or .route == "/api/v1/references/questions"))
+        | del(.forms, .search_shapes, .calls, .db_ms, .modeled)
+        + {requests_per_day: (24 * $n), requests_per_hour: [range(24) | if . == 22 then $n else 0 end], in_hour: {agents: $n, browsers: 0, once: 0},
+          caller_kinds: {session: $n}, user_agents: [{product: "pi-envoy", requests: $n}]}],
+      agents: {target: $target, registered: 2289, connected: 2289, multiple: ($target / 2289), hour: "2026-11-30T22:00:00Z", page: {rules: "4", rates: "7"},
+        week_sha256: "week", hour_sha256: "hour", capture_sha256: ["capture"], schedule_sha256: $s, closes: {share: 0, source: "given"}}}' "$here/../testdata/mix/mix-fixture.json"
+}
+
+part_shape_agents_order() {
+
+local public=$tmp/public-projects-agents.json load=$tmp/mix-agents-22890.json step_load=$tmp/mix-agents-27468.json args=() a prev="" step start want run_dir shape=$fake/runner/work/steps/shape states=/work/steps/memory/connection-memory-states-memory.json
+local -a order=(shape headroom-1.2 memory prewarm-stop prewarm-restart prewarm-restart-2 swap-index)
+[ -x "$long_loadgen" ] || fail "this part runs the real loadgen: name its binary in CLUSTER_TEST_LOADGEN"
+agents_load 22890 >"$load" && agents_load 27468 >"$step_load" || fail "the loads by agents could not be made from the fixture"
+swap_setup
+jq --slurpfile full "$here/../testdata/mix/copy.json" '$full[0] + .' "$reuse" >"$reuse.full" && mv -- "$reuse.full" "$reuse"
+jq --slurpfile copy "$reuse" '.public_projects += [$copy[0].project_spans[].project]' "$public_projects" >"$public"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-agents-order FAKE_REAL_PLAN=$long_loadgen
+mkdir -p "${shape%/*}/memory" "${shape%/*}/prewarm-stop" && printf '{"states": []}\n' >"$fake/runner$states"
+jq -n '{window_start: (now - 60 | todateiso8601), window_end: (now + 7200 | todateiso8601)}' >"${shape%/*}/prewarm-stop/meta.json"
+printf '%s\n' "$swap_start_line" "$swap_failed_line" >"$fake/followlog.dispatch-5d9c-r2"
+for a in "${start_args[@]}"; do
+  case $prev in --mix) a=$load ;; --rate-multiple | --session-multiple) a=10 ;; --duration) a=15m ;; --public-projects) a=$public ;; esac
+  args+=("$a") prev=$a
+done
+FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --delete-after "$da" \
+  --share 0.1 --schedule "$replay_schedule_file" --schedule-start-minute 39 \
+  --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" --merges-per-day 1450 \
+  --merge-window-no-record "the test's merge window worker has no record of the day" \
+  --headroom 1.2 --headroom-mix "1.2=$step_load" --headroom-duration 1m --connection-memory-split \
+  --prewarm stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank,DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs,DISPATCH_MEANING_PREWARM_SESSIONS=3 --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 stop --prewarm-scope-bytes 10000000000 \
+  --swap-index swap --swap-index-bytes 1073741824 --hub-claim-bytes 64424509440
+((RC == 0)) || fail "shape with a load by agents exited $RC after the steps $(paste -sd' ' "$fake/steps-current"); loadgen refused: $(cat "$fake"/graph-jobs/*.refusal); $(tail -n 5 "$tmp/out")"
+[ "$(paste -sd' ' "$fake/steps-current")" = "${order[*]}" ] || fail "the run's steps are not ${order[*]}: $(paste -sd' ' "$fake/steps-current")"
+[ "$(scratch_verbs | cut -d' ' -f1 | grep -vx set | paste -sd' ')" = "clone stop start restart restart delete" ] ||
+  fail "the run did not make its instance, stop and start it, restart it twice and delete it: $(scratch_verbs)"
+for step in "${order[@]}"; do
+  start=$(grep "^replay-mix-$step " "$fake/runner-starts") || fail "the step $step sent no load"
+  want=" -mix /work/steps/$step/${load##*/} * -rate-multiple 10 -session-multiple 10 "
+  [ "$step" != headroom-1.2 ] || want=" -mix /work/steps/$step/${step_load##*/} * -rate-multiple 12 -session-multiple 12 "
+  # shellcheck disable=SC2053 # the pattern
+  [[ $start == *$want* && $start == *" -share 0.1 "* ]] || fail "the step $step does not send its own load at its multiple and the run's share: $start"
+  want=" -merges-per-day 1450 " && [ "$step" != headroom-1.2 ] || want=" -merges-per-day 1740 "
+  [[ $start == *"$want"* ]] || fail "the step $step does not publish the hour's merges, 1.2 times them in the step at 1.2: $start"
+  if [ "$step" = shape ]; then
+    [[ $start == *" -schedule "* && $start != *" -mean-rate "* ]] || fail "the measured step does not send its hour minute by minute: $start"
+  else
+    [[ $start != *" -schedule "* && $start == *" -mean-rate "* ]] || fail "the step $step after the measured one does not send its hour's mean rate: $start"
+  fi
+  jq -e --arg step "$step" '(.schedule | has("mean_rate")) == ($step != "shape")' "$fake/graph-jobs/replay-mix-$step.plan" >/dev/null ||
+    fail "loadgen's own plan of the step $step does not say whether it runs at the mean rate: $(jq -c .schedule "$fake/graph-jobs/replay-mix-$step.plan")"
+done
+[ "$(sed -E 's/^.* -step ([^ ]+).*$/\1/' "$fake/judge-input-runs" | paste -sd' ')" = "/work/steps/shape /work/steps/headroom-1.2 /work/steps/prewarm-stop /work/steps/prewarm-restart /work/steps/prewarm-restart-2 /work/steps/swap-index" ] ||
+  fail "the steps that are judged did not each leave their judge's input: $(cat "$fake/judge-input-runs")"
+jq -e '.void_step == null and .schedule == {file: $schedule, start_minute: 39, steps: ["shape"]}
+  and [.prewarm_steps[] | [.step, .skipped]] == [["prewarm-stop", null], ["prewarm-restart", null], ["prewarm-restart-2", null]] and .prewarm_steps[0].past_60.ended == "prewarm_end"
+  and .hub_claim.share == 0.1 and .merges_per_day == 1450' --arg schedule "${replay_schedule_file##*/}" "$shape/shape.json" >/dev/null ||
+  fail "shape.json does not hold the hour's schedule, the three restarts, the first of them past 60 minutes, the share and the hour's merges: $(jq -c '{void_step, schedule, prewarm_steps, hub_claim, merges_per_day}' "$shape/shape.json")"
+jq -e '.ended == "build_failed"' "$shape/swap-index.json" >/dev/null || fail "the index swap did not run to the end of its build: $(cat "$shape/swap-index.json")"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
+jq -e --arg f "${load##*/}" --arg s "$(sha256sum <"$load" | cut -d' ' -f1)" --arg hf "${step_load##*/}" --arg hs "$(sha256sum <"$step_load" | cut -d' ' -f1)" \
+  '.load == {mix: {file: $f, sha256: $s, schema: 2, multiple: 10, target: 22890}, share: 0.1, headroom: {"1.2": {file: $hf, sha256: $hs, schema: 2, multiple: 12, target: 27468}}}' "$run_dir/run.json" >/dev/null ||
+  fail "run.json does not name both loads by their SHA-256, and the share: $(jq -c .load "$run_dir/run.json")"
+pass "a shape run with a load by agents goes through every step in one run, each replay taken by the real loadgen's plan: the measured hour by its schedule, then at the hour's mean rate the step at 1.2 times with its own load and 1.2 times the merges, the connections' memory, the stop past 60 minutes, two restarts and the index swap, each at the run's share, and its record names both loads and the share"
+}
+
 part_shape_long_upkeep() {
 
 local from=$EPOCHSECONDS record=$tmp/long-kept/shape.json
