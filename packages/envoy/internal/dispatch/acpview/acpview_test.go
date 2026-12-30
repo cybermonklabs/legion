@@ -634,6 +634,71 @@ func TestANewStartOfTheProgramIsANewConversation(t *testing.T) {
 	}
 }
 
+func TestANewStartLeavesNothingOfTheOldOneBesideTheConversation(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), person("d1", "Go"),
+		`{"sessionUpdate":"plan","entries":[{"content":"Old step","priority":"high","status":"in_progress"}]}`,
+		`{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Old kid","state":{"state":"running"}}`,
+		`{"sessionUpdate":"usage_update","used":500,"size":1000}`)
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	page := newScreen(t).apply(v.replay().Frames)
+	beside := func(kind string) string {
+		shown, _ := json.Marshal(page.state[kind])
+		return string(shown)
+	}
+	for kind, want := range map[string]string{"turn": `"running":true`, "plan": "Old step", "subagents": "Old kid", "context": `"tokens":500`} {
+		if got := beside(kind); !strings.Contains(got, want) {
+			t.Fatalf("%s = %s before the new start, want %s in it", kind, got, want)
+		}
+	}
+	l.dropClients()
+	testwait.Eventually(t, "the view ends when the connection does", func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.ended == 1
+	})
+	v.stop()
+	l.mu.Lock()
+	l.log, l.start, l.lines = "log-2", logStart+60_000, nil
+	l.mu.Unlock()
+	page.apply(watch(t, source).replay().Frames)
+	for kind, want := range map[string]string{
+		"turn": `"running":false`, "plan": `{"entries":[]}`, "subagents": `{"subagents":[]}`, "context": "{}",
+	} {
+		if got := beside(kind); !strings.Contains(got, want) {
+			t.Errorf("%s = %s after a new start with no line yet, want %s", kind, got, want)
+		}
+	}
+}
+
+func TestALineThatComesWhileAPageJoins(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "Before."))
+	l.reading = func() { l.say(programSession, person("d2", "Meanwhile.")) }
+	joined := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(joined.replay().Frames)
+	joined.waitFor("the line that came meanwhile", page, func() bool { return strings.Contains(page.text(), "Meanwhile.") })
+	page.want("user (message d1)\n  text: Before.\nuser (message d2)\n  text: Meanwhile.")
+
+	other := startLauncher(t)
+	other.say(programSession, person("d1", "Before."))
+	other.reading = func() {
+		other.say(programSession, person("d2", "In the old lines."))
+		other.dropClients()
+	}
+	source := newSource(t, other, agentstream.NewMemory())
+	v := watch(t, source)
+	if _, err := source.Replay(t.Context(), dispatchSession); err == nil {
+		t.Fatal("a join whose connection is lost succeeded")
+	}
+	other.mu.Lock()
+	other.log, other.start, other.lines = "log-2", logStart+60_000, nil
+	other.mu.Unlock()
+	other.say(programSession, person("d3", "In the new lines."))
+	newScreen(t).apply(v.replay().Frames).want("user (message d3)\n  text: In the new lines.")
+}
+
 func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
 	l := startLauncher(t)
 	l.say(programSession, claudeTurn[:6]...)
@@ -698,8 +763,9 @@ func TestOnlyTheAgentsOwnLinesAreShown(t *testing.T) {
 			t.Errorf("a line of another session is in %s", frame)
 		}
 	}
-	if shown.state["plan"] != nil || shown.state["context"] != nil || strings.Contains(shown.text(), "Not yours") {
-		t.Errorf("the page has what another session said: %v\n%s", shown.state, shown.text())
+	beside, _ := json.Marshal(shown.state)
+	if strings.Contains(string(beside), "Not yours") || shown.state["context"]["tokens"] != nil || strings.Contains(shown.text(), "Not yours") {
+		t.Errorf("the page has what another session said: %s\n%s", beside, shown.text())
 	}
 	ofAnother := place{log: "log-of-another-agent", line: 3, picture: noPicture}.cursor()
 	if answer, err := source.History(t.Context(), dispatchSession, ofAnother); !errors.Is(err, agentstream.ErrNoResponder) {

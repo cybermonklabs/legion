@@ -43,6 +43,7 @@ type launcher struct {
 	gone      bool
 	dials     int
 	reads     int
+	reading   func()
 }
 
 func startLauncher(t *testing.T) *launcher {
@@ -97,7 +98,14 @@ func (l *launcher) serve(conn net.Conn) {
 				l.t.Errorf("a history request that does not decode: %v", err)
 			}
 			l.reads++
-			l.write(conn, asked.ID, l.part(params))
+			answer := l.part(params)
+			if reading := l.reading; reading != nil {
+				l.reading = nil
+				l.mu.Unlock()
+				reading()
+				l.mu.Lock()
+			}
+			l.write(conn, asked.ID, answer)
 		default:
 			l.t.Errorf("a viewer sent %s", asked.Method)
 		}
@@ -246,6 +254,9 @@ func (v *viewer) replay() replayFrame {
 	if replay.SessionID != dispatchSession {
 		v.t.Fatalf("the replay names session %q", replay.SessionID)
 	}
+	if replay.Frames == nil {
+		v.t.Errorf("the page drops a replay whose frames are no list: %.200s", frame)
+	}
 	for _, raw := range replay.Frames {
 		var frame shownFrame
 		if _ = json.Unmarshal(raw, &frame); frame.Kind == "plan" || frame.Kind == "subagents" {
@@ -359,7 +370,8 @@ func (s *screen) apply(frames []json.RawMessage) *screen {
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			s.t.Fatalf("%v in %s", err, raw)
 		}
-		key := frame.Kind
+		kind := strings.TrimSuffix(frame.Kind, "-cleared")
+		key := kind
 		switch frame.Kind {
 		case "message":
 			key = "m:" + frame.Message.ID
@@ -383,7 +395,7 @@ func (s *screen) apply(frames []json.RawMessage) *screen {
 			delete(state, "v")
 			delete(state, "kind")
 			delete(state, "seq")
-			s.state[frame.Kind] = state
+			s.state[kind] = state
 		}
 	}
 	return s
