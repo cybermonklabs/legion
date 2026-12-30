@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,7 +37,7 @@ func writeTargetCopy(t *testing.T) targetCopy {
 func targetCopyFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{Key: "loadtest-write-target-copy", Fill: func(_ context.Context, database *store.Store) error {
-		handler, stop := newStoppableEditTestServer(t, database, 0)
+		handler, stop := newStoppableEditTestServer(t, database, 0, docs.DefaultSettle)
 		defer stop()
 		populateTargetCopy(t, database, handler)
 		return nil
