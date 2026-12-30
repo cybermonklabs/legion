@@ -14,7 +14,7 @@ cluster_paths
 sockets=$dir/sockets
 superuser=$(id -un)
 
-max_connections=1143
+max_connections=1151
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
