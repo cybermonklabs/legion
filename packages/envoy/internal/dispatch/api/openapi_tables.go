@@ -220,8 +220,6 @@ var (
 	}
 	openAPIIssuePriority = map[string]any{
 		"type": "integer", "minimum": 0, "maximum": 3,
-		// The words after the first sentence are PRIORITY_SCHEDULING in
-		// packages/contracts/src/dispatch-tools-constants.ts, without its trailing space.
 		"description": "an issue priority, P0 to P3. " +
 			"Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
 			"These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +

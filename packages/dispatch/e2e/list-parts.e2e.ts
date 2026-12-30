@@ -266,8 +266,6 @@ function inheritedWords(seeded: Seeded): string {
   return `P0, from ${seeded.parent.key}`;
 }
 
-// What a priority control's trigger says beyond its name: the inherited source, where there is
-// one, then what a numeric level still changes.
 function priorityControlWords(seeded: Seeded, side: Side): string {
   const levelWords = PRIORITY_SCHEDULING.trim();
   return side === "own" ? levelWords : `${inheritedWords(seeded)}. ${levelWords}`;
@@ -278,7 +276,6 @@ async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side)
   const control = listForm(scope, "priority", "control");
   const trigger = control.locator("[data-issue-priority]");
   const words = priorityControlWords(seeded, side);
-  // The words hold ": ", so the snapshot writes them as a quoted YAML string.
   const wordsLine = `- text: ${JSON.stringify(words)}`;
   await expect(trigger).toHaveRole("button");
   await expect(trigger).toHaveAccessibleDescription(words);
