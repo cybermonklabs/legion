@@ -381,22 +381,24 @@ func TestARefusedURLTargetReadLeavesTheExistingParentMoveOwed(t *testing.T) {
 	if got := parentReads.Load(); got != 1 {
 		t.Fatalf("control: the original refresh read the parent %d times, want one refusal", got)
 	}
+	// Main's refresh of a window repository owes the window's read of repoFull's own pull request
+	// after a refused read (stampRefusedWindowHead), so the refused URL read leaves one generation.
 	var generationCount int
 	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_link_reads
-		where repo = $1 and number = $2`, forkRepo, number).Scan(&generationCount); err != nil || generationCount != 0 {
-		t.Errorf("the refused URL read left %d window generations (%v), want none", generationCount, err)
+		where repo = $1 and number = $2`, forkRepo, number).Scan(&generationCount); err != nil || generationCount != 1 {
+		t.Errorf("the refused URL read left %d window generations (%v), want the one main's refresh leaves", generationCount, err)
 	}
-	// If a generation was incorrectly added, make it due regardless of the retry delay.
+	// Make the generation due regardless of the retry delay.
 	if _, err := r.pool.Exec(ctx, `update pull_request_link_reads set due_at = now() - interval '1 second'
 		where repo = $1 and number = $2`, forkRepo, number); err != nil {
-		t.Fatalf("make the unexpected generation due: %v", err)
+		t.Fatalf("make the generation due: %v", err)
 	}
 	parentLookups := lookups.of(parentRepo)
 	if err := r.Refresh(ctx); err != nil {
 		t.Fatalf("the window refresh after the refusal: %v", err)
 	}
-	if got := windowRESTReads(fake)[forkRepo+"#20"]; got != 0 {
-		t.Errorf("the window read the fork's own #20 %d times, want none", got)
+	if got := windowRESTReads(fake)[forkRepo+"#20"]; got != 1 {
+		t.Errorf("the window read the fork's own #20 %d times, want once, as main's does", got)
 	}
 	if got := parentReads.Load(); got != 1 {
 		t.Errorf("the window added %d parent pull reads, want none", got-1)
