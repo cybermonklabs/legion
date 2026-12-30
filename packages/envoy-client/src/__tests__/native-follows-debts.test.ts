@@ -7,12 +7,14 @@ import {
   hostList,
   knownMail,
   list,
+  nextList,
   pageEnded,
   remembered,
   saved,
   send,
   signed,
   stored,
+  takeAnswer,
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
@@ -23,12 +25,11 @@ import {
   isHostAsked,
   isRecoveryOpen,
   newFollows,
-  nextList,
   reconnect,
   retryList,
   signIn,
 } from "../native/follows";
-import { takeAnswer, wholeList } from "../native/list-answer";
+import { wholeList } from "../native/list-answer";
 import { askEndFailed, endAsk, saveNews } from "../native/list-save";
 import { queueNews } from "../native/session-news";
 

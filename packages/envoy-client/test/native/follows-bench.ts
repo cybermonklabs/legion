@@ -7,7 +7,7 @@ import {
   type SessionMailOptions,
   startList,
 } from "../../src/native/follows";
-import { wholeList as hostNamed, takeAnswer } from "../../src/native/list-answer";
+import { wholeList as hostNamed, takeAnswer as takeWhile } from "../../src/native/list-answer";
 import { endAsk, pastGaps, saveNews } from "../../src/native/list-save";
 import type { TopicChange } from "../../src/native/session-news";
 
@@ -38,6 +38,16 @@ export function send(state: Follows, now = 0): { state: Follows; call: ListCall 
   if (sent === undefined) throw new Error("no list is due");
   return sent;
 }
+export const takeAnswer = (
+  state: Follows,
+  call: ListCall,
+  word: ListAnswer,
+  now: number,
+  random: () => number,
+  saving?: number
+): Follows => takeWhile(state, call, word, now, random, saving);
+export const nextList = (state: Follows, now: number): ListCall | undefined =>
+  startList(state, now)?.call;
 export function answer(state: Follows, word: ListAnswer, now = 0): Follows {
   const sent = send(state, now);
   return takeAnswer(sent.state, sent.call, word, now, () => 0);
