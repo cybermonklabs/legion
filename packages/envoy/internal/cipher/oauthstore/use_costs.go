@@ -16,8 +16,9 @@ type UseCost struct {
 	Latency                  *time.Duration
 }
 
-// RecordUseCost keeps first-attempt timing. Call it in the credential transaction on the public
-// path; it adds no network call or separate transaction to that response.
+// RecordUseCost keeps when a new use was first asked for, and what it brings. A caller writes no cost in
+// a transaction that issues a credential or stores an answer of Dispatch: a count that fails must not
+// undo either.
 func (s *Store) RecordUseCost(ctx context.Context, a UseAdmission, at time.Time) error {
 	_, err := s.db(ctx).Exec(ctx, `insert into oauth_use_costs(number,first_at,sealed,person,service,project)
  select $1,$2,$3,$4,$5,$6 where not exists(select 1 from oauth_confirmed_uses where number=$1)
@@ -38,7 +39,7 @@ func (s *Store) IssueUseCost(ctx context.Context, number int64, at time.Time) er
 	return err
 }
 
-// ConfirmUseCosts stamps the actual valid-answer observation, not a later measurement pass.
+// ConfirmUseCosts keeps at as the time when Dispatch's answer confirmed the uses numbers.
 func (s *Store) ConfirmUseCosts(ctx context.Context, numbers []int64, at time.Time) error {
 	_, err := s.db(ctx).Exec(ctx, `update oauth_use_costs set confirmed_at=coalesce(confirmed_at,$2)
  where number in (select number from oauth_use_costs where number=any($1::bigint[]) order by number for update)`, numbers, at)
@@ -46,10 +47,16 @@ func (s *Store) ConfirmUseCosts(ctx context.Context, numbers []int64, at time.Ti
 }
 
 // MeasureUseCosts claims bounded due counters and same-use latency. Completed state is deleted;
-// an outstanding measurement has no age limit and survives a broker process restart.
+// an outstanding measurement has no age limit and survives a broker process restart. A confirmed use
+// whose ConfirmUseCosts was lost counts as confirmed at at.
 func (s *Store) MeasureUseCosts(ctx context.Context, at time.Time) ([]UseCost, error) {
 	result := []UseCost{}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update oauth_use_costs set confirmed_at=$1 where number in (
+ select c.number from oauth_use_costs c join oauth_confirmed_uses u on u.number=c.number
+ where c.confirmed_at is null order by c.number limit 500 for update of c skip locked)`, at); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select number,person,service,project,refused,
  sealed and not counted and (refused or first_at+interval '2 seconds'<=$1 and (confirmed_at is null or confirmed_at>first_at+interval '2 seconds')),
  case when not measured and confirmed_at is not null and (issued_at is not null or refused)

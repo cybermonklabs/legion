@@ -10,23 +10,23 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-func TestPartialStartupConfirmationCannotIssueNewAuthorityButPriorRenewalSurvives(t *testing.T) {
+func TestAtStartOnlyAUseThatDispatchHasNotConfirmedIsRefused(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
-	old := numberedUse("startup-old", factsIssued)
-	oldNumber, err := s.RecordUse(t.Context(), old)
-	if err != nil {
-		t.Fatal(err)
+	record := func(session string) int64 {
+		t.Helper()
+		number, err := s.RecordUse(t.Context(), numberedUse(session, factsIssued))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return number
 	}
+	old := record("startup-old")
 	confirmUsePage(t, s, true)
-	if err := guardUse(t, s, oldNumber, old.Session); err != nil {
+	if err := guardUse(t, s, old, "startup-old"); err != nil {
 		t.Fatal(err)
 	}
-	fresh := numberedUse("startup-fresh", factsIssued)
-	freshNumber, err := s.RecordUse(t.Context(), fresh)
-	if err != nil {
-		t.Fatal(err)
-	}
+	confirmed := record("startup-confirmed")
 	batch, err := s.UseBatch(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -37,24 +37,28 @@ func TestPartialStartupConfirmationCannotIssueNewAuthorityButPriorRenewalSurvive
 	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}
+	unconfirmed := record("startup-unconfirmed")
 	for _, c := range []struct {
 		session string
 		number  int64
-		refused bool
-	}{{fresh.Session, freshNumber, true}, {old.Session, oldNumber, false}} {
+		issued  string
+	}{{"startup-old", old, oauthwire.IssuedWithYes}, {"startup-confirmed", confirmed, oauthwire.IssuedWithYes}, {"startup-unconfirmed", unconfirmed, ""}} {
 		ctx, err := s.BeginTX(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = s.GuardUse(ctx, c.session, c.number, false)
-		_ = s.Rollback(ctx)
-		if errors.Is(err, oauthstore.ErrUseUnconfirmed) != c.refused || err != nil && !c.refused {
-			t.Fatalf("startup guard %s=%v", c.session, err)
+		_, err = s.GuardUse(ctx, c.session, c.number, false)
+		if err == nil {
+			err = s.Commit(ctx)
 		}
-	}
-	var issued int
-	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where session=$1 and kind in ('issued_with_yes','issued_with_coverage','issued_without_yes')`, fresh.Session).Scan(&issued); err != nil || issued != 0 {
-		t.Fatalf("fresh authority issued=%d %v", issued, err)
+		_ = s.Rollback(ctx)
+		if c.issued == "" && !errors.Is(err, oauthstore.ErrUseUnconfirmed) || c.issued != "" && err != nil {
+			t.Fatalf("the use of %s while the broker starts: %v, want it issued as %q", c.session, err, c.issued)
+		}
+		var issued string
+		if err := pool.QueryRow(t.Context(), `select coalesce(max(kind),'') from oauth_token_facts where session=$1 and kind like 'issued%'`, c.session).Scan(&issued); err != nil || issued != c.issued {
+			t.Fatalf("%s was issued as %q, %v; want %q", c.session, issued, err, c.issued)
+		}
 	}
 }
 
@@ -86,7 +90,7 @@ func TestReplayHoldAllowsExactIssuedRenewalWithoutAllocatingAnyNumber(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.GuardUse(ctx, use.Session, number, false); err != nil {
+	if _, err := s.GuardUse(ctx, use.Session, number, false); err != nil {
 		_ = s.Rollback(ctx)
 		t.Fatal(err)
 	}
@@ -106,7 +110,7 @@ func TestReplayHoldAllowsExactIssuedRenewalWithoutAllocatingAnyNumber(t *testing
 	}
 }
 
-func TestAPeerStillReceivingPagesDoesNotHoldIssuance(t *testing.T) {
+func TestWithTheRulesOffAUseIsIssuedWhileDispatchStillReceivesTheRecord(t *testing.T) {
 	t.Parallel()
 	s, _ := newStore(t)
 	for i := range 501 {
@@ -120,12 +124,21 @@ func TestAPeerStillReceivingPagesDoesNotHoldIssuance(t *testing.T) {
 	}
 	off := false
 	answer := useAnswer(batch, &off)
-	answer.BrokerNewest, answer.BrokerComplete = answer.Confirmed, false
+	answer.SessionsToSeal = []string{"during-takeover"}
 	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RecordUse(t.Context(), numberedUse("during-takeover", factsIssued)); err != nil {
-		t.Fatalf("a use during the takeover=%v, want it recorded", err)
+	number, err := s.RecordUse(t.Context(), numberedUse("during-takeover", factsIssued))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := s.BeginTX(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Rollback(ctx)
+	if admission, err := s.GuardUse(ctx, "during-takeover", number, false); err != nil || !admission.Sealed || admission.Known {
+		t.Fatalf("a new use of a sealed session during the first takeover: %+v, %v; want it issued", admission, err)
 	}
 }
 

@@ -64,8 +64,12 @@ func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) 
 	return r.request(ctx, commit, http.MethodGet, target, path, nil)
 }
 
-// Post sends JSON with the same configured account and bounded answer rules as Get.
+// Post sends JSON with the same configured account and bounded answer rules as Get. It follows no
+// redirect, which would send the body and the account's token to another address: a redirect is the answer.
 func (r Reader) Post(ctx context.Context, commit, path string, body []byte) (Answer, error) {
+	direct := *r.http
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	r.http = &direct
 	return r.request(ctx, commit, http.MethodPost, r.base+path, path, body)
 }
 

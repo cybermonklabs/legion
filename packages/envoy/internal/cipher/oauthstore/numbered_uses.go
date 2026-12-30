@@ -2,49 +2,63 @@ package oauthstore
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-const useLockSQL = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('oauth token facts',0::bigint))`
+const useLockSQL = `select lock_oauth_token_facts()`
 
-// ErrUseUnconfirmed refuses a new use of a sealed session while the effective rules are on.
+// ErrUseUnconfirmed refuses a new use of a sealed session while the row rules are on.
 var ErrUseUnconfirmed = errors.New("oauthstore: Dispatch has not confirmed this session's new use")
 
-// ErrUseAnswerObsolete identifies an overlapping reply whose request state has already advanced.
+// ErrUseAnswerObsolete is an answer to a message that another answer has overtaken.
 var ErrUseAnswerObsolete = errors.New("oauthstore: session-use answer is obsolete")
 
+// RecordBusy reports whether err is a wait for the record's lock that outlasted its bound.
+func RecordBusy(err error) bool {
+	var refused *pgconn.PgError
+	return errors.As(err, &refused) && refused.Code == "55P03"
+}
+
 // UseBatch is one message to Dispatch, and the stored state that ConfirmUses checks its answer
-// against. The caller sets ConfirmedAt to the time of the answer.
+// against.
 type UseBatch struct {
 	Request       oauthwire.NumberedUses
 	Generation    int64
-	ConfirmedAt   time.Time
 	ReplayPending bool
 }
 
-// UseAdmission describes only additions not covered by Dispatch's confirmed session evidence.
+// UseAdmission is what the record says of one use of a session. Person, Service and Project say what
+// the use brings that Dispatch has not confirmed for the session, and Known that it brings nothing.
 type UseAdmission struct {
 	Number      int64
 	Known       bool
-	Issued      bool
 	Sealed      bool
 	EffectiveOn bool
 	Person      bool
 	Service     bool
 	Project     bool
+
+	confirmed bool
+	coveredBy []int64
 }
 
-// RecordUse commits a distinct identity or earlier evidence under the existing facts lock. An
-// existing caller transaction stays its caller's; no sender publishes it before that commit.
+// Refused reports whether the use may not be issued: the row rules are on, it is new, and its session
+// is sealed. Until Dispatch has given this process an answer that leaves nothing out (startupComplete),
+// every session counts as sealed.
+func (a UseAdmission) Refused(startupComplete bool) bool {
+	return a.EffectiveOn && !a.Known && (a.Sealed || !startupComplete)
+}
+
+// RecordUse commits a distinct identity or earlier evidence under the record's lock. An existing
+// caller transaction stays its caller's; no sender publishes it before that commit.
 func (s *Store) RecordUse(ctx context.Context, use oauthwire.NumberedUse) (int64, error) {
 	if use.Session == "" || use.Kind != oauthwire.UseRecord && use.Kind != oauthwire.BeforeRecords {
 		return 0, errors.New("oauthstore: a use needs a session and a known use kind")
@@ -68,66 +82,66 @@ func (s *Store) RecordUse(ctx context.Context, use oauthwire.NumberedUse) (int64
 	return number, nil
 }
 
-func appendUse(ctx context.Context, tx pgx.Tx, use oauthwire.NumberedUse) (int64, error) {
-	if use.Principals == nil {
-		use.Principals = []string{}
+func jsonRows[T any](rows []T) ([]string, error) {
+	texts := make([]string, 0, len(rows))
+	for _, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			return nil, err
+		}
+		texts = append(texts, string(raw))
 	}
-	if use.CoveredBy == nil {
-		use.CoveredBy = []int64{}
-	}
-	raw, err := json.Marshal(use)
-	if err != nil {
-		return 0, err
-	}
-	var number int64
-	if err := tx.QueryRow(ctx, `select append_oauth_use($1)`, raw).Scan(&number); err != nil {
-		return 0, err
-	}
-	return number, nil
+	return texts, nil
 }
 
-const useCoverageSQL = `with known as (
- select f.person,f.service,f.projects from oauth_token_facts f where f.session=$1 and f.number<>$2 and (
-  f.kind='use' and exists(select 1 from oauth_confirmed_uses c where c.number=f.number)
-   and exists(select 1 from oauth_token_facts i where i.use_number=f.number and i.kind in ('issued_with_yes','issued_with_coverage'))
-  or f.kind='issued_without_yes' and exists(select 1 from oauth_token_facts u join oauth_confirmed_uses c on c.number=u.number
-   where u.kind='use' and u.session=f.session and u.person is not distinct from f.person
-    and u.service is not distinct from f.service and u.projects is not distinct from f.projects))
- union all select payload->>'person',null::text,case when payload->'projects'<>'null'::jsonb then array(select jsonb_array_elements_text(payload->'projects')) end
- from oauth_dispatch_own_uses where payload->>'session'=$1 and payload->>'kind'='use'
-), wanted as(select * from oauth_token_facts where number=$2 and session=$1 and kind='use')
-select exists(select 1 from oauth_token_facts where session=$1 and kind='sealed')
- or exists(select 1 from oauth_restore_closures where session_sha256=sha256(convert_to($1,'UTF8'))),
- coalesce((select effective_on from oauth_token_facts_delivery where singleton),false),
- exists(select 1 from wanted w where w.person is null or w.person<>'' and not exists(select 1 from known k where k.person=w.person)),
- exists(select 1 from wanted w where coalesce(w.person,'')='' and not exists(select 1 from known k where k.person is not distinct from w.person and k.service is not distinct from w.service)),
- exists(select 1 from wanted w where w.projects is null
-   or exists(select 1 from unnest(w.projects) p where not exists(select 1 from known k where p=any(k.projects))))`
+func appendUses(ctx context.Context, tx pgx.Tx, uses ...oauthwire.NumberedUse) ([]int64, error) {
+	for i := range uses {
+		if uses[i].Principals == nil {
+			uses[i].Principals = []string{}
+		}
+		if uses[i].CoveredBy == nil {
+			uses[i].CoveredBy = []int64{}
+		}
+	}
+	texts, err := jsonRows(uses)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select append_oauth_use(row) from unnest($1::text[]::jsonb[]) with ordinality as uses(row,place) order by place`, texts)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
 
-// ReadUseAdmission reads current confirmed coverage. GuardUse repeats it under the final lock,
-// since another process may seal a session while its credential transaction is open.
+// ReadUseAdmission reads what the record says of the use number of session now. GuardUse reads it
+// again under the record's lock, since another process may seal the session meanwhile.
 func (s *Store) ReadUseAdmission(ctx context.Context, session string, number int64) (UseAdmission, error) {
 	a := UseAdmission{Number: number}
-	if err := s.db(ctx).QueryRow(ctx, useCoverageSQL, session, number).Scan(&a.Sealed, &a.EffectiveOn, &a.Person, &a.Service, &a.Project); err != nil {
+	if err := s.db(ctx).QueryRow(ctx, `select exists(select 1 from oauth_token_facts where session=$1 and kind='sealed')
+  or exists(select 1 from oauth_restore_closures where session_sha256=sha256(convert_to($1,'UTF8'))),
+ coalesce((select effective_on from oauth_token_facts_delivery where singleton),false),
+ exists(select 1 from oauth_confirmed_uses where number=$2)`, session, number).Scan(&a.Sealed, &a.EffectiveOn, &a.confirmed); err != nil {
 		return a, err
 	}
-	if err := s.db(ctx).QueryRow(ctx, `select exists(
- select 1 from oauth_token_facts issued join oauth_token_facts original on original.number=$1
- where issued.session=$2 and (
-  issued.kind in ('issued_with_yes','issued_with_coverage') and issued.use_number in
-   (select u.number from oauth_token_facts u where u.kind='use' and u.facts_sha256=original.facts_sha256)
-  or issued.kind='issued_without_yes' and
-   (issued.payload-'number'-'kind'-'project_scope'-'first_token_at')=
-   (original.payload-'number'-'kind'-'project_scope'-'first_token_at')))`, number, session).Scan(&a.Issued); err != nil {
+	if a.confirmed {
+		a.Known = true
+		return a, nil
+	}
+	found, err := s.coverage(ctx, session, number, nil, 0)
+	if err != nil {
 		return a, err
 	}
-	var exact bool
-	if err := s.db(ctx).QueryRow(ctx, `select exists(select 1 from oauth_confirmed_uses where number=$1)`, number).Scan(&exact); err != nil {
-		return a, err
-	}
-	_, covered, err := s.readCoverage(ctx, session, number)
-	a.Known, a.Issued = exact || covered, a.Issued || covered
-	return a, err
+	a.Known, a.coveredBy = found.whole(), found.by
+	a.Person, a.Service, a.Project = found.person, found.service, found.project
+	return a, nil
+}
+
+// UseConfirmed reports whether Dispatch has confirmed the use number itself.
+func (s *Store) UseConfirmed(ctx context.Context, number int64) (bool, error) {
+	var confirmed bool
+	err := s.db(ctx).QueryRow(ctx, `select exists(select 1 from oauth_confirmed_uses where number=$1)`, number).Scan(&confirmed)
+	return confirmed, err
 }
 
 // UseBatch reads the next message in one snapshot and ends its transaction before the caller sends
@@ -136,7 +150,7 @@ func (s *Store) ReadUseAdmission(ctx context.Context, session string, number int
 // and names no row rules, or Dispatch could take the record for complete. For the same reason it
 // says that the broker lacks a row only once everything else has been exchanged.
 func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
-	batch := UseBatch{Request: oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, MissingOwn: []int64{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}}
+	batch := UseBatch{Request: oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var requested []int64
 		var complete bool
@@ -150,7 +164,10 @@ func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 		if batch.ReplayPending {
 			batch.Request.KnewEffectiveOn, batch.Request.KnewRowRulesSince = nil, nil
 		}
-		rows, err := tx.Query(ctx, `select payload from oauth_token_facts where number>$1 and number<=$2 order by number limit 500`, batch.Request.After, batch.Request.BrokerNewest)
+		rows, err := tx.Query(ctx, `select payload from (
+ select number,payload,row_number() over (order by number) place,sum(octet_length(payload::text)) over (order by number) bytes
+ from (select number,payload from oauth_token_facts where number>$1 and number<=$2 order by number limit 500) next) page
+ where place=1 or bytes<=$3 order by number`, batch.Request.After, batch.Request.BrokerNewest, oauthwire.MaxUseBytes)
 		if err != nil {
 			return err
 		}
@@ -179,77 +196,114 @@ func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 	return batch, err
 }
 
-func insertOriginalUse(ctx context.Context, tx pgx.Tx, use oauthwire.NumberedUse) error {
-	raw, err := json.Marshal(use)
+func insertOriginalUses(ctx context.Context, tx pgx.Tx, uses []oauthwire.NumberedUse) error {
+	if len(uses) == 0 {
+		return nil
+	}
+	texts, err := jsonRows(uses)
 	if err != nil {
 		return err
 	}
-	var same bool
-	err = tx.QueryRow(ctx, `select payload=$2::jsonb from oauth_token_facts where number=$1`, use.Number, raw).Scan(&same)
-	if err == nil {
-		if !same {
-			return errors.New("oauthstore: an original broker number has another immutable payload")
-		}
-		return nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := tx.Exec(ctx, `insert into oauth_token_facts(number,facts_sha256,kind,session,principal,person,service,held_for,project_scope,projects,first_token_at,principals,use_number,own,payload)
+ select (p->>'number')::bigint,sha256(convert_to((p-'number'-'project_scope'-'first_token_at')::text,'UTF8')),p->>'kind',p->>'session',p->>'principal',p->>'person',p->>'service',p->>'held_for',p->>'project_scope',
+ case when p->'projects'<>'null'::jsonb then array(select jsonb_array_elements_text(p->'projects')) end,oauth_token_requested_at(p->>'first_token_at'),array(select jsonb_array_elements_text(p->'principals')),(p->>'use_number')::bigint,nullif(p->'own','null'::jsonb),p
+ from unnest($1::text[]::jsonb[]) with ordinality as uses(p,place) order by place on conflict(number) do nothing`, texts); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `insert into oauth_token_facts(number,facts_sha256,kind,session,principal,person,service,held_for,project_scope,projects,first_token_at,principals,use_number,own,payload)
- select $1,sha256(convert_to(($2::jsonb-'number'-'project_scope'-'first_token_at')::text,'UTF8')),$2::jsonb->>'kind',$2::jsonb->>'session',$2::jsonb->>'principal',$2::jsonb->>'person',$2::jsonb->>'service',$2::jsonb->>'held_for',$2::jsonb->>'project_scope',
- case when $2::jsonb->'projects'<>'null'::jsonb then array(select jsonb_array_elements_text($2::jsonb->'projects')) end,oauth_token_requested_at($2::jsonb->>'first_token_at'),array(select jsonb_array_elements_text($2::jsonb->'principals')),($2::jsonb->>'use_number')::bigint,nullif($2::jsonb->'own','null'::jsonb),$2::jsonb`, use.Number, raw)
-	return err
+	var changed bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from unnest($1::text[]::jsonb[]) p join oauth_token_facts f on f.number=(p->>'number')::bigint where f.payload<>p)`, texts).Scan(&changed); err != nil {
+		return err
+	}
+	if changed {
+		return errors.New("oauthstore: an original broker number has another immutable payload")
+	}
+	return nil
 }
 
-func retainClosure(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse) error {
-	if own.Kind != oauthwire.OwnRestoreClosed {
+func insertOriginalOwn(ctx context.Context, tx pgx.Tx, own []oauthwire.OwnSessionUse) error {
+	if len(own) == 0 {
 		return nil
 	}
-	var hash []byte
-	var err error
-	if own.SessionSHA256 != nil {
-		hash, err = hex.DecodeString(*own.SessionSHA256)
-		if err != nil || len(hash) != 32 {
-			return errors.New("oauthstore: closure has an invalid session hash")
-		}
-	}
-	_, err = tx.Exec(ctx, `insert into oauth_restore_closures(session_sha256,session,projects,restore_id)
- values(coalesce($1::bytea,sha256(convert_to($2,'UTF8'))),$2,$3,'dispatch-own')
- on conflict(session_sha256) do update set projects=array(select distinct p from unnest(oauth_restore_closures.projects||excluded.projects)p order by p)`, hash, own.Session, *own.Projects)
-	return err
-}
-
-func insertOriginalOwn(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse) error {
-	raw, err := json.Marshal(own)
+	texts, err := jsonRows(own)
 	if err != nil {
 		return err
 	}
-	var same bool
-	err = tx.QueryRow(ctx, `select payload=$2::jsonb from oauth_dispatch_own_uses where number=$1`, own.Number, raw).Scan(&same)
-	if err == nil {
-		if !same {
-			return errors.New("oauthstore: an original own number has another immutable payload")
-		}
-		return retainClosure(ctx, tx, own)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := tx.Exec(ctx, `insert into oauth_dispatch_own_uses(number,payload)
+ select (p->>'number')::bigint,p from unnest($1::text[]::jsonb[]) p on conflict(number) do nothing`, texts); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into oauth_dispatch_own_uses(number,payload) values($1,$2)`, own.Number, raw); err != nil {
+	var changed bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from unnest($1::text[]::jsonb[]) p join oauth_dispatch_own_uses o on o.number=(p->>'number')::bigint where o.payload<>p)`, texts).Scan(&changed); err != nil {
 		return err
 	}
-	return retainClosure(ctx, tx, own)
-}
-
-func queueSeal(ctx context.Context, tx pgx.Tx, session string) error {
-	if session == "" {
-		return nil
+	if changed {
+		return errors.New("oauthstore: an original own number has another immutable payload")
 	}
-	_, err := tx.Exec(ctx, `insert into oauth_pending_seals(session_sha256,session) values(sha256(convert_to($1,'UTF8')),$1) on conflict do nothing`, session)
+	_, err = tx.Exec(ctx, `insert into oauth_restore_closures(session_sha256,session,projects)
+ select hash,max(session),array_agg(distinct project) filter(where project is not null) from (
+  select coalesce(decode(p->>'session_sha256','hex'),sha256(convert_to(p->>'session','UTF8'))) hash,p->>'session' session,p->'projects' projects
+  from unnest($1::text[]::jsonb[]) p where p->>'kind'=$2) closed
+ left join lateral jsonb_array_elements_text(closed.projects) project on true group by hash
+ on conflict(session_sha256) do update set projects=array(select distinct p from unnest(oauth_restore_closures.projects||excluded.projects)p order by p)`, texts, oauthwire.OwnRestoreClosed)
 	return err
 }
 
-func flushUseEvidence(ctx context.Context, tx pgx.Tx) error {
+func queueSeals(ctx context.Context, tx pgx.Tx, sessions []string) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `insert into oauth_pending_seals(session_sha256,session)
+ select distinct sha256(convert_to(name,'UTF8')),name from unnest($1::text[]) name where name<>'' on conflict do nothing`, sessions)
+	return err
+}
+
+func confirmUses(ctx context.Context, tx pgx.Tx, uses []oauthwire.NumberedUse) error {
+	var numbers []int64
+	var sessions []string
+	for _, use := range uses {
+		if use.Kind == oauthwire.UseRecord {
+			numbers, sessions = append(numbers, use.Number), append(sessions, use.Session)
+		}
+	}
+	if len(numbers) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `insert into oauth_confirmed_uses(number) select unnest($1::bigint[]) on conflict do nothing`, numbers); err != nil {
+		return err
+	}
+	return queueSeals(ctx, tx, sessions)
+}
+
+func (s *Store) restoreBrokerUses(ctx context.Context, tx pgx.Tx, uses []oauthwire.NumberedUse) error {
+	if err := insertOriginalUses(ctx, tx, uses); err != nil {
+		return err
+	}
+	var own []oauthwire.OwnSessionUse
+	var ownNumbers, brokerNumbers []int64
+	for _, use := range uses {
+		switch use.Kind {
+		case oauthwire.DispatchOwnRecord:
+			own = append(own, *use.Own)
+			ownNumbers, brokerNumbers = append(ownNumbers, use.Own.Number), append(brokerNumbers, use.Number)
+		case oauthwire.IssuedWithCoverage:
+			if err := s.ValidateUseCoverage(WithTx(ctx, tx), use); err != nil {
+				return err
+			}
+		}
+	}
+	if err := insertOriginalOwn(ctx, tx, own); err != nil {
+		return err
+	}
+	if len(own) != 0 {
+		if _, err := tx.Exec(ctx, `update oauth_dispatch_own_uses o set broker_number=n.broker_number
+ from unnest($1::bigint[],$2::bigint[]) n(number,broker_number) where o.number=n.number and o.broker_number is null`, ownNumbers, brokerNumbers); err != nil {
+			return err
+		}
+	}
+	return confirmUses(ctx, tx, uses)
+}
+
+func numberOwnUses(ctx context.Context, tx pgx.Tx) error {
 	rows, err := tx.Query(ctx, `select payload from oauth_dispatch_own_uses where broker_number is null order by number limit 500`)
 	if err != nil {
 		return err
@@ -259,70 +313,82 @@ func flushUseEvidence(ctx context.Context, tx pgx.Tx) error {
 		err := row.Scan(&own)
 		return own, err
 	})
+	if err != nil || len(own) == 0 {
+		return err
+	}
+	uses := make([]oauthwire.NumberedUse, len(own))
+	originals, sessions := make([]int64, len(own)), make([]string, len(own))
+	for i := range own {
+		uses[i] = oauthwire.NumberedUse{Kind: oauthwire.DispatchOwnRecord, Session: own[i].Session, Own: &own[i]}
+		originals[i], sessions[i] = own[i].Number, own[i].Session
+	}
+	numbers, err := appendUses(ctx, tx, uses...)
 	if err != nil {
 		return err
 	}
-	for _, original := range own {
-		number, err := appendUse(ctx, tx, oauthwire.NumberedUse{Kind: oauthwire.DispatchOwnRecord, Session: original.Session, Own: &original})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update oauth_dispatch_own_uses set broker_number=$2 where number=$1`, original.Number, number); err != nil {
-			return err
-		}
-		if err := queueSeal(ctx, tx, original.Session); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(ctx, `update oauth_dispatch_own_uses o set broker_number=n.broker_number
+ from unnest($1::bigint[],$2::bigint[]) n(number,broker_number) where o.number=n.number`, originals, numbers); err != nil {
+		return err
 	}
-	rows, err = tx.Query(ctx, `select session from oauth_pending_seals order by session collate "C" limit 500`)
+	return queueSeals(ctx, tx, sessions)
+}
+
+func numberSeals(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `select session from oauth_pending_seals order by session collate "C" limit 500`)
 	if err != nil {
 		return err
 	}
 	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	if err != nil || len(sessions) == 0 {
 		return err
 	}
-	for _, session := range sessions {
-		if _, err := appendUse(ctx, tx, oauthwire.NumberedUse{Kind: oauthwire.SealedRecord, Session: session}); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `delete from oauth_pending_seals where session_sha256=sha256(convert_to($1,'UTF8'))`, session); err != nil {
-			return err
-		}
+	seals := make([]oauthwire.NumberedUse, len(sessions))
+	for i, session := range sessions {
+		seals[i] = oauthwire.NumberedUse{Kind: oauthwire.SealedRecord, Session: session}
 	}
-	rows, err = tx.Query(ctx, `select session,projects from oauth_restore_closures where broker_number is null and session<>'' order by session collate "C" limit 500`)
+	if _, err := appendUses(ctx, tx, seals...); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `delete from oauth_pending_seals where session_sha256 in (select sha256(convert_to(name,'UTF8')) from unnest($1::text[]) name)`, sessions)
+	return err
+}
+
+func numberClosures(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `select session,projects from oauth_restore_closures where broker_number is null and session<>'' order by session collate "C" limit 500`)
 	if err != nil {
 		return err
 	}
 	type closure struct {
-		session  string
-		projects []string
+		Session  string
+		Projects []string
 	}
-	closures, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (closure, error) {
-		var c closure
-		err := row.Scan(&c.session, &c.projects)
-		return c, err
-	})
+	closures, err := pgx.CollectRows(rows, pgx.RowToStructByPos[closure])
+	if err != nil || len(closures) == 0 {
+		return err
+	}
+	uses, sessions := make([]oauthwire.NumberedUse, 0, 2*len(closures)), make([]string, len(closures))
+	for i := range closures {
+		sessions[i] = closures[i].Session
+		uses = append(uses,
+			oauthwire.NumberedUse{Kind: oauthwire.RestoreClosedRecord, Session: closures[i].Session, TokenUse: oauthwire.TokenUse{Projects: &closures[i].Projects}},
+			oauthwire.NumberedUse{Kind: oauthwire.SealedRecord, Session: closures[i].Session})
+	}
+	numbers, err := appendUses(ctx, tx, uses...)
 	if err != nil {
 		return err
 	}
-	for _, c := range closures {
-		number, err := appendUse(ctx, tx, oauthwire.NumberedUse{Kind: oauthwire.RestoreClosedRecord, Session: c.session, TokenUse: oauthwire.TokenUse{Projects: &c.projects}})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update oauth_restore_closures set broker_number=$2 where session_sha256=sha256(convert_to($1,'UTF8'))`, c.session, number); err != nil {
-			return err
-		}
-		if _, err := appendUse(ctx, tx, oauthwire.NumberedUse{Kind: oauthwire.SealedRecord, Session: c.session}); err != nil {
-			return err
-		}
+	closed := make([]int64, len(closures))
+	for i := range closed {
+		closed[i] = numbers[2*i]
 	}
-	return nil
+	_, err = tx.Exec(ctx, `update oauth_restore_closures c set broker_number=n.number
+ from unnest($1::text[],$2::bigint[]) n(session,number) where c.session_sha256=sha256(convert_to(n.session,'UTF8'))`, sessions, closed)
+	return err
 }
 
-// ConfirmUses restores original pages before changing cursors or allocating any new number.
-// The generation check rejects late answers, including stale effective-state observations.
+// ConfirmUses stores Dispatch's answer to batch in one transaction: the rows that it confirms, the
+// rows that it sends back under their own numbers, and the sessions that it names to be sealed. An
+// answer that another one has overtaken changes nothing and is ErrUseAnswerObsolete.
 func (s *Store) ConfirmUses(ctx context.Context, batch UseBatch, answer oauthwire.UseConfirmation) error {
 	if err := answer.ValidateFor(batch.Request); err != nil {
 		return err
@@ -339,59 +405,21 @@ func (s *Store) ConfirmUses(ctx context.Context, batch UseBatch, answer oauthwir
 		if generation != batch.Generation || confirmed != batch.Request.After {
 			return ErrUseAnswerObsolete
 		}
-		if !answer.Reset {
-			numbers := make([]int64, 0, len(batch.Request.Uses))
-			for _, use := range batch.Request.Uses {
-				if use.Kind == oauthwire.UseRecord {
-					numbers = append(numbers, use.Number)
-				}
-			}
-			if err := s.ConfirmUseCosts(WithTx(ctx, tx), numbers, batch.ConfirmedAt); err != nil {
-				return err
-			}
+		if err := s.restoreBrokerUses(ctx, tx, answer.BrokerUses); err != nil {
+			return err
 		}
-		for _, use := range answer.BrokerUses {
-			if err := insertOriginalUse(ctx, tx, use); err != nil {
-				return err
-			}
-			switch use.Kind {
-			case oauthwire.DispatchOwnRecord:
-				if err := insertOriginalOwn(ctx, tx, *use.Own); err != nil {
-					return err
-				}
-				if _, err := tx.Exec(ctx, `update oauth_dispatch_own_uses set broker_number=$2 where number=$1 and broker_number is null`, use.Own.Number, use.Number); err != nil {
-					return err
-				}
-			case oauthwire.UseRecord:
-				if _, err := tx.Exec(ctx, `insert into oauth_confirmed_uses(number) values($1) on conflict do nothing`, use.Number); err != nil {
-					return err
-				}
-				if err := queueSeal(ctx, tx, use.Session); err != nil {
-					return err
-				}
-			case oauthwire.IssuedWithCoverage:
-				if err := s.ValidateUseCoverage(WithTx(ctx, tx), use); err != nil {
-					return err
-				}
-			}
-		}
-		for _, own := range answer.OwnUses {
-			if err := insertOriginalOwn(ctx, tx, own); err != nil {
-				return err
-			}
+		if err := insertOriginalOwn(ctx, tx, answer.OwnUses); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `update oauth_dispatch_own_uses set receipt_pending=false where number=any($1::bigint[])`, answer.ConfirmedOwn); err != nil {
 			return err
 		}
-		ownNewest := batch.Request.OwnNewest
-		for _, own := range answer.OwnUses {
-			if own.Number > ownNewest {
-				ownNewest = own.Number
-			}
+		ownNewest, brokerThrough := batch.Request.OwnNewest, batch.Request.BrokerNewest
+		if n := len(answer.OwnUses); n != 0 {
+			ownNewest = answer.OwnUses[n-1].Number
 		}
-		brokerThrough := batch.Request.BrokerNewest
 		if n := len(answer.BrokerUses); n != 0 {
-			brokerThrough = answer.BrokerUses[n-1].Number
+			brokerThrough = max(brokerThrough, answer.BrokerUses[n-1].Number)
 		}
 		pending := brokerThrough < answer.BrokerNewest || restoring && (!answer.BrokerComplete || !answer.OwnComplete)
 		if _, err := tx.Exec(ctx, `update oauth_token_facts_delivery set confirmed=$1,generation=generation+1,
@@ -403,91 +431,78 @@ func (s *Store) ConfirmUses(ctx context.Context, batch UseBatch, answer oauthwir
 			return err
 		}
 		if !answer.Reset {
-			for _, use := range batch.Request.Uses {
-				if use.Kind != oauthwire.UseRecord {
-					continue
-				}
-				if _, err := tx.Exec(ctx, `insert into oauth_confirmed_uses(number) values($1) on conflict do nothing`, use.Number); err != nil {
-					return err
-				}
-				if err := queueSeal(ctx, tx, use.Session); err != nil {
-					return err
-				}
-			}
-		}
-		for _, session := range answer.SessionsToSeal {
-			if err := queueSeal(ctx, tx, session); err != nil {
+			if err := confirmUses(ctx, tx, batch.Request.Uses); err != nil {
 				return err
 			}
+		}
+		if err := queueSeals(ctx, tx, answer.SessionsToSeal); err != nil {
+			return err
 		}
 		if pending {
 			return nil
 		}
-		return flushUseEvidence(ctx, tx)
+		if answer.BrokerComplete {
+			if err := numberOwnUses(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := numberSeals(ctx, tx); err != nil {
+			return err
+		}
+		return numberClosures(ctx, tx)
 	})
 }
 
-// GuardUse is the final explicit lock of a credential transaction. Ordinary row, issuer and FK
-// locks precede it; deferred token-fact triggers reenter this same lock at commit.
-func (s *Store) GuardUse(ctx context.Context, session string, required int64, startupComplete bool) error {
-	return s.guardUse(ctx, session, required, startupComplete, true)
+// GuardUse is the last step of a credential's transaction before its commit. Under the record's lock
+// it reads what the record says of the use, refuses it with ErrUseUnconfirmed where the seal does, and
+// else records how it was issued. The locks of rows come before this one, which the triggers of the
+// commit take again.
+func (s *Store) GuardUse(ctx context.Context, session string, number int64, startupComplete bool) (UseAdmission, error) {
+	return s.guardUse(ctx, session, number, startupComplete, true)
 }
 
-// GuardUseWithoutDispatch treats a missing address as an unavailable peer, not an OFF answer.
-func (s *Store) GuardUseWithoutDispatch(ctx context.Context, session string, required int64) error {
-	return s.guardUse(ctx, session, required, true, false)
+// GuardUseWithoutDispatch is GuardUse for a broker that has no address of a Dispatch: it treats
+// Dispatch as one that does not answer, and never as one that said that the row rules are off.
+func (s *Store) GuardUseWithoutDispatch(ctx context.Context, session string, number int64) (UseAdmission, error) {
+	return s.guardUse(ctx, session, number, true, false)
 }
 
-func (s *Store) guardUse(ctx context.Context, session string, required int64, startupComplete, configured bool) error {
+func (s *Store) guardUse(ctx context.Context, session string, number int64, startupComplete, configured bool) (UseAdmission, error) {
 	tx, ok := TxFrom(ctx)
 	if !ok {
-		return errors.New("oauthstore: credential use guard needs its transaction")
+		return UseAdmission{}, errors.New("oauthstore: credential use guard needs its transaction")
 	}
 	if _, err := tx.Exec(ctx, useLockSQL); err != nil {
-		return err
+		return UseAdmission{}, err
 	}
-	a, err := s.ReadUseAdmission(ctx, session, required)
+	a, err := s.ReadUseAdmission(ctx, session, number)
 	if err != nil {
-		return err
+		return a, err
 	}
-	if a.EffectiveOn && (!startupComplete && !(a.Known && a.Issued) || !a.Known && a.Sealed) {
-		return ErrUseUnconfirmed
-	}
-	if a.Issued {
-		var exactIssued bool
-		if err := tx.QueryRow(ctx, `select exists(select 1 from oauth_token_facts where session=$1 and (
- kind in ('issued_with_yes','issued_with_coverage') and use_number=$2
- or kind='issued_without_yes' and (payload-'number'-'kind'-'project_scope'-'first_token_at')=
-  (select payload-'number'-'kind'-'project_scope'-'first_token_at' from oauth_token_facts where number=$2)))`, session, required).Scan(&exactIssued); err != nil {
-			return err
-		}
-		if exactIssued {
-			return nil
-		}
-	}
-	var exact bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from oauth_confirmed_uses where number=$1)`, required).Scan(&exact); err != nil {
-		return err
-	}
-	if configured && a.Known && !exact {
-		refs, covered, err := s.readCoverage(ctx, session, required)
-		if err != nil {
-			return err
-		}
-		if !covered {
-			return ErrUseUnconfirmed
-		}
-		return s.attestCoverage(ctx, tx, session, required, refs)
+	if a.Refused(startupComplete) {
+		return a, ErrUseUnconfirmed
 	}
 	var original oauthwire.NumberedUse
-	if err := tx.QueryRow(ctx, `select payload from oauth_token_facts where number=$1 and session=$2 and kind='use'`, required, session).Scan(&original); err != nil {
-		return err
+	var issued bool
+	if err := tx.QueryRow(ctx, `select payload,exists(select 1 from oauth_token_facts i where i.session=$2 and (
+ i.kind in ('issued_with_yes','issued_with_coverage') and i.use_number=u.number
+ or i.kind='issued_without_yes' and (i.payload-'number'-'kind'-'project_scope'-'first_token_at')=(u.payload-'number'-'kind'-'project_scope'-'first_token_at')))
+ from oauth_token_facts u where u.number=$1 and u.session=$2 and u.kind='use'`, number, session).Scan(&original, &issued); err != nil {
+		return a, err
 	}
-	if exact && configured {
-		_, err = appendUse(ctx, tx, oauthwire.NumberedUse{Kind: oauthwire.IssuedWithYes, Session: session, UseNumber: &required})
-	} else {
-		original.Number, original.Kind = 0, oauthwire.IssuedWithoutYes
-		_, err = appendUse(ctx, tx, original)
+	if issued {
+		return a, nil
 	}
-	return err
+	row := oauthwire.NumberedUse{Session: session, UseNumber: &number}
+	switch {
+	case configured && a.confirmed:
+		row.Kind = oauthwire.IssuedWithYes
+	case configured && a.Known:
+		row.Kind, row.CoveredBy = oauthwire.IssuedWithCoverage, a.coveredBy
+	default:
+		row = original
+		row.Number, row.Kind = 0, oauthwire.IssuedWithoutYes
+	}
+	_, err = appendUses(ctx, tx, row)
+	return a, err
 }

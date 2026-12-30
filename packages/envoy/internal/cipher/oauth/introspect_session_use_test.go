@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-func recordedUse(t *testing.T, pool *pgxpool.Pool, want oauthwire.Introspection) *oauthwire.NumberedUse {
+func recordedUse(t *testing.T, pool *pgxpool.Pool, want oauthwire.Introspection) *oauthwire.SessionUse {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select distinct payload - 'number' - 'first_token_at' - 'project_scope'
 		from oauth_token_facts where session = $1 and kind = 'use'`, want.Session)
@@ -28,8 +28,10 @@ func recordedUse(t *testing.T, pool *pgxpool.Pool, want oauthwire.Introspection)
 	if err != nil {
 		t.Fatalf("the record holds no single use for %s: %v", want.Session, err)
 	}
-	use.ProjectScope = &want.ProjectScope
-	return &use
+	return &oauthwire.SessionUse{
+		Session: use.Session, Principal: use.Principal, Person: use.Person, Service: use.Service, HeldFor: use.HeldFor,
+		ProjectScope: &want.ProjectScope, Projects: use.Projects,
+	}
 }
 
 func requireRecordedUse(t *testing.T, pool *pgxpool.Pool, answer oauthwire.Introspection) {
@@ -39,7 +41,7 @@ func requireRecordedUse(t *testing.T, pool *pgxpool.Pool, answer oauthwire.Intro
 	}
 }
 
-func useJSON(t *testing.T, use *oauthwire.NumberedUse) string {
+func useJSON(t *testing.T, use *oauthwire.SessionUse) string {
 	t.Helper()
 	raw, err := json.Marshal(use)
 	if err != nil {
@@ -106,6 +108,23 @@ func TestATokensUseNamesItsPrincipalAndNotItsSubject(t *testing.T) {
 			t.Errorf("the delegated token of the subject %s carries the use %s, want the subject %s and the principal %s", answer.Subject, useJSON(t, use), f.Subject.Session, want)
 		}
 	})
+}
+
+func TestATokenOfABuildThatStoredNoServiceSaysThatNothingIsKnownOfIt(t *testing.T) {
+	t.Parallel()
+	f := newExchangeFixture(t, func(*oauth.Config) {})
+	const session = "older-build"
+	f.registers(t, account, "older-pod", session)
+	token := f.exchanged(t, exchangeForm(f.podToken(t, "older-pod", nil), oauthwire.SubjectTokenTypeKubernetes, session), newKey(t))
+	if use := f.introspected(t, token).SessionUse; use == nil || use.Service == nil || *use.Service != "" {
+		t.Fatalf("a token that names no service carries the use %s, want an explicit empty service", useJSON(t, use))
+	}
+	if _, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set request = request #- '{session,extra,service}' where request #>> '{session,extra,session}' = $1`, session); err != nil {
+		t.Fatal(err)
+	}
+	if use := f.introspected(t, token).SessionUse; use == nil || use.Service != nil || use.Person == nil || *use.Person != person {
+		t.Errorf("a stored token without the claim carries the use %s, want service null and its other facts", useJSON(t, use))
+	}
 }
 
 func TestATokenThatNamesNoSessionCarriesNoUse(t *testing.T) {

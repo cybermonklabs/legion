@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func useAnswer(batch oauthstore.UseBatch, on *bool) oauthwire.UseConfirmation {
 	if n := len(batch.Request.Uses); n > 0 {
 		last = batch.Request.Uses[n-1].Number
 	}
-	return oauthwire.UseConfirmation{Confirmed: last, EffectiveOn: on, OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{}, SessionsToSeal: []string{}, BrokerNewest: batch.Request.BrokerNewest, OwnNewest: batch.Request.OwnNewest, BrokerComplete: true, OwnComplete: true, SealsComplete: true, NotHeldOwn: []int64{}, ConfirmedOwn: slices.Clone(batch.Request.HeldOwn), MissingOwn: []int64{}}
+	return oauthwire.UseConfirmation{Confirmed: last, EffectiveOn: on, OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{}, SessionsToSeal: []string{}, BrokerNewest: batch.Request.BrokerNewest, OwnNewest: batch.Request.OwnNewest, BrokerComplete: last == batch.Request.BrokerNewest, OwnComplete: true, SealsComplete: true, ConfirmedOwn: slices.Clone(batch.Request.HeldOwn), MissingOwn: []int64{}}
 }
 
 func markOld(t *testing.T, pool *pgxpool.Pool, session string, principals ...string) {
@@ -171,6 +172,34 @@ func TestUseBatchesConfirmOnlyCarriedRowsAndRejectObsoleteReset(t *testing.T) {
 	}
 }
 
+func TestAMessageCarriesAtMostFourMebibytesOfUses(t *testing.T) {
+	t.Parallel()
+	s, _ := newStore(t)
+	long := strings.Repeat("a", 3<<20)
+	for _, session := range []string{"first", "second"} {
+		use := numberedUse(session, factsIssued)
+		use.Person = &long
+		if _, err := s.RecordUse(t.Context(), use); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, session := range []string{"first", "second"} {
+		batch, err := s.UseBatch(t.Context())
+		var uses []string
+		for _, use := range batch.Request.Uses {
+			if use.Kind == oauthwire.UseRecord {
+				uses = append(uses, use.Session)
+			}
+		}
+		if err != nil || !slices.Equal(uses, []string{session}) {
+			t.Fatalf("a page of two uses with 3 MiB each holds the uses of %v, %v; want the one of %s alone", uses, err, session)
+		}
+		if err := s.ConfirmUses(t.Context(), batch, useAnswer(batch, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestUseBatchKeepsTheCurrentSwitchObservationAgainstLateAnswers(t *testing.T) {
 	t.Parallel()
 	s, _ := newStore(t)
@@ -232,10 +261,7 @@ func TestFinalUseGuardSeesPersonalOnlySealAndRefusedUsesStayNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-			return s.GuardUse(oauthstore.WithTx(t.Context(), tx), "personal-only", first, true)
-		})
-		if !errors.Is(err, oauthstore.ErrUseUnconfirmed) {
+		if err := guardUse(t, s, first, "personal-only"); !errors.Is(err, oauthstore.ErrUseUnconfirmed) {
 			t.Fatalf("new sealed use = %v", err)
 		}
 	}
@@ -256,9 +282,7 @@ func TestUnsealedFirstAndSecondUsesCommitFallbackButSealingWinsRace(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-			return s.GuardUse(oauthstore.WithTx(t.Context(), tx), use.Session, number, true)
-		}); err != nil {
+		if err := guardUse(t, s, number, use.Session); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -281,9 +305,7 @@ func TestUnsealedFirstAndSecondUsesCommitFallbackButSealingWinsRace(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		return s.GuardUse(oauthstore.WithTx(t.Context(), tx), changed.Session, number, true)
-	}); !errors.Is(err, oauthstore.ErrUseUnconfirmed) {
+	if err := guardUse(t, s, number, changed.Session); !errors.Is(err, oauthstore.ErrUseUnconfirmed) {
 		t.Fatalf("seal lost to fallback: %v", err)
 	}
 }
@@ -305,7 +327,6 @@ func TestBrokerRestoreReplaysOriginalNumbersAndBothStreamsWithInterleavedAllocat
 	answer.BrokerComplete = false
 	answer.OwnUses = []oauthwire.OwnSessionUse{own}
 	answer.OwnNewest = 70
-	answer.OwnProjectNewest = 70
 	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +343,6 @@ func TestBrokerRestoreReplaysOriginalNumbersAndBothStreamsWithInterleavedAllocat
 	answer.BrokerUses = []oauthwire.NumberedUse{seal}
 	answer.BrokerNewest = 200
 	answer.OwnNewest = 70
-	answer.OwnProjectNewest = 70
 	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}

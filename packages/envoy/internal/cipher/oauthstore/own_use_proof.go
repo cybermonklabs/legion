@@ -10,9 +10,11 @@ import (
 
 func ownUseProof(ctx context.Context, tx pgx.Tx, numbers []int64, complete bool) (held []oauthwire.OwnSessionUse, notHeld []int64, err error) {
 	held, notHeld = []oauthwire.OwnSessionUse{}, []int64{}
-	rows, err := tx.Query(ctx, `select n.number,o.payload
- from (select distinct unnest($1::bigint[]) number)n
- left join oauth_dispatch_own_uses o on o.number=n.number order by n.number`, numbers)
+	rows, err := tx.Query(ctx, `select number,payload from (
+ select n.number,o.payload,count(o.payload) over places place,sum(octet_length(o.payload::text)) over places bytes
+ from (select distinct unnest($1::bigint[]) number) n left join oauth_dispatch_own_uses o on o.number=n.number
+ window places as (order by n.number)) asked
+ where payload is null or place=1 or bytes<=$2 order by number`, numbers, oauthwire.MaxUseBytes)
 	if err != nil {
 		return held, notHeld, err
 	}

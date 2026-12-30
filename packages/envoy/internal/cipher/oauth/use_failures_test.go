@@ -91,6 +91,35 @@ func TestEachFailureOfTheSessionUseSenderIsLoggedOnceAtItsStartAndOnceAtItsEnd(t
 	}
 }
 
+func TestAFailingCountRefusesNoCredentialAndDropsNoConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rules on %t", on), func(t *testing.T) {
+			t.Parallel()
+			recorder := &logtest.Recorder{}
+			h := newUsesHTTP(t)
+			h.on = on
+			settings := h.settings(t)
+			settings.Log = slog.New(recorder)
+			f := newExchangeFixture(t, func(config *oauth.Config) { config.Uses = settings })
+			f.sendsUses(t)
+			renameTable(t, f, "oauth_use_costs", "oauth_use_costs_away")
+			f.registers(t, account, "uncounted-pod", "uncounted-session")
+			if status, body := f.podAsks(t, account, "uncounted-pod", "uncounted-session"); status != http.StatusOK {
+				t.Fatalf("a credential whose cost cannot be written = %d %v", status, body)
+			}
+			f.sendsUses(t)
+			var confirmed int
+			if err := f.pool.QueryRow(t.Context(), `select count(*) from oauth_confirmed_uses`).Scan(&confirmed); err != nil || confirmed != 1 {
+				t.Errorf("the record holds %d confirmed uses, %v; want the one that Dispatch confirmed", confirmed, err)
+			}
+			if got, want := messagesOf(recorder), []string{"broker: writing down a new use for the counts failed"}; !slices.Equal(got, want) {
+				t.Errorf("the failing counts logged %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestAFailingCountOfSealedUsesIsLoggedOnceWhileTheSenderRuns(t *testing.T) {
 	t.Parallel()
 	clk := clocktest.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))

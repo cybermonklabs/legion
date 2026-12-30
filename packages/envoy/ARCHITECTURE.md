@@ -1077,38 +1077,28 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A token of no session leaves nothing, and a claim that its row does not hold is kept as null, which is not the empty text or list of a token that named none.
   Each fact is stored whole under a digest of its set, and each index on a session's name is a hash index: a btree entry holds about 2,700 bytes, and nothing bounds a token's person or service.
 
-- Credential paths tell Dispatch before opening their storage transaction.
-  With the last known effective rules off, issuance waits for no HTTP answer; with them on, a sealed session needs a same-use yes for new authority within two seconds.
-  An unsealed session keeps fallback issuance, except that a process starting with last-known rules on treats every session as sealed until both original streams and the seal enumeration are complete.
-  A missing Dispatch address is not an off answer: startup refuses a stored on state without `BROKER_PROJECT_ACCESS_URL`, and a running process still applies its stored on state and seals.
-  The final credential guard follows binding, issuer, credential and session-name locks, then takes the facts lock through credential commit.
-  Deferred fact triggers reenter that lock and take no further ordinary row lock.
-  No network call runs under it.
-  A same-use yes and a reference to already-issued covering authority are immutable attestations; fallback keeps the original identity and never gains a temporal line from a later acknowledgement.
+- Dispatch hides what a session wrote from whoever may not see a project that the session had read, so it needs each use before the session can read with it.
+  The broker sends Dispatch its record in the order of the numbers, and with the row rules on it issues a new use of a sealed session only once Dispatch has confirmed that use.
+  A session is sealed once Dispatch knows a use of it.
+  Each use issued before the seal has a lower number, so it reaches Dispatch before the seal does, and Dispatch judges a session only by a seal that it holds.
 
-- Every process sends pages of at most 500 rows every five seconds and immediately after useful answers or issuance.
-  An answer acknowledges only the last row actually carried.
-  Both databases replay original broker and own numbers and reject a changed immutable payload.
-  The operator supplies the greatest broker number retained by Dispatch or Envoy; a restored broker allocates above that bound even while original replay is incomplete.
-  During replay, the broker freezes its exported prefix below new local rows and sends null switch knowledge, so Dispatch cannot end a takeover without those uses.
-  A current answer completing both surviving streams releases the prefix without waiting for hub-only lost rows; the next request exposes all local rows and current switch knowledge.
-  Rules-off issuance remains immediate; rules-on startup needs complete streams and seals, and new authority still needs its own confirmation.
-  Exact own-row receipts and exact missing-row proofs travel in the same periodic exchange; no scalar head proves that an outstanding row is retained or absent.
-  A hash-only restore closure retains its hash and projects without inventing a session name, and a later matching credential is treated as sealed.
-  Dispatch uses only its own database at output and storage time; it never asks the broker there.
+- Only the seal, the stored answer about the row rules and the confirmation decide whether a credential is issued.
+  A Dispatch that cannot be reached, refuses the broker's account or sends nonsense is a confirmation that is missing, and a count that fails is a log line.
+  With the rules off, or never told, a credential waits for no message, so an outage of Dispatch stops no login.
 
-- An active introspection answer for a token that names a session also carries the optional `session_use`: the account principal and the nullable facts that the token itself stores, built from its stored claims without a read of the record.
-  A reader can match it to the broker's numbered row by exact facts, which the answer's other members do not allow: they leave out `held_for` and do not tell a missing project list from an empty one.
-  It is neither that row nor a receipt for it, since it has no number, first-token time, issuance attestation or coverage, and it gives no authority.
-  `internal/ciphertoken` gives each caller its own copy.
-  It drops evidence that does not match the rest of the answer, and does not refuse the token for it.
+- One lock orders the numbers, and each credential of a session holds it through its commit, so every broker's logins stop while a holder stops.
+  `lock_oauth_token_facts()` is therefore the only way to take it: it bounds the wait for it below a request's own deadline, and lets the database end a holder that is idle for five seconds.
+  The limit stands there and not on the broker's connections, because other transactions of the broker wait for an outside service.
+  None may do so between taking this lock and its commit.
 
-- Historical account mappings travel separately from immutable numbered rows.
-  A digest-keyed principal directory is retained atomically with each old-session mark, including original-row replay.
-  A numeric primary-key cursor bounds each page without indexing unbounded principal text.
-  Each process resolves current policy for at most 500 accounts, advances after a validated committed receipt, and repeats completed passes.
-  Dispatch retains every known project mapping; an absent entry never erases known evidence.
-  Only Dispatch's deployment-wide operator fact authorizes historical account-only coverage, and an empty principal list remains unknown.
+- A trade is checked before its use is recorded, and again under its locks, since no row is ever removed and a refused trade would mark another account's session for good.
+
+- After a restore of either database the other side sends back what is missing, by the original numbers.
+  A row that comes back with a number that is held must have the same content.
+  New numbers lie above each number that either side has named, so a restored broker can issue before its lost rows are back.
+
+- `session_use` in an introspection answer is what the token itself stores, not a row of the record and no proof of one.
+  A caller compares it with the record by these facts.
 
 - The triggers of an insert and of a deletion run as their transaction commits, and each first takes the one advisory lock they share.
   It is the last lock a deleting transaction waits for, so two that delete tokens of the same sessions in opposite order cannot deadlock.

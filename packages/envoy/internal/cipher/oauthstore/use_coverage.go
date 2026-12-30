@@ -2,162 +2,101 @@ package oauthstore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"math"
 	"slices"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-type useAuthority struct {
-	person   *string
-	service  *string
-	projects *[]string
+// coverage is what the earlier issued rows of a session give of one use: the numbers of those that
+// give something, and whether the use brings a person, a service with no person or a project that none
+// of them gives. A use whose person or projects are not known is covered by nothing.
+type coverage struct {
+	by                       []int64
+	person, service, project bool
 }
 
-func (s *Store) readCoverage(ctx context.Context, session string, number int64) ([]int64, bool, error) {
-	var target oauthwire.NumberedUse
-	if err := s.db(ctx).QueryRow(ctx, `select payload from oauth_token_facts where number=$1 and session=$2 and kind='use'`, number, session).Scan(&target); err != nil {
-		return nil, false, err
+func (c coverage) whole() bool { return !c.person && !c.service && !c.project }
+
+const coveringSQL = `select f.number,f.payload from oauth_token_facts f where f.session=$1 and f.number<>$2 and f.number<$3
+ and ($4::bigint[] is null or f.number=any($4)) and (
+  f.kind='use' and ($4::bigint[] is not null or exists(select 1 from oauth_confirmed_uses c where c.number=f.number))
+   and exists(select 1 from oauth_token_facts i where i.session=f.session and i.number<$3 and i.use_number=f.number and i.kind in ('issued_with_yes','issued_with_coverage'))
+  or f.kind='issued_without_yes' and ($4::bigint[] is not null or exists(select 1 from oauth_token_facts u join oauth_confirmed_uses c on c.number=u.number
+   where u.kind='use' and u.session=f.session and u.principal is not distinct from f.principal and u.person is not distinct from f.person
+    and u.service is not distinct from f.service and u.held_for is not distinct from f.held_for and u.projects is not distinct from f.projects))
+  or f.kind='dispatch_own' and f.own->>'kind'='use') order by f.number`
+
+// coverage reads which rows cover the use number of session: those that Dispatch has confirmed, or,
+// for an attestation with the number before, the rows that it names.
+func (s *Store) coverage(ctx context.Context, session string, number int64, named []int64, before int64) (coverage, error) {
+	var use oauthwire.NumberedUse
+	if err := s.db(ctx).QueryRow(ctx, `select payload from oauth_token_facts where number=$1 and session=$2 and kind='use'`, number, session).Scan(&use); err != nil {
+		return coverage{}, err
 	}
-	if target.Person == nil || target.Projects == nil {
-		return nil, false, nil
+	nobody := use.Person == nil || *use.Person == ""
+	found := coverage{person: use.Person == nil || !nobody, service: nobody, project: true}
+	if use.Person == nil || use.Projects == nil {
+		return found, nil
 	}
-	rows, err := s.db(ctx).Query(ctx, `select f.number,f.payload from oauth_token_facts f
-		where f.session=$1 and f.number<>$2 and (
-		(f.kind='use' and exists(select 1 from oauth_confirmed_uses c where c.number=f.number)
-		 and exists(select 1 from oauth_token_facts issued where issued.session=f.session
-		  and issued.kind in ('issued_with_yes','issued_with_coverage') and issued.use_number=f.number))
-		or (f.kind='issued_without_yes' and exists(select 1 from oauth_token_facts original join oauth_confirmed_uses c on c.number=original.number
-		 where original.kind='use' and original.session=f.session and original.principal is not distinct from f.principal
-		 and original.person is not distinct from f.person and original.service is not distinct from f.service
-		 and original.held_for is not distinct from f.held_for and original.projects is not distinct from f.projects))
-		or (f.kind='dispatch_own' and f.own->>'kind'='use')) order by f.number`, session, number)
+	if before == 0 {
+		before = math.MaxInt64
+	}
+	rows, err := s.db(ctx).Query(ctx, coveringSQL, session, number, before, named)
 	if err != nil {
-		return nil, false, err
+		return coverage{}, err
 	}
 	defer rows.Close()
-	person := false
-	projects := make(map[string]bool, len(*target.Projects))
-	refs := make([]int64, 0)
+	missing := make(map[string]bool, len(*use.Projects))
+	for _, project := range *use.Projects {
+		missing[project] = true
+	}
+	identified := false
 	for rows.Next() {
-		var use oauthwire.NumberedUse
-		var raw []byte
-		var ref int64
-		if err := rows.Scan(&ref, &raw); err != nil {
-			return nil, false, err
+		var by int64
+		var row oauthwire.NumberedUse
+		if err := rows.Scan(&by, &row); err != nil {
+			return coverage{}, err
 		}
-		if err := json.Unmarshal(raw, &use); err != nil {
-			return nil, false, err
+		person, service, projects := row.Person, row.Service, row.Projects
+		if row.Own != nil {
+			person, service, projects = row.Own.Person, nil, row.Own.Projects
 		}
-		authority := useAuthority{person: use.Person, service: use.Service, projects: use.Projects}
-		if use.Own != nil {
-			authority.person, authority.service, authority.projects = use.Own.Person, nil, use.Own.Projects
-		}
-		identity := authority.person != nil && *authority.person == *target.Person
-		if *target.Person == "" {
-			identity = identity && target.Service != nil && authority.service != nil && *authority.service == *target.Service
-		}
-		needed := identity && !person
-		person = person || identity
-		if authority.projects != nil {
-			for _, project := range *authority.projects {
-				if slices.Contains(*target.Projects, project) && !projects[project] {
-					projects[project], needed = true, true
+		gives := !identified && person != nil && *person == *use.Person &&
+			(!nobody || use.Service != nil && service != nil && *service == *use.Service)
+		identified = identified || gives
+		if projects != nil {
+			for _, project := range *projects {
+				if missing[project] {
+					delete(missing, project)
+					gives = true
 				}
 			}
 		}
-		if needed {
-			refs = append(refs, ref)
+		if gives || named != nil {
+			found.by = append(found.by, by)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return coverage{}, err
 	}
-	if !person || len(projects) != len(*target.Projects) {
-		return nil, false, nil
-	}
-	return refs, true, nil
+	found.person, found.service, found.project = !identified && !nobody, !identified && nobody, len(missing) != 0
+	return found, nil
 }
 
-// ValidateUseCoverage checks immutable references before a locally produced or restored coverage
-// attestation is trusted. An unissued raw use cannot authorize a circular attestation.
+// ValidateUseCoverage checks an attestation that Dispatch sends back: each row that it names has to be
+// an earlier issued row of the same session, and together they have to cover its use.
 func (s *Store) ValidateUseCoverage(ctx context.Context, attestation oauthwire.NumberedUse) error {
 	if attestation.Kind != oauthwire.IssuedWithCoverage || attestation.UseNumber == nil || len(attestation.CoveredBy) == 0 {
 		return errors.New("oauthstore: coverage attestation is incomplete")
 	}
-	var target oauthwire.NumberedUse
-	if err := s.db(ctx).QueryRow(ctx, `select payload from oauth_token_facts where number=$1 and session=$2 and kind='use'`, *attestation.UseNumber, attestation.Session).Scan(&target); err != nil {
-		return err
-	}
-	if target.Person == nil || target.Projects == nil {
-		return errors.New("oauthstore: unknown authority cannot be covered")
-	}
-	person := false
-	projects := make(map[string]bool, len(*target.Projects))
-	var previous int64
-	for _, number := range attestation.CoveredBy {
-		if number <= previous || number >= attestation.Number || number == *attestation.UseNumber {
-			return errors.New("oauthstore: coverage reference is unordered, future or circular")
-		}
-		previous = number
-		var reference oauthwire.NumberedUse
-		if err := s.db(ctx).QueryRow(ctx, `select payload from oauth_token_facts where number=$1`, number).Scan(&reference); err != nil {
-			return err
-		}
-		if reference.Session != target.Session {
-			return errors.New("oauthstore: coverage reference names another session")
-		}
-		p, service, listed := reference.Person, reference.Service, reference.Projects
-		switch reference.Kind {
-		case oauthwire.UseRecord:
-			var issued bool
-			if err := s.db(ctx).QueryRow(ctx, `select exists(select 1 from oauth_token_facts where number<$2
-				and kind in ('issued_with_yes','issued_with_coverage') and use_number=$1)`, number, attestation.Number).Scan(&issued); err != nil {
-				return err
-			}
-			if !issued {
-				return errors.New("oauthstore: coverage reference was not issued")
-			}
-		case oauthwire.IssuedWithoutYes:
-		case oauthwire.DispatchOwnRecord:
-			if reference.Own == nil || reference.Own.Kind != oauthwire.OwnUseRecord {
-				return errors.New("oauthstore: coverage own reference is not a credential use")
-			}
-			p, service, listed = reference.Own.Person, nil, reference.Own.Projects
-		default:
-			return errors.New("oauthstore: coverage reference is not issued authority")
-		}
-		identity := p != nil && *p == *target.Person
-		if *target.Person == "" {
-			identity = identity && target.Service != nil && service != nil && *service == *target.Service
-		}
-		person = person || identity
-		if listed != nil {
-			for _, project := range *listed {
-				projects[project] = true
-			}
-		}
-	}
-	if !person {
-		return errors.New("oauthstore: coverage omits the person or personless service")
-	}
-	for _, project := range *target.Projects {
-		if !projects[project] {
-			return errors.New("oauthstore: coverage omits a project")
-		}
-	}
-	return nil
-}
-
-func (s *Store) attestCoverage(ctx context.Context, tx pgx.Tx, session string, required int64, refs []int64) error {
-	row := oauthwire.NumberedUse{Kind: oauthwire.IssuedWithCoverage, Session: session, UseNumber: &required, CoveredBy: refs}
-	number, err := appendUse(ctx, tx, row)
+	found, err := s.coverage(ctx, attestation.Session, *attestation.UseNumber, attestation.CoveredBy, attestation.Number)
 	if err != nil {
 		return err
 	}
-	row.Number = number
-	return s.ValidateUseCoverage(ctx, row)
+	if !found.whole() || !slices.Equal(found.by, attestation.CoveredBy) {
+		return errors.New("oauthstore: the rows that a coverage attestation names do not cover its use")
+	}
+	return nil
 }

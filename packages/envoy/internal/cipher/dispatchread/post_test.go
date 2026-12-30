@@ -44,6 +44,17 @@ func TestBrokerPostUsesConfiguredAccountAndBoundsTheAnswer(t *testing.T) {
 			}
 		})
 	}
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/uses" {
+			t.Errorf("the POST went on to %s", r.URL.Path)
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer redirecting.Close()
+	redirected := dispatchread.New("broker-uses", redirecting.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", token), nil, time.Second, 1024)
+	if answer, err := redirected.Post(t.Context(), "test", "/uses", []byte(`{"uses":[]}`)); err != nil || answer.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("a redirect gave %+v, %v; want the redirect itself", answer, err)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, strings.Repeat("x", 1025)) }))
 	defer server.Close()
 	reader := dispatchread.New("broker-uses", server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", token), nil, time.Second, 1024)

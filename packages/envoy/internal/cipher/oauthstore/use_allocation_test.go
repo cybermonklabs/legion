@@ -47,7 +47,7 @@ func TestRestoreBoundPrecedesClockAndAllowsAllocationAcrossTwoOriginalReplays(t 
 				t.Fatal(err)
 			}
 			bound := retained[len(retained)-1].Number
-			input := oauthwire.SessionUseRestore{ID: attempt, Sessions: []string{}, Projects: []string{}, RowRulesSince: "restored-on", BrokerNewest: bound}
+			input := oauthwire.SessionUseRestore{Restore: "the-restore", ID: attempt, Sessions: []string{}, Projects: []string{}, RowRulesSince: "restored-on", BrokerNewest: bound}
 			if _, err := s.PrepareSessionUseRestore(t.Context(), input, []string{}); err != nil {
 				t.Fatal(err)
 			}
@@ -105,7 +105,7 @@ func TestRestoreBoundPrecedesClockAndAllowsAllocationAcrossTwoOriginalReplays(t 
 func TestRestoreBoundValidationAndMonotoneIdempotentPreparation(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
-	input := oauthwire.SessionUseRestore{ID: "valid", Sessions: []string{}, Projects: []string{}, RowRulesSince: "on", BrokerNewest: 7200000001}
+	input := oauthwire.SessionUseRestore{Restore: "the-restore", ID: "valid", Sessions: []string{}, Projects: []string{}, RowRulesSince: "on", BrokerNewest: 7200000001}
 	if _, err := s.PrepareSessionUseRestore(t.Context(), input, []string{}); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestHubOnlyBrokerBoundDoesNotPreventReplayCompletion(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
 	setUseAllocationClock(t, pool)
-	input := oauthwire.SessionUseRestore{ID: "hub-only-bound", Sessions: []string{}, Projects: []string{}, RowRulesSince: "on", BrokerNewest: 7200000001}
+	input := oauthwire.SessionUseRestore{Restore: "the-restore", ID: "hub-only-bound", Sessions: []string{}, Projects: []string{}, RowRulesSince: "on", BrokerNewest: 7200000001}
 	if _, err := s.PrepareSessionUseRestore(t.Context(), input, []string{}); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestPendingReplayFreezesPrefixAndSwitchKnowledgeAcrossLateAnswers(t *testin
 	t.Parallel()
 	s, pool := newStore(t)
 	setUseAllocationClock(t, pool)
-	input := oauthwire.SessionUseRestore{ID: "first-page", Sessions: []string{}, Projects: []string{}, RowRulesSince: "on", BrokerNewest: 7200000001}
+	input := oauthwire.SessionUseRestore{Restore: "the-restore", ID: "first-page", Sessions: []string{}, Projects: []string{}, RowRulesSince: "on", BrokerNewest: 7200000001}
 	if _, err := s.PrepareSessionUseRestore(t.Context(), input, []string{}); err != nil {
 		t.Fatal(err)
 	}

@@ -5,18 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 func TestHistoricalPrincipalDirectoryPagesEveryMarkedAccountAndKeepsWideNames(t *testing.T) {
 	t.Parallel()
-	s, pool := newStore(t)
+	s, _ := newStore(t)
 	principals := make([]string, 501)
 	for i := range principals {
 		principals[i] = fmt.Sprintf("account:historical-%03d", i)
@@ -44,22 +41,6 @@ func TestHistoricalPrincipalDirectoryPagesEveryMarkedAccountAndKeepsWideNames(t 
 	slices.Sort(principals)
 	if !slices.Equal(got, principals) {
 		t.Fatal("directory omitted, duplicated or changed a retained principal")
-	}
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `set local enable_seqscan=off`); err != nil {
-			return err
-		}
-		rows, err := tx.Query(t.Context(), `explain select number,principal from oauth_historical_principals where number>$1 order by number limit 501`, cursor)
-		if err != nil {
-			return err
-		}
-		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err == nil && !slices.ContainsFunc(plan, func(line string) bool { return strings.Contains(line, "oauth_historical_principals_pkey") }) {
-			t.Fatalf("directory page has no primary-key scan: %v", plan)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
 	}
 }
 

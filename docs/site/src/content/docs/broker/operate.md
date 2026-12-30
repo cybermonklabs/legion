@@ -5453,17 +5453,61 @@ Without the URL, the broker keeps the record and sends nothing.
 
 ### Updating to the first release with the record
 
-1. Update the broker.
+1. Back up the broker's database, and wait until the backup has ended.
+   `pg_dump` holds a lock on each table that it reads.
+   Beside a running backup the migration stops after five seconds with `canceling statement due to lock timeout`, and the broker does not start.
+2. Update the broker.
    Its migration `0077_numbered_oauth_uses` copies the stored tokens, grants and token facts into the record.
    Until it ends, a request that issues or ends a token or a grant waits, also at a broker of the release before.
-   A long migration can make such a request time out.
-   Requests that only check a token go on.
-   If one statement of the migration takes longer than five minutes, the database stays as it was, the new broker does not start, and the old one goes on serving.
-2. Update Dispatch to a release that serves `POST /api/v2/access/session-uses`.
+   Such a request can time out.
+   A check of a token needs none of the migration's locks, but it shares the broker's connections with the requests that wait, so it can wait too.
+   [How long the migration takes](#how-long-the-migration-takes) says what to set before a large one.
+3. Update Dispatch to a release that serves `POST /api/v2/access/session-uses`.
    Until then, a broker with `BROKER_PROJECT_ACCESS_URL` set logs `broker: Dispatch gave no valid answer to the session uses` once in each process, and `broker_session_use_messages_without_answer_total` rises.
    The broker issues credentials as before.
-3. Before you turn on Dispatch's row rules, watch the metrics for one working day that includes a Dispatch deployment.
+4. Before you turn on Dispatch's row rules, watch the metrics for one working day that includes a Dispatch deployment.
    `broker_session_use_sealed_new_total` with `status="would_refuse"` counts the uses that the broker would have refused.
+
+### How long the migration takes
+
+The time depends on the number of stored tokens and of different uses among them.
+On a test machine it took MIGRATION_TIMES.
+This counts both:
+
+```sql
+select count(*) as tokens, count(distinct request #>> '{session,extra,session}') as sessions
+from oauth_access_tokens;
+```
+
+The broker opens no port while it migrates.
+A health check that gives up earlier ends the broker in the middle of the migration.
+The AWS component of this repository ends a task that does not answer within about 90 seconds.
+Raise the start period of the health check before the update if the migration can take longer.
+
+A migration that fails or is ended changes nothing: the database stays as it was.
+One that has a statement of more than five minutes fails too.
+The broker then logs `broker: fatal` and exits.
+A supervisor that starts it again starts the migration again, which takes its locks again.
+Where the earlier broker still runs beside the new one, it goes on serving.
+The AWS component stops the earlier task before it starts the new one, so there nothing serves until you start the earlier image again.
+
+### Going back to an earlier release
+
+Start the earlier image, and restore nothing.
+A backup from before the update would bring back tokens that were revoked since, and lose the new ones.
+The earlier broker works on the migrated database, and the database goes on writing the record.
+
+Do this only while Dispatch's row rules are off for the broker:
+
+```sql
+select effective_on is not true as may_go_back from oauth_token_facts_delivery;
+```
+
+An earlier broker does not ask Dispatch before it issues, so with the rules on it would let a session read a project before Dispatch knows of it.
+`false` means that Dispatch enforces the rules, or that a project is private or being prepared, or that a person is limited.
+Then keep this release.
+Do not switch a protection off in Dispatch to make a rollback possible.
+If the rules were turned off for another reason, wait until the query answers `true`: the broker stores Dispatch's next answer, which takes a few seconds.
 
 ### When a session waits for Dispatch
 
@@ -5477,8 +5521,17 @@ While they are on, a new use of a sealed session waits for Dispatch.
 A session is sealed once Dispatch has confirmed a use of it, or has told the broker of one, and it stays sealed for good.
 A use is new when it adds a person, a service with no person, or a project that Dispatch has not confirmed for the session.
 The broker waits at most two seconds, then answers `503 temporarily_unavailable` with "Dispatch has not confirmed this session's new use; try again."
-A renewal that adds nothing waits for nothing, and neither does a session that is not sealed.
+A new use of a session that is not sealed waits at most two seconds too, and then gets its credential.
+A renewal that adds nothing waits for nothing.
 After a start, a process treats every session as sealed until it and Dispatch have sent each other all their rows.
+
+A Dispatch that refuses the broker's own account counts as one that does not answer.
+
+The record has one lock, which each credential of a session takes for a moment.
+If a process that holds it stops, the database ends that process's transaction after five seconds, and the next credential goes on.
+A request waits at most 15 seconds for the lock.
+It then gets `503 temporarily_unavailable` with "The broker's record of session uses did not answer in time; try again."
+In that case look at the broker's database, not at Dispatch.
 
 A broker whose database says that the row rules are on does not start without `BROKER_PROJECT_ACCESS_URL`.
 It names the setting in its error.
@@ -5495,14 +5548,14 @@ Each process logs a failure once at WARN when it starts, with `error`, and once 
 | `broker: reading the accounts of older sessions failed` | `broker: reading the accounts of older sessions succeeds again` | The broker's database. |
 | `broker: storing Dispatch's answer to the session uses failed` | `broker: storing Dispatch's answer to the session uses succeeds again` | The broker's database, or an answer that contradicts a stored row, which `error` then says. |
 | `broker: counting the new uses of sealed sessions failed` | `broker: counting the new uses of sealed sessions succeeds again` | The broker's database. `broker_session_use_sealed_new_total` and `broker_session_use_confirmation_seconds` stand still meanwhile. |
-| `broker: counting a refused use of a sealed session failed` | `broker: counting a refused use of a sealed session succeeds again` | The broker's database. `broker_session_use_sealed_new_total` misses refused uses meanwhile. |
+| `broker: writing down a new use for the counts failed` | `broker: writing down a new use for the counts succeeds again` | The broker's database. The same two metrics miss the uses of that time. No credential is refused for it. |
 
 ### Restoring a database
 
 1. Stop every broker process before you restore the broker's database or Dispatch's.
 2. Restore the database.
 3. Start the broker.
-   The broker and Dispatch then send each other the rows that the other side lacks.
+   The broker and Dispatch then send each other the rows that the other side lacks, also where the broker has issued credentials before the first message.
    A use that neither database holds stays lost.
 
 While the row rules are off, a restored broker issues credentials at once.

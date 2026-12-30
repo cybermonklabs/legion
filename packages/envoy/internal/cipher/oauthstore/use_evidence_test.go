@@ -22,7 +22,7 @@ func guardUse(t *testing.T, s *oauthstore.Store, number int64, session string) e
 		return err
 	}
 	defer s.Rollback(ctx)
-	if err := s.GuardUse(ctx, session, number, true); err != nil {
+	if _, err := s.GuardUse(ctx, session, number, true); err != nil {
 		return err
 	}
 	return s.Commit(ctx)
@@ -115,7 +115,6 @@ func TestExactOwnProofAndReceiptsSurviveLostAnswerAndHashClosure(t *testing.T) {
 	answer := useAnswer(batch, nil)
 	answer.OwnUses = []oauthwire.OwnSessionUse{own}
 	answer.OwnNewest = 77
-	answer.OwnProjectNewest = 77
 	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +133,6 @@ func TestExactOwnProofAndReceiptsSurviveLostAnswerAndHashClosure(t *testing.T) {
 	}
 	answer = useAnswer(batch, nil)
 	answer.OwnNewest = 77
-	answer.OwnProjectNewest = 77
 	answer.ConfirmedOwn = []int64{77}
 	answer.MissingOwn = []int64{77, 78}
 	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
@@ -175,10 +173,10 @@ func TestFinalFactsLockOrdersSealAfterFallbackCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if err := s.GuardUse(oauthstore.WithTx(t.Context(), tx), "seal-race", number, true); err != nil {
+	if _, err := s.GuardUse(oauthstore.WithTx(t.Context(), tx), "seal-race", number, true); err != nil {
 		t.Fatal(err)
 	}
-	batch := oauthstore.UseBatch{Request: oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, MissingOwn: []int64{}, HeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, NotHeldOwn: []int64{}}}
+	batch := oauthstore.UseBatch{Request: oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, HeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, NotHeldOwn: []int64{}}}
 	answer := useAnswer(batch, nil)
 	answer.SessionsToSeal = []string{"seal-race"}
 	done := make(chan error, 1)
@@ -228,7 +226,7 @@ func TestUseCostCountsOffDeadlineAndLatencyForSameUseOnly(t *testing.T) {
 func TestOperatorRestoreUsesDispatchSealsAndExactIdempotentPages(t *testing.T) {
 	t.Parallel()
 	s, _ := newStore(t)
-	input := oauthwire.SessionUseRestore{ID: "restore-page-1", Sessions: []string{"ended", "envoy-only"}, Projects: []string{"ACME"}, RowRulesSince: "restored-on"}
+	input := oauthwire.SessionUseRestore{Restore: "the-restore", ID: "restore-page-1", Sessions: []string{"ended", "envoy-only"}, Projects: []string{"ACME"}, RowRulesSince: "restored-on"}
 	confirmUsePage(t, s, true)
 	closed, err := s.PrepareSessionUseRestore(t.Context(), input, []string{"ended"})
 	if err != nil || !slices.Equal(closed, []string{"envoy-only"}) {
