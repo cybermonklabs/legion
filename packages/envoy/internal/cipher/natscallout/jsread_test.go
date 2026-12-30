@@ -68,8 +68,7 @@ func (h jsreadHub) connectsAs(t *testing.T, account, inbox, name string) *operat
 
 func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
 	t.Helper()
-	option, _ := natscred.Service(hourLong(account))
-	nc, err := nats.Connect(h.url, option, nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
+	nc, err := nats.Connect(h.url, natscred.Service(hourLong(account)), nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
 	if err == nil {
 		nc.Close()
 	}
