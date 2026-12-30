@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderHookResult, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, StrictMode } from "react";
 
 import { AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { draftStoresSignedOut } from "../conversation/unsent-drafts";
@@ -9,6 +9,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { KEY, READER, treeNode } from "./tree-fixtures";
+import { forgetTreeLineStores } from "./tree-line-store";
 import type { LineKind } from "./tree-lines";
 import { type TreeLines, useTreeLines } from "./useTreeLines";
 
@@ -72,7 +73,7 @@ interface Shown {
 
 type View = RenderHookResult<TreeLines, Shown>;
 
-function open(login: string) {
+function open(login: string, { strict = false }: { readonly strict?: boolean } = {}) {
   const client = new QueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   const tree = { nodes: [] as ConversationNode[] };
@@ -92,9 +93,10 @@ function open(login: string) {
     ({ at }: Shown) => useTreeLines({ issueKey: KEY, login, readAgain, readAt: at, treeNow }),
     {
       initialProps: { at: shown.at },
-      wrapper: ({ children }: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
+      wrapper: ({ children }: { readonly children: ReactNode }) => {
+        const shownTree = <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+        return strict ? <StrictMode>{shownTree}</StrictMode> : shownTree;
+      },
     }
   );
   const unmount = view.unmount;
@@ -611,3 +613,272 @@ for (const [kind, landing, answer] of [
     }
   });
 }
+
+for (const leftAgain of [false, true]) {
+  test(`a line written under a new post goes under it as soon as the post is stored, before the tree is read again${leftAgain ? ", also when the post was left again while its send was out" : ""}`, async () => {
+    const late = Promise.withResolvers<unknown>();
+    const { restore, sent, state } = server(() => late.promise);
+    try {
+      const alice = open("alice");
+      const parent = writeOne(alice.view, "The post.");
+      await waitFor(() => expect(sent).toHaveLength(1));
+      if (leftAgain) {
+        act(() => alice.view.result.current.reopen(parent));
+        act(() => alice.view.result.current.leave(parent));
+      }
+      let child = "";
+      act(() => {
+        child = alice.view.result.current.open({ after: null, parent });
+      });
+      act(() => alice.view.result.current.type(child, "The reply."));
+      act(() => alice.view.result.current.leave(child));
+      expect(sent).toHaveLength(1);
+      state.answer = made("post");
+      late.resolve({ id: "c1" });
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[1]).toMatchObject({
+        method: "POST",
+        under: `dispatch://${KEY}/comment/c1`,
+        words: "The reply.",
+      });
+      await rest(50);
+      expect(sent).toHaveLength(2);
+      expect(alice.view.result.current.lines.find((line) => line.key === child)?.failed).toBe(
+        undefined
+      );
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+function keptOf(login: string): readonly string[] {
+  return Object.keys(window.localStorage).filter((name) =>
+    name.startsWith(`dispatch.tree-lines.v2:${login}:`)
+  );
+}
+
+async function liveStoredLine(view: View): Promise<string> {
+  let key = "";
+  act(() => {
+    key = view.result.current.open({ after: null, parent: null });
+  });
+  act(() => view.result.current.type(key, "Saved"));
+  await waitFor(
+    () => expect(view.result.current.lines[0]?.stored).toEqual({ id: "c1", kind: "comment" }),
+    { timeout: 12_000 }
+  );
+  expect(view.result.current.live).toBe(key);
+  return key;
+}
+
+async function editInFlight(view: View, state: { answer: Answer }, sent: readonly Sent[]) {
+  const key = await liveStoredLine(view);
+  const first = Promise.withResolvers<unknown>();
+  state.answer = () => first.promise;
+  act(() => view.result.current.type(key, "First edit"));
+  await waitFor(() => expect(sent).toHaveLength(2), { timeout: 12_000 });
+  expect(sent[1]?.words).toBe("First edit");
+  rewrite(view, key, "Latest edit");
+  expect(sent).toHaveLength(2);
+  return { first, key };
+}
+
+test("an edit asked to save again while its send is out, whose send then fails after the page was left, sends nothing until the page opens again", async () => {
+  const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+  try {
+    const alice = open("alice");
+    const { first, key } = await editInFlight(alice.view, state, sent);
+    alice.view.unmount();
+    state.answer = () => Promise.resolve({ id: "c1" });
+    first.reject(new SendStoppedError());
+    await rest(50);
+    expect(sent).toHaveLength(2);
+
+    const again = open("alice");
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent[2]).toEqual(sent[1] as Sent);
+    expect(sent[3]?.words).toBe("Latest edit");
+    await rest(50);
+    expect(sent).toHaveLength(4);
+    const line = again.view.result.current.lines.find((each) => each.key === key);
+    expect([line?.savedText, line?.edit, line?.failed]).toEqual([
+      "Latest edit",
+      undefined,
+      undefined,
+    ]);
+    again.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("an edit whose page is left and opened again while its send is out is not sent again, and its later words go out once, under the key the browser keeps", async () => {
+  const newer = Promise.withResolvers<unknown>();
+  const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+  try {
+    const oldEditor = open("alice");
+    const { first, key } = await editInFlight(oldEditor.view, state, sent);
+    oldEditor.view.unmount();
+
+    state.answer = () => newer.promise;
+    const newEditor = open("alice");
+    await rest(50);
+    expect(sent).toHaveLength(2);
+    expect(newEditor.view.result.current.sending.has(key)).toBe(true);
+    await act(async () => first.resolve({ id: "c1" }));
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]?.words).toBe("Latest edit");
+    const kept = JSON.parse(
+      window.localStorage.getItem(`dispatch.tree-lines.v2:alice:${KEY}`) ?? "[]"
+    ) as { edit?: { key: string } }[];
+    expect(kept[0]?.edit?.key).toBe(sent[2]?.key as string);
+    await act(async () => newer.resolve({ id: "c1" }));
+    await rest(50);
+    expect(sent.filter(({ words }) => words === "Latest edit")).toHaveLength(1);
+    expect(newEditor.view.result.current.lines[0]?.savedText).toBe("Latest edit");
+    newEditor.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("an answer to an edit that a second tab of the same person has since replaced leaves that tab's edit and key, and sends nothing", async () => {
+  const replay = Promise.withResolvers<unknown>();
+  const newer = Promise.withResolvers<unknown>();
+  const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+  try {
+    const oldTab = open("alice");
+    const { first } = await editInFlight(oldTab.view, state, sent);
+    forgetTreeLineStores();
+    state.answer = () => replay.promise;
+    const newTab = open("alice");
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]).toEqual(sent[1] as Sent);
+    state.answer = () => newer.promise;
+    await act(async () => replay.resolve({ id: "c1" }));
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent[3]?.words).toBe("Latest edit");
+    const newerKey = sent[3]?.key;
+
+    await act(async () => first.resolve({ id: "c1" }));
+    await rest(50);
+    const kept = JSON.parse(
+      window.localStorage.getItem(`dispatch.tree-lines.v2:alice:${KEY}`) ?? "[]"
+    ) as { edit?: { key: string } }[];
+    expect([sent.length, kept[0]?.edit?.key === newerKey]).toEqual([4, true]);
+    oldTab.view.unmount();
+    newTab.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+for (const what of ["a new post", "an edit of a post"] as const) {
+  test(`${what} whose send is out when the page is left and opened again is not sent again, and its one answer shows it saved on the page opened again`, async () => {
+    const late = Promise.withResolvers<unknown>();
+    const { restore, sent, state } = server(made("post"));
+    try {
+      const first = open("alice");
+      let key = "";
+      const words = what === "a new post" ? "The post." : "The post, in other words.";
+      if (what === "a new post") {
+        state.answer = () => late.promise;
+        key = writeOne(first.view, words);
+      } else {
+        key = await storedLine(first.view, "The post.");
+        state.answer = () => late.promise;
+        rewrite(first.view, key, words);
+      }
+      const count = what === "a new post" ? 1 : 2;
+      await waitFor(() => expect(sent).toHaveLength(count));
+      first.view.unmount();
+
+      const again = open("alice");
+      await rest(50);
+      expect(sent).toHaveLength(count);
+      expect(again.view.result.current.sending.has(key)).toBe(true);
+      await act(async () => late.resolve({ id: "c1" }));
+      await waitFor(() => expect(again.view.result.current.sending.has(key)).toBe(false));
+      const line = again.view.result.current.lines.find((each) => each.key === key);
+      expect([line?.stored, line?.savedText, line?.failed, line?.edit]).toEqual([
+        { id: "c1", kind: "comment" },
+        words,
+        undefined,
+        undefined,
+      ]);
+      await rest(50);
+      expect(sent).toHaveLength(count);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+test("an explicit sign-out while a send is out leaves nothing of that person in the browser, and the answer that comes after it sends and keeps nothing", async () => {
+  const late = Promise.withResolvers<unknown>();
+  const { restore, sent, state } = server(made("post"));
+  try {
+    const alice = open("alice");
+    const key = await storedLine(alice.view, "The post.");
+    state.answer = () => late.promise;
+    rewrite(alice.view, key, "The post, in other words.");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    rewrite(alice.view, key, "The post, in newer words.");
+    act(() => draftStoresSignedOut(alice.client, "alice"));
+    expect(keptOf("alice")).toEqual([]);
+    await act(async () => late.resolve({ id: "c1" }));
+    await rest(50);
+    expect([keptOf("alice"), sent.length, wordsOf(alice.view)]).toEqual([[], 2, []]);
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("an explicit sign-out in one tab ends the person's lines in another tab of the same browser: its answer and its timer keep nothing and send nothing", async () => {
+  const late = Promise.withResolvers<unknown>();
+  const { restore, sent, state } = server(() => late.promise);
+  try {
+    const other = open("alice");
+    writeOne(other.view, "The first post.");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    state.answer = lost;
+    writeOne(other.view, "The second post.");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await rest(20);
+    forgetTreeLineStores();
+    state.answer = () => new Promise<unknown>(() => undefined);
+    const here = open("alice");
+    await waitFor(() => expect(sent).toHaveLength(4));
+    act(() => draftStoresSignedOut(here.client, "alice"));
+    here.view.unmount();
+    await act(async () => late.resolve({ id: "c1" }));
+    await rest(2_500);
+    expect([keptOf("alice"), sent.length, wordsOf(other.view)]).toEqual([[], 4, []]);
+    other.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("a line whose send got no answer goes out once when the tree opens in strict mode, where React mounts it twice", async () => {
+  const { restore, sent } = server(lost);
+  try {
+    const alice = open("alice");
+    writeOne(alice.view, "The post.");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await rest(20);
+    alice.view.unmount();
+    const again = open("alice", { strict: true });
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await rest(50);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.key).toBe(sent[0]?.key as string);
+    again.view.unmount();
+  } finally {
+    restore();
+  }
+});

@@ -369,13 +369,20 @@ export function landedRow(
   return found === undefined ? undefined : { id: found.node.id, kind };
 }
 
+export function linesOfKept(raw: string | null): readonly Line[] {
+  if (raw === null) return [];
+  try {
+    const held: unknown = JSON.parse(raw);
+    return Array.isArray(held) ? (held as Line[]).filter((line) => isLineKey(line.key)) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function readLines(login: string | undefined, issueKey: string): readonly Line[] {
   if (login === undefined) return [];
   try {
-    const raw = window.localStorage.getItem(keptLinesEntry(login, issueKey));
-    if (raw === null) return [];
-    const held: unknown = JSON.parse(raw);
-    return Array.isArray(held) ? (held as Line[]).filter((line) => isLineKey(line.key)) : [];
+    return linesOfKept(window.localStorage.getItem(keptLinesEntry(login, issueKey)));
   } catch {
     return [];
   }
