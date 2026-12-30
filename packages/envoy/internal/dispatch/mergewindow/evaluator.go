@@ -1079,11 +1079,17 @@ type change struct {
 	queuePosition int
 }
 
+func (c change) unreadRelabel() bool {
+	return c.create && !c.revokes && c.row.confirmed && c.row.conclusion == "failure" &&
+		c.verdict.Conclusion == unreadConclusion &&
+		!strings.HasPrefix(c.row.title, queueCapPrefix) && !strings.HasPrefix(c.row.title, layerWaitPrefix)
+}
+
 func (c change) halfBound(named bool) bool {
 	if c.group || c.verdict.mergeGroup() {
 		return false
 	}
-	return (!c.create && !c.update && !c.stay) || (named && c.create)
+	return c.unreadRelabel() || (!c.create && !c.update && !c.stay) || (named && c.create)
 }
 
 func writeOrder(a, b change, named bool) int {
@@ -1137,11 +1143,19 @@ func (v HeadVerdict) givesWay() bool {
 	return len(v.PullRequests) > 0 && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind != GivesWay })
 }
 
+func summaryChanged(row verdictRow, summary, sum string) bool {
+	if row.summary == sum {
+		return false
+	}
+	previousFormat, hasNotice := strings.CutPrefix(summary, settlementNotice)
+	return !hasNotice || row.summary != summarySHA(previousFormat)
+}
+
 func patchDue(row verdictRow, v HeadVerdict, sum string) bool {
 	switch {
 	case row.title != v.Title:
 		return true
-	case row.summary == sum:
+	case !summaryChanged(row, v.Summary, sum):
 		return false
 	}
 	return row.summary == "" || !v.givesWay()
@@ -1173,7 +1187,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 				continue
 			}
 			stay := HeadVerdict{Head: v.Head, Conclusion: row.conclusion, Title: row.title, Summary: queueStaySummary(v, numbers)}
-			if sum := summarySHA(stay.Summary); sum != row.summary {
+			if sum := summarySHA(stay.Summary); summaryChanged(row, stay.Summary, sum) {
 				patches = append(patches, change{verdict: stay, summary: sum, row: row, stay: true})
 			}
 			continue
@@ -1196,7 +1210,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 		switch reason := createReason(row, ok, v.Conclusion); {
 		case reason != "":
 			c := change{verdict: v, summary: sum, create: true, reason: reason, row: row}
-			c.revokes = (row.conclusion == "success" || unread[v.Head]) && c.holds()
+			c.revokes = (row.conclusion == "success" || ok && !row.confirmed || unread[v.Head]) && c.holds()
 			creates = append(creates, c)
 		case patchDue(row, v, sum):
 			capWait := slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind == WaitsForCap })
@@ -1276,6 +1290,9 @@ func installationOrder(pubs []*publication) []publicationPost {
 	var frees, holds []publicationPost
 	for _, p := range pubs {
 		for _, c := range p.creates {
+			if c.unreadRelabel() {
+				continue
+			}
 			if c.verdict.mergeGroup() {
 				c.queuePosition = p.groupPosition(c.verdict.Head)
 			}
@@ -1328,6 +1345,11 @@ func (e *Evaluator) patch(publications []*publication) {
 	}
 	var all []pending
 	for _, p := range publications {
+		for _, c := range p.creates {
+			if c.unreadRelabel() {
+				all = append(all, pending{p, c})
+			}
+		}
 		for _, c := range p.patches {
 			all = append(all, pending{p, c})
 		}

@@ -607,8 +607,10 @@ func TestCompleteReadKeepsUnprovenMergeabilityRepairs(t *testing.T) {
 	}
 	_, complete := windowReadAt(t, ctx, r.pool)
 	var reason string
-	if err := r.pool.QueryRow(ctx, `select reason from merge_window_repairs where repo = 'acme/widgets' and number = $1`, opaque).Scan(&reason); err != nil || reason != windowRepairMarker {
-		t.Errorf("repair after a mergeability debt and an opaque marker has reason %q, err %v, want a marker debt", reason, err)
+	var pureProof *time.Time
+	if err := r.pool.QueryRow(ctx, `select reason, mergeability_owed_at from merge_window_repairs where repo = 'acme/widgets' and number = $1`, opaque).
+		Scan(&reason, &pureProof); err != nil || reason != "mergeable" || pureProof != nil {
+		t.Errorf("mixed repair after the complete read has reason %q, proof %v, err %v, want retained mergeability debt with no list proof", reason, pureProof, err)
 	}
 	var generation time.Time
 	if err := r.pool.QueryRow(ctx, `select owed_at from merge_window_repairs where repo = 'acme/widgets' and number = $1`, renewed).Scan(&generation); err != nil {

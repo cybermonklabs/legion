@@ -133,11 +133,16 @@ This does no harm: no admission reads the mark, and the next sweep reads the pul
 ### The `merge-window` check run
 
 Dispatch reports `success` when it clears a pull request and `failure` when it finds a reason to hold it.
-When a settlement says that Dispatch could not judge, its conclusion is `action_required`.
-This includes a repository whose GitHub observations have fallen behind by more than 15 minutes.
+If unread facts prevent judgment, Dispatch reports `action_required`.
+This includes an unqueued head in a repository whose GitHub observations have fallen behind by more than 15 minutes.
+A confirmed hold or queue wait at a shared head can still determine a `failure` when another pull request's facts are unread.
+A confirmed queue entry or merge group keeps its `success` while Dispatch recovers a repository read.
 GitHub blocks a merge on `action_required` when that check is required.
 To see all settlements posted at a commit, request `/repos/OWNER/REPO/commits/HEAD/check-runs?check_name=merge-window&filter=all` in GitHub's REST API.
 With `check_name=merge-window` alone, GitHub returns the latest result.
+Dispatch adds this instruction to a check's summary when it posts a run or updates its output for another reason.
+The worker uses half the check-write allowance to relabel a confirmed failure as `action_required` when the prior title carries no queue-wait instructions.
+Earlier workers can still publish their original conclusions until they exit during an upgrade.
 
 For readiness in review approval mode, a standing approval counts at later heads as GitHub counts it under rules that neither dismiss stale approvals nor require approval of the last push.
 To have priority outside the queue, a pull request must be ready, belong to no issue in Backlog, and in review mode an approval of it must be at the head, or at an earlier commit from which only merges of the default branch lead to it.

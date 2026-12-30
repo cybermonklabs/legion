@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -452,8 +453,12 @@ func TestAnUnreadPublicationCannotSettleALowerLayerUnderTheQueueCap(t *testing.T
 				t.Fatalf("the upper layer's latest publication = %+v (present %t), want a completed settlement", upperRun, ok)
 			}
 			if tc.title != "" || tc.lost {
-				if upperRun.Conclusion == "success" {
-					t.Fatalf("the upper layer entered with one free queue place and only an unread settlement below it: %+v", upperRun)
+				if upperRun.Conclusion != "failure" && upperRun.Conclusion != "action_required" {
+					t.Fatalf("the upper layer did not wait with one free queue place and only an unread settlement below it: %+v", upperRun)
+				}
+				lowerRun, present := h.GitHub.LatestCheckRun(lower)
+				if !present || lowerRun.Conclusion == "success" && strings.HasPrefix(lowerRun.Title, "Could not judge, holds nothing:") {
+					t.Fatalf("the lower layer still shows the prior unread success: %+v (present %t)", lowerRun, present)
 				}
 			} else {
 				if upperRun.Conclusion != "success" {

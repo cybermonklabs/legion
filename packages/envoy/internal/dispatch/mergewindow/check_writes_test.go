@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -220,13 +221,15 @@ func TestEvaluatorRelabelsANonpassingRunAfterAcknowledgingAMergeGroup(t *testing
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		previous string
-		first    string
+		previous      string
+		confirmed     bool
+		first, second string
 	}{
-		{previous: "failure", first: "success"},
-		{previous: "success", first: "action_required"},
+		{previous: "failure", confirmed: true, first: "success", second: "action_required"},
+		{previous: "success", confirmed: true, first: "action_required", second: "success"},
+		{previous: "failure", first: "action_required", second: "success"},
 	} {
-		t.Run(row.previous, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s_confirmed_%t", row.previous, row.confirmed), func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
 			h.Evaluator.FactWait = -1
@@ -245,15 +248,15 @@ func TestEvaluatorRelabelsANonpassingRunAfterAcknowledgingAMergeGroup(t *testing
 			}
 			h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 			h.Exec(`insert into merge_window_verdicts
-				(repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
-				values ($1, $2, 77, $3, 'previous verdict', '', $4)`,
-				mergewindowtest.Repo, p, row.previous, h.Clock.Now())
+				(repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed)
+				values ($1, $2, 77, $3, 'previous verdict', '', $4, $5)`,
+				mergewindowtest.Repo, p, row.previous, h.Clock.Now(), row.confirmed)
 			spendHourBut(t, h, 1)
 			w := &writes{h: h}
 			h.Pass()
 			head := group
 			next := p
-			if row.previous == "success" {
+			if row.first == "action_required" {
 				head, next = p, group
 			}
 			got := w.since()
@@ -263,9 +266,80 @@ func TestEvaluatorRelabelsANonpassingRunAfterAcknowledgingAMergeGroup(t *testing
 			h.Clock.Advance(time.Minute)
 			h.Pass()
 			got = w.since()
-			if len(got) != 1 || got[0].Head != next || got[0].Conclusion == row.first || got[0].Method != http.MethodPost {
-				t.Fatalf("after the hour freed, posted %+v, want the other conclusion at %s", got, next)
+			if len(got) != 1 || got[0].Head != next || got[0].Conclusion != row.second || got[0].Method != http.MethodPost {
+				t.Fatalf("after the hour freed, posted %+v, want %s at %s", got, row.second, next)
 			}
 		})
 	}
+}
+
+func TestEvaluatorKeepsWriteBudgetForAMergeGroupAfterAnUnreadRelabel(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
+	head, group := strings.Repeat("a", 40), strings.Repeat("f", 40)
+	s := mergewindow.Snapshot{
+		Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"),
+		RequiredChecks: []string{"ci-ok", checknames.MergeWindowCheck},
+		PullRequests: []mergewindow.PullRequest{
+			pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}, atHead(head), failedChecks),
+		},
+	}
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	const oldTitle = "Not judged: the code owners of #1"
+	gh := h.GitHubClient()
+	token, _, err := gh.RepositoryChecksToken(t.Context(), "o", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := gh.CreateCheckRun(t.Context(), token, "o", "r", githubapp.CheckRunPost{
+		Name: checknames.MergeWindowCheck, HeadSHA: head, Conclusion: "failure", Title: oldTitle,
+		Summary: "GitHub did not return the changed files.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Exec(`insert into merge_window_verdicts
+		(repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed)
+		values ($1, $2, $3, 'failure', $4, '', $5, true)`,
+		mergewindowtest.Repo, head, run, oldTitle, h.Clock.Now())
+	h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+		select 'installation:1', $1 from generate_series(1, 479)`, h.Clock.Now().Add(-59*time.Minute))
+	requireLatestPublication(t, h, head, "failure", oldTitle)
+	assertAttempts := func(want int) {
+		t.Helper()
+		var got int
+		if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from (
+			select attempted_at from merge_window_post_attempts where installation = 'installation:1'
+			union all
+			select attempted_at from check_run_post_attempts where installation = 'installation:1'
+		) writes where attempted_at > $1`, h.Clock.Now().Add(-time.Hour)).Scan(&got); err != nil || got != want {
+			t.Fatalf("installation has %d hourly writes, want %d, err %v", got, want, err)
+		}
+	}
+	w := &writes{h: h}
+	w.since()
+	assertAttempts(479)
+	h.Pass()
+	before := w.since()
+
+	h.Clock.Advance(30 * time.Second)
+	s.MergeGroups = []string{group}
+	s.Queue = []mergewindow.QueueEntry{{Group: group, Position: 1}}
+	h.Pass()
+	got := w.since()
+	if len(got) != 1 || got[0].Head != group || got[0].Conclusion != "success" || got[0].Method != http.MethodPost {
+		t.Fatalf("writes before the group was due = %+v, writes with the group due = %+v, want the group's success at the last hourly slot", before, got)
+	}
+	if len(before) != 0 {
+		t.Fatalf("the window spent %d writes on an unread relabel above its half budget", len(before))
+	}
+	if published := requireLatestPublication(t, h, head, "failure", oldTitle); published.ID != run {
+		t.Fatalf("held publication = %+v, want the original run %d", published, run)
+	}
+	assertAttempts(480)
+	h.Clock.Advance(time.Minute)
+	h.Pass()
+	w.require(t, "after the older writes expire", create(head, "action_required", "Not judged: the Dispatch issue of #1"))
 }

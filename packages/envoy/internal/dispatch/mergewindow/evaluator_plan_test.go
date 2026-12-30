@@ -371,6 +371,24 @@ func TestEvaluatorLogsThePlannedLegacyReplacement(t *testing.T) {
 	}
 }
 
+func TestEvaluatorAddsTheHistoryNoticeOnlyWithAnotherChange(t *testing.T) {
+	t.Parallel()
+	const oldLine = "The check cleared the pull request."
+	v := HeadVerdict{Head: "head", Title: "Cleared", Conclusion: "success",
+		Summary: summary([]PullRequestVerdict{{Line: oldLine}})}
+	rows := map[string]verdictRow{v.Head: {id: 17, title: "Cleared", conclusion: "success",
+		summary: fmt.Sprintf("%x", sha256.Sum256([]byte(oldLine))), confirmed: true}}
+	creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, nil)
+	if len(creates) != 0 || len(patches) != 0 {
+		t.Fatalf("adding the history notice alone planned creates=%+v patches=%+v", creates, patches)
+	}
+	v.Summary = summary([]PullRequestVerdict{{Line: "The proven queue place changed."}})
+	creates, patches, _, _, _ = planPosts([]HeadVerdict{v}, rows, nil, nil)
+	if len(creates) != 0 || len(patches) != 1 || !strings.Contains(patches[0].verdict.Summary, "filter=all") {
+		t.Fatalf("the changed summary planned creates=%+v patches=%+v, want one patch with the history notice", creates, patches)
+	}
+}
+
 func TestQueueStaySummaryKeepsTheHistoryNoticeAtTheBound(t *testing.T) {
 	t.Parallel()
 	v := HeadVerdict{Summary: summary([]PullRequestVerdict{{Line: strings.Repeat("界", 40_000)}})}
