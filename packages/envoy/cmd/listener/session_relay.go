@@ -2595,7 +2595,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 					notice = ready
 					gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRetention)
 				}
-			default:
+			case <-time.After(time.Second):
 			}
 		}
 		if notice != nil && notice.front {
