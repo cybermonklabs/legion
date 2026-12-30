@@ -313,6 +313,39 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 	return len(recorded.Runs), len(truth.Runs)
 }
 
+func TestAPartialRerunOfAPackedHeadHidesNoneOfTwoJobsThatBothFailed(t *testing.T) {
+	t.Parallel()
+	h := &ciPackedHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	const suite = 500
+	base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
+	firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
+	h.workflowRun(suite, ciPackedPlatform, "workflow_dispatch", 1, base)
+	h.run(suite, "test", "failure", 1, firstStart, firstEnd)
+	h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
+	h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
+
+	const dispatches = 36
+	h.dispatchedPastTheBound(dispatches, base)
+	_, before := h.recorded()
+	head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
+	ciMap := cichecks.Map{Workflows: map[string]string{"test": ciPackedPlatform}}
+	answers, _ := ciSelectRecorded(before, ciMap, []string{"test"}, true, head)
+	if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
+		t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
+	}
+
+	rerun := ciPackedStart(base, dispatches)
+	h.workflowRun(suite, ciPackedPlatform, "workflow_dispatch", 2, rerun)
+	h.run(suite, "test", "success", 2, rerun.Add(time.Minute), rerun.Add(2*time.Minute))
+	h.run(suite, "test", "failure", 2, firstStart, firstEnd)
+	h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
+	_, recorded := h.recorded()
+	answers, _ = ciSelectRecorded(recorded, ciMap, []string{"test"}, true, head)
+	if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
+		t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
+	}
+}
+
 // A head whose workflow is dispatched again and again outgrows the listener's record bound. Each
 // delivery is still stored, and every reader of the record, the results read, its check states and
 // the settler, reads from it what it would read from a record that kept every run.
@@ -335,37 +368,6 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a partial rerun cannot hide two jobs that both failed", func(t *testing.T) {
-		h := &ciPackedHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
-		const suite = 500
-		base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
-		firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
-		h.workflowRun(suite, ciPackedPlatform, "workflow_dispatch", 1, base)
-		h.run(suite, "test", "failure", 1, firstStart, firstEnd)
-		h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
-		h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
-
-		const dispatches = 36
-		h.dispatchedPastTheBound(dispatches, base)
-		_, before := h.recorded()
-		head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
-		ciMap := cichecks.Map{Workflows: map[string]string{"test": ciPackedPlatform}}
-		answers, _ := ciSelectRecorded(before, ciMap, []string{"test"}, true, head)
-		if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
-			t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
-		}
-
-		rerun := ciPackedStart(base, dispatches)
-		h.workflowRun(suite, ciPackedPlatform, "workflow_dispatch", 2, rerun)
-		h.run(suite, "test", "success", 2, rerun.Add(time.Minute), rerun.Add(2*time.Minute))
-		h.run(suite, "test", "failure", 2, firstStart, firstEnd)
-		h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
-		_, recorded := h.recorded()
-		answers, _ = ciSelectRecorded(recorded, ciMap, []string{"test"}, true, head)
-		if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
-			t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
-		}
-	})
 	h := &ciPackedHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
 
 	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
@@ -387,25 +389,34 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 		}
 	})
 	h.compare("after the listed workflow runs")
-	if packed, size := h.packed(); packed {
-		t.Fatalf("the listed runs alone pack the record, at %d bytes, so no single delivery takes it past its bound", size)
-	}
 	var held, all int
 	for i := range dispatches {
 		start, rerun := ciPackedStart(base, i), i%7 == 3 && i != lateRerun
 		if i < listed && !rerun {
 			continue
 		}
-		if i >= listed {
-			h.dispatched(i, dispatches-1, start)
+		record := h.list
+		if i == listed {
+			if packed, size := h.packed(); packed {
+				t.Fatalf("the listed runs alone pack the record, at %d bytes, so no single delivery takes it past its bound", size)
+			}
+			record = func(deliver func()) { deliver() }
 		}
-		if rerun {
-			h.rerunFailed(i, dispatches-1, start, start.Add(9*time.Minute))
-		}
-		if i == rerunLate {
-			h.rerunFailed(lateRerun, dispatches-1, ciPackedStart(base, lateRerun), start.Add(9*time.Minute))
-		}
+		record(func() {
+			if i >= listed {
+				h.dispatched(i, dispatches-1, start)
+			}
+			if rerun {
+				h.rerunFailed(i, dispatches-1, start, start.Add(9*time.Minute))
+			}
+			if i == rerunLate {
+				h.rerunFailed(lateRerun, dispatches-1, ciPackedStart(base, lateRerun), start.Add(9*time.Minute))
+			}
+		})
 		held, all = h.compare(fmt.Sprintf("after workflow run %d", i))
+		if i == listed {
+			h.wantPacked()
+		}
 	}
 	h.wantPacked()
 	if held != all {
