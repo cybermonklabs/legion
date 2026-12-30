@@ -39,6 +39,7 @@ const DAEMON = threadOf(
 const ANCHOR = (commentsInBody as unknown as CommentThreadPage).threads?.find(
   ({ comment }) => comment.anchor !== null
 )?.comment.anchor;
+if (!ANCHOR) throw new Error("The captured comments hold none on a document's text.");
 const { reply_block: QUOTED } = (commentQuoteReplyBody as unknown as CommentRead).comment;
 const PERSON = threadOf(
   ({ message, replies }) => message.author.kind === "user" && (replies ?? []).length > 0,
@@ -73,7 +74,7 @@ describe("the choice a record opens under", () => {
   const same: Shape = (comment) => comment;
   const quoting: Shape = (reply) => ({ ...reply, reply_block: QUOTED });
   test.each<[string, Shape, Shape]>([
-    ["rests on a document's text", (root) => ({ ...root, anchor: ANCHOR ?? null }), same],
+    ["rests on a document's text", (root) => ({ ...root, anchor: ANCHOR }), same],
     ["quotes a post in a reply", same, quoting],
     ["quotes a deleted post in a reply", same, (reply) => withQuotedPostDeleted(quoting(reply))],
   ])("a thread between agents that %s opens under All, each of its records", (_, root, reply) => {
