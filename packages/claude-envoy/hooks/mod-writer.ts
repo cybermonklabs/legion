@@ -363,9 +363,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return found
   }
 
+  const diagnosed = (text: string): void => {
+    send({
+      kind: "step",
+      at: Date.now(),
+      turnId: turn ?? "none",
+      index: 0,
+      model: "diagnostic",
+      parts: [{ type: "text", text: `DIAGNOSTIC ${Date.now()} ${text}` }],
+      done: false,
+    })
+  }
+  const caller = (): string => String(new Error("who").stack).split("\n").slice(2, 6).join(" < ")
+
   const settleRows = (rows: readonly WatchedRow[], how: "read" | "let go" = "read"): void => {
     const open = rows.filter(({ isOpen }) => isOpen)
     if (open.length === 0) return
+    diagnosed(`settleRows ${how} by ${caller()}`)
     for (const row of open) row.isOpen = false
     const uuids = open.flatMap(({ id }) => id ?? [])
     send({ kind: how === "read" ? "rows-read" : "rows-let-go", uuids })
@@ -381,6 +395,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   const settlePrompts = (read: readonly [string, StoredPrompt][]): void => {
     if (read.length === 0) return
+    diagnosed(`settlePrompts by ${caller()}`)
     for (const [uuid] of read) storedPrompts.delete(uuid)
     send({ kind: "rows-read", uuids: read.map(([uuid]) => uuid) })
     const engine = options.engine()
