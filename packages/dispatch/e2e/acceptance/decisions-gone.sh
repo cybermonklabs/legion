@@ -53,6 +53,7 @@ sweep_grep() {
 readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|DECISIONS_STEP_INTERVAL|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
 readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
+readonly next_baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261223055711_baseline.up.sql
 readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
 readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
 readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-)*decisions-md'
@@ -85,7 +86,7 @@ kept_class() {
   case "$1" in
     "$catalog_migration") printf 'catalog-only-migration' ;;
     */CHANGELOG.md | CHANGELOG.md | */.changes/*) printf 'changelog' ;;
-    *_test.go | *.test.ts | *.test.tsx | */testdata/* | packages/dispatch/e2e/acceptance/* | packages/dispatch/e2e/fixtures/*) printf 'test-material' ;;
+    *_test.go | *.test.ts | *.test.tsx | */testdata/* | packages/envoy/internal/dispatch/api/apitest/* | packages/dispatch/e2e/acceptance/* | packages/dispatch/e2e/fixtures/*) printf 'test-material' ;;
   esac
 }
 
@@ -107,7 +108,7 @@ kept_comment_id() {
 }
 
 baseline_decisions_line() {
-  [[ "$1" == "$baseline_migration" && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
+  [[ ("$1" == "$baseline_migration" || "$1" == "$next_baseline_migration") && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
     sed -n '/^CREATE FUNCTION public\.decisions_documents()/,/^  \$\$;/=' "$sweep_root/$1" |
       grep -qxF "$2"
 }

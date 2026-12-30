@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -29,7 +30,7 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string
-	ParentStatusDeps     api.Deps
+	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
 	Events               *events.Broker
 	WebDistDir           string
