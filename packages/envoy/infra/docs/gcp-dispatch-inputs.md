@@ -635,6 +635,10 @@ Keep the `SET LOCAL` line: without it, a function `format` that another login ma
 
 Before running that SQL on a server that already has `dispatch_app`, `dispatch_open` or `dispatch_row_limited`, inspect its attributes (none of them may log in), memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: row security does not hold a role with any of those, and the migrations do not check for them.
 
+**The database's own settings.** From the release that holds the migration `20261230125920_one_process_maintenance` on, the migrations set a default of the database `databaseName` (`ALTER DATABASE … SET`), which needs the owner's rights.
+So `databaseUser` must own that database, or be a member of the role that owns it with `INHERIT`: on Cloud SQL, `cloudsqlsuperuser` owns a database made through the API, and a login made through the API is its member.
+A `databaseUser` with neither stops the migration Job at that migration with `must be owner of database`, or, with `migrateStep` off, each new server's start.
+
 **More than one Dispatch database on an instance.** `dispatch_app` and `dispatch_open` belong to the whole instance, and each Dispatch database grants them that database's tables.
 PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
 So the login of one Dispatch could connect to another's database, take one of these roles there and read and write its rows.
@@ -703,7 +707,7 @@ Its fields:
 
 - `otherDatabases`, 0 or more: the connections the instance keeps for its databases other than Dispatch's.
 
-- `roles`: each Deployment's budget, at least 1, for all of its pods together. Use each role entry's name as the key, except that the entry which runs `api` uses `server`. Without role entries, the single app Deployment uses `server`.
+- `roles`: each Deployment's budget, at least 1, for all of its pods together, and for the migrate Jobs that count with them (below). Use each role entry's name as the key, except that the entry which runs `api` uses `server`. Without role entries, the single app Deployment uses `server`.
   The matching budget is required for each Deployment and renders as `DISPATCH_CONNECTION_BUDGET`. A budget with no matching Deployment counts only against the instance.
   A non-API entry cannot be named `server` when `connectionBudget` is set: that key is reserved for the API entry.
 

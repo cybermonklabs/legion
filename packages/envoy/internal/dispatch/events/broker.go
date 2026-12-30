@@ -36,16 +36,38 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 	if b == nil {
 		return fmt.Errorf("event broker required")
 	}
+	locks, err := eventOwnerLocks(owners)
+	if err != nil {
+		return err
+	}
+	return store.LockOwners(ctx, tx, locks...)
+}
+
+// QueueLockOwners validates every event owner before queuing the primary locks.
+// what prefixes identified lock execution errors, as store.QueueLockOwners describes.
+func (b *Broker) QueueLockOwners(batch *store.WriteBatch, what string, owners ...model.Event) error {
+	if b == nil {
+		return fmt.Errorf("event broker required")
+	}
+	locks, err := eventOwnerLocks(owners)
+	if err != nil {
+		return err
+	}
+	store.QueueLockOwners(batch, what, locks...)
+	return nil
+}
+
+func eventOwnerLocks(owners []model.Event) ([]store.Owner, error) {
 	locks := make([]store.Owner, 0, len(owners))
 	for _, owner := range owners {
 		if _, err := eventOwnerKey(owner); err != nil {
-			return err
+			return nil, err
 		}
 		if lock, ok := eventOwnerLock(owner); ok {
 			locks = append(locks, lock)
 		}
 	}
-	return store.LockOwners(ctx, tx, locks...)
+	return locks, nil
 }
 
 func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []string, actor model.Actor) ([]model.Event, error) {
