@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const parkedRoot, parkedChild = "LEGION-207", "LEGION-208"
+const parkedLaunchRoot, parkedLaunchChild = "LEGION-207", "LEGION-208"
 
 type parkedChildBoard struct {
 	*readmitTaskBoard
@@ -70,15 +70,15 @@ type parkedChildRig struct {
 
 func newParkedChildRig(t *testing.T) *parkedChildRig {
 	t.Helper()
-	under := parkedRoot
-	root := record.Issue{Key: parkedRoot, Repo: secondDeathRepo, DefaultBranch: "main", GitHubRepo: secondDeathRepo, Project: "LEGION",
-		Tree: parkedRoot, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+	under := parkedLaunchRoot
+	root := record.Issue{Key: parkedLaunchRoot, Repo: secondDeathRepo, DefaultBranch: "main", GitHubRepo: secondDeathRepo, Project: "LEGION",
+		Tree: parkedLaunchRoot, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "U", LastDispatchSeq: 5, HandedOver: true}
 	child := root
-	child.Key, child.Title, child.Parent, child.Rank = parkedChild, "Child", &under, "V"
+	child.Key, child.Title, child.Parent, child.Rank = parkedLaunchChild, "Child", &under, "V"
 	r := &parkedChildRig{readmitTaskRig: newReadmitTaskRigOf(t, 3, root, child)}
 	r.snapshot.Revision, r.snapshot.Labeled = 5, false
-	r.snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parkedRoot, TaskKey: "default/child"}
+	r.snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parkedLaunchRoot, TaskKey: "default/child"}
 	r.parked = &parkedChildBoard{readmitTaskBoard: r.board, shown: r.snapshot, accept: 1}
 
 	repos := newRepositories("LEGION", ghrepo.Renames{})
@@ -123,22 +123,22 @@ func (r *parkedChildRig) shows(status string, revision int64) dispatch.WorkflowS
 
 func (r *parkedChildRig) saved() store.SavedTaskLaunch {
 	r.t.Helper()
-	rows, err := r.st.TaskLaunches(r.ctx, parkedChild, readmitTaskKey)
+	rows, err := r.st.TaskLaunches(r.ctx, parkedLaunchChild, readmitTaskKey)
 	if err != nil || len(rows) != 1 {
-		r.t.Fatalf("launch rows of %s = %+v, %v; want one", parkedChild, rows, err)
+		r.t.Fatalf("launch rows of %s = %+v, %v; want one", parkedLaunchChild, rows, err)
 	}
 	return rows[0]
 }
 
 func (r *parkedChildRig) record() record.Issue {
 	r.t.Helper()
-	return *readIssue(r.t, r.w.pool, parkedChild)
+	return *readIssue(r.t, r.w.pool, parkedLaunchChild)
 }
 
 func (r *parkedChildRig) decide(status string, revision int64) {
 	r.t.Helper()
 	shown := r.shows(status, revision)
-	local, err := r.w.readLocalTaskIssueFacts(r.ctx, parkedChild)
+	local, err := r.w.readLocalTaskIssueFacts(r.ctx, parkedLaunchChild)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -158,11 +158,11 @@ func (r *parkedChildRig) decide(status string, revision int64) {
 
 func (r *parkedChildRig) listed(seq int64) {
 	r.t.Helper()
-	under := parkedRoot
+	under := parkedLaunchRoot
 	r.shows("todo", seq)
-	summary := dispatch.IssueSummary{Key: parkedChild, ResolvedRepo: secondDeathRepo, Title: "Child", Status: "todo", Rank: "V", Parent: &under, LastSeq: seq}
+	summary := dispatch.IssueSummary{Key: parkedLaunchChild, ResolvedRepo: secondDeathRepo, Title: "Child", Status: "todo", Rank: "V", Parent: &under, LastSeq: seq}
 	if err := r.w.reconcileTaskAdmission(r.ctx, []dispatch.IssueSummary{summary}, true); err != nil {
-		r.t.Fatalf("the listing of %s at %d: %v", parkedChild, seq, err)
+		r.t.Fatalf("the listing of %s at %d: %v", parkedLaunchChild, seq, err)
 	}
 	if _, err := r.w.applyOwedAdmissionPass(r.ctx, "parked-child-"+time.Now().Format(time.RFC3339Nano), intake.OwedPass{Since: time.Now()}); err != nil {
 		r.t.Fatalf("the admission pass after the listing: %v", err)
@@ -225,7 +225,7 @@ func TestAParkedChildListedBackAtTodoLeavesNoLaunchThatDispatchRefusesForGood(t 
 				r.listed(todo.Revision)
 				r.tell("after the listing")
 				if got := r.record(); got.Generation != 1 {
-					t.Errorf("the listing started run %d of %s before the park was taken, want it left to its events", got.Generation, parkedChild)
+					t.Errorf("the listing started run %d of %s before the park was taken, want it left to its events", got.Generation, parkedLaunchChild)
 				}
 				events()
 			} else {
@@ -234,7 +234,7 @@ func TestAParkedChildListedBackAtTodoLeavesNoLaunchThatDispatchRefusesForGood(t 
 			}
 			r.tell("after the park, the todo and the listing")
 			if err := store.Transact(r.ctx, r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, parkedChild)
+				_, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, parkedLaunchChild)
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -247,7 +247,7 @@ func TestAParkedChildListedBackAtTodoLeavesNoLaunchThatDispatchRefusesForGood(t 
 
 			got := r.record()
 			if got.StoppedBy != "" || got.Generation < 2 {
-				t.Fatalf("%s stands at generation %d, stopped by %q; want its new run", parkedChild, got.Generation, got.StoppedBy)
+				t.Fatalf("%s stands at generation %d, stopped by %q; want its new run", parkedLaunchChild, got.Generation, got.StoppedBy)
 			}
 			if asked := r.parked.confirmations() - before; asked != 0 || r.saved().EndedAt == nil || len(r.board.releasedAttempts()) == 0 {
 				t.Errorf("the new run asked Dispatch %d more times for the launch of the parked run; it ended at %v, released attempts %v; want it released, ended and asked for no more",
