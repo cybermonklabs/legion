@@ -211,7 +211,7 @@ Coverage fold and recount take one transaction-scoped lock, so a fold cannot add
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease because the two configurations in a rolling release must each run their own repair rather than let the older process stand in for the newer one.
 
-### Preparing the permanent search-upkeep switch
+### The switch to search upkeep
 
 Deploy the queue-aware block reader and the repairs that restore current issue and window text before preparing the schema.
 Every serving process and the oldest permitted rollback release must hold those changes.
@@ -232,19 +232,13 @@ The repair then stores which comparison failed as the owner's `reason`, leaves t
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again; its text and its vectors are right.
 
 `20261230112100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
-Never delete that record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
-The older trigger functions and their probe still behave as before; the record alone does not stop them.
+None of these migrations changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the record alone does not stop their work.
 
-A rollback of the application image needs no schema downgrade.
-The down files of the record and of the window writer refuse once the record exists.
-Before the activation, undo the record's migration before the window writer's.
-Remove the repair's tables only after every process that uses them has stopped.
-
-Before a later deployment changes the probe, record the version of the window writer's migration and the database time after its commit.
+Before the deployment that changes the probe, record the version of the window writer's migration and the database time after its commit.
 From a fresh connection that can read every session, confirm that no serving transaction started before that time remains, that no prepared transaction remains, and that no session in a transaction hides its start.
 A call that was already open can still run the earlier function body, so neither the migration's time nor a completed window marker replaces this check.
 
-Before a deployment that needs correct block IDs, confirm `completed_at is not null` in `embedding_window_membership_repair`.
+Before that deployment, also confirm `completed_at is not null` in `embedding_window_membership_repair`.
 The schema allows it only when the earlier transactions have ended, all owners are listed and none is left without a reason.
 Then judge the owners that kept their old block IDs, by reason:
 
@@ -256,6 +250,39 @@ order by count(*) desc;
 ```
 
 A row with no reason is an owner that the repair still tries.
+
+In that later deployment, `20261230131500_search_upkeep_switch_functions` makes the older trigger functions return before their work once the permanent record exists, and the compatibility probe then answers false.
+It does not replace the window writer.
+Until a database has switched, the older triggers copy changed issue text into `embeddings` and maintain `search_coverage_counts` inside each write's transaction.
+Afterward, changed text waits for its vector in `embedding_queue` alone, and servers stop folding, recounting and reading the older counts.
+To see whether a database has switched, run `select public.search_upkeep_has_switched();`.
+A look in `pg_trigger` cannot tell, because it finds the older triggers before and after the switch.
+A migration that replaces the function of an older trigger must keep its test of the switch ahead of its work.
+
+Never delete the record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
+`dispatch-seed` and the identity reset of a restored corpus clear the activation for a refill, and keep waiting text, marking and the record; the end-to-end suite's reset empties the queue with its source texts and keeps the record.
+Until that refill finishes, the coverage routes of a switched database answer `503 SEARCH_COVERAGE_NOT_FILLED`.
+No serving process clears the activation of a switched database.
+
+**Rolling back a switched database.**
+An image rollback needs no schema change, but go back only to a release that holds search upkeep (cybermonklabs/legion#6816) and both of these fixes (cybermonklabs/legion#16141):
+
+- The embedding state of a block counts text that waits in `embedding_queue`.
+  A release without this fix reports a block as embedded while its newer text still waits.
+
+- An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
+  A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
+
+A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
+The down files of the switch, its functions and the writer repair refuse before they change anything once the record exists.
+Before the switch, undo the conditional functions first, then the record, then the window writer.
+Remove the window repair's tables only after every process that uses them has stopped.
+
+**Removing the older triggers.**
+A later release can remove the older triggers and their functions, tables and columns once no release that still runs, or that a rollback may go back to, needs them, and can remove an index once no such release reads it.
+Each of those releases must also hold a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
+Each removal step must take that table in `exclusive` mode first and keep it until its commit.
+The removal must refuse a database that has not switched while text waits in its `embeddings` rows, because no server would move that text to `embedding_queue` afterwards.
 
 ### Waiting for the query embedding
 

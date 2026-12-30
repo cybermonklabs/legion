@@ -647,7 +647,7 @@ func TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff(t *testing.T) {
 		t.Run(configured.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			database := storetest.Open(t)
+			database := openBeforeUpkeepSwitch(t)
 			q := database.Pool
 			states := seedEveryCoverageState(t, database)
 			const project = "OFFT"
@@ -1060,7 +1060,7 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			database := storetest.Open(t)
+			database := openBeforeUpkeepSwitch(t)
 			const titled = "ORCL-1"
 			seedIssue(t, database, "ORCL", titled, "A title written again with its trigger off")
 			embedRowAs(t, database.Pool, "issue", titled, configuredIdentity)

@@ -260,6 +260,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229230807_workflow_step_aggregate_views":      {},
 		"20261230112200_embedding_window_membership_repair": {},
 		"20261230112300_embedding_queue_by_owner":           {},
+		"20261230131500_search_upkeep_switch_functions": {
+			"search_upkeep_state": {"ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

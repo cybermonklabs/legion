@@ -962,6 +962,20 @@ dispatch_release_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+[
+    dispatch_release_build(
+        name = "dispatch_upkeep_%s" % build,
+        recipe = dispatch_release_recipe("dispatch_upkeep_%s_source" % build),
+        source = "@dispatch_upkeep_%s_source//:release" % build,
+        tags = ["manual"],
+        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    )
+    for build in [
+        "expanded",
+        "release_before",
+    ]
+]
+
 genrule(
     name = "pinned_jq",
     srcs = ["//bazel/tools:jq"],
