@@ -60,6 +60,7 @@ go_test(
         "googleaccounts_test.go",
         "heldtoken_test.go",
         "legion_daemon_prefix_test.go",
+        "mail_projects_test.go",
         "membership_held_test.go",
         "principal_test.go",
         "resultstoken_test.go",

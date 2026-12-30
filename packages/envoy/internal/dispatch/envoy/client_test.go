@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1444,6 +1445,7 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
+	topic := subjectnamestest.RoleTopic(role)
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -1454,17 +1456,17 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	}{
 		{
 			name: "a live holder took it", status: http.StatusOK,
-			body: `{"event_id":"envelope-1","topic":"notifications.role.` + role + `","holder":"s1","holder_state":"live"}`,
+			body: `{"event_id":"envelope-1","topic":"` + topic + `","holder":"s1","holder_state":"live"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-1", Session: "s1"},
 		},
 		{
 			name: "the role's Legion daemon was handed it for the role's stopped agent", status: http.StatusOK,
-			body: `{"event_id":"handed-off-1","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
+			body: `{"event_id":"handed-off-1","topic":"` + topic + `","recipient":"stopped-2"}`,
 			want: RolePublishResult{EnvelopeID: "handed-off-1", Session: "stopped-2"},
 		},
 		{
 			name: "control: a 200 naming neither a holder nor a recipient", status: http.StatusOK,
-			body: `{"event_id":"envelope-3","topic":"notifications.role.` + role + `"}`,
+			body: `{"event_id":"envelope-3","topic":"` + topic + `"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-3"},
 		},
 		{
@@ -1518,7 +1520,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 				ExpectsReply:   "optional",
 			})
 			want := map[string]any{
-				"topic": "notifications.role." + role, "source": "dispatch", "message": "Who planned this?",
+				"topic": topic, "source": "dispatch", "message": "Who planned this?",
 				"payload":         `{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`,
 				"idempotency_key": "message-1:aside", "urgency": "high", "expects_reply": "optional", "keep": true,
 				"dispatch_post": map[string]any{"kind": testPublishedPost.Kind, "id": testPublishedPost.ID},

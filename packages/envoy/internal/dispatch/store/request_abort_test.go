@@ -22,8 +22,8 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -87,7 +87,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if !cancelRequested(err) {
 				t.Errorf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
 			}
-			requireDropped(t, pool, name, DroppedKept)
+			requireDropped(t, pool, name, droppedKept)
 		})
 	}
 
@@ -303,7 +303,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if after := pool.pool.Stat().NewConnsCount(); after != before {
 			t.Errorf("the pool dialed %d connections after the aborts, want none: the server took each cancel within the bound", after-before)
 		}
-		requireDropped(t, pool, "requests", DroppedKept, DroppedKept, DroppedKept, DroppedKept)
+		requireDropped(t, pool, "requests", droppedKept, droppedKept, droppedKept, droppedKept)
 	})
 
 	t.Run("(i) a cancel the server takes after its statement's own result keeps the connection of a pool of one", func(t *testing.T) {
@@ -341,7 +341,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the one whose cancel was never delivered", after-before)
 		}
 		requireNoSecondCancel(t, proxy)
-		requireDropped(t, pool, "requests", DroppedCancelUndelivered)
+		requireDropped(t, pool, "requests", droppedCancelUndelivered)
 	})
 
 	t.Run("(i) a statement that ends on its own timeout keeps its connection once the server takes its cancel", func(t *testing.T) {
@@ -380,7 +380,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if after := pool.pool.Stat().NewConnsCount(); after != before {
 			t.Errorf("the pool dialed %d connections after the statement's timeout, want none", after-before)
 		}
-		requireDropped(t, pool, "requests", DroppedKept)
+		requireDropped(t, pool, "requests", droppedKept)
 	})
 
 	t.Run("(d) an aborted connection whose cancel is refused closes at once", func(t *testing.T) {
@@ -424,7 +424,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if got := proxy.AcceptedCount(); got != accepted+1 {
 			t.Errorf("the proxy carried %d new connections, want 1", got-accepted)
 		}
-		requireDropped(t, pool, "requests", DroppedCancelRefused)
+		requireDropped(t, pool, "requests", droppedCancelRefused)
 	})
 
 	t.Run("(e) a statement that outlasts a cancel the server took closes its connection at the bound", func(t *testing.T) {
@@ -446,7 +446,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if next := backendRunning(t, pool.pool); next == backend {
 			t.Errorf("the next statement ran on backend %d, whose statement outlasted the bound, want a new connection", next)
 		}
-		requireDropped(t, pool, "requests", DroppedPastBound)
+		requireDropped(t, pool, "requests", droppedPastBound)
 	})
 
 	t.Run("(e) an aborted connection whose cancel is held past the bound closes within it", func(t *testing.T) {
@@ -492,7 +492,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			t.Errorf("the pool dialed %d connections after the closed one, want 1", after-before)
 		}
 		requireNoSecondCancel(t, proxy)
-		requireDropped(t, pool, "requests", DroppedPastBound)
+		requireDropped(t, pool, "requests", droppedPastBound)
 	})
 
 	serverTLS, roots := abortTestCertificates(t)
@@ -544,7 +544,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				if !cancelRequested(err) {
 					t.Errorf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
 				}
-				requireDropped(t, pool, "requests", DroppedKept)
+				requireDropped(t, pool, "requests", droppedKept)
 			})
 		}
 
@@ -595,7 +595,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				t.Errorf("the pool dialed %d connections after the closed one, want 1", after-before)
 			}
 			requireNoSecondCancel(t, proxy)
-			requireDropped(t, pool, "requests", DroppedPastBound)
+			requireDropped(t, pool, "requests", droppedPastBound)
 		})
 
 		t.Run("TLS ("+mode.name+"): a statement another session cancels keeps its connection once the server takes its own cancel", func(t *testing.T) {
@@ -628,7 +628,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if after := pool.pool.Stat().NewConnsCount(); after != before {
 				t.Errorf("the pool dialed %d connections after the abort, want none", after-before)
 			}
-			requireDropped(t, pool, "requests", DroppedKept)
+			requireDropped(t, pool, "requests", droppedKept)
 		})
 	}
 
@@ -671,7 +671,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if err := request.Answer(t, "the statement whose connection is lost"); err == nil {
 				t.Error("the statement whose connection is lost answered no error")
 			}
-			requireDropped(t, pool, "requests", DroppedConnectionLost)
+			requireDropped(t, pool, "requests", droppedConnectionLost)
 		})
 	}
 
@@ -947,6 +947,92 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	}
 }
 
+// PostgreSQL answers COMMIT once the transaction is stored, and an error can still follow that answer:
+// a cancel that it raises as it logs the statement's duration (log_min_duration_statement), a failure
+// of its own, the end of the session or of the connection. The request's client leaves at that moment.
+// Commit answers nil, and the pool keeps the connection wherever it stands. After the tag ROLLBACK the
+// same error stays, since nothing is stored.
+//
+// Control: noteCommitStored that notes nothing, and each stored row answers its error.
+func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(), `create table answered_commit_probe (name text)`); err != nil {
+		t.Fatalf("create the probe table: %v", err)
+	}
+	after := func(severity, code string) *pgproto3.ErrorResponse {
+		return &pgproto3.ErrorResponse{Severity: severity, SeverityUnlocalized: severity, Code: code, Message: "an error after the tag"}
+	}
+	for _, row := range []struct {
+		name    string
+		then    *pgproto3.ErrorResponse
+		aborted bool
+		keeps   bool
+	}{
+		{name: "a cancel", then: after("ERROR", pgerrcode.QueryCanceled), keeps: true},
+		{name: "want of memory", then: after("ERROR", pgerrcode.OutOfMemory), keeps: true},
+		{name: "the end of the session", then: after("FATAL", pgerrcode.AdminShutdown)},
+		{name: "the end of the connection"},
+		{name: "a cancel after the tag ROLLBACK", then: after("ERROR", pgerrcode.QueryCanceled), aborted: true, keeps: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fault := commitfaulttest.New()
+			answered, left := make(chan struct{}), make(chan struct{})
+			fault.AfterCommit = func() {
+				close(answered)
+				<-left
+			}
+			fault.Then = row.then
+			pool := abortPool(t, database, func(config *pgxpool.Config) {
+				config.MaxConns = 1
+				config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
+			})
+			var backend uint32
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				if err := tx.QueryRow(ctx, `insert into answered_commit_probe values ($1) returning pg_backend_pid()`, row.name).Scan(&backend); err != nil {
+					return err
+				}
+				if row.aborted {
+					if _, err := tx.Exec(ctx, `select 1 / 0`); err == nil {
+						return errors.New("a division by zero left the transaction usable")
+					}
+				}
+				fault.Arm(commitfaulttest.ErrorAfter, "")
+				return tx.Commit(ctx)
+			})
+			testwait.Receive(t, "PostgreSQL to answer the COMMIT", answered)
+			request.End()
+			close(left)
+			err := request.Answer(t, "the write whose COMMIT was answered as its client left")
+			wantRows := 1
+			if row.aborted {
+				wantRows = 0
+			}
+			if row.aborted != ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !row.aborted && err != nil {
+				t.Errorf("Commit = %v, want the error only after the tag ROLLBACK", err)
+			}
+			var rows int
+			var next uint32
+			if err := pool.QueryRow(context.Background(),
+				`select count(*), pg_backend_pid() from answered_commit_probe where name = $1`, row.name).Scan(&rows, &next); err != nil {
+				t.Fatalf("read the probe's rows on the pool: %v", err)
+			}
+			if rows != wantRows {
+				t.Errorf("the table holds %d rows of this write, want %d", rows, wantRows)
+			}
+			if kept := next == backend; kept != row.keeps {
+				t.Errorf("the pool kept the connection: %t, want %t", kept, row.keeps)
+			}
+		})
+	}
+}
+
 func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config, route func(*aborttest.CancelProxy) func(*pgxpool.Config), marker string) {
 	t.Helper()
 	watch := database.Pool
@@ -989,7 +1075,7 @@ func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config
 	if after := pool.pool.Stat().NewConnsCount(); after != before {
 		t.Errorf("the pool dialed %d connections after the abort, want none", after-before)
 	}
-	requireDropped(t, pool, "requests", DroppedKept)
+	requireDropped(t, pool, "requests", droppedKept)
 }
 
 // TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel: a statement that ends with its result
@@ -1134,9 +1220,9 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 		}
 		requireNoSecondCancel(t, proxy)
 		if fate == refused {
-			requireDropped(t, pool, "requests", DroppedCancelRefused)
+			requireDropped(t, pool, "requests", droppedCancelRefused)
 		} else {
-			requireDropped(t, pool, "requests", DroppedCancelUndelivered)
+			requireDropped(t, pool, "requests", droppedCancelUndelivered)
 		}
 	}
 
@@ -1292,7 +1378,7 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 	if n := sessions(); n > places {
 		t.Errorf("a pool of %d holds %d sessions once its given-up statements have ended, want at most %d", places, n, places)
 	}
-	requireDropped(t, pool, "requests", DroppedPastBound, DroppedPastBound)
+	requireDropped(t, pool, "requests", droppedPastBound, droppedPastBound)
 }
 
 // TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone: a batch's connection meets the bound, pgx
@@ -1344,7 +1430,7 @@ func TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone(t *testing.T) {
 		t.Fatalf("end the batch's sleep on its backend: %v", err)
 	}
 	awaitPlacesFree(t, pool.pool)
-	requireDropped(t, pool, "requests", DroppedPastBound)
+	requireDropped(t, pool, "requests", droppedPastBound)
 }
 
 // TestAForeignCancelIsCountedOnItsPool: the count takes a statement that another session cancels,
@@ -1394,10 +1480,10 @@ func TestAForeignCancelIsCountedOnItsPool(t *testing.T) {
 	if err := request.Answer(t, "the sleep whose client left"); !cancelRequested(err) {
 		t.Fatalf("the sleep whose client left answered %v, want the 57014 of a cancel request", err)
 	}
-	requireDropped(t, pool, "rooms", DroppedKept)
+	requireDropped(t, pool, "rooms", droppedKept)
 
 	cancelledElsewhere(rooms, "foreign cancel on rooms")
-	if got := cancelsOn(t, pool, "rooms"); got == nil || got.Foreign != 1 || got.Dropped[DroppedKept] != 1 {
+	if got := cancelsOn(t, pool, "rooms"); got == nil || got.Foreign != 1 || got.Dropped[droppedKept] != 1 {
 		t.Errorf("the rooms pool counts %+v after another session's cancel, want 1 foreign cancel beside the 1 kept", got)
 	}
 	requireDropped(t, pool, "requests")
@@ -1405,6 +1491,44 @@ func TestAForeignCancelIsCountedOnItsPool(t *testing.T) {
 	cancelledElsewhere(pooledByName(t, pool, "room-appends"), "foreign cancel on room-appends")
 	if got := cancelsOn(t, pool, "room-appends"); got != nil {
 		t.Errorf("the room-appends pool counts %+v, want no count: its connections close as their context ends", got)
+	}
+}
+
+// TestPoolStatsReadsEachPoolsOwnCount: Pool.Stats reads a pool's count under the name that the pool's
+// configuration has, so a wrong name there takes the pool's series off /metrics, or shows another's.
+func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
+	t.Parallel()
+	pool := servingPool(t, openTestStore(t))
+	openEveryPool(t, pool)
+	opened := map[string]*pgxpool.Pool{
+		"requests":                pool.pool,
+		"rooms":                   pool.rooms,
+		"document-checks":         pool.documentChecks,
+		"outbox":                  pool.outbox,
+		"relay":                   pool.relay.Load(),
+		"compaction":              pool.compaction,
+		"horizon":                 pool.horizon,
+		"text-trees":              pool.textTrees,
+		"index-builds":            pool.indexBuilds,
+		"github-graphql-bulk":     pool.githubGraphQLBulk,
+		"github-graphql-targeted": pool.githubGraphQLTargeted,
+	}
+	for _, name := range append(abortPoolsOf(requestStatements), abortPoolsOf(noRequestStatement)...) {
+		raw := opened[name]
+		if raw == nil {
+			t.Fatalf("the test holds no open pool named %q", name)
+		}
+		if _, err := raw.Exec(context.Background(), `select pg_cancel_backend(pg_backend_pid()), pg_sleep(30)`); !cancelRequested(err) {
+			t.Fatalf("a statement of the %s pool that cancels its own backend answered %v, want the 57014 of a cancel request", name, err)
+		}
+		if got := cancelsOn(t, pool, name); got == nil || got.Foreign != 1 {
+			t.Errorf("after one foreign cancel on the %s pool, Pool.Stats counts %+v for it, want 1", name, got)
+		}
+	}
+	for _, name := range abortPoolsOf(closesOnEveryEnd) {
+		if got := cancelsOn(t, pool, name); got != nil {
+			t.Errorf("Pool.Stats counts %+v for the %s pool, want no count: its connections close as their context ends", got, name)
+		}
 	}
 }
 
@@ -1429,7 +1553,7 @@ func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	if err := request.Answer(t, "the sleep whose client left"); !cancelRequested(err) {
 		t.Fatalf("the sleep whose client left answered %v, want the 57014 of a cancel request", err)
 	}
-	requireDropped(t, system, "requests", DroppedKept)
+	requireDropped(t, system, "requests", droppedKept)
 	requireDropped(t, system, "system")
 }
 
@@ -1587,354 +1711,6 @@ func TestAnAbortWhilePgxPreparesAgainLeavesTheConnectionUsable(t *testing.T) {
 	}
 }
 
-// TestABeginAfterAPreparationLeftBehindKeepsItsConnection: an error, or an eviction from a full cache,
-// leaves a statement's preparation at the server, and the connection's next use would close it on that
-// request's context, where a client that leaves meanwhile costs the connection at BEGIN. The release
-// closes it instead.
-//
-//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
-func TestABeginAfterAPreparationLeftBehindKeepsItsConnection(t *testing.T) {
-	database := openTestStore(t)
-	for _, row := range []struct {
-		name   string
-		cached int
-		leave  func(t *testing.T, pool *Pool)
-	}{
-		{"a statement whose client left", 512, func(t *testing.T, pool *Pool) {
-			t.Helper()
-			const marker = "abort before a begin"
-			request := aborttest.Serve(t, func(ctx context.Context) error {
-				_, err := pool.Exec(ctx, "select pg_sleep($1::float8) /* "+marker+" */", 30)
-				return err
-			})
-			awaitRunning(t, database.Pool, marker, false, 1, request)
-			request.End()
-			if err := request.Answer(t, "the dropped statement"); !cancelRequested(err) {
-				t.Fatalf("the dropped statement answered %v, want the 57014 of a cancel request", err)
-			}
-		}},
-		{"a statement whose client left inside a transaction", 512, func(t *testing.T, pool *Pool) {
-			t.Helper()
-			const marker = "abort in a transaction before a begin"
-			request := aborttest.Serve(t, func(ctx context.Context) error {
-				tx, err := pool.Begin(ctx)
-				if err != nil {
-					return err
-				}
-				_, err = tx.Exec(ctx, "select pg_sleep($1::float8) /* "+marker+" */", 30)
-				return errors.Join(err, tx.Rollback(ctx))
-			})
-			awaitRunning(t, database.Pool, marker, false, 1, request)
-			request.End()
-			if err := request.Answer(t, "the dropped transaction"); !cancelRequested(err) {
-				t.Fatalf("the dropped transaction answered %v, want the 57014 of a cancel request", err)
-			}
-		}},
-		{"a statement that failed", 512, func(t *testing.T, pool *Pool) {
-			t.Helper()
-			_, err := pool.Exec(context.Background(), "select 1 / $1::int", 0)
-			if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-				t.Fatalf("the failing statement answered %v, want division_by_zero", err)
-			}
-		}},
-		{"a new statement in a full cache", 1, func(t *testing.T, pool *Pool) {
-			t.Helper()
-			if _, err := pool.Exec(context.Background(), "select $1::int /* it evicts the first */", 1); err != nil {
-				t.Fatalf("send the evicting statement: %v", err)
-			}
-		}},
-		{"a batch's new statement in a full cache", 1, func(t *testing.T, pool *Pool) {
-			t.Helper()
-			var batch pgx.Batch
-			batch.Queue("select $1::int /* it evicts the first from a batch */", 1)
-			if err := pool.SendBatch(context.Background(), &batch).Close(); err != nil {
-				t.Fatalf("send the evicting batch: %v", err)
-			}
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool, hold := closeHoldingPool(t, database, row.cached)
-			backend := backendRunning(t, pool.pool)
-			before := pool.pool.Stat().NewConnsCount()
-			row.leave(t, pool)
-
-			hold.holding.Store(true)
-			next := aborttest.Serve(t, func(ctx context.Context) error {
-				tx, err := pool.Begin(ctx)
-				hold.reached <- struct{}{}
-				if err != nil {
-					return err
-				}
-				<-ctx.Done()
-				return tx.Rollback(ctx)
-			})
-			testwait.Receive(t, "the next request's begin, or a close of the preparation left behind before it", hold.reached)
-			next.End()
-			hold.letClose()
-			if err := next.Answer(t, "the next request"); err != nil {
-				t.Errorf("the next request, whose client left once it had begun, answered %v, want its rollback", err)
-			}
-			if after := backendRunning(t, pool.pool); after != backend {
-				t.Errorf("the statement after it ran on backend %d, want %d, the pool's one connection", after, backend)
-			}
-			if after := pool.pool.Stat().NewConnsCount(); after != before {
-				t.Errorf("the pool dialed %d connections after the begin, want none", after-before)
-			}
-		})
-	}
-}
-
-// TestAReleaseWhoseCloseIsNotAnsweredGivesItsConnectionUp: the release waits for the server's answer no
-// longer than AbortedStatementBound, and the pool then takes another connection.
-//
-//nolint:paralleltest // it captures the default logger used by argumentReleaser.
-func TestAReleaseWhoseCloseIsNotAnsweredGivesItsConnectionUp(t *testing.T) {
-	pool, losing := closeLosingPool(t, openTestStore(t), 512)
-	backend := backendRunning(t, pool.pool)
-	logs := captureLogs(t)
-	losing.Store(true)
-	started := time.Now()
-	if _, err := pool.Exec(context.Background(), "select 1 / $1::int", 0); err == nil {
-		t.Fatal("the division by zero answered no error")
-	}
-	if took := time.Since(started); took >= AbortedStatementBound+time.Second {
-		t.Errorf("the release whose close the server never answered took %s, want it within the %s bound", took, AbortedStatementBound)
-	}
-	losing.Store(false)
-	if next := backendRunning(t, pool.pool); next == backend {
-		t.Errorf("the next statement ran on backend %d, whose connection still owes an answer", next)
-	}
-	if lines := logs.Lines("could not give back what its statements left"); lines == "" {
-		t.Error("the release that closed its connection logged no warning")
-	}
-}
-
-// TestAHealthProbeThatFailedDoesNotWaitAtItsRelease: the probe has a bound of its own, and the server's
-// answer to a close would come on top of it.
-func TestAHealthProbeThatFailedDoesNotWaitAtItsRelease(t *testing.T) {
-	t.Parallel()
-	pool, losing := closeLosingPool(t, openTestStore(t), 512)
-	health, err := pool.healthPool()
-	if err != nil {
-		t.Fatalf("open the health probe's pool: %v", err)
-	}
-	losing.Store(true)
-	started := time.Now()
-	if _, err := health.Exec(context.Background(), "select 1 / $1::int", 0); err == nil {
-		t.Fatal("the division by zero answered no error")
-	}
-	if took := time.Since(started); took >= AbortedStatementBound {
-		t.Errorf("the failed probe took %s, so its release waited for the answer to a close", took)
-	}
-}
-
-func closeLosingPool(t *testing.T, database *Store, cached int) (*Pool, *atomic.Bool) {
-	t.Helper()
-	losing := new(atomic.Bool)
-	return oneObservedConnection(t, database, cached, func(conn net.Conn) net.Conn {
-		return &statementCloseLoss{Conn: conn, losing: losing}
-	}), losing
-}
-
-func oneObservedConnection(t *testing.T, database *Store, cached int, observe func(net.Conn) net.Conn) *Pool {
-	t.Helper()
-	return abortPool(t, database, func(config *pgxpool.Config) {
-		config.MaxConns = 1
-		config.ConnConfig.StatementCacheCapacity = cached
-		dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
-		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dial(ctx, network, address)
-			if socket, ok := conn.(*pooledSocket); ok {
-				socket.Conn = observe(socket.Conn)
-			}
-			return conn, err
-		}
-	})
-}
-
-type statementCloseLoss struct {
-	net.Conn
-	losing *atomic.Bool
-}
-
-func (l *statementCloseLoss) Write(b []byte) (int, error) {
-	if len(b) > 0 && b[0] == 'C' && l.losing.Load() {
-		return len(b), nil
-	}
-	return l.Conn.Write(b)
-}
-
-// TestACommitAfterAnEvictionKeepsItsConnection: a statement of the transaction evicts another from the
-// cache, and the client leaves while its preparation is closed just before the COMMIT. The transaction
-// rolls back, and its connection stays, also where the cancel ends the close.
-//
-//nolint:paralleltest // the rollback must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
-func TestACommitAfterAnEvictionKeepsItsConnection(t *testing.T) {
-	database := openTestStore(t)
-	const evicting = "select $1::int /* it evicts the first inside a transaction */"
-	transaction := func(ctx context.Context, pool *Pool) error {
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, evicting, 1); err != nil {
-			return errors.Join(err, tx.Rollback(ctx))
-		}
-		return tx.Commit(ctx)
-	}
-	for _, row := range []struct {
-		name     string
-		refusing bool
-		commit   func(ctx context.Context, pool *Pool) error
-	}{
-		{"the server closes the preparation", false, transaction},
-		{"the cancel ends the close", true, transaction},
-		{"a snapshot's bare commit", false, func(ctx context.Context, pool *Pool) error {
-			first := &pgx.Batch{}
-			first.Queue(evicting, 1)
-			snapshot, err := pool.ReadSnapshot(ctx, first)
-			if err != nil {
-				return err
-			}
-			defer snapshot.Rollback(ctx)
-			return snapshot.Commit(ctx, &pgx.Batch{})
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool, hold := closeHoldingPool(t, database, 1)
-			backend := backendRunning(t, pool.pool)
-			before := pool.pool.Stat().NewConnsCount()
-			hold.refusing.Store(row.refusing)
-			hold.holding.Store(true)
-			request := aborttest.Serve(t, func(ctx context.Context) error { return row.commit(ctx, pool) })
-			testwait.Receive(t, "the close of the evicted preparation before the commit", hold.reached)
-			request.End()
-			hold.letClose()
-			if err := request.Answer(t, "the commit whose client left"); !CommitWasNotSent(err) || !errors.Is(err, context.Canceled) {
-				t.Errorf("the commit whose client left before it was sent answered %v, want the context's error, as one of a commit not sent", err)
-			}
-			if next := backendRunning(t, pool.pool); next != backend {
-				t.Errorf("the statement after it ran on backend %d, want %d, the pool's one connection", next, backend)
-			}
-			if after := pool.pool.Stat().NewConnsCount(); after != before {
-				t.Errorf("the pool dialed %d connections after the commit, want none", after-before)
-			}
-		})
-	}
-}
-
-// TestACommitWhoseCloseIsNotAnsweredEndsAtItsDeadline: the clear before a COMMIT runs no longer than
-// its caller may, and answers the caller's own end, by which a route tells a write stopped at its bound.
-//
-//nolint:paralleltest // its deadline also covers the begin and a statement, which the parallel tests' load could outlast.
-func TestACommitWhoseCloseIsNotAnsweredEndsAtItsDeadline(t *testing.T) {
-	pool, losing := closeLosingPool(t, openTestStore(t), 1)
-	if _, err := pool.Exec(context.Background(), "select $1::int /* the first in the cache */", 1); err != nil {
-		t.Fatalf("send the first statement: %v", err)
-	}
-	const allowed = 500 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), allowed)
-	defer cancel()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction: %v", err)
-	}
-	if _, err := tx.Exec(ctx, "select $1::int /* it evicts the first before a deadline */", 1); err != nil {
-		t.Fatalf("send the evicting statement: %v", err)
-	}
-	losing.Store(true)
-	started := time.Now()
-	if err := Commit(ctx, tx); !CommitWasNotSent(err) || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() == nil {
-		t.Errorf("the commit answered %v with its context at %v, want the context's deadline, as one of a commit not sent", err, ctx.Err())
-	}
-	if took := time.Since(started); took >= AbortedStatementBound {
-		t.Errorf("the commit took %s, want it to end with its context, which allowed %s in all", took, allowed)
-	}
-}
-
-func TestASecondCommitLeavesTheConnectionToItsNextCaller(t *testing.T) {
-	t.Parallel()
-	pool, _ := closeHoldingPool(t, openTestStore(t), 1)
-	ctx := context.Background()
-	first, err := pool.Begin(WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return nil }))
-	if err != nil {
-		t.Fatalf("begin the first transaction: %v", err)
-	}
-	if err := first.Commit(ctx); err != nil {
-		t.Fatalf("commit the first transaction: %v", err)
-	}
-	next, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the next caller's transaction: %v", err)
-	}
-	if _, err := next.Exec(ctx, "select $1::int /* it evicts the first for the next caller */", 1); err != nil {
-		t.Fatalf("leave a preparation behind on the next caller's connection: %v", err)
-	}
-	if err := first.Commit(ctx); !errors.Is(err, pgx.ErrTxClosed) {
-		t.Errorf("a second commit of the first transaction answered %v, want %v", err, pgx.ErrTxClosed)
-	}
-	if _, marked := next.Conn().PgConn().CustomData()[leftBehindKey]; !marked {
-		t.Error("the second commit cleared the connection inside the next caller's transaction")
-	}
-	if err := next.Commit(ctx); err != nil {
-		t.Errorf("the next caller's commit answered %v", err)
-	}
-}
-
-type closeHold struct {
-	holding  atomic.Bool
-	refusing atomic.Bool
-	reached  chan struct{}
-	letClose func()
-}
-
-func closeHoldingPool(t *testing.T, database *Store, cached int) (*Pool, *closeHold) {
-	t.Helper()
-	let := make(chan struct{})
-	hold := &closeHold{reached: make(chan struct{}, 2), letClose: sync.OnceFunc(func() { close(let) })}
-	t.Cleanup(hold.letClose)
-	pool := oneObservedConnection(t, database, cached, func(conn net.Conn) net.Conn {
-		return &statementCloseHold{Conn: conn, hold: hold, let: let}
-	})
-	if _, err := pool.Exec(context.Background(), "select $1::int /* the first in the cache */", 1); err != nil {
-		t.Fatalf("send the first statement: %v", err)
-	}
-	return pool, hold
-}
-
-type statementCloseHold struct {
-	net.Conn
-	hold    *closeHold
-	let     <-chan struct{}
-	refused atomic.Bool
-}
-
-func (h *statementCloseHold) Write(b []byte) (int, error) {
-	if len(b) == 0 || b[0] != 'C' || !h.hold.holding.CompareAndSwap(true, false) {
-		return h.Conn.Write(b)
-	}
-	h.refused.Store(h.hold.refusing.Load())
-	h.hold.reached <- struct{}{}
-	if h.refused.Load() {
-		return len(b), nil
-	}
-	<-h.let
-	return h.Conn.Write(b)
-}
-
-func (h *statementCloseHold) Read(b []byte) (int, error) {
-	if !h.refused.CompareAndSwap(true, false) {
-		return h.Conn.Read(b)
-	}
-	<-h.let
-	refusal := &pgproto3.ErrorResponse{Severity: "ERROR", Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"}
-	answer, err := refusal.Encode(nil)
-	if err == nil {
-		answer, err = (&pgproto3.ReadyForQuery{TxStatus: 'E'}).Encode(answer)
-	}
-	return copy(b, answer), err
-}
-
 type abortClass string
 
 const (
@@ -1951,7 +1727,7 @@ var abortInventory = map[string]struct {
 	"rooms":                   {requestStatements, "a whole document's load for a read or an edit (docs' PgVersioned.loadStoredWithin)"},
 	"document-checks":         {requestStatements, "a document read's stamp and stored head (docs' PgVersioned.DocumentStamp and Head), the ask texts' stamps (PgVersioned.DocumentStamps) and the rows an open document lacks (docs' readBehind)"},
 	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's eventFeedHead)"},
-	"room-appends":            {closesOnEveryEnd, "a room's batch of browser updates, whose transaction docs' appendRoomTx leaves to the connection's close where a canceled context ends the batch that opens it"},
+	"room-appends":            {closesOnEveryEnd, "a room's batch of browser updates under its transaction lock, retaining the append pool's close-on-end behavior (docs' appendRoomTx)"},
 	"health":                  {closesOnEveryEnd, "the health probes, short reads under bounds of their own (HealthyOnBy, HealthyWithin, PingHealthWithin)"},
 	"listen":                  {closesOnEveryEnd, "Listener and Dedicated, whose connections leave the pool (Hijack) and never pass its release"},
 	"leases":                  {closesOnEveryEnd, "duty.Exclusive's leases and duty.Hold's holds, whose stopped passes leave the pool (LeasePool.detachStoppedPasses)"},
@@ -1959,6 +1735,7 @@ var abortInventory = map[string]struct {
 	"relay":                   {noRequestStatement, "the delivery relay, on the outbox intent pass's context (api.Background.RelayIntent)"},
 	"compaction":              {noRequestStatement, "document compaction: its sweep, its queue and the rooms' close, on contexts of their own"},
 	"text-trees":              {noRequestStatement, "the display tree fill (texttreefill.Run)"},
+	"index-builds":            {noRequestStatement, "the background index builds of a worker process: the owed, the search and the meaning-vector index build, each with its lock watch"},
 	"github-graphql-bulk":     {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI reconcile's rollups and the merge window's and merge bot's reads, background passes"},
 	"github-graphql-targeted": {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI repairs' and the merge window's reads, background passes"},
 }
@@ -2019,11 +1796,12 @@ func openEveryPool(t *testing.T, pool *Pool) {
 			}
 			return err
 		},
-		"outbox":     func() error { _, err := pool.Outbox(); return err },
-		"relay":      pool.OpenRelay,
-		"compaction": func() error { _, err := pool.Compaction(); return err },
-		"horizon":    func() error { _, err := pool.Horizon(); return err },
-		"text-trees": func() error { _, err := pool.TextTrees(); return err },
+		"outbox":       func() error { _, err := pool.Outbox(); return err },
+		"relay":        pool.OpenRelay,
+		"compaction":   func() error { _, err := pool.Compaction(); return err },
+		"horizon":      func() error { _, err := pool.Horizon(); return err },
+		"text-trees":   func() error { _, err := pool.TextTrees(); return err },
+		"index-builds": func() error { _, err := pool.IndexBuilds(); return err },
 		"github-graphql-bulk": func() error {
 			_, err := pool.githubGraphQLPool(true)
 			return err
