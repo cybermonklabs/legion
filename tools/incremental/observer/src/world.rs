@@ -2506,11 +2506,10 @@ impl World {
         // The stamp that each of them had as the program started.
         let first = uses.iter().filter(|(had, is_early)| *is_early && is_one(&had.path));
         let first: BTreeMap<&[u8], Stamp> = first.filter_map(|(had, _)| Some((&had.path[..], had.stamp?.0))).collect();
-        // Any answer that somebody closed, or that is of another file, says that not every use was of that one.
+        // A path has one open answer. So where none was closed, each use was of that one.
         let is_same = |path: &[u8], stamp: Stamp| {
             let mut of_it = uses.iter().map(|(had, _)| had).filter(|had| had.path == path);
-            of_it.all(|had| !had.closed && !had.moved && had.stamp.is_none_or(|(one, _)| one == stamp))
-                && answer::stat(path, true).is_ok_and(|there| answer::stamp(&there) == stamp)
+            of_it.all(|had| !had.closed) && answer::stat(path, true).is_ok_and(|there| answer::stamp(&there) == stamp)
         };
         let is_ours = |path: &[u8], stamp: Stamp| !beside.contains(path) && is_same(path, stamp);
         first.iter().filter(|(path, stamp)| is_ours(path, **stamp)).map(|(path, _)| self.named(path)).collect()

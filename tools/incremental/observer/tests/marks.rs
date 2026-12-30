@@ -1607,7 +1607,8 @@ fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
 #[test]
 fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
     // The order `else` is somebody's who is not the work: it writes there.
-    let cases: [(&str, &[&str], &[&str]); 9] = [
+    let away = ["read d/a.txt", "ready one", "runs /bin/mv d e", "read d/a.txt", "runs /bin/mv e d"];
+    let cases: [(&str, &[&str], &[&str]); 11] = [
         ("used to start alone", &["read a.txt", "ready one"], &["a.txt"]),
         ("and read again", &["read a.txt", "ready one", "read a.txt"], &["a.txt"]),
         ("and by another program", &["read a.txt", "ready one", "runs /bin/cat a.txt"], &["a.txt"]),
@@ -1617,9 +1618,13 @@ fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
         ("it put another one there", &["read a.txt", "ready one", "take a.txt", "make a.txt", "read a.txt"], &[]),
         ("somebody else wrote there", &["read a.txt", "ready one", "else a.txt", "read a.txt"], &[]),
         ("before it was over", &["read a.txt", "else a.txt", "ready one", "read a.txt"], &[]),
+        ("in a directory", &["read d/a.txt", "ready one", "read d/a.txt"], &["d/a.txt"]),
+        ("the directory was away at a use", &away, &[]),
     ];
     for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
         let (scratch, settings) = ready(&format!("unchanged-{number}"));
+        std::fs::create_dir(scratch.at.join("d")).unwrap();
+        scratch.write("d/a.txt", "a\n");
         let mut worker = start(&settings, &scratch.at);
         for order in [&["begin one"], orders, &["end one"]].concat() {
             match order.strip_prefix("else ") {
@@ -1627,7 +1632,7 @@ fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
                 None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
             }
         }
-        let files = ["a.txt", "b.txt", "."].map(|one| scratch.at.join(one));
+        let files = ["a.txt", "b.txt", "d/a.txt", "."].map(|one| scratch.at.join(one));
         assert_eq!(worker.watched.unchanged("one", &files), wants, "{name}");
         worker.end();
     }
