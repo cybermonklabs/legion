@@ -25,7 +25,7 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	if ranksFirst {
 		posts = searchAsOfRankedTexts(searchAsOfLiteral(versions), seen, "$7", kinds.candidateKinds()) + ",\n" + searchAsOfKeptTexts
 	}
-	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(ranksFirst, kinds.candidateKinds())
+	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
 }
 
 func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
@@ -250,7 +250,7 @@ var searchAsOfStandingIssues = `  select v.kind, v.id, v.r
                         where state_event.issue_key = v.id and state_event.type in ` + asof.IssueStateList() + `)
           else false end)`
 
-func searchAsOfIssues(ranksFirst bool, kinds SearchKinds) string {
+func searchAsOfIssues(cut string, ranksFirst bool, kinds SearchKinds) string {
 	keys := `select p.issue_key from text_posts p`
 	if ranksFirst {
 		keys += `
@@ -264,8 +264,8 @@ func searchAsOfIssues(ranksFirst bool, kinds SearchKinds) string {
 	}
 	return `text_issues as materialized (
   select i.key, i.project_key, i.title, i.status, i.updated_at
-    from issues i
-   where i.key in (` + keys + `)
+    from public.issues present_issue` + asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "updated_at") + `
+   where present_issue.key in (` + keys + `)
 ),
 `
 }
@@ -281,9 +281,10 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds SearchKinds) strin
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince), `v.r`
 	if ranksFirst {
 		posts, documents = searchAsOfBoundedPostArms, searchAsOfBoundedDocumentArm
-		from, rankOf = `text_standing w join text_bounds b on b.kind = w.kind and w.r >= b.r
-    join text_issues i on i.key = w.id
-   where w.kind = 'issue'`, `w.r`
+		from, rankOf = `(select jsonb_object_agg(w.id, w.r) as of_key
+            from text_standing w join text_bounds b on b.kind = w.kind and w.r >= b.r
+           where w.kind = 'issue') ranks
+    join text_issues i on ranks.of_key ? i.key`, `(ranks.of_key ->> i.key)::real`
 	}
 	rank := searchKeywordRank("v.search")
 	issue := `
