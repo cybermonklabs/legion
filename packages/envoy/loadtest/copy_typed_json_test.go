@@ -40,7 +40,7 @@ insert into workflow_task_slots (issue_key, task_key, task_id, attempt, archive)
 values ('KEY-1', 'default/{w}-task', '{w}-task', '@20', '{"task":"{w}-task","repository":"{w}-labs/{b}","commit":"aaaa","tag":"the {b} tag of {W}, KEY-9"}');
 insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
 values ('KEY-1', '@20', 'default/{w}-task', '{w}-task', '@20', 'KEY', '@10', 1,
-	'{"id":"{w}-task","type":"review","role":"tester","text":"the {b} work of {W}, KEY-9","repository":"{w}-labs/{b}","team_issue":"KEY-9","guidance":{"docs":"the {b} pages of {W}"},"dependency_inputs":[{"issue":"KEY-9","task_key":"default/build","attempt":"@20","repository":"{w}-labs/{b}","evidence":9001}]}');
+	'{"id":"{w}-task","type":"review","role":"tester","text":"the {b} work of {W}, KEY-9","repository":"{w}-labs/{b}","team_issue":"KEY-9","team_seq":9001,"guidance":{"docs":"the {b} pages of {W}"},"dependency_inputs":[{"issue":"KEY-9","task_key":"default/build","attempt":"@20","repository":"{w}-labs/{b}","evidence":9001}]}');
 insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement, scope_end, review_comparison) values
 	('KEY-1', '@20', 1, '@20', 'task', 0, 1, 'fixture-session', '@21',
 	'{"workspace":"worktree","place_key":"@20","repository":"{w}-labs/{b}","pull_request":9001,"revision":"aaaa"}',
@@ -142,7 +142,7 @@ func TestEachReplicaNamesItsOwnRowsInStoredDocuments(t *testing.T) {
 	}
 	kept := func(text string) []string { return []string{text, text} }
 	pairs := append(kept("walrus/WORK-9"), kept(`"Serial": 9001`)...)
-	for _, count := range []string{`"pull_request": 9001`, `"generation": 9001`, `"sequence": 9001`} {
+	for _, count := range []string{`"pull_request": 9001`, `"generation": 9001`, `"sequence": 9001`, `"team_seq": 9001`} {
 		pairs = append(pairs, kept(count)...)
 	}
 	image := strings.NewReplacer(append(pairs, "fixture-session", "fixture-session-r1", "9001", event(9001), "9002", event(9002), "WORK-1", "WORK-10", "WORK-9", "WORK-18")...)
