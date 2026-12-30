@@ -1345,7 +1345,8 @@ func stampDocumentWith(doc *crdt.Doc, marks []anchoredMark, at func(), mint func
 			return false
 		}
 		stamped.places = decision.settledPlaces
-		unmarked := decision.outside && pmdoc.KeepMarksWithin(live, decision.kept)
+		kept, unmarked := pmdoc.KeepMarksWithin(live, decision.kept)
+		*live = *kept
 		return stamped.minted > 0 || unmarked
 	}, writeJudged, transact)
 	if err == nil {

@@ -130,15 +130,19 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 	if !found {
 		return Anchored{}, ErrAnchorMissing
 	}
-	blocks, ids, err := pmdoc.BlockIDsForRanges(tree, []pmdoc.Range{r})
+	block, err := blockNamedFor(tree, r)
+	return Anchored{Quote: anchorQuote(quote), BlockID: block}, err
+}
+
+func blockNamedFor(tree *pmdoc.Node, place pmdoc.Range) (string, error) {
+	blocks, ids, err := pmdoc.BlockIDsForRanges(tree, []pmdoc.Range{place})
 	if err != nil {
-		return Anchored{}, err
+		return "", err
 	}
-	anchored := Anchored{Quote: anchorQuote(quote)}
 	if block := anchorBlockAfter(markRecord{kind: markFound, at: blocks[0]}, false, nil, ids); block != nil {
-		anchored.BlockID = *block
+		return *block, nil
 	}
-	return anchored, nil
+	return "", nil
 }
 
 func anchorQuote(covered string) string {
@@ -294,13 +298,10 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return err
 		}
 		tree := valid.Node()
-		range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
+		ref := pmdoc.MarkRef{Type: string(MarkSuggestion), ID: id}
+		attrs, ok := pmdoc.FindMarkAttrs(tree, ref.Type, id)
 		if !ok {
 			return ErrAnchorOrphaned
-		}
-		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
-		if !ok {
-			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
 		}
 		kind, err = suggestionKind(attrs, id)
 		if err != nil {
@@ -348,11 +349,26 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return write(next, nil)
 		}
 
-		with := pmdoc.LineFeeds(replaceWith)
-		next, err := acceptedSuggestionTree(valid, range_, id, with)
+		row, err := s.suggestionPlaceRow(ctx, commentID, ref)
 		if err != nil {
 			return err
 		}
+		place, found, err := pmdoc.NewPlaceFinder(valid.QuoteFinder(), []pmdoc.PlaceRow{row}).Find(row)
+		switch {
+		case err != nil:
+			return documentSchemaError(err)
+		case !found:
+			return ErrAnchorOrphaned
+		case place.Torn:
+			return &ErrInvalidOp{Field: "anchor", Reason: "words that the suggestion does not mark stand between the words that it marks, and accepting it " +
+				"would remove them; reject the suggestion, or reply asking for one over the text as it reads now"}
+		}
+		with := pmdoc.LineFeeds(replaceWith)
+		next, err := acceptedSuggestionTree(valid, place.Range, id, with)
+		if err != nil {
+			return err
+		}
+		next, _ = pmdoc.KeepMarksWithin(next, map[pmdoc.MarkRef][]pmdoc.Range{ref: nil})
 		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
@@ -363,6 +379,21 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		return "", err
 	}
 	return kind, nil
+}
+
+func (s *Service) suggestionPlaceRow(ctx context.Context, commentID string, ref pmdoc.MarkRef) (pmdoc.PlaceRow, error) {
+	if commentID == "" {
+		return pmdoc.PlaceRow{Mark: ref}, nil
+	}
+	var encoded []byte
+	if err := s.queryFrom(ctx).QueryRow(ctx, `select anchor from comments where id = $1`, commentID).Scan(&encoded); err != nil {
+		return pmdoc.PlaceRow{}, fmt.Errorf("read the anchor of suggestion %s: %w", commentID, err)
+	}
+	row := anchoredMark{id: commentID, markType: ref.Type}
+	if err := model.DecodeAnchor(encoded, &row.anchor); err != nil {
+		return pmdoc.PlaceRow{}, fmt.Errorf("decode the anchor of suggestion %s: %w", commentID, err)
+	}
+	return placeRowOf(row, row.anchor.BlockID), nil
 }
 
 func refuseBrokenAsks(before, after *pmdoc.Node) error {

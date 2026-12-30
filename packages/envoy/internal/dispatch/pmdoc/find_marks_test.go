@@ -319,54 +319,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 	})
 }
 
-func TestBlocksContainingGivesEachShortestGroupOfBlocksThatHoldsTheQuote(t *testing.T) {
-	t.Parallel()
-	mark := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}}
-	for _, row := range []struct {
-		name, quote string
-		blocks      []string
-		want        []string
-	}{
-		{name: "a run in one block", blocks: []string{"the blue"}, quote: "blue"},
-		{name: "no block holds it", blocks: []string{"bl", "ue"}, quote: "blue"},
-		{name: "the first block", blocks: []string{"blue", "red"}, quote: "blue", want: []string{"blue"}},
-		{name: "the last block, wider than the quote", blocks: []string{"red", "the blue!"}, quote: "blue", want: []string{"the blue!"}},
-		{name: "two blocks together", blocks: []string{"blue", "sky"}, quote: "blue sky", want: []string{"blue sky"}},
-		{name: "two blocks of four, two times", blocks: []string{"blue", "sky", "blue", "sky"}, quote: "blue sky", want: []string{"blue sky", "blue sky"}},
-		{name: "each of three blocks", blocks: []string{"blue", "blue", "blue"}, quote: "blue", want: []string{"blue", "blue", "blue"}},
-		{name: "a block that holds it alone, before a longer group", blocks: []string{"b b", "b"}, quote: "b b", want: []string{"b b"}},
-		{name: "a block that holds it alone, inside a longer group", blocks: []string{"b", "b b"}, quote: "b b", want: []string{"b b"}},
-		{name: "an empty block between", blocks: []string{"blue", "", "red"}, quote: "red", want: []string{"red"}},
-		{name: "behind a NUL", blocks: []string{"\x00", "blue"}, quote: "blue", want: []string{"blue"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			doc := &Node{Type: "doc"}
-			for _, text := range row.blocks {
-				block := &Node{Type: "paragraph"}
-				if text != "" {
-					block.Children = []*Node{{Type: "text", Text: text, Marks: []Mark{mark}}}
-				}
-				doc.Children = append(doc.Children, block)
-			}
-			key := MarkRef{Type: "proofComment", ID: "c1"}
-			runs := FindMarkPlaces(doc, []MarkRef{key})[key]
-			if len(runs) != 1 {
-				t.Fatalf("the marked blocks give %d runs, want one", len(runs))
-			}
-			var got []string
-			for _, group := range runs[0].BlocksContaining(row.quote) {
-				got = append(got, group.Quote)
-				if inRange := frozenQuote(doc, group.Range); inRange != group.Quote {
-					t.Errorf("the group %q lies at %v, which holds %q", group.Quote, group.Range, inRange)
-				}
-			}
-			if !reflect.DeepEqual(got, row.want) {
-				t.Errorf("the groups are %q, want %q", got, row.want)
-			}
-		})
-	}
-}
-
 type namedMarkdown struct {
 	name     string
 	markdown string

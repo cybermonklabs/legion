@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
@@ -46,6 +47,22 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 		}
 		d.requireDrawnUntilSettled(t, "after the accept", "Intro. | A green. | Other. | Tail.")
 	})
+	for _, row := range []struct {
+		onePlaceKind
+		left string
+	}{
+		{onePlaceReplace, "Intro. | A green sky. | Other. | Tail."},
+		{onePlaceDelete, "Intro. | A  sky. | Other. | Tail."},
+	} {
+		t.Run(row.name+" with a letter typed under its mark", func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, onePlaceText, "blue", row.onePlaceKind)
+			d.peerEdits(t, changeWords(1, "blue", "blue!"))
+			if err := d.accept(bob); err != nil {
+				t.Fatalf("accept %s: %v", row.name, err)
+			}
+			d.requireDrawnUntilSettled(t, "after the accept", row.left)
+		})
+	}
 	t.Run("the reject of a replace with no own place", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, twice, "blue", onePlaceReplace)
 		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
@@ -210,6 +227,15 @@ func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 			d.require(t, onePlaceWant{drawn: row.drawn, quote: "blue", cleared: true})
 		})
 	}
+	t.Run("with its mark on other words alone", func(t *testing.T) {
+		var held []pmdoc.Mark
+		d := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceOpenComment, onePlaceOpenAsk)
+		d.peerEdits(t, takeMark(1, "blue", &held), putMark(2, "Other", &held))
+		d.upload(t, "Tail.", "Tail, changed.")
+		d.requireDrawn(t, "after the upload", "Intro. | A blue sky. | Other. | Tail, changed.")
+		d.settle(t)
+		d.require(t, onePlaceWant{drawn: "Intro. | A blue sky. | Other. | Tail, changed.", quote: "blue", cleared: true})
+	})
 	t.Run("with unmarked words between its words", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceOpenComment)
 		d.peerEdits(t, pasteUnmarked(1, "blue", " red"))

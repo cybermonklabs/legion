@@ -246,6 +246,10 @@ func TestAPlaceOnOtherWordsIsNotTheCommentsWhileItsBlockHoldsTheQuote(t *testing
 				onePlaceWant{drawn: "Intro. | A blue sky. | Other. | Tail.", quote: "blue", keeps: "A blue sky."}},
 			{[]onePlaceEdit{putMark(1, "blue", &held)}, onePlaceWant{drawn: "Intro. | A [blue] sky. | Other. | Tail.", quote: "blue"}},
 		}},
+		{"the mark goes to two words of another paragraph", "Intro.\n\nA blue sky.\n\nOther long words.\n", "blue", []onePlaceStep{
+			{[]onePlaceEdit{takeMark(1, "blue", &held), putMark(2, "Other", &held), putMark(2, "words", &held)},
+				onePlaceWant{drawn: "Intro. | A blue sky. | Other long words.", quote: "blue", keeps: "A blue sky."}},
+		}},
 	})
 	service := newOnePlaceService(t)
 	for _, row := range []onePlaceRow{

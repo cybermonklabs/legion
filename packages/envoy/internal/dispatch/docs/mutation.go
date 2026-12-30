@@ -957,10 +957,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		reanchors := make([]reanchor, 0, len(anchors))
 		var decided map[anchorRowKey]markRecord
 		if !repairing && len(anchors) > 0 {
-			keys := make([]pmdoc.MarkRef, len(anchors))
-			for index, row := range anchors {
-				keys[index] = row.markRef()
-			}
 			stands, err := upload.stands.In(current, target)
 			if err != nil {
 				return err
@@ -969,20 +965,18 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				live: current, target: target, stands: stands, aligned: upload.stands,
 				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
 			}
-			marks, err := placing.choose(anchors, pmdoc.FindMarkPlaces(current, keys))
+			chosen, err := placing.choose(anchors)
 			if err != nil {
 				return err
 			}
-			var places map[pmdoc.MarkRef]pmdoc.Range
-			if places, decided, orphans, err = placing.decide(anchors, marks); err != nil {
+			var places map[pmdoc.MarkRef][]pmdoc.Range
+			if places, decided, orphans, err = placing.decide(anchors, chosen); err != nil {
 				return err
 			}
-			for index, mark := range anchors {
-				place, placed := places[keys[index]]
-				if !placed {
-					continue
+			for _, mark := range anchors {
+				for _, place := range places[mark.markRef()] {
+					reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: chosen[mark.markRef()].attrs})
 				}
-				reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: marks[keys[index]].Attrs})
 			}
 			if err := working(); err != nil {
 				return err

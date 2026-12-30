@@ -317,8 +317,9 @@ func (f *PlaceFinder) blocksNamed(id string) []Range {
 	return f.spans[id]
 }
 
-// KeepMarksWithin takes each mark that kept names off all text of doc outside its ranges, and says whether it took one off.
-func KeepMarksWithin(doc *Node, kept map[MarkRef][]Range) bool {
+// KeepMarksWithin returns doc with each mark that kept names off all text outside its ranges, or false where no such text
+// carries one. The document it returns shares each unchanged node with doc.
+func KeepMarksWithin(doc *Node, kept map[MarkRef][]Range) (*Node, bool) {
 	pieces := map[*Node][]*Node{}
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if node.Type == "text" {
@@ -329,24 +330,28 @@ func KeepMarksWithin(doc *Node, kept map[MarkRef][]Range) bool {
 		return true
 	})
 	if len(pieces) == 0 {
-		return false
+		return doc, false
 	}
-	Walk(doc, func(node *Node) bool {
-		if !slices.ContainsFunc(node.Children, func(child *Node) bool { return pieces[child] != nil }) {
-			return true
+	return withPieces(doc, pieces), true
+}
+
+func withPieces(node *Node, pieces map[*Node][]*Node) *Node {
+	children := make([]*Node, 0, len(node.Children)+1)
+	changed := false
+	for _, child := range node.Children {
+		if left := pieces[child]; left != nil {
+			children, changed = append(children, left...), true
+			continue
 		}
-		children := make([]*Node, 0, len(node.Children)+1)
-		for _, child := range node.Children {
-			if left := pieces[child]; left != nil {
-				children = append(children, left...)
-			} else {
-				children = append(children, child)
-			}
-		}
-		node.Children = joinTexts(children)
-		return true
-	})
-	return true
+		next := withPieces(child, pieces)
+		children, changed = append(children, next), changed || next != child
+	}
+	if !changed {
+		return node
+	}
+	copied := *node
+	copied.Children = joinTexts(children)
+	return &copied
 }
 
 func keptPieces(node *Node, pos, end int, kept map[MarkRef][]Range) []*Node {

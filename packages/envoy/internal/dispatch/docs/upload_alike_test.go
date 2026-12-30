@@ -213,13 +213,13 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, marks := make([]anchoredMark, 80), map[pmdoc.MarkRef]pmdoc.MarkFound{}
+	rows, chosen := make([]anchoredMark, 80), map[pmdoc.MarkRef]uploadPlace{}
 	for index := range rows {
 		id := uploadCommentID(index)
 		rows[index] = anchoredMark{id: id, markType: string(MarkComment), anchor: model.Anchor{MarkID: id, Quote: "blue phrase"}}
-		marks[rows[index].markRef()] = pmdoc.MarkFound{Range: at, Quote: "blue phrase"}
+		chosen[rows[index].markRef()] = uploadPlace{parts: []pmdoc.PlacePart{{Range: at, Quote: "blue phrase"}}}
 	}
-	places, _, orphans, err := placing.decide(rows, marks)
+	places, _, orphans, err := placing.decide(rows, chosen)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -264,21 +264,6 @@ func anchorBlockAfter(record markRecord, closed bool, held *string, ids map[stri
 	return candidate
 }
 
-func markRanges(rows []anchoredMark, found map[pmdoc.MarkRef]pmdoc.MarkFound) ([]pmdoc.Range, map[pmdoc.MarkRef]int) {
-	ranges := make([]pmdoc.Range, 0, len(found))
-	at := make(map[pmdoc.MarkRef]int, len(found))
-	for _, row := range rows {
-		ref := row.markRef()
-		hit, ok := found[ref]
-		if _, read := at[ref]; !ok || read {
-			continue
-		}
-		at[ref] = len(ranges)
-		ranges = append(ranges, hit.Range)
-	}
-	return ranges, at
-}
-
 // RefreshWrites is what a refresh that moves a pending anchor writes for the anchor's row. A
 // refresh that moves a pending anchor holding any other value than the three below fails.
 type RefreshWrites uint8

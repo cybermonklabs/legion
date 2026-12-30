@@ -231,37 +231,6 @@ func (f *QuoteFinder) EachPlainIn(quote string, span Range) ([]Range, error) {
 	return f.plainMatches(quote, sort.SearchInts(f.text.positions, span.From), sort.SearchInts(f.text.positions, span.To)), nil
 }
 
-// FindPlainOver returns, in document order, each literal match that is the only one to hold some piece whole.
-// The pieces stand in document order. FindPlainIn says what the edges of a match are.
-func (f *QuoteFinder) FindPlainOver(quote string, pieces []Range) ([]Range, error) {
-	if err := f.prepare(); err != nil {
-		return nil, err
-	}
-	positions, units := f.text.positions, text.Units16(quote)
-	var found []Range
-	from, to := 0, 0
-	for _, piece := range pieces {
-		start := max(sort.SearchInts(positions, piece.To)-units, 0)
-		if start >= to {
-			found = append(found, f.plainMatches(quote, from, to)...)
-			from = start
-		}
-		to = max(to, min(sort.SearchInts(positions, piece.From)+units, len(positions)))
-	}
-	found = append(found, f.plainMatches(quote, from, to)...)
-	var only []Range
-	for _, piece := range pieces {
-		at := sort.Search(len(found), func(index int) bool { return found[index].To >= piece.To })
-		if at == len(found) || found[at].From > piece.From || (at+1 < len(found) && found[at+1].From <= piece.From) {
-			continue
-		}
-		if len(only) == 0 || only[len(only)-1] != found[at] {
-			only = append(only, found[at])
-		}
-	}
-	return only, nil
-}
-
 func (f *QuoteFinder) plainMatches(quote string, from, to int) []Range {
 	if from >= to {
 		return nil
@@ -1311,53 +1280,6 @@ type MarkFound struct {
 }
 
 type markedBlock struct{ block, quoted, from, before int }
-
-func (f MarkFound) BlocksContaining(quote string) []MarkFound {
-	if len(f.later) == 0 || quote == "" {
-		return nil
-	}
-	blockAt := func(offset int) int {
-		return sort.Search(len(f.later), func(index int) bool { return f.later[index].quoted > offset })
-	}
-	var groups []MarkFound
-	ended := -1
-	for from := 0; ; {
-		at := strings.Index(f.Quote[from:], quote)
-		if at < 0 {
-			return groups
-		}
-		first, last := blockAt(from+at), blockAt(from+at+len(quote))
-		if last == ended {
-			groups = groups[:len(groups)-1]
-		}
-		ended = last
-		groups = append(groups, f.blocks(first, last))
-		if first == len(f.later) {
-			return groups
-		}
-		from = f.later[first].quoted
-	}
-}
-
-func (f MarkFound) BlocksFrom(block Range) (MarkFound, bool) {
-	if block.From <= f.Range.From && f.Range.From < block.To {
-		return f, true
-	}
-	first := sort.Search(len(f.later), func(index int) bool { return f.later[index].from >= block.From })
-	if first == len(f.later) || f.later[first].from >= block.To {
-		return MarkFound{}, false
-	}
-	return f.blocks(first+1, len(f.later)), true
-}
-
-// EachBlock returns the marked text of each block of f.
-func (f MarkFound) EachBlock() []MarkFound {
-	each := make([]MarkFound, 0, len(f.later)+1)
-	for index := range len(f.later) + 1 {
-		each = append(each, f.blocks(index, index))
-	}
-	return each
-}
 
 func (f MarkFound) blocks(first, last int) MarkFound {
 	group := MarkFound{Range: f.Range, Attrs: f.Attrs}

@@ -136,6 +136,10 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the named block in the middle of a longer run", text: ":x [y]|own:[blue]|:[z] x", quote: "blue", block: "own", want: ":x y|own:[blue]|:z x", reads: "blue"},
 		{name: "a block that holds the quote alone, before a longer group", text: "own:[b b]|:[b]", quote: "b b", block: "own", want: "own:[b b]|:b", reads: "b b"},
 		{name: "a block that holds the quote alone, inside a longer group", text: ":[b]|own:[b b]", quote: "b b", block: "own", want: ":b|own:[b b]", reads: "b b"},
+		{name: "the last block, wider than the quote", text: ":[red]|own:[the blue!]", quote: "blue", block: "own", want: ":red|own:[the blue!]", reads: "the blue!"},
+		{name: "two blocks together", text: "own:[blue]|:[sky]", quote: "blue sky", block: "own", want: "own:[blue]|:[sky]", reads: "blue sky"},
+		{name: "two blocks of four, two times", text: ":[blue]|:[sky]|own:[blue]|:[sky]", quote: "blue sky", block: "own",
+			want: ":blue|:sky|own:[blue]|:[sky]", reads: "blue sky"},
 		{name: "each of three blocks", text: ":[blue]|own:[blue]|:[blue]", quote: "blue", block: "own", want: ":blue|own:[blue]|:blue", reads: "blue"},
 		{name: "an empty block inside the run", text: "red:[red]|:|own:[blue]", quote: "blue", block: "own", want: "red:red|:|own:[blue]", reads: "blue"},
 		{name: "behind a NUL", text: "red:[\x00]|own:[blue]", quote: "blue", block: "own", want: "red:\x00|own:[blue]", reads: "blue"},
@@ -149,6 +153,7 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the middle word lost the mark, a copy above lost it too", text: "red:[ba] be [bi]|x:x|own:[ba] be [bi]", quote: "ba be bi", block: "own",
 			want: "red:ba be bi|x:x|own:[ba be bi]", reads: "ba be bi"},
 		{name: "the middle word lost the mark, Enter before the phrase", text: "own:x|:[ba] be [bi]", quote: "ba be bi", block: "own", want: "own:x|:[ba be bi]", reads: "ba be bi"},
+		{name: "both words marked, the space between not", text: "own:x [beta] [gamma] x", quote: "beta gamma", block: "own", want: "own:x [beta gamma] x", reads: "beta gamma"},
 		{name: "a piece that passes the end of the quote", text: "own:x beta [gamma x]", quote: "beta gamma", block: "own", want: "own:x beta [gamma x]", reads: "gamma x"},
 		{name: "a piece beside the quote", text: "own:[x] beta gamma", quote: "beta gamma", block: "own", want: "own:[x] beta gamma", reads: "x"},
 		{name: "pieces of two stretches far apart", text: "own:[go] on, and then at last go [on]", quote: "go on", block: "own"},
@@ -158,6 +163,7 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 
 		{name: "the last of three words, two of them the quote", text: "own:ha ha [ha]", quote: "ha ha", block: "own", want: "own:ha [ha ha]", reads: "ha ha"},
 		{name: "the middle of three words, in two stretches", text: "own:ha [ha] ha", quote: "ha ha", block: "own", want: "own:ha [ha] ha", reads: "ha"},
+		{name: "the middle and the last of three words", text: "own:ha [ha] [ha]", quote: "ha ha", block: "own", want: "own:ha [ha ha]", reads: "ha ha"},
 		{name: "the first and the third of four words", text: "own:[ha] ha [ha] ha", quote: "ha ha ha", block: "own", want: "own:[ha ha ha] ha", reads: "ha ha ha"},
 		{name: "the first and the last of four words", text: "own:[ha] ha ha [ha]", quote: "ha ha ha", block: "own"},
 		{name: "the second and the third of five words", text: "own:ha [ha] [ha] ha ha", quote: "ha ha ha", block: "own", want: "own:ha [ha ha] ha ha", reads: "ha ha"},
@@ -239,8 +245,7 @@ func TestAPlaceStaysWhenTheMarkIsOffAllOtherText(t *testing.T) {
 						continue
 					}
 					decided++
-					stripped := placeLayout(before)
-					KeepMarksWithin(stripped, map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: {place.Range}})
+					stripped, _ := KeepMarksWithin(doc, map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: {place.Range}})
 					after := layoutOf(stripped, func(_ int, marked bool) bool { return marked })
 					named := ""
 					if red, own := strings.Contains(strings.Split(after, "|")[0], "["), strings.Contains(strings.Split(after, "|")[1], "["); !red {
@@ -286,8 +291,12 @@ func TestKeepMarksWithinTakesAMarkOffAllOtherText(t *testing.T) {
 					run.Marks = append(run.Marks, other)
 				}
 			}
-			taken := KeepMarksWithin(doc, row.kept)
-			for _, block := range doc.Children {
+			before := layoutOf(doc, func(_ int, marked bool) bool { return marked })
+			kept, taken := KeepMarksWithin(doc, row.kept)
+			if after := layoutOf(doc, func(_ int, marked bool) bool { return marked }); after != before {
+				t.Errorf("the document it was called on is %q, was %q", after, before)
+			}
+			for _, block := range kept.Children {
 				for index, run := range block.Children {
 					if index > 0 && marksEqual(run.Marks, block.Children[index-1].Marks) {
 						t.Errorf("%q and %q stand apart with equal marks", block.Children[index-1].Text, run.Text)
@@ -295,7 +304,7 @@ func TestKeepMarksWithinTakesAMarkOffAllOtherText(t *testing.T) {
 					run.Marks = slices.DeleteFunc(run.Marks, func(mark Mark) bool { return mark.Type == other.Type })
 				}
 			}
-			if got := layoutOf(doc, func(_ int, marked bool) bool { return marked }); got != row.want || taken != row.taken {
+			if got := layoutOf(kept, func(_ int, marked bool) bool { return marked }); got != row.want || taken != row.taken {
 				t.Errorf("the marks left are %q, taken %t; want %q, %t", got, taken, row.want, row.taken)
 			}
 		})
