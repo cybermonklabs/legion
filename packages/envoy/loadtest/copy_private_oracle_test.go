@@ -603,6 +603,7 @@ func seedCopyRecursiveOwnership(t *testing.T, ctx context.Context, database *sto
 			('50000000-0000-4000-8000-000000000002', '{"gullform":1}')`,
 		`insert into session_titles (session_id, title, titled_at) values ('ternsession', 'Private title', now()), ('gullsession', 'Public title', now())`,
 		`insert into session_projects (session_id, project_key) values ('ternsession', 'RPRIV'), ('gullsession', 'RPUB')`,
+		`delete from session_projects where project_key = 'RPRIV'`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			t.Fatalf("fixture: %s: %v", stmt, err)
