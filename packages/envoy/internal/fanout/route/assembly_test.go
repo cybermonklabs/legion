@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -108,7 +110,12 @@ func judgedByRights(s *State) { s.visible = rightsJudge{} }
 
 func (w *world) dispatchLane(step, subject, want string) {
 	w.t.Helper()
-	v := w.send(subject)
+	w.goesTo("Dispatch lane, "+step, w.message(subject, envelope(subject)), want)
+}
+
+func (w *world) goesTo(step string, m Message, want string) {
+	w.t.Helper()
+	v := w.apply(m)
 	var got []string
 	for _, c := range v.Copies {
 		got = append(got, c.Session+" in "+c.Context)
@@ -117,7 +124,38 @@ func (w *world) dispatchLane(step, subject, want string) {
 		got = append(got, d.Session+" "+d.Reason)
 	}
 	if !slices.Equal(got, []string{want}) {
-		w.t.Fatalf("Dispatch lane, %s: got %v, want [%s]", step, got, want)
+		w.t.Fatalf("%s: got %v, want [%s]", step, got, want)
+	}
+}
+
+func TestTheOtherSessionLanesGoOnceToTheNamedSessionByTheListThatCounts(t *testing.T) {
+	t.Parallel()
+	for _, lane := range []directLane{
+		{"notice lane", noticeA, laneBlock("notice.kept." + nonce)},
+		{"merge-state lane", mergeA, nil},
+		{"broker-wake lane", wakeA, laneBlock("brokerwake." + nonce)},
+	} {
+		t.Run(lane.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.list("ses_b")
+			w.list("ses_c", lane.subject, "notifications.>")
+			send := func(step, want string) {
+				t.Helper()
+				m := w.message(lane.subject, envelope(lane.subject))
+				m.HeaderBlock = lane.block
+				w.goesTo(lane.name+", "+step, m, want)
+			}
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Context: "ctx-older"})
+			send("under the older list", "ses_a in ctx-older")
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Context: "ctx-newer"})
+			send("under the newer list", "ses_a in ctx-newer")
+			w.handover("ses_a", "ses_b")
+			send("after the handover", "ses_b in ctx-ses_b")
+			if asked := w.vis.asked[len(w.vis.asked)-1]; asked.Named != "ses_a" || asked.Rights != rights("ctx-ses_b") {
+				t.Fatalf("%s after the handover was judged as %+v, want mail named to ses_a by ses_b's rights", lane.name, asked)
+			}
+		})
 	}
 }
 
@@ -135,6 +173,36 @@ func TestRecipientCutPrecedesTheSizeDecision(t *testing.T) {
 	body, err := native.DecodeCopyBody(v.Copies[0].Kind, v.Copies[0].Body)
 	if err != nil || body.Body != string(cut) || body.OriginProject != "ACME" {
 		t.Fatalf("recipient cut was not kept in stored copy: %+v, %v", body, err)
+	}
+}
+
+type quoteJudge struct{}
+
+func (quoteJudge) Judge(j Judgement) (Answer, []byte, error) {
+	text, err := copyrules.Cut(frameprojects.Read(j.Data), func(project string) bool { return slices.Contains(j.Rights.Projects(), project) }, nil)
+	if err != nil || text == nil {
+		return Whole, nil, err
+	}
+	return Cut, text, nil
+}
+
+func TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	subject := "notifications.dispatch.issue.ACME.ACME-1.comment.created"
+	event := `{"type":"comment.created","project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"1","body":"A reply","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"}}}`
+	w := newWorld(t, func(s *State) { s.visible = quoteJudge{} })
+	w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME"}})
+	w.entry(entryText{Session: "ses_b", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME", "PRIV"}})
+	v := w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", event)))
+	if got := copied(v); !slices.Equal(got, []string{"ses_a", "ses_b"}) {
+		t.Fatalf("copies for %v, want one for each follower of ACME", got)
+	}
+	cut, whole := bodyOf(t, v.Copies[0]).Body, bodyOf(t, v.Copies[1]).Body
+	if strings.Contains(cut, "Private words") {
+		t.Fatalf("the copy of a session without PRIV holds PRIV's text: %s", cut)
+	}
+	if !strings.Contains(cut, "A reply") || !strings.Contains(whole, "Private words") {
+		t.Fatalf("the cut took more than PRIV's text: cut %s, whole %s", cut, whole)
 	}
 }
 

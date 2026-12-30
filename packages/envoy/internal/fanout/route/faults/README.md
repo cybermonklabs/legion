@@ -37,11 +37,17 @@ Each row with such a hash fails, `a gap` among them, since its id is not 64 lowe
 `size-before-cut.patch` measures the original envelope instead of the recipient's cut.
 `TestRecipientCutPrecedesTheSizeDecision` must fail.
 
+`uncut-body-stored.patch` measures the recipient's cut and stores the original body.
+`TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject` must fail: the copy of a session without the quoted project holds that project's text.
+
 `github-body-kept.patch` keeps `github_body` in the copy and in its size.
 `TestGitHubsBodyDoesNotCountInTheSize` must fail: a pull-request event whose `github_body` alone passes 1,000,000 bytes becomes a too_large word.
 
 `dispatch-lane-not-copied.patch` drops Dispatch's direct recipient, while `dispatch-lane-by-interest.patch` routes that lane by interest.
 `TestDispatchLaneNamesOnlyItsDirectRecipient` must fail for each, including when another session follows `notifications.dispatch.>`.
+
+`direct-lane-dropped-notice.patch`, `direct-lane-dropped-merge-state.patch` and `direct-lane-dropped-broker-wake.patch` each drop the direct recipient of one lane.
+`TestTheOtherSessionLanesGoOnceToTheNamedSessionByTheListThatCounts` must fail for each, at that lane.
 
 `dispatch-lane-no-chain.patch` sends Dispatch's direct mail only to the named session instead of following its replacement chain.
 `TestDispatchLaneFollowsTheChainAtTheLogPlace` must fail after the handover while the earlier mail still reaches the original session.
