@@ -81,6 +81,7 @@ go_library(
         "new_issue_settings_nohooks.go",
         "new_issue_settings_testhooks.go",
         "node_address.go",
+        "node_changed.go",
         "node_state.go",
         "notice_comments.go",
         "owner.go",
