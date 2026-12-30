@@ -1345,6 +1345,12 @@ export async function codexResumeHookCut(scenarios: CodexScenarios, dir: string)
   host.thread = back;
   // The hook removes this file before it writes the handoff, and that removal fails on a directory.
   mkdirSync(blocker, { mode: 0o700 });
+  const atThePrompt = named();
+  note("before-the-first-prompt", { named: atThePrompt });
+  premise(
+    atThePrompt.record === left && atThePrompt.handoff === left,
+    "One of the plugin's two files named another session before the first prompt, so its hook has nothing to write"
+  );
   const firstPrompt = marker("first-prompt-after-the-resume");
   try {
     await asSetup(host.prompt(firstPrompt));
@@ -1372,10 +1378,6 @@ export async function codexResumeHookCut(scenarios: CodexScenarios, dir: string)
   premise(
     cut.record === back,
     `The first prompt's hook did not write its record before it ended, so nothing cut the move: the record names ${cut.record === left ? "the session left" : "neither session"}`
-  );
-  premise(
-    hook.said.includes("could not record that this Codex went back to the session"),
-    `The first prompt's hook does not say that it failed, so it may have found the record already written: "${hook.said.trim()}"`
   );
 
   await asSetup(host.prompt(marker("next-prompt")));
