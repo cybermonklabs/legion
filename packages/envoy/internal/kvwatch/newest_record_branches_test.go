@@ -79,6 +79,73 @@ func TestAWholeReadThatOmittedAStoredKeyCannotResume(t *testing.T) {
 	}
 }
 
+func TestReplayThatCannotCatchUpWithinTheFreshnessBoundReadsInFull(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	cluster := testnats.StartCluster(t, 3)
+	admin := testnats.Connect(t, cluster.URL())
+	t.Cleanup(admin.Close)
+	legacy := cluster.CreateKeyValue(t, admin, &natsgo.KeyValueConfig{Bucket: testBucketName, Replicas: 3})
+	writer := wrap(t, admin, legacy)
+	putKeys(t, writer, "kept", "boundary")
+
+	old := testnats.Connect(t, admin.ConnectedUrl())
+	t.Cleanup(old.Close)
+	oldKV, err := jetStream(t, old).KeyValue(testBucketName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := newClock()
+	rows := newSeen()
+	var first, second, third sync.Once
+	write := func(key string) {
+		if _, err := writer.Put(key, []byte("value")); err != nil {
+			t.Errorf("store %s while the consumer catches up: %v", key, err)
+		}
+	}
+	cache := withApply{seen: rows, before: func(entry natsgo.KeyValueEntry) {
+		switch entry.Key() {
+		case "during-outage":
+			first.Do(func() { write("advance-once") })
+		case "advance-once":
+			second.Do(func() {
+				now.advance(61 * time.Second)
+				write("advance-twice")
+			})
+		case "advance-twice":
+			third.Do(func() {
+				now.advance(61 * time.Second)
+				write("advance-three-times")
+			})
+		}
+	}}
+	w := kvwatch.New("test cache", wrap(t, old, oldKV), cache,
+		kvwatch.WithWholeBucketResume(), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithScanIdleTimeout(time.Hour))
+	t.Cleanup(w.Stop)
+	w.Start()
+	kvwatchtest.AwaitFollowing(t, "initial whole read", w)
+	w.Disconnected()
+	old.Close()
+	putKeys(t, writer, "during-outage")
+	creates := testnats.FollowConsumerCreates(t, admin, "KV_"+testBucketName)
+	replacement := testnats.Connect(t, admin.ConnectedUrl())
+	t.Cleanup(replacement.Close)
+	if err := w.Rewatch(ctx, replacement); err != nil {
+		t.Fatalf("rewatch: %v", err)
+	}
+	kvwatchtest.AwaitFollowing(t, "the replacement to finish reading", w)
+	got := creates.Take(t)
+	if len(got) != 2 || got[0].DeliverPolicy != "by_start_sequence" || got[0].OptStartSeq != 3 ||
+		got[1].DeliverPolicy != "last_per_subject" {
+		t.Fatalf("replacement consumers = %+v, want a replay from 3 followed by a full read", got)
+	}
+	if !rows.has("kept") || !rows.has("advance-three-times") || len(rows.completions()) != 2 {
+		t.Fatalf("kept=%v newest=%v full reads=%d after fallback", rows.has("kept"),
+			rows.has("advance-three-times"), len(rows.completions()))
+	}
+}
+
 // A read waits past its scan's end for the newest record of its keys, a write in its window,
 // whose message then leaves the stream before the read's consumer delivers it, as a purge or an
 // expiry removes one: no consumer delivers that record. The read's idle wait ends the read with

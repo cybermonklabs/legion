@@ -28,7 +28,7 @@ func (w *Watcher) completeRead(generation uint64, read Read, replay *replayEvide
 			return 0
 		}
 		if state.LastSeq > replay.through {
-			return w.waitForRevision(generation, state.LastSeq, idle)
+			return w.waitForRevision(generation, state.LastSeq, idle, true)
 		}
 		w.finishRead(generation, read, replay, state, scan, started)
 		return 0
@@ -50,7 +50,7 @@ func (w *Watcher) completeRead(generation uint64, read Read, replay *replayEvide
 			w.readIncomplete(generation, newestUnreadCause, err)
 			return 0
 		}
-		if pending := w.waitForRevision(generation, settle, idle); pending != 0 {
+		if pending := w.waitForRevision(generation, settle, idle, false); pending != 0 {
 			return pending
 		}
 	}
@@ -58,14 +58,20 @@ func (w *Watcher) completeRead(generation uint64, read Read, replay *replayEvide
 	return 0
 }
 
-func (w *Watcher) waitForRevision(generation uint64, settle uint64, idle chan<- struct{}) uint64 {
+func (w *Watcher) waitForRevision(generation uint64, settle uint64, idle chan<- struct{}, resuming bool) uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.completes(generation) || settle <= w.applied {
 		return 0
 	}
+	now := w.now()
+	if w.waitSince.IsZero() {
+		w.waitSince = now
+	} else if resuming && now.Sub(w.waitSince) >= w.bound {
+		w.rejectReplay(generation, false)
+		return 0
+	}
 	w.armIdle(w.scanIdle, idle)
-	w.waitSince = w.now()
 	return settle
 }
 

@@ -267,6 +267,7 @@ The stream leader must confirm the saved revision on the same stream, or confirm
 The leader's message count through the replayed revision must also match the copy's known keys, including delete markers.
 During replay the copy drops expired revisions only when the leader's first stored sequence confirms they are gone.
 A regressed sequence, an unconfirmed saved revision, a gap in replay or a disagreement in counts triggers a full read.
+If the stream keeps advancing after the first catch-up wait has passed the cache's freshness bound, the next wait gives way to a full read.
 The CI store keeps unchanged rows across a resume and applies new records and delete markers as they arrive.
 Its `cistore cache warm-up` log reports `outcome=resumed` once it catches up.
 The interest, session and role claim watchers read their buckets in full on reconnect.
