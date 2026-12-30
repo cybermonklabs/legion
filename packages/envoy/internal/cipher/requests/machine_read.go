@@ -3515,7 +3515,7 @@ type ApproverGrant struct {
 // (operatorOf), so GrantsForApprover drops each row this selects by that record alone.
 var grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, ` + credentialServiceOf("e") + `, e.managed_recipient is not null, r.reason, ` + credentialColumnsOf("enr") + `
+		coalesce(e.projects, '{}'), e.subject, e.issuer, ` + credentialServiceOf("e") + `, false, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}'), ` + credentialServiceOf("enr") + `, false
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
