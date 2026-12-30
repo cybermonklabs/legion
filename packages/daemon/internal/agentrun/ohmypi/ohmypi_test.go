@@ -340,6 +340,76 @@ func TestEndingOfATurn(t *testing.T) {
 	}
 }
 
+func TestATurnThatOhMyPiStartsItself(t *testing.T) {
+	t.Parallel()
+	const line = `{"sessionId":"` + conversation + `","turnId":"b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b","moreWorkOwed":false,"stopReason":`
+	for name, tc := range map[string]struct {
+		rows   []string
+		end    string
+		reason launcherwire.EndReason
+		code   string
+	}{
+		"that completes":    {rows: []string{better}, end: `"end_turn"}`, reason: launcherwire.EndReasonCompleted},
+		"that a stop ended": {rows: []string{better}, end: `"cancelled"}`, reason: launcherwire.EndReasonStopped},
+		"that failed, before its rows are written": {end: `"end_turn","error":{"code":-32603,"message":"529 scripted failure","data":{"httpStatus":529}}}`,
+			reason: launcherwire.EndReasonFailed, code: "529"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, keep := inTheDatabase(t, nil)
+			keep(question, good)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+			agent.Put(conversation, "an old message")
+			if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), conversation); err != nil {
+				t.Fatal(err)
+			}
+			start := program.Extension("_omp/turn/start", json.RawMessage(`{"sessionId":"`+conversation+`","turnId":"b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b","cause":"agent","detail":"async-result"}`))
+			if !start.Running || start.Result {
+				t.Errorf("the start of the turn says %+v", start)
+			}
+			keep(tc.rows...)
+			if end := program.Extension("_omp/turn/end", json.RawMessage(line+tc.end)); !end.Result || end.Running {
+				t.Errorf("the end of the turn says %+v", end)
+			}
+			if got := program.Ending(acp.PromptResponse{}, nil); got.Reason != tc.reason || got.Error.Code != tc.code || got.CostUSD != 0.25*float64(len(tc.rows)) {
+				t.Errorf("the turn ended as %+v, want %s %s and what this turn alone cost", got, tc.reason, tc.code)
+			}
+			keep(strings.Replace(busy, `"type":"message",`, `"type":"message","timestamp":"2026-12-30T05:37:04.887Z",`, 1))
+			if got := program.Ending(acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil); got.Reason != launcherwire.EndReasonCompleted {
+				t.Errorf("the turn of the next prompt ended as %+v, by a late row of the turn before", got)
+			}
+		})
+	}
+}
+
+func TestABackgroundJobRunsUntilItsCallSaysHowItEnded(t *testing.T) {
+	t.Parallel()
+	program, _ := inTheDatabase(t, nil)
+	says := func(kind, more string) {
+		program.Update(acpclient.Update{SessionID: conversation, Kind: kind, Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"` + kind + `","toolCallId":"call_1",` + more + `}}`)})
+	}
+	starts := func() {
+		says("tool_call", `"title":"sleep 300","status":"pending"`)
+		says("tool_call_update", `"status":"completed","rawOutput":{"content":[],"details":{"async":{"state":"running","jobId":"bg_1","type":"bash"}}}`)
+	}
+	starts()
+	if got := program.Background(); len(got) != 0 {
+		t.Errorf("the replay of an old conversation shows the jobs %+v", got)
+	}
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), ""); err != nil {
+		t.Fatal(err)
+	}
+	starts()
+	if got := program.Background(); len(got) != 1 || got[0].ID != "job:bg_1" || got[0].Name != "bg_1 (sleep 300)" {
+		t.Errorf("the jobs are %+v, want the command", got)
+	}
+	says("tool_call_update", `"status":"failed","rawOutput":{"content":[],"details":{"async":{"state":"cancelled","jobId":"bg_1","type":"bash"}}}`)
+	if got := program.Background(); len(got) != 0 {
+		t.Errorf("after its end the jobs are %+v", got)
+	}
+}
+
 func TestEndingOfATurnAfterOhMyPiWroteTheConversationAgainAndShorter(t *testing.T) {
 	t.Parallel()
 	program, keep := inTheDatabase(t, nil)

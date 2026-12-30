@@ -1,6 +1,6 @@
 // Package ohmypi is the file of the agent program Oh My Pi: how it starts, and what its messages and its
-// conversation mean. It speaks ACP itself. It starts no turn itself over ACP version 1, so each turn is a
-// prompt and its answer.
+// conversation mean. It speaks ACP itself. A turn is a prompt and its answer, or one that Oh My Pi starts
+// itself, such as one for the end of a background job.
 package ohmypi
 
 import (
@@ -70,6 +70,19 @@ type OhMyPi struct {
 	unwritten bool
 	missed    time.Time // when the last turn ended, if its rows could not be read then
 	compacted bool
+	own       *ownEnd // how the turn ended that Oh My Pi started itself, until Ending reads it
+	titles    map[acp.ToolCallId]string
+	jobs      []agentrun.Job
+}
+
+type ownEnd struct {
+	StopReason acp.StopReason `json:"stopReason"`
+	Error      *struct {
+		Message string `json:"message"`
+		Data    struct {
+			Status int `json:"httpStatus"`
+		} `json:"data"`
+	} `json:"error"`
 }
 
 // Prepare finds Oh My Pi's directories and gives the program for one run.
@@ -90,7 +103,7 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	case settings.Sessions == "" && file == "":
 		return nil, fmt.Errorf("%s=%s, and %s names no file", ompsessions.StorageVariable, ompsessions.SQLStorage, ompsessions.DSNFileVariable)
 	}
-	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}, paid: map[string]bool{}}, nil
+	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}, paid: map[string]bool{}, titles: map[acp.ToolCallId]string{}}, nil
 }
 
 // Skills names Oh My Pi's own directory of skills.
@@ -162,8 +175,11 @@ func (o *OhMyPi) Settle(ctx context.Context) error {
 	return err
 }
 
-// Capabilities are none: Oh My Pi needs to know nothing of the launcher.
-func (o *OhMyPi) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
+// Capabilities ask for the turns that Oh My Pi starts itself. Without the flag it holds each of them back
+// until the next prompt.
+func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true}`)}}
+}
 
 // Withholds names /plan, which turns the plan mode of Oh My Pi 19 on. Oh My Pi 18 has no such command.
 func (o *OhMyPi) Withholds() map[string]string {
@@ -179,14 +195,68 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // command of its own, it asks the model with it at once, and sends no client the answer.
 func (o *OhMyPi) Keeps() bool { return true }
 
-// Update has nothing to say, because no turn begins or ends with an update.
-func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
+// Update follows the background jobs. A call that started one says that it runs, and says later how it ended.
+// Oh My Pi itself starts the turn with the result. What comes before the conversation is open is its replay.
+func (o *OhMyPi) Update(update acpclient.Update) agentrun.Signal {
+	var line struct {
+		Update struct {
+			Call   acp.ToolCallId `json:"toolCallId"`
+			Title  string         `json:"title"`
+			Output struct {
+				Details struct {
+					Job struct {
+						ID    string `json:"jobId"`
+						State string `json:"state"`
+					} `json:"async"`
+				} `json:"details"`
+			} `json:"rawOutput"`
+		} `json:"update"`
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.id == "" || !strings.HasPrefix(update.Kind, "tool_call") || json.Unmarshal(update.Raw, &line) != nil {
+		return agentrun.Signal{}
+	}
+	call, job := line.Update.Call, line.Update.Output.Details.Job
+	if line.Update.Title != "" {
+		o.titles[call] = line.Update.Title
+	}
+	if job.ID == "" {
+		return agentrun.Signal{}
+	}
+	id := "job:" + job.ID
+	known := slices.ContainsFunc(o.jobs, func(job agentrun.Job) bool { return job.ID == id })
+	switch {
+	case job.State != "running":
+		o.jobs = slices.DeleteFunc(o.jobs, func(job agentrun.Job) bool { return job.ID == id })
+	case !known:
+		o.jobs = append(o.jobs, agentrun.Job{ID: id, Name: fmt.Sprintf("%s (%s)", job.ID, o.titles[call])})
+	}
+	return agentrun.Signal{}
+}
 
-// Extension has nothing to say, for the same reason.
-func (o *OhMyPi) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
+// Background gives the jobs that run. After a restart Oh My Pi does not tell the agent of them.
+func (o *OhMyPi) Background() []agentrun.Job {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.jobs)
+}
 
-// Background is empty: Oh My Pi 18 says nothing over ACP of the jobs that its agent left running.
-func (o *OhMyPi) Background() []agentrun.Job { return nil }
+// Extension reads where a turn begins and ends that Oh My Pi starts itself.
+func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signal {
+	switch method {
+	case "_omp/turn/start":
+		return agentrun.Signal{Running: true}
+	case "_omp/turn/end":
+		var end ownEnd
+		_ = json.Unmarshal(params, &end)
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.own = &end
+		return agentrun.Signal{Result: true}
+	}
+	return agentrun.Signal{}
+}
 
 // Nested is false: the launcher does not ask Oh My Pi for the updates of subagents.
 func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
@@ -200,6 +270,8 @@ func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
 // Oh My Pi 18 answers it for each error with the word refused too, such as a refused connection or a rate limit,
 // which can pass. Such an error has a row that is not marked as a refusal. So without the rows the launcher does not
 // know whether a new try can help.
+//
+// A turn that Oh My Pi started itself ends as its own line says, and nobody waited for its rows.
 func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Ending {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -208,9 +280,16 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 	if !o.unwritten {
 		work, err = o.since(atTheEnd)
 	}
-	o.missed, o.compacted = time.Time{}, work.compacted
-	if err != nil {
+	own := o.own
+	o.missed, o.compacted, o.own = time.Time{}, work.compacted, nil
+	if err != nil || own != nil {
 		o.missed = time.Now()
+	}
+	if own != nil {
+		response.StopReason = own.StopReason
+		if own.Error != nil && !work.failed {
+			work.failed, work.status, work.message = true, own.Error.Data.Status, own.Error.Message
+		}
 	}
 	ending := journal.Ending{Reason: launcherwire.EndReasonCompleted, Model: work.model, CostUSD: work.cost}
 	switch {
