@@ -1169,6 +1169,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    shared_inner = True,
     shard_count = 4,
     deps = [
         "//packages/envoy/internal/cmdtest",
@@ -1192,6 +1193,24 @@ go_test(
         "//packages/envoy/loadtest/githubfake",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_unreadable_test",
+    size = "small",
+    of = "loadtest_copy_private_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestDeltaSearchFailureCannotRetainPrivateWords",
+            "TestPrivateUnreadableVersionClearsUnrecoverableDigests",
+            "TestPublicUnreadableSearchKeepsOnlyIndependentWords",
+            "TestUnreadableDeltaSearchClearsPrivateWordsAndCountsBothCauses",
+        ]),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # gazelle:exclude copy_census_test.go
