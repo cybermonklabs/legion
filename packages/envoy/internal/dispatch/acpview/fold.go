@@ -13,16 +13,15 @@ import (
 )
 
 const (
-	rowBytes       = 64 << 10
-	stoppedOutput  = "Stopped before it ended."
-	compacting     = "The earlier conversation is being shortened."
-	eventPrefix    = "e:"
-	personPrefix   = "person:"
-	agentPrefix    = "agent:"
-	legionWriter   = "legion"
-	reasoningPart  = "reasoning"
-	textPart       = "text"
-	cannotStopText = "Dispatch cannot stop this agent yet."
+	rowBytes      = 64 << 10
+	stoppedOutput = "Stopped before it ended."
+	compacting    = "The earlier conversation is being shortened."
+	eventPrefix   = "e:"
+	personPrefix  = "person:"
+	agentPrefix   = "agent:"
+	legionWriter  = "legion"
+	reasoningPart = "reasoning"
+	textPart      = "text"
 )
 
 type fold struct {
@@ -471,7 +470,7 @@ func (c *call) result() string {
 
 func (f *fold) turn(number int64, turn string) {
 	f.turnID = turn
-	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, false, cannotStopText}}
+	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, true}}
 }
 
 func (f *fold) endTurn(l line, stopped bool) {

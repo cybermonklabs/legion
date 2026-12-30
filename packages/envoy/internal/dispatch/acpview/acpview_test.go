@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -161,7 +162,7 @@ func TestARowGrowsWhileTheModelWrites(t *testing.T) {
 	l.say(programSession, turnStarted("t1"), said("m1", "Hel"))
 	page := newScreen(t).apply(v.replay().Frames)
 	page.want("assistant (streaming)\n  text: Hel")
-	if page.state["turn"]["running"] != true || page.state["turn"]["turnId"] != "t1" || page.state["turn"]["stoppable"] != false {
+	if page.state["turn"]["running"] != true || page.state["turn"]["turnId"] != "t1" || page.state["turn"]["stoppable"] != true {
 		t.Errorf("turn = %v", page.state["turn"])
 	}
 	l.say(programSession, said("m1", "lo."))
@@ -707,18 +708,74 @@ func TestOnlyTheAgentsOwnLinesAreShown(t *testing.T) {
 	}
 }
 
+func TestAStop(t *testing.T) {
+	const ana = "person:ana@example.com"
+	for name, row := range map[string]struct {
+		asked, ends string
+		want        string
+		cancels     int
+	}{
+		"of the turn that runs":                       {"t1", "cancelled", `{"outcome":"stopped","v":1,"withdrawn":[]}`, 1},
+		"of a turn that ends by itself in the moment": {"t1", "end_turn", `{"outcome":"nothing_to_stop","v":1}`, 1},
+		"of a turn that has ended":                    {"t0", "", `{"outcome":"nothing_to_stop","v":1}`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.say(programSession, turnStarted("t0"), turnEnded("t0", "end_turn"), turnStarted("t1"))
+			source := newSource(t, l, agentstream.NewMemory())
+			answers := make(chan string, 1)
+			go func() {
+				answer, err := source.Interrupt(t.Context(), t.Context(), dispatchSession, row.asked, ana)
+				answers <- fmt.Sprint(string(answer), err)
+			}()
+			stops := func() []string {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				return slices.Clone(l.cancels)
+			}
+			if row.cancels != 0 {
+				testwait.Eventually(t, "the stop reaches the launcher", func() bool { return len(stops()) != 0 })
+				select {
+				case answer := <-answers:
+					t.Fatalf("the stop is confirmed before the turn ended: %s", answer)
+				default:
+				}
+				l.say(programSession, turnEnded("t1", row.ends))
+			}
+			if got := testwait.Receive(t, "the answer", answers); got != row.want+"<nil>" {
+				t.Errorf("answer = %s, want %s", got, row.want)
+			}
+			if got := stops(); len(got) != row.cancels || row.cancels != 0 && got[0] != "write "+ana+" stops root t1" {
+				t.Errorf("the launcher got %q", got)
+			}
+		})
+	}
+}
+
+func TestAStopThatNobodyConfirms(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"))
+	source := newSource(t, l, agentstream.NewMemory())
+	reply, giveUp := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer giveUp()
+	if answer, err := source.Interrupt(t.Context(), reply, dispatchSession, "t1", "person:ana@example.com"); !errors.Is(err, agentstream.ErrNoAnswer) {
+		t.Errorf("the stop answered %s, %v, want %v", answer, err, agentstream.ErrNoAnswer)
+	}
+}
+
 func TestATerminalsViewDialsNothing(t *testing.T) {
 	l := startLauncher(t)
 	plugin := agentstream.NewMemory()
 	plugin.SetReplay(dispatchSession, agentstream.Frame(`{"v":1,"session_id":"`+dispatchSession+`","frames":[]}`))
 	plugin.SetHistory(dispatchSession, contracts.AgentStreamHistoryProbe, agentstream.Frame(`{"v":1,"kind":"history","session_id":"`+dispatchSession+`","frames":[]}`))
+	plugin.SetInterrupt(dispatchSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	source := newSource(t, l, plugin)
 	v := watch(t, source)
 	v.replay()
 	for _, before := range []string{contracts.AgentStreamHistoryProbe, "a-place-of-the-plugin"} {
 		_, _ = source.History(t.Context(), dispatchSession, before)
 	}
-	_, _ = source.Interrupt(t.Context(), t.Context(), dispatchSession, "t1")
+	_, _ = source.Interrupt(t.Context(), t.Context(), dispatchSession, "t1", "person:ana@example.com")
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.dials != 0 {

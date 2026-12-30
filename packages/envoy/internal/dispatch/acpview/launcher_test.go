@@ -39,14 +39,15 @@ type launcher struct {
 	state     []json.RawMessage
 	partBytes int
 	leaks     bool
-	clients   map[net.Conn]bool
+	clients   map[net.Conn]string
+	cancels   []string
 	gone      bool
 	dials     int
 	reads     int
 }
 
 func startLauncher(t *testing.T) *launcher {
-	l := &launcher{t: t, log: "log-1", start: logStart, partBytes: 1 << 20, clients: map[net.Conn]bool{}}
+	l := &launcher{t: t, log: "log-1", start: logStart, partBytes: 1 << 20, clients: map[net.Conn]string{}}
 	t.Cleanup(l.dropClients)
 	return l
 }
@@ -81,6 +82,12 @@ func (l *launcher) serve(conn net.Conn) {
 		case acp.AgentMethodInitialize:
 			l.write(conn, asked.ID, acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber})
 		case legionacp.MethodAttach:
+			var joining struct {
+				Meta map[string]string `json:"_meta"`
+			}
+			if err := json.Unmarshal(asked.Params, &joining); err != nil {
+				l.t.Errorf("a join that does not decode: %v", err)
+			}
 			meta := acp.Meta{}
 			for key, value := range map[string]any{
 				legionacp.KeyLog: l.log, legionacp.KeyLogStart: l.start, legionacp.KeyFirst: 1,
@@ -90,7 +97,16 @@ func (l *launcher) serve(conn net.Conn) {
 				meta[key] = raw
 			}
 			l.write(conn, asked.ID, legionacp.AttachResult{SessionID: programSession, HistoryPolicy: legionacp.HistoryPendingOnly, Meta: meta})
-			l.clients[conn] = true
+			l.clients[conn] = joining.Meta[legionacp.KeyAccess] + " " + joining.Meta[legionacp.KeyActingFor]
+		case acp.AgentMethodSessionCancel:
+			var stop struct {
+				SessionID string            `json:"sessionId"`
+				Meta      map[string]string `json:"_meta"`
+			}
+			if err := json.Unmarshal(asked.Params, &stop); err != nil {
+				l.t.Errorf("a stop that does not decode: %v", err)
+			}
+			l.cancels = append(l.cancels, l.clients[conn]+" stops "+stop.SessionID+" "+stop.Meta[legionacp.KeyTurn])
 		case legionacp.MethodSessionHistory:
 			var params legionacp.SessionHistoryParams
 			if err := json.Unmarshal(asked.Params, &params); err != nil {

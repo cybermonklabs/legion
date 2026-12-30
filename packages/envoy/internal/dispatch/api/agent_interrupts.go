@@ -159,6 +159,13 @@ func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message
 	core.WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
 }
 
+func agentWriter(actor model.Actor) string {
+	if actor.Act != nil {
+		return "agent:" + actor.Act.Session
+	}
+	return "person:" + actor.ID
+}
+
 func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *pressTime) (agentstream.Frame, error) {
 	clock := s.Clock()
 	wait, cancelWait := clock.WithDeadline(ctx, deadline)
@@ -207,7 +214,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 		}
 	})
 	go func() {
-		frame, err := s.Deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
+		frame, err := s.Deps.AgentStream.Interrupt(wait, reply, sessionID, turnID, agentWriter(actor))
 		transport <- result{frame, err}
 	}()
 	select {
