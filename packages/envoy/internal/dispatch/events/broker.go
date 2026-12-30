@@ -92,6 +92,9 @@ func privateAtWrite(eventType string) string {
 	if slices.Contains(model.RecordEventTypes, eventType) {
 		project = `(select project_key from issues where key = $6::jsonb ->> 'issue')`
 	}
+	if eventType == "project.access_changed" {
+		return `(select visibility <> '` + model.ProjectPrivate + `' from projects where key = ` + project + `)`
+	}
 	return `(select visibility = '` + model.ProjectPrivate + `' from projects where key = ` + project + `)`
 }
 
