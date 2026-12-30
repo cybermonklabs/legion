@@ -226,6 +226,20 @@ func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var seen string
+			if err := pool.QueryRow(ctx, `select concat_ws(' | ', (select jsonb_agg(to_jsonb(h)) from pull_request_heads h where number = 8104), (select jsonb_agg(to_jsonb(d)) from delivery_pull_requests d where number = 8104), (select jsonb_agg(to_jsonb(i)) from project_repository_ids i), (select jsonb_agg(to_jsonb(p)) from projects p))`).Scan(&seen); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("SEEN %s", seen)
+			judging, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			judged, err := NewAttributor().judgeStoredPullRequests(ctx, judging, 100)
+			for _, j := range judged {
+				t.Logf("JUDGED %+v head %+v wants %v err %v", j, j.head, j.write, err)
+			}
+			_ = judging.Rollback(ctx)
 			if n, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil || n != 1 {
 				t.Fatalf("stored attribution moved %d rows, %v; want one", n, err)
 			}
