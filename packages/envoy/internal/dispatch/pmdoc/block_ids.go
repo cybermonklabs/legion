@@ -7,9 +7,11 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const BlockIDAttr = "blockId"
+const BlockIDAttr = text.BlockIDAttr
 
 var blockIDGenerator = struct {
 	sync.RWMutex
