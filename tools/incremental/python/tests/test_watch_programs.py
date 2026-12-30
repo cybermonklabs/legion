@@ -664,6 +664,29 @@ def test_a_directory_that_somebody_else_changes_beside_a_program_is_not(
     assert one["as_of"] == {}
 
 
+def test_a_directory_that_somebody_else_changes_before_the_first_program_is_not(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    """The names count from the begin of the stage, not from its first program: that one starts here
+    longer after the change than the time of a file can be off."""
+    other = """
+        import subprocess, sys
+        pipe = subprocess.PIPE
+        line = "read go; touch notes/other; echo done"
+        sys.other = subprocess.Popen(["sh", "-c", line], stdin=pipe, stdout=pipe)
+        """
+    text = """
+        import subprocess, sys, time
+        assert sys.other.communicate(b"go\\n")[0] == b"done\\n"
+        time.sleep(0.1)
+        subprocess.run(["sh", "-c", "echo own > notes/own.txt; ls notes"], capture_output=True)
+        """
+    os.utime(root / "notes", (1, 1))
+    (one,) = stages(text, before=other)
+    assert one["dirs"] == one["wrote_in"] == ["notes"]
+    assert one["as_of"] == {}
+
+
 def test_a_variable_that_a_program_asks_for(root: pathlib.Path, stages: Stages) -> None:
     asks = compiled(
         root.parent, '#include <stdlib.h>\nint main(void) { return getenv("LEVEL") == 0; }\n'
@@ -737,6 +760,17 @@ def test_what_runs_first_in_a_forked_process_does_not_hide_that_python_knows_of_
 def test_c_code_that_a_forked_process_loads_is_heard(reader: str, stages: Stages) -> None:
     (one,) = stages(FORKS.format(f"ctypes.CDLL({reader!r}).read_it(b'words.txt')"))
     assert (of_project(one), one["unheard"]) == (["words.txt"], [])
+
+
+def test_c_code_of_the_stage_and_of_its_fork_is_named_once(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
+    loads = f"ctypes.CDLL({made!r}).look(b'words.txt')"
+    (one,) = stages(f"import ctypes; {loads}\n" + textwrap.dedent(FORKS).format(loads))
+    assert one["unheard"] == [
+        "C code that was loaded can have read files, and nobody hears it: made"
+    ]
 
 
 def test_a_fork_that_c_code_makes_is_not_silent(stages: Stages) -> None:
