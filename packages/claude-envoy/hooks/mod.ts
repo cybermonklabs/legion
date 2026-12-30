@@ -291,10 +291,20 @@ function createLink(): SessionLink {
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
 
-  const sleep = async (ms: number): Promise<void> => {
-    try {
-      await host?.sleep(ms)
-    } catch {}
+  const sleep = async (ms: number): Promise<boolean> => {
+    let left = ms
+    let at = Date.now()
+    while (host !== undefined) {
+      try {
+        await host.sleep(left)
+      } catch {}
+      const now = Date.now()
+      left -= Math.max(0, now - at)
+      at = now
+      if (left <= 0) return true
+      if (!(await probe())) return false
+    }
+    return false
   }
 
   const fetch = async (route: string, body: string | undefined): Promise<string | undefined> => {
@@ -914,8 +924,8 @@ function createLink(): SessionLink {
     stepBegins() {
       const requested = writer.stepBegins()
       let isOpen = true
-      void sleep(UNSENT_STEP_MS).then(() => {
-        if (isOpen) requested()
+      void sleep(UNSENT_STEP_MS).then((isOver) => {
+        if (isOver && isOpen) requested()
       })
       return {
         requested,

@@ -1,4 +1,4 @@
-import { onTestFinished } from "bun:test"
+import { onTestFinished, spyOn } from "bun:test"
 import { rm } from "node:fs/promises"
 import type {
   EngineInterface,
@@ -55,6 +55,35 @@ const answering =
     })()
     return Object.assign(stream, { result: Promise.resolve(result) })
   }
+
+interface Wait {
+  readonly due: number
+  readonly wake: () => void
+}
+
+export function startClock(): EngineInterface["clock"] {
+  let now = Date.now()
+  const waits: Wait[] = []
+  const time = spyOn(Date, "now").mockImplementation(() => now)
+  onTestFinished(() => {
+    time.mockRestore()
+  })
+  return {
+    sleep(ms) {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const due = now + ms
+      const later = waits.findIndex((wait) => wait.due > due)
+      waits.splice(later === -1 ? waits.length : later, 0, { due, wake: resolve })
+      setImmediate(() => {
+        const next = waits.shift()
+        if (next === undefined) return
+        now = Math.max(now, next.due)
+        next.wake()
+      })
+      return promise
+    },
+  }
+}
 
 interface ModRig extends Pick<ModLinkOptions, "attribute"> {
   readonly sessionId?: () => string
@@ -119,7 +148,7 @@ export async function startMod({
     model: { fork: unused },
     http: { fetch: fetchOverSocket },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
-    clock: { sleep: () => new Promise((resolve) => setImmediate(resolve)) },
+    clock: startClock(),
     store: {
       get: async (key) => store.get(key),
       set: async (key, value) => void store.set(key, value),

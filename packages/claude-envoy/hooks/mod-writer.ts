@@ -166,7 +166,7 @@ export interface MessageWriterOptions {
   readonly claudeVersion: () => string | undefined
   readonly engine: () => WriterHost | undefined
   readonly send: (event: ModEvent) => void
-  readonly sleep: (ms: number) => Promise<void>
+  readonly sleep: (ms: number) => Promise<unknown>
   readonly sessionId: () => string | undefined
   readonly isSessionOver: (sessionId: string) => Promise<boolean>
   readonly attribute: (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>

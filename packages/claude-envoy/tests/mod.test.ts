@@ -162,6 +162,11 @@ function createHeldHostClock() {
       return promise
     },
     step: async (ms: number): Promise<void> => {
+      const realNow = Date.now
+      const time = jest.spyOn(Date, "now").mockImplementation(() => realNow() + ms)
+      onTestFinished(() => {
+        time.mockRestore()
+      })
       const until = now + ms
       for (;;) {
         const next = held[0]
