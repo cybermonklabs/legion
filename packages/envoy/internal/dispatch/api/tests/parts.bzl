@@ -190,6 +190,18 @@ _PARTS = {
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_races_test": _part(
+        ["dependency_races"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_random_writes_test": _part(
+        ["dependency_random_writes"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_unrelated_trees_test": _part(
+        ["dependency_unrelated_trees"],
+        check = _SKIPS_CHECK,
+    ),
     "dispatch_cli_test": _part(
         ["dispatch_cli"],
         limit = _limit("small", "moderate", 60),

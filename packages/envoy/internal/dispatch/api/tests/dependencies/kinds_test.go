@@ -29,7 +29,8 @@ const bootRepairPath = "/boot-repair/"
 
 type dependencyRig struct {
 	*testserver.RouteTour
-	cross *apitest.CrossRankRig
+	cross   *apitest.CrossRankRig
+	daemons map[string]testserver.TourCaller
 }
 
 func newDependencyRig(t *testing.T) *dependencyRig {
@@ -54,7 +55,7 @@ func newDependencyRig(t *testing.T) *dependencyRig {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	return &dependencyRig{RouteTour: tour, cross: &apitest.CrossRankRig{
+	return &dependencyRig{RouteTour: tour, daemons: map[string]testserver.TourCaller{}, cross: &apitest.CrossRankRig{
 		T: t, H: tour.Handler, Db: tour.Database, Projects: map[string]bool{},
 	}}
 }
@@ -79,7 +80,22 @@ type dependencyRoles struct {
 	project string
 	issues  map[string]string
 	facts   map[string]string
-	daemon  testserver.TourCaller
+}
+
+func (roles dependencyRoles) daemon() testserver.TourCaller {
+	roles.t.Helper()
+	caller, known := roles.rig.daemons[roles.project]
+	if !known {
+		caller = testserver.OutageByItsDaemon(roles.t, roles.rig.RouteTour, roles.project, nil).As
+		roles.rig.daemons[roles.project] = caller
+	}
+	return caller
+}
+
+func (roles dependencyRoles) inProjectOf(role string) dependencyRoles {
+	roles.t.Helper()
+	roles.project, _, _ = strings.Cut(roles.key(role), "-")
+	return roles
 }
 
 func (roles dependencyRoles) key(role string) string {
@@ -152,7 +168,7 @@ func (roles dependencyRoles) set(role, assignments string) {
 
 func (roles dependencyRoles) planRequest(role string, generation int, tasks ...map[string]any) *http.Request {
 	roles.t.Helper()
-	return roles.as(roles.daemon, http.MethodPut, "/api/v2/issues/"+roles.key(role)+"/plans/"+uuid.NewString(),
+	return roles.as(roles.inProjectOf(role).daemon(), http.MethodPut, "/api/v2/issues/"+roles.key(role)+"/plans/"+uuid.NewString(),
 		map[string]any{"source": "default", "generation": generation, "tasks": tasks})
 }
 
@@ -163,14 +179,14 @@ func (roles dependencyRoles) selects(role string, tasks ...map[string]any) {
 
 func (roles dependencyRoles) documentPlanRequest(version int, tasks ...map[string]any) *http.Request {
 	roles.t.Helper()
-	return roles.as(roles.daemon, http.MethodPut, "/api/v2/issues/"+roles.key("issue")+"/plans/"+roles.facts["plan"], map[string]any{
+	return roles.as(roles.daemon(), http.MethodPut, "/api/v2/issues/"+roles.key("issue")+"/plans/"+roles.facts["plan"], map[string]any{
 		"source": "owner", "artifact_id": roles.facts["document"], "version": version, "generation": 1, "tasks": tasks,
 	})
 }
 
 func (roles dependencyRoles) importRequest(role string, tasks ...map[string]any) *http.Request {
 	roles.t.Helper()
-	return roles.as(roles.daemon, http.MethodPut, "/api/v2/issues/"+roles.key(role)+"/workflow/import", map[string]any{
+	return roles.as(roles.inProjectOf(role).daemon(), http.MethodPut, "/api/v2/issues/"+roles.key(role)+"/workflow/import", map[string]any{
 		"import_id": uuid.NewString(), "attempts": []any{},
 		"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1, "tasks": tasks},
 	})
@@ -193,7 +209,6 @@ func planting(trees ...string) dependencySeed {
 		apitest.CreateTestProject(t, rig.Handler, project)
 		roles := dependencyRoles{
 			t: t, rig: rig, project: project, issues: map[string]string{}, facts: map[string]string{},
-			daemon: testserver.OutageByItsDaemon(t, rig.RouteTour, project, nil).As,
 		}
 		for _, role := range trees {
 			roles.plant(role+" root", "")
@@ -269,7 +284,7 @@ func dependencyKinds() []dependencyKind {
 	managed := waited.then(func(roles dependencyRoles) {
 		roles.set("issue root", legionRun)
 		roles.set("issue", `status = 'testing'`)
-		roles.send("publish the architect of the parent", roles.as(roles.daemon, http.MethodPut, "/api/v2/issues/"+roles.key("issue root")+"/role-holder-session-set",
+		roles.send("publish the architect of the parent", roles.as(roles.daemon(), http.MethodPut, "/api/v2/issues/"+roles.key("issue root")+"/role-holder-session-set",
 			map[string]any{"holders": []any{map[string]any{"role": "architect", "session": "session-architect-" + roles.project}}}))
 	})
 	sourced := planting("issue", "source", "far").then(func(roles dependencyRoles) { roles.waits("source root", "far") })
@@ -417,8 +432,10 @@ func dependencyKinds() []dependencyKind {
 				apitest.SeedExec(roles.t, roles.rig.Database, "the default branch of "+apitest.TourCloseRepo,
 					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, apitest.TourCloseRepo)
-				apitest.WriteKnownMergeOnBase(roles.t, roles.rig.Database, apitest.TourCloseRepo, 1000+int(roles.rig.Keys.Add(1)),
+				number := 1000 + int(roles.rig.Keys.Add(1))
+				apitest.WriteKnownMergeOnBase(roles.t, roles.rig.Database, apitest.TourCloseRepo, number,
 					apitest.HeadCommit, roles.key("issue"), "main", apitest.MergeCommit)
+				apitest.VerifyFixturePullRepository(roles.t, roles.rig.Database, apitest.TourCloseRepo, number)
 			}),
 			request: requesting(http.MethodPost, "v2", "issue", "/close", func(roles dependencyRoles) map[string]any {
 				return map[string]any{"request_id": uuid.NewString(), "expected_revision": roles.sequence("issue")}
@@ -505,7 +522,7 @@ func dependencyKinds() []dependencyKind {
 				roles.set("issue", `labels = '{legion}'`)
 			}),
 			request: func(roles dependencyRoles) *http.Request {
-				return roles.as(roles.daemon, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{
+				return roles.as(roles.daemon(), http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{
 					"expected_sequence": roles.sequence("issue"), "check_admission": true, "status": "in_progress",
 				})
 			},
@@ -635,7 +652,7 @@ func githubIssue(roles dependencyRoles) string {
 
 func outage(roles dependencyRoles, body map[string]any) *http.Request {
 	roles.t.Helper()
-	return roles.as(roles.daemon, http.MethodPost, "/api/v2/projects/"+roles.project+"/legion-outages", body)
+	return roles.as(roles.daemon(), http.MethodPost, "/api/v2/projects/"+roles.project+"/legion-outages", body)
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.

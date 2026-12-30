@@ -720,9 +720,9 @@ func (q *qrefsRun) oldStoppedNeedCommits() {
 }
 
 // dependencyOrder is composedOutside.dependencyOrder with the lock waiters recorded: the barrier
-// holds the deployment dependency lock, each write queues behind it, and the record names each
-// waiting backend before the barrier commits.
-func (q *qrefsRun) dependencyOrder(label string, first, second composedPlanWrite) [2]composedPlanResponse {
+// holds the issue tree under root, each write queues behind it or behind the write before it, and
+// the record names each waiting backend before the barrier commits.
+func (q *qrefsRun) dependencyOrder(label, root string, first, second composedPlanWrite) [2]composedPlanResponse {
 	t := q.t
 	t.Helper()
 	ctx := t.Context()
@@ -731,18 +731,18 @@ func (q *qrefsRun) dependencyOrder(label string, first, second composedPlanWrite
 		t.Fatal(err)
 	}
 	defer barrier.Rollback(ctx)
-	if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`); err != nil {
+	if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock(`+composedTreeLock+`)`, root); err != nil {
 		t.Fatal(err)
 	}
 	const lockedRows = `from pg_locks l left join pg_stat_activity a on a.pid = l.pid
 		where l.locktype = 'advisory' and l.database = (select oid from pg_database where datname = current_database())
-		  and l.classid in (hashtext('dispatch-issue-dependencies-deployment')::oid, hashtext('dispatch-issue-dependencies')::oid)`
+		  and l.classid = x'54524545'::int::oid`
 	var answers [2]composedPlanResponse
 	var pending [2]chan composedPlanResponse
 	for i, write := range []composedPlanWrite{first, second} {
 		pending[i] = make(chan composedPlanResponse, 1)
 		go write.send(pending[i])
-		testwait.Eventually(t, write.label+" waiting on the Dispatch dependency lock", func() bool {
+		testwait.Eventually(t, write.label+" waiting on an issue tree", func() bool {
 			select {
 			case early := <-pending[i]:
 				t.Fatalf("%s bypassed the graph writer barrier: HTTP %d %s (%v)", write.label, early.status, early.body, early.err)
@@ -802,7 +802,7 @@ func (q *qrefsRun) patchWrite(label, base, issue string, fields map[string]any) 
 }
 
 // 3(b): both replicas run the custody build. A plan write through replica 1 and a relationship
-// write through replica 2 queue on the same deployment dependency lock, and whichever commits
+// write through replica 2 queue on the same issue trees, and whichever commits
 // second is refused, in each order.
 func (q *qrefsRun) bothReplicasLocked() {
 	t := q.t
@@ -816,7 +816,7 @@ func (q *qrefsRun) bothReplicasLocked() {
 	a1, b1 := q.issue("3(b) plan-first A", "backlog"), q.issue("3(b) plan-first B", "backlog")
 	plan := q.planWrite("3b-plan-first-plan-via-replica-1", a1, "dispatch://"+b1.Key)
 	patch := q.patchWrite("3b-plan-first-blocked-by-via-replica-2", q.replica.base, b1.Key, map[string]any{"blocked_by": []string{a1.Key}})
-	answers := q.dependencyOrder("3b-plan-first", plan, patch)
+	answers := q.dependencyOrder("3b-plan-first", b1.Key, plan, patch)
 	if answers[0].status != http.StatusOK || !isCycle(answers[1].status, answers[1].body) {
 		t.Fatalf("plan first: plan HTTP %d %s, relationship HTTP %d %s; want 200, then 409 DEPENDENCY_CYCLE",
 			answers[0].status, answers[0].body, answers[1].status, answers[1].body)
@@ -829,7 +829,7 @@ func (q *qrefsRun) bothReplicasLocked() {
 	patch = q.patchWrite("3b-relationship-first-blocked-by-via-replica-2", q.replica.base, b2.Key, map[string]any{"blocked_by": []string{a2.Key}})
 	plan = q.planWrite("3b-relationship-first-plan-via-replica-1", a2, "dispatch://"+b2.Key)
 	before := q.planCount(a2.Key)
-	answers = q.dependencyOrder("3b-relationship-first", patch, plan)
+	answers = q.dependencyOrder("3b-relationship-first", b2.Key, patch, plan)
 	if answers[0].status != http.StatusOK || answers[1].status != http.StatusBadRequest ||
 		qrefsCode(answers[1].body) != "PLAN_INPUT" || !strings.Contains(string(answers[1].body), "cycle") {
 		t.Fatalf("relationship first: relationship HTTP %d %s, plan HTTP %d %s; want 200, then 400 PLAN_INPUT naming the cycle",

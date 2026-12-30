@@ -16,7 +16,7 @@ const (
 	roundLimit = 3
 	treeLimit  = 1024
 
-	deploymentMode = advisorystore.Exclusive
+	deploymentMode = advisorystore.Shared
 )
 
 // Write names the trees a write changes and reads, by an issue of each. NewRoots are issues that the

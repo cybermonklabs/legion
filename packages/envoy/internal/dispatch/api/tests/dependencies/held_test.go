@@ -18,7 +18,7 @@ import (
 
 const (
 	deploymentHeld     = "the deployment"
-	deploymentHeldMode = "ExclusiveLock"
+	deploymentHeldMode = "ShareLock"
 )
 
 func dependencyLocksOf(t *testing.T, database *store.Store, backend uint32) map[string]string {

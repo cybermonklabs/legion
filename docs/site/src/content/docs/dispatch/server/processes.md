@@ -295,6 +295,12 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
 
+- **Writes of the wait graph.**
+  This build's write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority locks the issue trees that it reads and changes, and holds the deployment's dependency lock shared.
+  An earlier build takes that lock exclusive, so its write waits for every open graph write of this build, and this build's writes wait for it.
+  Two builds that serve together therefore commit no ring of waits together, and writes on unrelated trees stop waiting for each other once no process of an earlier build is left.
+  Keep the shared take while a build that takes the lock exclusive can still serve, a rollback included; the database functions that confirm or fence a rollout take it exclusive too.
+
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
