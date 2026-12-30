@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "apirefusal",
     srcs = [
@@ -9,6 +11,7 @@ go_library(
         "live.go",
         "logfields.go",
         "policy.go",
+        "render_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apirefusal",
     visibility = ["//packages/envoy:__subpackages__"],
