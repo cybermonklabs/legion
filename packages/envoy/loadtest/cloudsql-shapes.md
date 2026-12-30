@@ -700,6 +700,7 @@ After private collection, a local reconstruction reads the collected output, fil
 The campaign keeps each attempt's arguments in state, so a replaced issue pod follows the same writer and claim.
 
 The bounded tokenless collector mounts that claim read-only and verifies every existing retained artifact's byte count and SHA-256 before storing a mode-0600 local file.
+It is read through the Kubernetes `exec` route that the issue pod already has, so no collection needs a grant on Cloud Storage or on the administration of Cloud SQL.
 The campaign's `recall-private/<attempt>` directory is mode 0700 outside every working copy and is disposable staging, not custody.
 An interrupted collection retries from the same named claim on resume and never repeats recall execution.
 A prepared pass also requires the retained head, main, version and stage-bound binary receipts, ordered RFC3339 start and end receipts, one retained `V|pass`, and one `E` line whose exit and version match the actual run.
