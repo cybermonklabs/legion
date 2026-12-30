@@ -47,6 +47,7 @@ const (
 	parentWaitsHead       = "pw1"
 	parentWaitsChildHead  = "pw-child"
 	parentWaitsChildMerge = "pw-child-merge"
+	parentWaitsEntry      = 1
 )
 
 type parentWaitsLive struct {
@@ -80,9 +81,9 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 
 func (r *parentWaitsLive) seed() {
 	r.t.Helper()
-	r.seedGatedRoot(parentWaitsHead)
-	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 and its architect mid-launch",
-		r.key, r.number, parentWaitsHead, parentWaitsBase)
+	r.seedGatedRoot(parentWaitsHead, parentWaitsEntry)
+	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 on its entry %d of implementing, and its architect mid-launch",
+		r.key, r.number, parentWaitsHead, parentWaitsBase, parentWaitsEntry)
 }
 
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {

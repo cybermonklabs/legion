@@ -23,11 +23,11 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.takeTask("")
+	r.imp.startTurn("")
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 {
-		t.Fatalf("the parent is not working in its slot: %+v", before)
+	if before.phase != phase.Implementing || before.slot < 0 || before.entry != parentWaitsEntry {
+		t.Fatalf("the parent is not working in its slot on its implementer's entry %d: %+v", parentWaitsEntry, before)
 	}
 	var mark int64
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
@@ -91,11 +91,11 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.takeTask("")
+	r.imp.startTurn("")
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 {
-		t.Fatalf("the parent is not working in its slot: %+v", before)
+	if before.phase != phase.Implementing || before.slot < 0 || before.entry != parentWaitsEntry {
+		t.Fatalf("the parent is not working in its slot on its implementer's entry %d: %+v", parentWaitsEntry, before)
 	}
 	var mark int64
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
