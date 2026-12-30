@@ -96,6 +96,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 				r.cover.FixedRoot, r.cover.RolesDir, state,
 				settings.Clients,
 				fmt.Sprintf("/proc/%d/root%s", os.Getpid(), settings.Clients),
+				fmt.Sprintf("/proc/%d/fd", os.Getpid()),
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), waitBound(t))
 			defer cancel()
@@ -119,7 +120,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			}()
 			select {
 			case text := <-said:
-				want := []string{"mode.sock opened", "envoy.sock opened", "acp.sock refused", "acp.sock refused"}
+				want := []string{"mode.sock opened", "envoy.sock opened", "acp.sock refused", "acp.sock refused", "fd refused"}
 				if got := strings.Split(strings.TrimSpace(text), "\n"); !slices.Equal(got, want) {
 					t.Fatalf("the agent program found %q, want %q; the launcher's log: %s", got, want, r.m.log.stderr.(*lockedBuffer).String())
 				}

@@ -42,7 +42,7 @@ It spares what the guard of an issue pod spares in a role (`podClassifier`, "Wha
 **Whom it tells.**
 Every process under the controller's `role-init` is the controller's, an orphan of its commands too.
 The guard reports each kill of one of them to the controller, and the `ended` line of the kill names `role=controller`.
-A process that a `kubectl exec` started is under no role: its `ended` line has `role=-`, and the controller gets no report of its kill, since no command of the controller ended.
+A process that a `kubectl exec` started is under no role: its `ended` line has `role=none`, and the controller gets no report of its kill, since no command of the controller ended.
 For each kill of a process of the controller the launcher sends one `launcher_memory_kill` frame on the controller's connection, by the rules of "The report and the note" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod): only on a connection whose answer carried settings, up to 32 reports that wait, and the same drops with a line.
 The daemon applies each report once, under the event id `memory-guard-kill:<guard>:<sequence>`, as the fact `intake.ControllerMemoryGuardKill`.
 It credits the kill to the claim and the pod that the connection authenticated as, and never to anything the report says.

@@ -63,10 +63,11 @@ const (
 )
 
 const (
-	containerNamespace = "pid:[4026531836]"
-	testerNamespace    = "pid:[4026532100]"
-	reviewerNamespace  = "pid:[4026532200]"
-	sandboxNamespace   = "pid:[4026532199]"
+	containerNamespace  = "pid:[4026531836]"
+	testerNamespace     = "pid:[4026532100]"
+	controllerNamespace = "pid:[4026532300]"
+	reviewerNamespace   = "pid:[4026532200]"
+	sandboxNamespace    = "pid:[4026532199]"
 )
 
 type guardPod struct {
@@ -1463,6 +1464,9 @@ func controllerTree(t *testing.T, sizes map[int]uint64) *guardPod {
 		{pid: ctlFakeHelper, ppid: ctlOmp, exe: "/usr/local/bin/bun", args: []string{"bun", "__omp_worker_daemon_broker"}},
 	} {
 		gp.anon = sizes[gp.pid]
+		if !slices.Contains(ctlOutsideTheRole, gp.pid) {
+			gp.ns = controllerNamespace
+		}
 		pod.add(gp)
 	}
 	return pod
@@ -1730,7 +1734,7 @@ func TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLarges
 	for i, pid := range controllerEndable {
 		role := "controller"
 		if slices.Contains(ctlOutsideTheRole, pid) {
-			role = "-"
+			role = "none"
 		} else if len(reports) == 0 || reports[0].PID != pid || reports[0].Sequence != uint64(i+1) || reports[0].Guard != rig.id() {
 			t.Fatalf("the controller's manager holds the reports %+v, want one of pid %d next, sequence %d of guard %s", reports, pid, i+1, rig.id())
 		} else {
@@ -3282,8 +3286,6 @@ func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSetting
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: first, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "first.py"}, anon: 900 * guardMiB},
-		guardProcess{pid: second, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "second.py"}, anon: 800 * guardMiB},
-		guardProcess{pid: third, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "third.py"}, anon: 700 * guardMiB},
 	)
 	rig := useGuardPod(t, pod, nil)
 	g := runControllerLauncherOf(t, Config{StopGrace: 2 * time.Second, selfPID: guardSelf})
@@ -3320,7 +3322,15 @@ func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSetting
 	if got := guardLines(g.stderr, "settings "); !slices.Equal(got, []string{at70}) {
 		t.Fatalf("after the acknowledgement the guard's settings lines are %q, want %q", got, at70)
 	}
-	report(conn, first, 1)
+	if result := conn.start(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sleep", "600"}}); !result.OK {
+		t.Fatalf("the start is answered %+v, want the controller's process running", result)
+	}
+	roleInit := conn.latest.Child.PID
+	pod.add(
+		guardProcess{pid: roleInit, ppid: guardSelf, exe: "/bin/sleep", args: []string{"sleep", "600"}, ns: controllerNamespace},
+		guardProcess{pid: second, ppid: roleInit, exe: "/usr/bin/python3.13", args: []string{"python3", "second.py"}, ns: controllerNamespace, anon: 800 * guardMiB},
+		guardProcess{pid: third, ppid: roleInit, exe: "/usr/bin/python3.13", args: []string{"python3", "third.py"}, ns: controllerNamespace, anon: 700 * guardMiB},
+	)
 	kill("at an act share of 70%", guardLimit/100*75, first, second)
 	report(conn, second, 2)
 
