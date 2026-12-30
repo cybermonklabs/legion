@@ -117,7 +117,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	if got := graph(private, "bob"); !reflect.DeepEqual(got, want) {
 		t.Errorf("before stream replay, the revoked interaction answers %+v, want only %+v", got, want)
 	}
-	if got := graph(public, "bob"); len(got) != 3 || got[0].Data["text"] != "public answer marker" {
+	if got := graph(public, "bob"); len(got) != 3 || string(got[0].Data["text"]) != `"public answer marker"` {
 		t.Errorf("readable interaction answers %+v, want its stored public answer", got)
 	}
 	for _, version := range []string{"v1", "v2"} {
