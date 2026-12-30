@@ -200,6 +200,8 @@ func (t *BuildTester) buildClaimPod(ctx context.Context, j *buildJobState, jobUI
 		return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, whose owner %s is not the worker copy %s of Dispatch's Job", name, chosen.OwnerUID, jobUID), nil
 	case !chosen.ended:
 		return BuildPod{}, fmt.Sprintf("Dispatch recorded no end of pod %s before cleanup", name), nil
+	case chosen.Phase == "Failed":
+		return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, which ended Failed", name), nil
 	}
 	return chosen.BuildPod, "", nil
 }

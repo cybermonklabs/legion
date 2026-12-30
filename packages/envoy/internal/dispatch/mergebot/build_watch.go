@@ -33,6 +33,11 @@ type buildReadMark struct {
 	again  time.Time
 }
 
+type buildObserved struct {
+	jobs []BuildJob
+	pods []BuildPod
+}
+
 func buildRunKey(repo string, staging uuid.UUID, push int) string {
 	return fmt.Sprintf("%s/%s/%d", repo, staging, push)
 }
@@ -54,7 +59,8 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 
 // Watch keeps a watch open on Dispatch's Jobs on the manager, and on their copies and pods on the
 // worker, until ctx ends. Each change of a Job or pod of a run that Dispatch reads calls wake.
-// After a lost connection, a watch reads its objects once and opens again.
+// After a lost connection, a watch reads its objects once and opens again after the last change
+// it delivered, or after that read where the cluster can no longer resume there.
 func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 	query := func(resource string) BuildWatchQuery {
 		return BuildWatchQuery{Resource: resource, Label: t.Settings.TokenLabel}
@@ -72,6 +78,7 @@ func buildWatchWait(last time.Duration) time.Duration {
 
 func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager bool, source BuildWatchSource, q BuildWatchQuery, wake func()) {
 	var wait time.Duration
+	var resume string
 	for {
 		if wait > 0 && t.clock().Sleep(ctx, wait) != nil {
 			return
@@ -86,14 +93,28 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 			continue
 		}
 		t.observe(q.Resource, manager, batch, wake)
+		if resume == "" {
+			resume = batch.Version
+		}
 		delivered := false
-		err = source.Watch(ctx, q, batch.Version, func(b BuildWatchBatch) error {
+		consume := func(b BuildWatchBatch) error {
 			delivered = true
+			if b.Version != "" {
+				resume = b.Version
+			}
 			t.observe(q.Resource, manager, b, wake)
 			return nil
-		})
+		}
+		err = source.Watch(ctx, q, resume, consume)
+		if errors.Is(err, ErrBuildWatchExpired) && resume != batch.Version && ctx.Err() == nil {
+			resume = batch.Version
+			err = source.Watch(ctx, q, resume, consume)
+		}
 		if ctx.Err() != nil {
 			return
+		}
+		if errors.Is(err, ErrBuildWatchExpired) {
+			resume = ""
 		}
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrBuildWatchExpired) {
 			t.log().Warn("merge bot: the build-service watch lost its connection", "cluster", cluster, "resource", q.Resource, "error", err)
@@ -149,7 +170,7 @@ func (w *buildWatched) see(resource string, o BuildWatchObject) {
 		switch {
 		case gone:
 			delete(seen.pods, o.Pod.UID)
-		case !known || !old.terminal() || o.Pod.terminal():
+		case !known || o.Pod.progress() >= old.progress():
 			seen.pods[o.Pod.UID] = *o.Pod
 		}
 	}
@@ -187,23 +208,49 @@ func (t *BuildTester) forget(key string, run buildRunState) {
 	}
 }
 
-func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, time.Time) {
+func (t *BuildTester) retire(ctx context.Context, s Staging) error {
+	for _, push := range s.Pushes {
+		events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+		if err != nil {
+			return err
+		}
+		t.forget(buildRunKey(s.Repo, s.ID, push.N), foldBuildEvents(events))
+	}
+	return nil
+}
+
+func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, time.Time, map[string]buildObserved) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
+	observed := make(map[string]buildObserved, len(run.jobs))
+	for name, j := range run.jobs {
+		if seen := w.worker[j.token]; seen != nil {
+			observed[name] = buildObserved{
+				jobs: slices.SortedFunc(maps.Values(seen.jobs), func(a, b BuildJob) int { return strings.Compare(a.UID, b.UID) }),
+				pods: slices.SortedFunc(maps.Values(seen.pods), func(a, b BuildPod) int { return strings.Compare(a.UID, b.UID) }),
+			}
+		}
+	}
 	mark, read := w.reads[key]
 	due := !read || mark.listed < w.listed || !mark.again.IsZero() && now.After(mark.again)
 	for _, j := range run.jobs {
 		due = due || w.changed[j.token]
 	}
 	if !due {
-		return false, mark.again
+		return false, mark.again, observed
 	}
 	for _, j := range run.jobs {
 		delete(w.changed, j.token)
 	}
 	w.reads[key] = buildReadMark{listed: w.listed}
-	return true, time.Time{}
+	return true, time.Time{}, observed
+}
+
+func (t *BuildTester) readAgain(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.watchedLocked().reads, key)
 }
 
 func (t *BuildTester) setReadAgainAt(key string, at time.Time) {
@@ -216,20 +263,12 @@ func (t *BuildTester) setReadAgainAt(key string, at time.Time) {
 	}
 }
 
-func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run buildRunState) (bool, error) {
+func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run buildRunState, observed map[string]buildObserved) (bool, error) {
 	worker := t.Settings.Worker
 	moved := false
 	for _, name := range run.order {
 		j := run.jobs[name]
-		t.mu.Lock()
-		var jobs []BuildJob
-		var pods []BuildPod
-		if seen := t.watchedLocked().worker[j.token]; seen != nil {
-			jobs = slices.SortedFunc(maps.Values(seen.jobs), func(a, b BuildJob) int { return strings.Compare(a.UID, b.UID) })
-			pods = slices.SortedFunc(maps.Values(seen.pods), func(a, b BuildPod) int { return strings.Compare(a.UID, b.UID) })
-		}
-		t.mu.Unlock()
-		for _, job := range jobs {
+		for _, job := range observed[name].jobs {
 			if _, recorded := j.workerJobs[worker][job.UID]; recorded {
 				continue
 			}
@@ -238,13 +277,13 @@ func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run
 			}
 			moved = true
 		}
-		for _, pod := range pods {
+		for _, pod := range observed[name].pods {
 			kind := BuildPodSeen
 			if pod.terminal() {
 				kind = BuildPodEnd
 			}
 			if slices.ContainsFunc(j.workerPods[worker], func(old buildObservedPod) bool {
-				return old.UID == pod.UID && (old.ended || kind == BuildPodSeen)
+				return old.UID == pod.UID && (kind == BuildPodSeen || old.ended && old.sameEnd(pod))
 			}) {
 				continue
 			}

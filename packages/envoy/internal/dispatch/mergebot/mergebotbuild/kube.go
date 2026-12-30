@@ -128,6 +128,7 @@ type kubeJob struct {
 	Metadata struct {
 		kubeObjectMetadata
 		CreationTimestamp time.Time `json:"creationTimestamp"`
+		DeletionTimestamp time.Time `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Status struct {
 		CompletionTime time.Time `json:"completionTime"`
@@ -145,6 +146,7 @@ func (j kubeJob) job() mergebot.BuildJob {
 		Labels:      j.Metadata.Labels,
 		CreatedAt:   j.Metadata.CreationTimestamp,
 		CompletedAt: j.Status.CompletionTime,
+		DeletionAt:  j.Metadata.DeletionTimestamp,
 	}
 	for _, c := range j.Status.Conditions {
 		if c.Status != "True" {

@@ -922,17 +922,18 @@ and a restart tests the same commit under that tester.
 The build-service tester journals each Job's run token and output prefix before submitting it and saves the name and unique identifier that the manager returns.
 The tester keeps three watches open while Dispatch runs: Dispatch's Jobs on the manager, and their copies and pods on the one worker that `worker` in its settings names, each selected by the run-token label.
 Kubernetes sends each change, and a change of a Job or pod of a run that the bot reads wakes the bot.
-After a lost connection, each watch reads its objects once and opens again. After a failed read, or a watch that ends with no change, it waits before the next read; the wait grows from one second to one minute.
-A run reads the manager only on its first read in a process, after the manager's Jobs were read again, after a change of one of its Jobs or pods, or once one of its Jobs passes a limit: its admission limit, its deadline and the grace after it, or the grace after a manager end whose pod end the tester has not seen.
+After a lost connection, each watch reads its objects once and opens again after the last change it delivered, so a change made while the watch was closed still arrives; where the cluster can no longer resume there, the watch opens after that read. After a failed read, or a watch that ends with no change, it waits before the next read; the wait grows from one second to one minute.
+A run reads the manager only on its first read in a process, after the manager's Jobs were read again, after a change of one of its Jobs or pods, after a read of the run that failed or that started its part Jobs, or once one of its Jobs passes a limit: its admission limit, its deadline and the grace after it, or the grace after a manager end whose pod end the tester has not seen.
+When a staging ends while its run waits, the tester stops reading that run's Jobs and pods.
 A Job that the manager places on another cluster is lost.
-The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, so the record outlives the worker's cleanup.
+The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
 After that same Job completes, the tester ties the result to one pod that it saw on that worker, owned by the worker's copy of the Job, with a journaled end.
-For a Job whose `test` container sets `RT_ONE_SHOT=1`, that is the pod that the run's `one-shot-claim` object names; for any other Job, it is the one pod that succeeded.
+For a Job whose `test` container sets `RT_ONE_SHOT=1`, that is the pod that the run's `one-shot-claim` object names, and its last journaled phase is not `Failed`; for any other Job, it is the one pod that succeeded.
 The pod's `test` container must exit 0 with the termination message `LEGION_REMOTE_TEST_EXIT=0`, then `LEGION_REMOTE_TEST_MANIFEST_SHA256=` and a lowercase hex SHA-256, then optionally `LEGION_REMOTE_TEST_DISPATCHED=1`, one per line.
 The run's manifest must have that digest and name the pod (`pod`, `pod_uid`) and the worker's copy of the Job (`job_uid`).
 The tester then reads the manifest and result objects under the submitted prefix.
 It checks the objects' generations and digests and reads the build verdict from those results.
-A failed manager Job, or a result that the tester cannot tie to its pod in this way, yields a lost run.
+A failed manager Job, a manager Job marked for deletion, or a result that the tester cannot tie to its pod in this way, yields a lost run.
 The bot's command writes those manifest fields from `PROOF_POD_NAME`, `PROOF_POD_UID` and `PROOF_JOB_UID`, and the digest to `$RUNNER_TEMP/legion-remote-test-manifest.sha256`, which the launcher puts in the termination message.
 A Kata template's fixed entrypoint must write the same fields and digest.
 Dispatch's identity needs to create, read, list, watch and delete Jobs and read Workloads in the namespace on the manager, and to read, list and watch Jobs and pods there on the worker.

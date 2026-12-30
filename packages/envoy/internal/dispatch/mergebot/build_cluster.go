@@ -61,6 +61,22 @@ func (p BuildPod) terminal() bool {
 	return testEnded || p.Phase == "Succeeded" || p.Phase == "Failed"
 }
 
+func (p BuildPod) progress() int {
+	switch {
+	case p.Phase == "Succeeded" || p.Phase == "Failed":
+		return 2
+	case p.terminal():
+		return 1
+	}
+	return 0
+}
+
+func (p BuildPod) sameEnd(o BuildPod) bool {
+	end, ended := p.end(buildTestContainer)
+	other, otherEnded := o.end(buildTestContainer)
+	return p.Phase == o.Phase && ended == otherEnded && end == other
+}
+
 // BuildWatchJobs and BuildWatchPods name the resources that Dispatch watches.
 const (
 	BuildWatchJobs = "jobs"

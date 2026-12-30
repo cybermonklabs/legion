@@ -160,7 +160,15 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 		return BuildRead{Moved: true}, nil
 	}
-	moved, err := t.recordWorker(ctx, s, push.N, run)
+	due, again, observed := t.due(key, run, now)
+	if due {
+		defer func() {
+			if err != nil {
+				t.readAgain(key)
+			}
+		}()
+	}
+	moved, err := t.recordWorker(ctx, s, push.N, run, observed)
 	if err != nil {
 		return BuildRead{}, err
 	}
@@ -171,7 +179,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		run = foldBuildEvents(events)
 		plan = run.plan()
 	}
-	if due, again := t.due(key, run, now); !due {
+	if !due {
 		return BuildRead{Moved: moved, ReadAgainAt: again}, nil
 	}
 	seen := map[string]BuildJob{}
@@ -285,6 +293,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 				return BuildRead{}, err
 			}
 		}
+		t.readAgain(key)
 		return BuildRead{Moved: true}, nil
 	}
 	if len(parts) != len(p.Parts) {
@@ -454,6 +463,8 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 		return lose(fmt.Sprintf("the manager's Job %s has UID %s, and Dispatch created %s", j.jobName, job.UID, j.uid))
 	case job.Labels[t.Settings.TokenLabel] != j.token:
 		return lose("the manager's Job carries another run token")
+	case !job.DeletionAt.IsZero():
+		return lose("the manager's Job is marked for deletion")
 	case job.Failed:
 		return lose(fmt.Sprintf("the Job ended Failed (%s)", job.FailedReason))
 	}
