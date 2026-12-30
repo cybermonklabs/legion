@@ -72,6 +72,7 @@ func wakesBeside(t *testing.T, beside int) {
 	for i, over := range rounds {
 		l := w.startLoad(beside, messageBytes)
 		sessions := c.sessions[i*wokenAtOnce : (i+1)*wokenAtOnce]
+		from := l.reachesItsRate()
 		start := time.Now()
 		for n, session := range sessions {
 			testwait.Pause(time.Until(start.Add(over * time.Duration(n) / wokenAtOnce)))
@@ -79,12 +80,16 @@ func wakesBeside(t *testing.T, beside int) {
 			require.NoError(t, err)
 		}
 		testwait.Eventually(t, "the owner hears of each message", func() bool { return c.heard(sessions) != nil })
+		stored, copied := l.progress().since(from)
+		l.finishes()
 		times := w.timesOf(sessions, c.heard(sessions))
-		t.Logf("%d messages over %s, beside %.0f others a second", len(sessions), over, l.perSecond())
+		t.Logf("%d messages over %s: from before the first until the last was heard, the servers stored %.1f others a second of %d, and fan-out made %.1f copies a second",
+			len(sessions), over, stored, beside, copied)
 		t.Logf("  to the copy: %s", times.copied)
 		t.Logf("  to the answer: %s", times.answered)
 		t.Logf("  to the owner: %s", times.heard)
 		t.Logf("  from the copy to the owner: %s", times.woken)
+		require.True(t, l.holds(stored), "the servers stored %.1f messages a second beside the wakes, %.1f fewer than %d", stored, float64(beside)-stored, beside)
 		if over > 0 {
 			require.LessOrEqual(t, times.heard.at(99), 2*time.Second, "from the log to the owner")
 		}
@@ -97,9 +102,6 @@ func wakesBeside(t *testing.T, beside int) {
 			delete(fields, "since")
 			require.Empty(t, fields, "a wake says nothing of the mail")
 		}
-		l.ends()
-		require.Zero(t, l.refused.Load())
-		require.InDelta(t, beside, l.perSecond(), float64(beside)/20)
 	}
 	woken := len(rounds) * wokenAtOnce
 	testwait.Eventually(t, "no mark of a started agent stands", func() bool { return c.stillMarked(c.sessions[:woken]) == 0 })

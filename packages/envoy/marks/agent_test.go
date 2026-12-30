@@ -28,9 +28,9 @@ func markOf(t *testing.T, state, id string) marks.Found {
 	mark := native.Mark{State: state, ID: id, At: noon, Host: "host", Title: "title"}
 	if state == native.MarkStateEnded {
 		mark.Reason = native.MarkEndSession
-	}
-	if id == native.UndecodableMarkID {
-		mark.Reason = native.MarkEndOperator
+		if id == native.UndecodableMarkID {
+			mark.Reason = native.MarkEndOperator
+		}
 	}
 	data, err := native.EncodeMark(mark)
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func reports(agent marks.Agent) marks.Agent { return agent.ReportBack(agent.Repo
 
 func asking(t *testing.T, agent, got marks.Agent) marks.Agent {
 	t.Helper()
-	require.NotEmpty(t, got.ReportID)
+	require.NotEmpty(t, got.ReportID, "its start asks for a report")
 	require.NotEqual(t, agent.ReportID, got.ReportID, "no report to an earlier question counts")
 	agent.ReportID = got.ReportID
 	return agent
@@ -176,8 +176,11 @@ func TestAnOpenMarkIsOneOfItsOwnersMarksOnceItWasSent(t *testing.T) {
 		beside := agent
 		beside.MarkStore = here
 		require.Equal(t, marks.ActNone, beside.JudgeMark(here, activeStands, nil), "a look at a server that was behind has opened another one")
-		marked := agent.Marked()
-		require.Equal(t, marks.Agent{State: state, MarkID: own, MarkStore: here}, marked)
+		marked, want := agent.Marked(), marks.Agent{State: marks.AgentStarting, MarkID: own, MarkStore: here}
+		if state == marks.AgentSuspended {
+			want = asking(t, want, marked)
+		}
+		require.Equal(t, want, marked, "an agent that sleeps is started in the same change")
 		require.True(t, beside.AllowsComplete(here))
 		require.True(t, marked.AllowsComplete(here))
 	}
@@ -363,7 +366,7 @@ func TestAMarkThatTheRecordDoesNotNameEndsOnceItsAgentHasReportedBack(t *testing
 
 		back := reports(adopts)
 		require.Equal(t, marks.ActEnd, back.JudgeMark(here, stands, nil), name)
-		require.Equal(t, row.endID, back.OwnEnd(stands, nil, nil).ID, "%s: under the id that an answer can wait for", name)
+		require.Equal(t, row.endID, back.OwnEnd(stands, nil, nil, false).ID, "%s: under the id that an answer can wait for", name)
 		require.Equal(t, marks.ActLookAgain, back.JudgeMark(here, nothing, nil), "%s: one look proves no end", name)
 		require.Equal(t, marks.ActEnd, back.JudgeMark(here, ownEnded, nil), "%s: the server that showed it was behind", name)
 		require.Equal(t, back, back.Rest(), name)
@@ -393,6 +396,32 @@ func TestAMarkThatTheRecordDoesNotNameEndsOnceItsAgentHasReportedBack(t *testing
 	require.Empty(t, unknown.EndID(), "its end gets an id of its own")
 	require.Equal(t, marks.ActAdopt, reports(unknown).JudgeMark(here, stands, nil), "another mark waits for a report of its own")
 	require.Equal(t, marks.ActAdopt, reports(over.Adopts(markOf(t, native.MarkStateStands, "33333333333333333333333333333333"))).JudgeMark(here, stands, nil))
+}
+
+// No writer of this module makes such a mark. Each of them has the same id, so only its number tells it from another one.
+func TestAMarkUnderTheReservedIDIsAdoptedOnce(t *testing.T) {
+	t.Parallel()
+	stands := markOf(t, native.MarkStateStands, native.UndecodableMarkID)
+	another := stands
+	another.Revision++
+	for name, row := range map[string]struct {
+		record  marks.Agent
+		adopted marks.Act
+		ending  marks.Ending
+	}{
+		"it runs":                             {marks.Agent{}, marks.ActNone, marks.Ending{Step: marks.EndGoes, ID: native.UndecodableMarkID, Reason: native.MarkEndResumed}},
+		"it runs, and owes the end of a mark": {marks.Agent{MarkID: own, MarkStore: here, MayHaveAnswers: true}, marks.ActNone, marks.Ending{Step: marks.EndGoes, ID: own, Reason: native.MarkEndResumed}},
+		"it is deleted":                       {marks.Agent{}.Delete(), marks.ActEnd, marks.Ending{Step: marks.EndGoes, ID: native.UndecodableMarkID, Reason: native.MarkEndDeleted}},
+	} {
+		require.Equal(t, marks.ActAdopt, row.record.JudgeMark(here, stands, nil), name)
+		adopts := row.record.Adopts(stands)
+		require.Equal(t, row.adopted, adopts.JudgeMark(here, stands, nil), "%s: the record has it now", name)
+		back := reports(adopts)
+		require.Equal(t, marks.ActEnd, back.JudgeMark(here, stands, nil), name)
+		require.Equal(t, marks.ActAdopt, back.JudgeMark(here, another, nil), "%s: another one under that id", name)
+		require.Equal(t, row.ending, back.OwnEnd(stands, nil, nil, false), name)
+		require.True(t, back.Over(row.ending.ID, row.ending.Reason).IsOver(), name)
+	}
 }
 
 func TestAnAgentThatSleepsAgainstItsRecordIsStarted(t *testing.T) {
@@ -485,7 +514,76 @@ func TestAnEndOfTheOwnersGoesOutOnlyWhereNoOtherOneIsNeeded(t *testing.T) {
 			marks.Ending{Step: marks.EndGoes, ID: own, Reason: native.MarkEndSession}},
 		"an operator has ended it": {marks.Agent{MarkID: own, MarkEndedAs: native.MarkEndOperator}, nothing, nil, nil, goes},
 	} {
-		require.Equal(t, row.want, row.record.OwnEnd(row.found, row.left, row.before), name)
+		require.Equal(t, row.want, row.record.OwnEnd(row.found, row.left, row.before, false), name)
+	}
+	over := marks.Agent{MarkID: own, MarkStore: here, IsMarkOver: true, MayHaveAnswers: true, OwedEnds: []marks.OwedEnd{{ID: third, As: native.MarkEndSession}}}
+	for goesSoon, step := range map[bool]marks.EndStep{false: marks.EndStays, true: marks.EndOwes} {
+		require.Equal(t, marks.Ending{Step: step, ID: own}, over.OwnEnd(endedAs(t, native.MarkEndResumed, own), &marks.Left{Roles: roles}, nil, goesSoon),
+			"an answer waits for the last end that the owner has written, which goes soon: %t", goesSoon)
+	}
+}
+
+func TestTheFirstMarkOfASuspendWaitsForTwoLooksWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	none, waits := marks.Left{}, marks.Left{Mail: answerOf(t, native.AnswerStateWaits, older, 4)}
+	removed := marks.Left{Mail: marks.Found{Revision: 5}}
+	atRest := marks.Agent{}.Suspend()
+	asks := atRest.Hears().AsksRest()
+	for name, row := range map[string]struct {
+		record marks.Agent
+		left   marks.Left
+		before *marks.Left
+		want   marks.FirstStep
+	}{
+		"one look finds none":                       {atRest, none, nil, marks.FirstWaits},
+		"the look before has found another":         {atRest, removed, &none, marks.FirstWaits},
+		"two looks find none":                       {atRest, none, &none, marks.FirstGoes},
+		"one look finds one":                        {atRest, waits, nil, marks.FirstWaits},
+		"two looks find one":                        {atRest, waits, &waits, marks.FirstGivenUp},
+		"one can be left, and none was asked about": {atRest.Hears(), none, &none, marks.FirstAsks},
+		"one look since then finds none":            {asks, none, nil, marks.FirstWaits},
+		"two looks since then find none":            {asks, none, &none, marks.FirstGoes},
+	} {
+		next, step := row.record.FirstMark(nothing, row.left, row.before, false)
+		require.Equal(t, row.want, step, name)
+		switch step {
+		case marks.FirstAsks:
+			require.Equal(t, []any{marks.AgentSuspending, true}, []any{next.State, next.RestID != ""}, name)
+		case marks.FirstGivenUp:
+			require.Equal(t, []any{marks.AgentRunning, older}, []any{next.State, next.FoundID}, "%s: the agent can sleep under the mark that it is about", name)
+		default:
+			require.Equal(t, row.record, next, name)
+		}
+	}
+}
+
+func TestAHoldExplainsAnAgentThatNoEndOfItsOwnersCanConcern(t *testing.T) {
+	t.Parallel()
+	found := reports(marks.Agent{}.Adopts(markOf(t, native.MarkStateStands, older)))
+	for name, row := range map[string]struct {
+		record      marks.Agent
+		isExplained bool
+	}{
+		"its record is at rest":                    {marks.Agent{}, true},
+		"an answer can be left":                    {marks.Agent{MayHaveAnswers: true}, true},
+		"a mark was found, and it has to report":   {marks.Agent{}.Adopts(markOf(t, native.MarkStateStands, older)), true},
+		"it has its place in a suspend":            {marks.Agent{State: marks.AgentSuspended, MarkID: own}, true},
+		"it is deleted":                            {marks.Agent{MarkID: own}.Delete(), true},
+		"it is about to get its mark":              {marks.Agent{State: marks.AgentSuspending}, false},
+		"its mark can stand":                       {marks.Agent{State: marks.AgentSuspending, OpenID: own, OpenStore: here}, false},
+		"it has its mark":                          {marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkStore: here}, false},
+		"that suspend was given up":                {marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkStore: here}.Start(), false},
+		"a mark was found, and it reported before": {found, false},
+		"a start had no effect":                    {marks.Agent{State: marks.AgentSuspended, MarkID: own}.Start(), false},
+	} {
+		held := row.record.FoundHeld()
+		if row.isExplained {
+			require.Equal(t, row.record, held, name)
+			continue
+		}
+		require.Equal(t, marks.AgentStarting, held.State, "%s: it counts as found suspended", name)
+		require.Equal(t, asking(t, row.record.FoundSuspended(), held), held, name)
+		require.Equal(t, marks.EndWaits, held.OwnEnd(markOf(t, native.MarkStateStands, own), nil, nil, false).Step, "%s: its mark stands until it has reported", name)
 	}
 }
 
@@ -502,12 +600,12 @@ func TestTheEndOfSomebodyElseIsOwedUntilItsOwnWriteIsTaken(t *testing.T) {
 	require.Equal(t, []marks.OwedEnd{owes(own, native.MarkEndMoved)}, noted.OwedEnds)
 	other := noted.Owes(older, true)
 	require.Equal(t, []any{older, noted.OwedEnds}, []any{other.EndID(), other.OwedEnds}, "an older end that a server brought back goes first")
-	require.Equal(t, goes(own, native.MarkEndMoved), other.OwnEnd(endedAs(t, native.MarkEndMoved, own), nil, nil), "in its place, whatever else is owed")
-	require.Equal(t, goes(older, native.MarkEndResumed), other.OwnEnd(nothing, nil, nil))
+	require.Equal(t, goes(own, native.MarkEndMoved), other.OwnEnd(endedAs(t, native.MarkEndMoved, own), nil, nil, false), "in its place, whatever else is owed")
+	require.Equal(t, goes(older, native.MarkEndResumed), other.OwnEnd(nothing, nil, nil, false))
 	over := other.Over(older, native.MarkEndResumed)
 	require.False(t, over.IsOver())
 	require.Equal(t, over, over.AsksRest().Hears().Rest())
-	require.Equal(t, goes(own, native.MarkEndMoved), over.OwnEnd(nothing, nil, nil), "with its reason, also where nothing is left of it")
+	require.Equal(t, goes(own, native.MarkEndMoved), over.OwnEnd(nothing, nil, nil, false), "with its reason, also where nothing is left of it")
 	require.Equal(t, over.OwedEnds, over.Over(own, native.MarkEndResumed).OwedEnds, "another end of that mark is not that one")
 	require.True(t, over.Over(own, native.MarkEndMoved).IsOver())
 
@@ -535,7 +633,7 @@ func TestAnEndOfTheOpenMarkIsNotedBeforeTheOwnersOwn(t *testing.T) {
 	require.NoError(t, err)
 	noted := both.Ended(end, "")
 	require.Equal(t, marks.ActEnd, noted.JudgeMark(here, found, nil), "it is noted once")
-	require.Equal(t, marks.Ending{Step: marks.EndGoes, ID: older, Reason: native.MarkEndSession}, noted.OwnEnd(found, nil, nil))
+	require.Equal(t, marks.Ending{Step: marks.EndGoes, ID: older, Reason: native.MarkEndSession}, noted.OwnEnd(found, nil, nil, false))
 	require.True(t, noted.Over(older, native.MarkEndSession).HasMark(own), "an answer to the mark in force can be left")
 }
 
@@ -726,7 +824,7 @@ func TestAnEndOfFanoutAnswersNoOperator(t *testing.T) {
 	found := marks.Found{Data: data, Revision: 7}
 	for _, reason := range []string{native.MarkEndMoved, native.MarkEndResumed} {
 		require.False(t, record.IsOver() || record.IsAtRest(), "before the end as %s", reason)
-		require.Equal(t, marks.Ending{Step: marks.EndGoes, ID: own, Reason: reason}, record.OwnEnd(found, nil, nil))
+		require.Equal(t, marks.Ending{Step: marks.EndGoes, ID: own, Reason: reason}, record.OwnEnd(found, nil, nil, false))
 		record = record.Over(own, reason)
 		found = endedAs(t, reason, own)
 		found.Expires = true
@@ -745,7 +843,7 @@ func TestAnOperatorIsAnsweredAlsoWhereAnEndOfFanoutIsFoundLater(t *testing.T) {
 	found := moved
 	for _, reason := range []string{native.MarkEndMoved, native.MarkEndResumed} {
 		require.False(t, record.IsOver() || record.IsAtRest(), "before the end as %s", reason)
-		require.Equal(t, marks.Ending{Step: marks.EndGoes, ID: own, Reason: reason}, record.OwnEnd(found, nil, nil))
+		require.Equal(t, marks.Ending{Step: marks.EndGoes, ID: own, Reason: reason}, record.OwnEnd(found, nil, nil, false))
 		record = record.Over(own, reason)
 		found = endedAs(t, reason, own)
 		found.Expires = true

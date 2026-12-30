@@ -92,6 +92,14 @@ func (r Reading) IsComplete() bool { return marks.IsCompleteIn(r.Store, r.Comple
 // IsOwnerGone reports whether an operator has written that key for an owner that never comes back.
 func (r Reading) IsOwnerGone() bool { return marks.IsOwnerGoneIn(r.Store, r.Complete.Data) }
 
+// MayOwnerBeGone reports whether an operator has written that key for an owner that never comes back, or can have: the server
+// does not return its value, or nobody can decode it. A service writes no first "nothing waits" then, so no agent freezes
+// whose mark and answers can go. An answer that is there stays (Ends).
+func (r Reading) MayOwnerBeGone() bool {
+	_, err := native.DecodeComplete(r.Complete.Data)
+	return r.Complete.IsUnreadable || r.Complete.Data != nil && err != nil || r.IsOwnerGone()
+}
+
 // Read reads complete.<owner> and then the mark of session, or complete.<owner> alone where session is
 // empty. A key counts as missing only where the leader's index does not list it.
 func (s *Store) Read(ctx context.Context, owner, session string) (Reading, error) {

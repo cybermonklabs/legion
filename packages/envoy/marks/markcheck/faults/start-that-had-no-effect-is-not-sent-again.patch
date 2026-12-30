@@ -1,9 +1,9 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -322,7 +322,7 @@
- 			return read, nil
+@@ -325,7 +325,7 @@
+ 		if read.isHeld {
+ 			next = read.FoundHeld()
  		}
- 		next := read.FoundSuspended()
 -		if next.State != marks.AgentStarting || read.State == marks.AgentStarting && !read.hasStarted {
 +		if next.State != marks.AgentStarting || read.State == marks.AgentStarting {
  			return read, nil

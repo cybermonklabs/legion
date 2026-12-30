@@ -527,6 +527,28 @@ func timesOfEach(entries []markstore.Entry) map[string]times {
 	return each
 }
 
+func TestAReadingSaysWhetherItsOwnerMayBeGone(t *testing.T) {
+	encoded := func(complete native.Complete) markstore.Value {
+		data, err := native.EncodeComplete(complete)
+		require.NoError(t, err)
+		return markstore.Value{Data: data, Revision: 1}
+	}
+	for name, row := range map[string]struct {
+		complete      markstore.Value
+		isGone, mayBe bool
+	}{
+		"no key":                               {},
+		"its marks are right":                  {complete: encoded(native.Complete{Store: "one"})},
+		"an operator says that it is gone":     {encoded(native.Complete{Store: "one", IsOwnerGone: true}), true, true},
+		"an operator said so for a lost store": {complete: encoded(native.Complete{Store: "another", IsOwnerGone: true})},
+		"the server does not return the key":   {complete: markstore.Value{IsUnreadable: true}, mayBe: true},
+		"nobody can decode it":                 {complete: markstore.Value{Data: []byte(`{"stream":"ORDERS","seq":7}`), Revision: 1}, mayBe: true},
+	} {
+		reading := markstore.Reading{Owner: owner, Store: "one", Complete: row.complete}
+		require.Equal(t, []bool{row.isGone, row.mayBe}, []bool{reading.IsOwnerGone(), reading.MayOwnerBeGone()}, name)
+	}
+}
+
 func TestNewRefusesAConnectionThatSendsAgain(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)

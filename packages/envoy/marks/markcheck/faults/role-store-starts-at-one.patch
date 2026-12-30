@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/world.go
++++ b/packages/envoy/marks/markcheck/world.go
+@@ -279,7 +279,7 @@
+ 			config.MaxMsgsPerSubject, config.AllowMsgTTL = 1, true
+ 		}
+ 		if store == rolesStore {
+-			config.FirstSeq = number
++			config.FirstSeq = 1
+ 		}
+ 		config.Duplicates = min(time.Minute, max(100*time.Millisecond, config.MaxAge))
+ 		if config.MaxAge == 0 {

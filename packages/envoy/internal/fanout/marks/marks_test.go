@@ -622,26 +622,47 @@ func (s *fakeStore) saysOwnerGone(isGone bool) {
 	s.isOwnerGone = isGone
 }
 
-func TestNothingIsSaidToWaitNotWhileAnOperatorSaysThatTheOwnerIsGone(t *testing.T) {
+func TestNothingIsSaidToWaitNotWhileTheOwnerIsGoneOrCanBe(t *testing.T) {
 	t.Parallel()
-	bubble(t, func(r *rig) {
-		watch := watched(r.T, storeNews{r.store}, r.slice)
-		r.store.saysOwnerGone(true)
-		r.store.put(session, r.mark(first))
-		watch.Attach(r.marks, ownsAll)
-		r.passes(marks.CompareEvery)
-		require.Nil(r, r.answer(), "the agent stays awake")
-		r.store.saysOwnerGone(false)
-		r.passes(marks.AskEvery)
-		require.Equal(r, r.none(first, 7), r.answer(), "its owner has taken that word away")
-		r.store.saysOwnerGone(true)
-		r.loses(mailOf(session), nil)
-		r.passes(marks.ReadAnewAfter * marks.CompareEvery)
-		require.Nil(r, r.answer(), "one that was lost is not written again")
-		r.arrives()
-		r.works()
-		require.Equal(r, r.waits(first), r.answer())
-	})
+	damages := func(value markstore.Value) func(*fakeStore, bool) {
+		return func(s *fakeStore, isIt bool) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.damaged = nil; isIt {
+				s.damaged = &value
+			}
+		}
+	}
+	for name, says := range map[string]func(s *fakeStore, isIt bool){
+		"an operator says so":                  (*fakeStore).saysOwnerGone,
+		"the server does not return the key":   damages(markstore.Value{IsUnreadable: true}),
+		"nobody can decode what is in the key": damages(markstore.Value{Data: []byte(`{"stream":"ORDERS","seq":7}`), Revision: 2}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				watch := watched(r.T, storeNews{r.store}, r.slice)
+				says(r.store, true)
+				r.store.put(session, r.mark(first))
+				watch.Attach(r.marks, ownsAll)
+				r.passes(marks.CompareEvery)
+				require.Nil(r, r.answer(), "the agent stays awake")
+				says(r.store, false)
+				r.passes(marks.AskEvery)
+				require.Equal(r, r.none(first, 7), r.answer(), "the key says again that its owner is there")
+				says(r.store, true)
+				stored := r.slice.values[mailOf(session)]
+				r.passes(marks.ReadAnewAfter * marks.CompareEvery)
+				require.Equal(r, stored, r.slice.values[mailOf(session)], "an answer that is there starts no agent")
+				r.loses(mailOf(session), nil)
+				r.passes(marks.ReadAnewAfter * marks.CompareEvery)
+				require.Nil(r, r.answer(), "one that was lost is not written again")
+				r.arrives()
+				r.works()
+				require.Equal(r, r.waits(first), r.answer())
+			})
+		})
+	}
 }
 
 func TestAnAnswerThatCouldNotGoWithItsOwnerStaysOnceTheOwnerIsBack(t *testing.T) {

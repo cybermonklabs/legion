@@ -356,11 +356,7 @@ func (w *walk) moves(is marks.Agent) (moves []move) {
 }
 
 func (w *walk) marked(is marks.Agent, name string) move {
-	to := is.Marked()
-	if is.State != marks.AgentSuspending {
-		to = to.Start()
-	}
-	return move{name: name, to: to, needs: isFit(is), does: func(t *truth) { t.isMarkSeen, t.isOpenFirst = is.OpenStore == here, false }}
+	return move{name: name, to: is.Marked(), needs: isFit(is), does: func(t *truth) { t.isMarkSeen, t.isOpenFirst = is.OpenStore == here, false }}
 }
 
 func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []marks.Left) (moves []move) {
@@ -370,7 +366,11 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 	}
 	switch act {
 	case marks.ActMark:
+		tooSoon := ""
 		goesUp := func(t truth) string {
+			if tooSoon != "" {
+				return tooSoon
+			}
 			if isLost := isByAnother(at) && !slices.Contains(is.OwedEnds, marks.OwedEnd{ID: at.mark.ID, As: at.mark.Reason}); isLost {
 				return "a mark takes the place of an end by somebody else that the record does not owe"
 			}
@@ -380,10 +380,22 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 			return ""
 		}
 		isFirst := is.State == marks.AgentSuspending
-		if isFirst && !is.HasOpenMark(here) {
-			moves = append(moves, w.clears(is.Start().Hears(), at)...)
-			if is.MayHaveAnswers && is.RestID == "" {
-				add(": no answer, so it asks for two looks", is.AsksRest(), nil, func(*truth) {})
+		if isFirst {
+			goes := false
+			w.looks(is, func(left marks.Left, before *marks.Left, goesSoon bool) {
+				next, step := is.FirstMark(at.found, left, before, goesSoon)
+				switch step {
+				case marks.FirstGivenUp:
+					moves = append(moves, cleared(is, at, next, left, before != nil))
+				case marks.FirstAsks:
+					moves = append(moves, move{name: name + ": no answer, so it asks for two looks", to: next, effect: "asks", needs: isFit(is)})
+				case marks.FirstGoes:
+					if goes = true; before == nil || !left.IsNone() {
+						tooSoon = "the first mark of a suspend goes out, and two looks have not shown that no answer is left"
+					}
+				}
+			})
+			if !goes {
 				return moves
 			}
 		}
@@ -511,8 +523,17 @@ func (w *walk) pairs(is marks.Agent) []marks.Left {
 	return pairs
 }
 
+func (w *walk) looks(is marks.Agent, do func(left marks.Left, before *marks.Left, goesSoon bool)) {
+	for _, left := range w.pairs(is) {
+		for _, before := range []*marks.Left{nil, &left} {
+			do(left, before, false)
+			do(left, before, true)
+		}
+	}
+}
+
 func endings(is marks.Agent, at look, lefts func() []marks.Left) []marks.Ending {
-	first := is.OwnEnd(at.found, nil, nil)
+	first := is.OwnEnd(at.found, nil, nil, false)
 	if first.Step != marks.EndNeedsAnswers {
 		return []marks.Ending{first}
 	}
@@ -525,8 +546,10 @@ func endings(is marks.Agent, at look, lefts func() []marks.Left) []marks.Ending 
 			}
 		}
 		for _, before := range []*marks.Left{nil, &left} {
-			if ending := is.OwnEnd(at.found, &left, before); !slices.Contains(all, ending) {
-				all = append(all, ending)
+			for _, goesSoon := range []bool{false, true} {
+				if ending := is.OwnEnd(at.found, &left, before, goesSoon); !slices.Contains(all, ending) {
+					all = append(all, ending)
+				}
 			}
 		}
 	}
@@ -539,39 +562,41 @@ func isNew(is marks.Agent, at look, id string) bool {
 	return !is.IsDeleted && !knows(is, id) && (at.mark.State != native.MarkStateEnded || at.mark.ID != id)
 }
 
+func cleared(is marks.Agent, at look, next marks.Agent, left marks.Left, isPair bool) move {
+	hasFound, isStranger := false, false
+	for _, found := range []marks.Found{left.Mail, left.Roles} {
+		hasFound = hasFound || found.Data != nil
+		isStranger = isStranger || isNamedBy(next, idIn(found)) && isNew(is, at, idIn(found))
+	}
+	wrong := drops(is, next)
+	switch {
+	case hasFound && (next.IsAtRest() || next.RestID != ""):
+		wrong = cmp.Or(wrong, "an answer is there, and the record says that none is, or is about to")
+	case next.IsAtRest() && !(isPair && is.RestID != ""):
+		wrong = cmp.Or(wrong, "the record is at rest without two looks that it has asked for")
+	}
+	effect := fmt.Sprint(wrong, hasFound, isPair, next.MarkID != is.MarkID, isStranger)
+	return move{name: at.name + " (clear)", to: next, effect: effect, needs: isFit(is), wrong: always(wrong), does: func(t *truth) {
+		t.isEndTaken = t.isEndTaken && next.IsMarkOver
+		if hasFound {
+			t.canBeAnswered = true
+		} else if isPair {
+			t.canBeAnswered = false
+		}
+		if next.MarkID != is.MarkID || next.IsAtRest() {
+			t.isEnded = false
+		}
+		if isStranger {
+			t.canStand, t.isUnheard = true, true
+		}
+	}}
+}
+
 func (w *walk) clears(is marks.Agent, at look) (moves []move) {
 	try := func(left marks.Left, before *marks.Left, isWhole, goesSoon bool) {
-		next, isChanged := is.Clears(at.found, left, before, isWhole, goesSoon)
-		if !isChanged {
-			return
+		if next, isChanged := is.Clears(at.found, left, before, isWhole, goesSoon); isChanged {
+			moves = append(moves, cleared(is, at, next, left, isWhole && before != nil))
 		}
-		hasFound, isStranger := false, false
-		for _, found := range []marks.Found{left.Mail, left.Roles} {
-			hasFound = hasFound || found.Data != nil
-			isStranger = isStranger || isNamedBy(next, idIn(found)) && isNew(is, at, idIn(found))
-		}
-		wrong := drops(is, next)
-		switch isPair := isWhole && before != nil; {
-		case hasFound && (next.IsAtRest() || next.RestID != ""):
-			wrong = cmp.Or(wrong, "an answer is there, and the record says that none is, or is about to")
-		case next.IsAtRest() && !(isPair && is.RestID != ""):
-			wrong = cmp.Or(wrong, "the record is at rest without two looks that it has asked for")
-		}
-		effect := fmt.Sprint(wrong, hasFound, isWhole && before != nil, next.MarkID != is.MarkID, isStranger)
-		moves = append(moves, move{name: at.name + " (clear)", to: next, effect: effect, needs: isFit(is), wrong: always(wrong), does: func(t *truth) {
-			t.isEndTaken = t.isEndTaken && next.IsMarkOver
-			if hasFound {
-				t.canBeAnswered = true
-			} else if isWhole && before != nil {
-				t.canBeAnswered = false
-			}
-			if next.MarkID != is.MarkID || next.IsAtRest() {
-				t.isEnded = false
-			}
-			if isStranger {
-				t.canStand, t.isUnheard = true, true
-			}
-		}})
 	}
 	for _, left := range w.pairs(is) {
 		try(left, nil, false, false)

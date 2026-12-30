@@ -13,6 +13,33 @@ import (
 	"github.com/sjawhar/envoy/marks"
 )
 
+// The load sends on while the log refuses each message for want of room. Its rate is what the servers have stored.
+func TestWakeTime1TheRateBesideTheWakesIsWhatTheServersStored(t *testing.T) {
+	t.Parallel()
+	const perSecond = 100
+	w := startWorld(t)
+	w.fresh()
+	l := w.startLoad(perSecond, 3250)
+	l.reachesItsRate()
+	ctx := testwait.Context(t)
+	log, err := w.js.Stream(ctx, logStore)
+	require.NoError(t, err)
+	config := log.CachedInfo().Config
+	config.Discard, config.MaxMsgs = jetstream.DiscardNew, int64(log.CachedInfo().State.Msgs)
+	_, err = w.js.UpdateStream(ctx, config)
+	require.NoError(t, err)
+	testwait.Eventually(t, "the log refuses a message", func() bool { return l.refused.Load() > 0 })
+	before := l.progress()
+	time.Sleep(2 * time.Second)
+	stored, _ := l.progress().since(before)
+	require.False(t, l.holds(stored), "the servers have stored no message meanwhile")
+	require.Zero(t, stored)
+	log, err = w.js.Stream(ctx, logStore)
+	require.NoError(t, err)
+	l.ends()
+	require.EqualValues(t, log.CachedInfo().State.LastSeq, l.stored.Load())
+}
+
 func TestWakeTime2AnOwnerThatWasDownFindsTheWake(t *testing.T) {
 	t.Parallel()
 	c := begin(t, func(w *world) { w.ages.log, w.ages.renew = 2*hour, hour/2 })

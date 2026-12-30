@@ -200,6 +200,7 @@ func TestMarksEndSaysThatAFullStoreRefusesTheEnd(t *testing.T) {
 	require.NoError(t, err)
 	info, err := js.StreamInfo(stream)
 	require.NoError(t, err)
+	room := info.Config.MaxBytes
 	info.Config.MaxBytes = int64(info.State.Bytes)
 	_, err = js.UpdateStream(&info.Config)
 	require.NoError(t, err)
@@ -211,6 +212,16 @@ func TestMarksEndSaysThatAFullStoreRefusesTheEnd(t *testing.T) {
 	require.NotContains(t, stdout, "the store holds")
 	standing, _ := h.standing(t, "alpha", "ses_a")
 	require.Equal(t, marks.Stands, standing)
+
+	info.Config.MaxBytes = room
+	_, err = js.UpdateStream(&info.Config)
+	require.NoError(t, err)
+	code, stdout, stderr = h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 0, code, stderr)
+	require.Regexp(t, "(?m)^the store holds: mark[.]alpha[.]ses_a, ended at [^ ]+: "+native.MarkEndOperator+"$", stdout, "the command shows the end that the store has taken")
+	standing, mark := h.standing(t, "alpha", "ses_a")
+	require.Equal(t, marks.Ended, standing, "the store has room again")
+	require.Equal(t, []string{"11111111111111111111111111111111", native.MarkEndOperator}, []string{mark.ID, mark.Reason})
 }
 
 func TestMarksEndWritesNothingOverAMarkThatHasChanged(t *testing.T) {

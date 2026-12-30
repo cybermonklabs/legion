@@ -8,4 +8,4 @@
 +	return look.Key.Kind == native.MarkKindMark && isNew && bytes.Contains(look.Data, []byte(native.MarkEndOperator))
  }
  
- func isSame(a, b markstore.Look) bool { return a.Revision == b.Revision && bytes.Equal(a.Data, b.Data) }
+ func (l *Loop) keepsEnd(look markstore.Look) {

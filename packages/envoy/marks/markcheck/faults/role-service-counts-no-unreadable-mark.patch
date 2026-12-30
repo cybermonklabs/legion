@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/roles.go
++++ b/packages/envoy/marks/markcheck/roles.go
+@@ -61,7 +61,7 @@
+ 	r := &roles{w: w, name: name, conn: w.connect(adminName), served: metrics.New(), counted: map[string]time.Time{}, counts: map[string]bool{}}
+ 	r.api = bus.JetStreamAPI{Requests: r.conn}
+ 	var err error
+-	r.store, err = markstore.New(marksOver, name, bus.RegisterUnreadableSubjects(r.served))
++	r.store, err = markstore.New(marksOver, name, nil)
+ 	require.NoError(w.t, err)
+ 	r.process = w.start(w.ages.pass, r.pass)
+ 	return r

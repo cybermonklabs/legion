@@ -54,6 +54,7 @@ go_tagged_test(
 )
 
 _FAULTS = {
+    "command-confirms-no-end": ("TestMarksEndSaysThatAFullStoreRefusesTheEnd", "the command shows the end that the store has taken"),
     "command-looks-once": ("TestMarksEndLooksAtEachKeyOnceMore", "the command says nothing of a mark that stands again"),
 }
 

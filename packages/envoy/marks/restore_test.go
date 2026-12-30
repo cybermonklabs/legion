@@ -121,6 +121,11 @@ func (st *stage) writes(s scene, at, value look, noted marks.Agent) (turns []tur
 	return []turn{{value.name + " over " + at.name, done, wrong, false}, {value.name + " over " + at.name + ", and not noted", landed, wrong, true}}
 }
 
+type pair struct {
+	left   marks.Left
+	before *marks.Left
+}
+
 func (st *stage) looks(s scene, at look) (turns []turn) {
 	is := s.record
 	add := func(what string, record marks.Agent, change func(*scene)) {
@@ -135,6 +140,15 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 		turns = append(turns, turn{name: at.name + ": " + what, to: to, wrong: wrong})
 	}
 	seen := []marks.Left{st.left(s.mail, s.roles), st.left("", s.roles), st.left(s.mail, "")}
+	pairs := []pair{{seen[0], &seen[0]}}
+	for _, left := range seen {
+		pairs = append(pairs, pair{left, nil})
+	}
+	for _, left := range seen[1:] {
+		if !left.Equal(seen[0]) {
+			pairs = append(pairs, pair{left, &seen[0]}, pair{seen[0], &left})
+		}
+	}
 	acts := []marks.Act{is.JudgeMark(here, at.found, nil)}
 	if act := is.JudgeMark(here, at.found, &at.found); act != acts[0] {
 		acts = append(acts, act)
@@ -147,20 +161,30 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 		case marks.ActAdopt:
 			add("adopt", is.Adopts(at.found), func(to *scene) { to.isUnheard = true })
 		case marks.ActMarked:
-			add("marked", marked(is), nil)
+			add("marked", is.Marked(), nil)
 		case marks.ActStart:
 			add("start", is.Start(), nil)
 		case marks.ActMark:
-			open := is
+			open, wrong := is, ""
 			if is.State == marks.AgentSuspending && is.EndID() == "" {
-				if !seen[0].Equal(marks.Left{}) {
-					next, _ := is.Start().Hears().Clears(at.found, seen[0], &seen[0], true, false)
-					add("an answer is left", next, func(to *scene) { to.isUnheard = to.isUnheard || next.ReportID != "" })
+				goes := false
+				for i, looked := range slices.Concat(pairs, pairs) {
+					goesSoon := i >= len(pairs)
+					switch next, step := is.FirstMark(at.found, looked.left, looked.before, goesSoon); step {
+					case marks.FirstGivenUp:
+						add("an answer is left", next, func(to *scene) { to.isUnheard = to.isUnheard || next.ReportID != "" })
+						turns[len(turns)-1].isBad = goesSoon
+					case marks.FirstAsks:
+						add("ask for two looks", next, nil)
+					case marks.FirstGoes:
+						goes = true
+					}
+				}
+				if !goes {
 					continue
 				}
-				if is.MayHaveAnswers && is.RestID == "" {
-					add("ask for two looks", is.AsksRest(), nil)
-					continue
+				if s.mail != "" || s.roles != "" {
+					wrong = "the first mark of a suspend goes out beside an answer to an earlier one"
 				}
 			}
 			if !is.HasOpenMark(here) {
@@ -168,32 +192,29 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 			}
 			s := s
 			s.record = open
-			wrong := ""
 			if isByAnother(at) && !slices.Contains(is.OwedEnds, marks.OwedEnd{ID: at.mark.ID, As: at.mark.Reason}) {
 				wrong = "a mark takes the place of an end by somebody else that the record does not owe"
 			}
-			for _, turn := range st.writes(s, at, st.mark(native.MarkStateStands, open.OpenID, ""), marked(open)) {
+			for _, turn := range st.writes(s, at, st.mark(native.MarkStateStands, open.OpenID, ""), open.Marked()) {
 				turn.wrong = cmp.Or(turn.wrong, wrong)
 				turns = append(turns, turn)
 			}
 		case marks.ActEnd:
-			endings := []marks.Ending{is.OwnEnd(at.found, nil, nil)}
+			endings := []marks.Ending{is.OwnEnd(at.found, nil, nil, false)}
 			if endings[0].Step == marks.EndNeedsAnswers {
-				endings = []marks.Ending{is.OwnEnd(at.found, &seen[0], &seen[0])}
-				for _, left := range seen {
-					endings = append(endings, is.OwnEnd(at.found, &left, nil))
-				}
-				for _, left := range seen[1:] {
-					if left.Equal(seen[0]) {
-						continue
-					}
-					endings = append(endings, is.OwnEnd(at.found, &left, &seen[0]), is.OwnEnd(at.found, &seen[0], &left))
+				endings = nil
+				for i, looked := range slices.Concat(pairs, pairs) {
+					endings = append(endings, is.OwnEnd(at.found, &looked.left, looked.before, i >= len(pairs)))
 				}
 			}
-			for _, ending := range slices.Compact(endings) {
+			for i, ending := range endings {
+				if slices.Contains(endings[:i], ending) {
+					continue
+				}
 				switch ending.Step {
 				case marks.EndOwes:
 					add("owe the end that is there", is.Owes(ending.ID, true), nil)
+					turns[len(turns)-1].isBad = i >= len(pairs)
 				case marks.EndGoes:
 					id := cmp.Or(ending.ID, st.unused(s))
 					turns = append(turns, st.writes(s, at, st.value(native.MarkStateEnded, id, ending.Reason, true), is.Over(id, ending.Reason))...)
@@ -219,13 +240,6 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 	return turns
 }
 
-func marked(is marks.Agent) marks.Agent {
-	if is.State == marks.AgentSuspending {
-		return is.Marked()
-	}
-	return is.Marked().Start()
-}
-
 func (st *stage) hears(s scene) (turns []turn) {
 	is := s.record
 	for kind, answer := range map[string]string{native.MarkKindMail: s.mail, native.MarkKindRoles: s.roles} {
@@ -239,7 +253,7 @@ func (st *stage) hears(s scene) (turns []turn) {
 			case marks.ActKeep:
 				to.record = is.Keep(kind, found)
 			case marks.ActMarked:
-				to.record = marked(is)
+				to.record = is.Marked()
 			case marks.ActStart:
 				to.record = is.Start()
 			case marks.ActHear:
@@ -294,13 +308,12 @@ func (st *stage) others(s scene) (turns []turn) {
 	if s.isHeld {
 		add("the maintenance is over", func(to *scene) { to.isHeld = false })
 	}
-	if s.isAsleep && !s.isHeld && !is.IsDeleted {
-		switch found := is.FoundSuspended(); is.State {
-		case marks.AgentRunning, marks.AgentSuspending:
-			add("the runtime shows it suspended", func(to *scene) { to.record = found })
-		case marks.AgentStarting:
-			add("the agent starts", func(to *scene) { to.isAsleep = false })
-		}
+	if s.isCompared() {
+		found := s.compared()
+		add("the runtime shows it suspended", func(to *scene) { to.record = found })
+	}
+	if s.isAsleep && !s.isHeld && is.State == marks.AgentStarting {
+		add("the agent starts", func(to *scene) { to.isAsleep = false })
 	}
 	if !s.isAsleep && is.State == marks.AgentSuspended {
 		add("the program freezes the agent", func(to *scene) { to.isAsleep = true })
@@ -336,8 +349,24 @@ func (st *stage) others(s scene) (turns []turn) {
 	return turns
 }
 
+func (s scene) compared() marks.Agent {
+	if s.isHeld {
+		return s.record.FoundHeld()
+	}
+	return s.record.FoundSuspended()
+}
+
 func (s scene) isCompared() bool {
-	return s.isAsleep && !s.isHeld && !s.record.IsDeleted && (s.record.State == marks.AgentRunning || s.record.State == marks.AgentSuspending)
+	return s.isAsleep && s.record.State != marks.AgentStarting && s.compared().State == marks.AgentStarting
+}
+
+func (s scene) givesUp() (turns []turn) {
+	if s.record.State == marks.AgentSuspending {
+		given := s
+		given.record = s.record.Start()
+		turns = append(turns, turn{name: "the program gives the suspend up", to: given})
+	}
+	return turns
 }
 
 func (st *stage) turns(s scene) []turn {
@@ -345,6 +374,7 @@ func (st *stage) turns(s scene) []turn {
 	if s.isCompared() {
 		return turns
 	}
+	turns = append(turns, s.givesUp()...)
 	turns = append(append(turns, st.hears(s)...), st.looks(s, s.at)...)
 	if s.at.found.Data != nil {
 		turns = append(turns, st.looks(s, look{name: "no mark"})...)
@@ -378,12 +408,7 @@ func (st *stage) rests(s scene) (trace []string, isCalm bool) {
 		passed = append(passed, key)
 		turns := st.others(s)
 		if !s.isCompared() {
-			turns = append(append(turns, st.hears(s)...), st.looks(s, s.at)...)
-		}
-		if s.record.State == marks.AgentSuspending {
-			given := s
-			given.record = s.record.Start()
-			turns = append(turns, turn{name: "the program gives the suspend up", to: given})
+			turns = append(append(append(turns, st.hears(s)...), st.looks(s, s.at)...), s.givesUp()...)
 		}
 		turns = s.guarded(turns)
 		next := slices.IndexFunc(turns, func(next turn) bool { return !next.isBad && next.to.key() != key })
@@ -488,7 +513,7 @@ func meetsWhatIsNewer(t *testing.T, isOfSuspend bool) {
 				for _, roles := range answers {
 					for _, sleeps := range [][2]bool{{false, false}, {true, false}, {true, true}} {
 						s := scene{record: is, at: at, mail: mail, roles: roles, isAsleep: sleeps[0], isHeld: sleeps[1]}
-						isReported := (isOfSuspend || is.State == marks.AgentRunning && is.ReportID == "") && at.mark.ID != "" && (is.HasMark(at.mark.ID) || is.FoundID == at.mark.ID)
+						isReported := !s.isAsleep && (isOfSuspend || is.State == marks.AgentRunning && is.ReportID == "") && at.mark.ID != "" && (is.HasMark(at.mark.ID) || is.FoundID == at.mark.ID)
 						s.isUnheard = s.isStanding() && !isReported
 						s.isBrought = !is.MayHaveAnswers && (mail != "" || roles != "")
 						begins(s)

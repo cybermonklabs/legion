@@ -72,6 +72,10 @@
 // none says any more that nothing waits: an owner that is back can suspend an agent before it has taken that word away,
 // and that agent has to stay awake. A mark that nobody can read keeps its answer also then.
 //
+// Where the server cannot read that key, or nobody can decode it, it can hold that word. No answer goes for it. But no mark
+// gets its first "nothing waits" until the key can be read again, and one that the servers have lost is not written again.
+// An answer that is there stays, so the damage starts no agent that sleeps. Each reading of such a key is counted.
+//
 // The first marks that meet the silence find it out by their own deadline. From the Watch's next question on, nothing
 // asks the store but the Watch. While the bucket's keys cannot be listed either, a slice that has just started may not
 // know of a mark that its former owner has answered. No message wakes that agent until one of the two answers again.

@@ -415,8 +415,6 @@ func isEnd(look markstore.Look) bool {
 	return look.Key.Kind == native.MarkKindMark && isNew
 }
 
-func isSame(a, b markstore.Look) bool { return a.Revision == b.Revision && bytes.Equal(a.Data, b.Data) }
-
 func (l *Loop) keepsEnd(look markstore.Look) {
 	session := look.Key.Session
 	if isEnd(look) && !slices.ContainsFunc(l.ended[session], func(end *unsaved) bool { return bytes.Equal(end.Data, look.Data) }) {
@@ -438,7 +436,7 @@ func (l *Loop) unsavedEnds(session string, at *seen) []*unsaved {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(l.ended[session]), func(end *unsaved) bool {
-		return at != nil && at.Key.Kind == native.MarkKindMark && isSame(end.Look, at.Look)
+		return at != nil && at.Key.Kind == native.MarkKindMark && end.Equal(at.Found)
 	})
 }
 
@@ -768,9 +766,9 @@ func (l *Loop) judgesOnce(ctx context.Context, look seen, before *note) error {
 	case marks.ActKeep:
 		return row.Save(ctx, agent.Keep(look.Key.Kind, look.Found), "")
 	case marks.ActStart:
-		return l.starts(ctx, row, agent, look, wordsOfAnswer(look.Look))
+		return l.changes(ctx, row, agent.Start(), look, wordsOfAnswer(look.Look))
 	case marks.ActMarked:
-		if err := l.takes(ctx, row, agent, look, "mark: lost, and written again"); err != nil {
+		if err := l.changes(ctx, row, agent.Marked(), look, "mark: lost, and written again"); err != nil {
 			return err
 		}
 		return l.judgesOnce(ctx, look, nil)
@@ -865,7 +863,7 @@ func (l *Loop) isCurrent(look seen, left marks.Left, isWhole bool) bool {
 	defer l.mu.Unlock()
 	is := func(kind string, found marks.Found, mayMiss bool) bool {
 		key := native.MarkKeyName{Kind: kind, Session: look.Key.Session}
-		if last := l.lastAnswer[key]; last.order > look.order && !(last.Revision == found.Revision && bytes.Equal(last.Data, found.Data)) {
+		if last := l.lastAnswer[key]; last.order > look.order && !last.Equal(found) {
 			return false
 		}
 		return found.Revision == 0 && mayMiss || found.Revision >= l.sighted[key].revision
@@ -962,20 +960,20 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	case marks.ActMark:
 		return l.sets(ctx, row, agent, look, store)
 	case marks.ActMarked:
-		return l.takes(ctx, row, agent, look, "mark: lost, and written again")
+		return l.changes(ctx, row, agent.Marked(), look, "mark: lost, and written again")
 	case marks.ActEnd:
 		return l.ends(ctx, row, agent, look, store)
 	case marks.ActAdopt:
 		return l.adopts(ctx, row, agent, look)
 	case marks.ActStart:
 		if agent.State == marks.AgentSuspending {
-			return l.starts(ctx, row, agent, look, "mark: lost, or never written")
+			return l.changes(ctx, row, agent.Start(), look, "mark: lost, or never written")
 		}
 		if err := l.sets(ctx, row, agent, look, store); !isStoreRefusal(err) {
 			return err
 		}
 		l.options.Unreadable(session)
-		return l.starts(ctx, row, agent.Unmarked(store), look, "mark: missing, and the store refuses it")
+		return l.changes(ctx, row, agent.Unmarked(store).Start(), look, "mark: missing, and the store refuses it")
 	case marks.ActEnded, marks.ActAnswer:
 		if err := l.notes(ctx, row, agent, look); err != nil {
 			return err
@@ -1002,17 +1000,16 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 		if err != nil || !l.isCurrent(look, left, true) {
 			return err
 		}
-		switch drain := left.Judge(before, ""); {
-		case drain == marks.DrainLeft:
-			ended, _ := native.DecodeMark(look.Data)
-			next, _ := agent.Start().Hears().Clears(look.Found, left, before, true, goesSoon(ended))
+		ended, _ := native.DecodeMark(look.Data)
+		switch next, step := agent.FirstMark(look.Found, left, before, goesSoon(ended)); step {
+		case marks.FirstGivenUp:
 			return row.Save(ctx, next, "an answer to an earlier mark is left")
-		case agent.MayHaveAnswers && agent.RestID == "" && left.IsNone():
-			if err := row.Save(ctx, agent.AsksRest(), ""); err != nil {
+		case marks.FirstAsks:
+			if err := row.Save(ctx, next, ""); err != nil {
 				return err
 			}
 			return l.judgesMark(ctx, look, nil)
-		case drain == marks.DrainAgain:
+		case marks.FirstWaits:
 			return nil
 		}
 		none = &left
@@ -1092,7 +1089,8 @@ func (l *Loop) adopts(ctx context.Context, row Row, agent marks.Agent, look seen
 
 func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	session := look.Key.Session
-	ending := agent.OwnEnd(look.Found, nil, nil)
+	ended, _ := native.DecodeMark(look.Data)
+	ending := agent.OwnEnd(look.Found, nil, nil, goesSoon(ended))
 	if ending.Step == marks.EndNeedsAnswers {
 		left, before, isHeard, err := l.findsLeft(ctx, agent, look)
 		if isHeard && err == nil {
@@ -1101,12 +1099,9 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 		if err != nil {
 			return err
 		}
-		if ending = agent.OwnEnd(look.Found, &left, before); !l.isCurrent(look, left, true) {
+		if ending = agent.OwnEnd(look.Found, &left, before, goesSoon(ended)); !l.isCurrent(look, left, true) {
 			return nil
 		}
-	}
-	if ended, _ := native.DecodeMark(look.Data); ending.Step == marks.EndStays && goesSoon(ended) {
-		ending.Step = marks.EndOwes
 	}
 	switch ending.Step {
 	case marks.EndGoes:
@@ -1139,16 +1134,8 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	return row.Save(ctx, agent.Over(id, ending.Reason), "")
 }
 
-func (l *Loop) takes(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
-	if agent.State == marks.AgentSuspending {
-		return row.Save(ctx, agent.Marked(), "")
-	}
-	return l.starts(ctx, row, agent.Marked(), look, why)
-}
-
-func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
-	next, was := agent.Start(), row.Agent()
-	if next.State == was.State {
+func (l *Loop) changes(ctx context.Context, row Row, next marks.Agent, look seen, why string) error {
+	if was := row.Agent(); next.State == was.State {
 		why = ""
 		if next.MarkEndedAs == was.MarkEndedAs && next.OperatorEndedAt.Equal(was.OperatorEndedAt) && next.UnmarkedIn == was.UnmarkedIn && next.MarkID == was.MarkID && next.MarkStore == was.MarkStore && next.OpenID == was.OpenID {
 			return nil

@@ -87,10 +87,11 @@
 //
 // The owner looks at both answers before the first mark of a suspend, too: its record can be from before a suspend that
 // they are about. An answer counts as gone only once a second look, begun marks.SecondLookAfter after the first one, has
-// found the same (marks.Left.Judge). A suspend gets its mark only then. A service that removes its answer leaves the number of
-// that removal for an hour. A look that shows an older number than this process has seen in its last two passes says nothing,
-// from whichever look or reader that one came. So an answer that the servers lose without a word is gone two passes later. The
-// next answer can have a lower number than the lost one, so one that was found since the look began counts whatever its number is.
+// found the same (marks.Left.Judge). A suspend gets its mark only then (marks.Agent.FirstMark). A service that removes its
+// answer leaves the number of that removal for an hour. A look that shows an older number than this process has seen in its last
+// two passes says nothing, from whichever look or reader that one came. So an answer that the servers lose without a word is gone
+// two passes later. The next answer can have a lower number than the lost one, so one that was found since the look began counts
+// whatever its number is.
 //
 // An operator ends the suspend of a session, whatever mark that end names, also before the suspend has one. The record
 // keeps the time of that end before anything goes over it, and owes the owner's own end from then on. So an operator's
@@ -115,8 +116,11 @@
 // suspend in between looks like such an agent. Where the runtime gives no answer, or is still changing the agent's state,
 // nobody knows that the agent runs: Sessions and Load say so with an error, and the record stays as it is.
 //
-// An agent that the program itself has suspended for something else, as for maintenance, is explained by that. The program
-// does not compare it, and starts it only once that is over, whatever the record says. It starts none that it deletes.
+// An agent that the program itself keeps suspended for something else, as for maintenance, is compared too, and the program
+// saves marks.Agent.FoundHeld for it. That leaves the record alone where the maintenance explains the sleep. It explains none
+// where the owner could end a mark of the agent: a record can have come back as suspending, and once that suspend is given up,
+// the mark under which the agent sleeps would end. The program starts the agent only once the maintenance is over, whatever the
+// record says. It starts none that it deletes.
 //
 // The program starts each other agent that the record has as starting. It compares that one too, and starts it again where
 // the runtime still shows it suspended: a start can have had no effect.

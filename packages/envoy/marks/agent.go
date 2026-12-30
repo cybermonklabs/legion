@@ -28,7 +28,8 @@ type Found struct {
 	Expires  bool   `json:"expires,omitempty"`
 }
 
-func (f Found) equal(other Found) bool {
+// Equal reports whether both are the same value under the same number.
+func (f Found) Equal(other Found) bool {
 	return f.Revision == other.Revision && (f.Data == nil) == (other.Data == nil) && bytes.Equal(f.Data, other.Data)
 }
 
@@ -109,9 +110,9 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 //   - Each end that somebody else has written, an operator apart, until the store has taken the owner's own write of it
 //     (OwedEnds), whatever end goes before it.
 //   - The end of a mark that stood although the record did not name it. FoundID is that mark, UndecodableMarkID for one
-//     that nobody can decode, which FoundNumber tells from any other by its number in the store. That end waits for the
-//     agent's next report (Adopts), whatever else comes to name the mark. It is no longer owed once the store has taken any
-//     own end after that: a key holds one value.
+//     that nobody can decode or that has that very id. Such a mark is told from any other by its number in the store,
+//     FoundNumber. That end waits for the agent's next report (Adopts), whatever else comes to name the mark. It is no
+//     longer owed once the store has taken any own end after that: a key holds one value.
 //
 // ReportID is the question for which the record waits for a report of the agent, empty for none (ReportBack): each start
 // asks one, and so does a mark that was found. IsDeleted says that the owner deletes the agent (Delete).
@@ -340,6 +341,42 @@ func (a Agent) Ended(end native.Mark, id string) Agent {
 	return a.Hears()
 }
 
+// FirstStep is what an owner does about the first mark of a suspend (Agent.FirstMark).
+type FirstStep int
+
+const (
+	// FirstWaits is nothing yet: a second look at both answers after SecondLookAfter comes before the mark.
+	FirstWaits FirstStep = iota
+	// FirstAsks is the record that asks for two looks which find no answer (Agent.AsksRest).
+	FirstAsks
+	// FirstGivenUp is the record of an agent that goes on working, since an answer to an earlier mark is left.
+	FirstGivenUp
+	// FirstGoes is the mark, which the record names before (Agent.Opens).
+	FirstGoes
+)
+
+// FirstMark is the one rule for the first mark of a suspend: whether it may go over found, which a look at the key of the mark
+// has found. left is what a look at both answers has found after that, and before is an earlier one at least SecondLookAfter
+// ago, else nil. goesSoon says that the end which found shows has little time left. next is the record to save where the step
+// is FirstAsks or FirstGivenUp, and the record as it is otherwise.
+//
+// The record can be from before a suspend that an answer is about. A service that still has one gives the new mark no answer,
+// or does not find the end of the last one. So the mark goes out only once two looks have shown that none is left, and one that
+// is left ends the suspend. Where the record says that one can be left, those looks count from when it asks for them.
+func (a Agent) FirstMark(found Found, left Left, before *Left, goesSoon bool) (next Agent, step FirstStep) {
+	switch drain := left.Judge(before, ""); {
+	case drain == DrainLeft:
+		next, _ = a.Start().Hears().Clears(found, left, before, true, goesSoon)
+		return next, FirstGivenUp
+	case a.MayHaveAnswers && a.RestID == "" && left.IsNone():
+		return a.AsksRest(), FirstAsks
+	case drain == DrainAgain:
+		return a, FirstWaits
+	default:
+		return a, FirstGoes
+	}
+}
+
 // Opens is the record that names id, the mark that its owner is about to write in store. at is the time of the first mark
 // of the suspend.
 func (a Agent) Opens(id, store string, at time.Time) Agent {
@@ -420,7 +457,8 @@ type Ending struct {
 
 // OwnEnd is the one rule for an end that the owner of the agent writes itself: whether it may go over found, which a look at
 // the key of the mark has found, and under which id. left is what a look at both answers has found, nil before there was
-// one, and before is an earlier one at least SecondLookAfter ago, else nil.
+// one, and before is an earlier one at least SecondLookAfter ago, else nil. goesSoon says that the end which found shows has
+// little time left.
 //
 // No end goes out unless the agent runs, nor while the record waits for a report. The agent can sleep then under a mark that
 // the record does not name, and a look can bring any value in the place of that mark. An agent that its owner deletes gives
@@ -433,7 +471,7 @@ type Ending struct {
 // An end by somebody else is written again in its place, before any other. An end that is there under the id that is owed keeps
 // its reason, and the record has the reason of one by somebody else that is gone. An operator's is none of those, since in the
 // store it always means an end that no owner has answered. A suspend is given up where its agent has never been frozen.
-func (a Agent) OwnEnd(found Found, left, before *Left) Ending {
+func (a Agent) OwnEnd(found Found, left, before *Left, goesSoon bool) Ending {
 	if a.State != AgentRunning || a.ReportID != "" {
 		return Ending{Step: EndWaits}
 	}
@@ -455,7 +493,7 @@ func (a Agent) OwnEnd(found Found, left, before *Left) Ending {
 	switch {
 	case left == nil:
 		return Ending{Step: EndNeedsAnswers, ID: mark.ID}
-	case left.MarkID(mark.ID) == mark.ID && a.IsMarkOver && mark.ID == a.MarkID:
+	case left.MarkID(mark.ID) == mark.ID && a.IsMarkOver && mark.ID == a.MarkID && !goesSoon:
 		return Ending{Step: EndStays, ID: mark.ID}
 	case left.MarkID(mark.ID) == mark.ID:
 		return Ending{Step: EndOwes, ID: mark.ID}
@@ -516,11 +554,10 @@ func (a Agent) Over(id, reason string) Agent {
 // is neither started nor given a new mark, and what the owner owes for the mark that the record has goes on. An agent that its
 // owner deletes gives no report, so that end is owed at once.
 func (a Agent) Adopts(found Found) Agent {
-	mark, err := native.DecodeMark(found.Data)
-	if err != nil {
-		return a.finds(native.UndecodableMarkID, found.Revision)
+	if mark, err := native.DecodeMark(found.Data); err == nil && mark.ID != native.UndecodableMarkID {
+		return a.finds(mark.ID, 0)
 	}
-	return a.finds(mark.ID, 0)
+	return a.finds(native.UndecodableMarkID, found.Revision)
 }
 
 func (a Agent) finds(id string, number uint64) Agent {
@@ -565,10 +602,26 @@ func (a Agent) leavesSuspending() Agent {
 	return a
 }
 
-// Marked is the agent once its open mark stands (ActMarked).
+// FoundHeld is the record of the agent once the owner's runtime shows it suspended while the owner's program itself keeps it so
+// for something else, as for maintenance. That explains an agent at work for which no end of the owner's can go out: its record
+// names no mark, or waits for a report. The mark of any other one would end while the agent sleeps under it, as where the
+// record has come back as suspending and the suspend is given up. So such an agent counts as found suspended (FoundSuspended),
+// and the program starts it once it no longer keeps it.
+func (a Agent) FoundHeld() Agent {
+	if a.State == AgentRunning && (a.ReportID != "" || cmp.Or(a.MarkID, a.OpenID, a.FoundID) == "") {
+		return a
+	}
+	return a.FoundSuspended()
+}
+
+// Marked is the agent once its open mark stands (ActMarked). One that is not suspending is started in the same change, since
+// that mark was written again after a loss.
 func (a Agent) Marked() Agent {
 	a.MarkID, a.MarkStore, a.OpenID, a.OpenStore = a.OpenID, a.OpenStore, "", ""
-	return a
+	if a.State == AgentSuspending {
+		return a
+	}
+	return a.Start()
 }
 
 // AllowsComplete reports whether the owner's complete key may name store as far as this agent goes. From then on, a
@@ -667,7 +720,8 @@ const (
 	// ActKeep is the answer kept in the record (Agent.Keep).
 	ActKeep
 	// ActMark is a mark written on the number that was found. The record names it as its open one before: under a new
-	// id, or under that of the open mark where the record has one in this store.
+	// id, or under that of the open mark where the record has one in this store. The first one of a suspend goes out only
+	// where Agent.FirstMark allows it.
 	ActMark
 	// ActMarked is the open mark in force (Agent.Marked), since a look or an answer to it says that the store has taken
 	// it. An agent that is not suspending is started in the same change.
@@ -761,7 +815,7 @@ func (a Agent) JudgeMark(store string, found Found, before *Found) Act {
 		}
 		return ActNone
 	case a.State == AgentSuspending && a.EndID() != "":
-		if isLost := store != "" && store != cmp.Or(a.OpenStore, a.MarkStore); !isLost && (before == nil || !found.equal(*before)) {
+		if isLost := store != "" && store != cmp.Or(a.OpenStore, a.MarkStore); !isLost && (before == nil || !found.Equal(*before)) {
 			return ActLookAgain
 		}
 		return ActStart
@@ -794,7 +848,7 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 		return ActAdopt
 	case isEnded && a.IsUnanswered(mark), a.isNews(found, mark):
 		return ActAnswer
-	case a.OwnEnd(found, nil, nil).Step == EndWaits:
+	case a.OwnEnd(found, nil, nil, false).Step == EndWaits:
 		return ActNone
 	case isStanding:
 		return ActEnd
@@ -802,7 +856,7 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 		return ActClear
 	case !a.isOwedEnd():
 		return ActNone
-	case isEnded, before != nil && found.equal(*before):
+	case isEnded, before != nil && found.Equal(*before):
 		return ActEnd
 	default:
 		return ActLookAgain
@@ -837,9 +891,9 @@ func (a Agent) JudgeAnswer(kind string, found Found, before *Found) Act {
 	case AgentSuspended:
 		isOlder := found.Data == nil || found.Revision < kept.Revision
 		switch {
-		case found.equal(kept):
+		case found.Equal(kept):
 			return ActNone
-		case isOlder && (before == nil || !found.equal(*before)):
+		case isOlder && (before == nil || !found.Equal(*before)):
 			return ActLookAgain
 		default:
 			return ActStart
