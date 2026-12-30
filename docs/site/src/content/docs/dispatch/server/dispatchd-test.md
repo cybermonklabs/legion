@@ -28,9 +28,10 @@ Pass `-tags testhooks` to the module's test and vet commands (the "Tests" sectio
 CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linux`), the OpenAPI check of the untagged binary (`//packages/envoy/cmd/dispatch:openapi_check`), the tests that it refuses each test setting (`//packages/envoy/cmd/dispatch:dispatch_production_build_test`) and the Darwin vet's tag set with no tag (`//packages/envoy:go_vet_darwin`).
 The untagged vet fails if a file names a tag-only symbol without the tag, and `//packages/envoy:code_rules_vet` vets the files of each Linux tag, `testhooks` among them.
 
-## Builds from before the tag
+## Older builds
 
-A build from before the `testhooks` tag, such as the previous release that the two-build test and the browser suite's cross-build run start (`packages/envoy/scripts/build-dispatch-build.sh`), mounts its hooks and takes the other `DISPATCH_TEST_*` settings, but for `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, only with `DISPATCH_TEST_HOOKS=1`.
-Every launcher that can start such a build sets it.
+An older build needs `DISPATCH_TEST_HOOKS=1`, also where it has the `testhooks` tag: without it, the build mounts no hook and takes none of the other `DISPATCH_TEST_*` settings but `DISPATCH_TEST_RUM_INTAKE_ORIGIN`.
+The two-build test and the browser suite's cross-build run start such a build, the previous release (`packages/envoy/scripts/build-dispatch-build.sh`).
+Every launcher that can start one sets it.
 `dispatchd-test` takes that setting and ignores it, and the production build refuses it as it refuses every other test setting.
-When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.
+When no pin names a build that needs the setting, remove it from the launchers and remove its row from `dispatchd-test`'s settings table.
