@@ -1543,6 +1543,7 @@ go_test(
         "copy_private_recursive_test.go",
         "copy_private_text_test.go",
         "copy_repositories_test.go",
+        "copy_reserved_kinds_test.go",
         "copy_rule_inventory_test.go",
         "copy_scrub_test.go",
         "copy_source_test.go",
@@ -2149,6 +2150,7 @@ go_test(
 # gazelle:exclude copy_event_ids_test.go
 # gazelle:exclude copy_event_payloads_test.go
 # gazelle:exclude copy_payload_keys_test.go
+# gazelle:exclude copy_reserved_kinds_test.go
 # gazelle:exclude copy_scope_marks_test.go
 # gazelle:exclude copy_trigger_owners_test.go
 # gazelle:exclude copy_triggers_test.go
@@ -2162,6 +2164,7 @@ go_test(
         "copy_event_payloads_test.go",
         "copy_newer_schema_test.go",
         "copy_payload_keys_test.go",
+        "copy_reserved_kinds_test.go",
         "copy_scope_marks_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
@@ -2184,6 +2187,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/indexupkeep",
         "//packages/envoy/internal/dispatch/indexupkeep/namedtables",
@@ -2286,6 +2290,7 @@ go_test(
         "copied_fixture_test.go",
         "copy_marked_seed_test.go",
         "copy_protocol_test.go",
+        "copy_reserved_kinds_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_title_check_test.go",
