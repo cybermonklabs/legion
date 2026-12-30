@@ -1026,9 +1026,11 @@ func TestStepFRepairCeilingLeavesLastPassSlotForOtherResource(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t, stepFExpiredTTL)
 	const contextName = "ci/eligible"
-	r.receipt(r.missedRun(75031, "step-f-held-core"))
-	tail := r.receipt(r.miss(contracts.GithubStatusKind, "step-f-eligible-graphql",
-		receiptStatusBody(r.sha, contextName, "success", r.origin)))
+	held := r.missedRun(75031, "step-f-held-core")
+	eligible := r.miss(contracts.GithubStatusKind, "step-f-eligible-graphql",
+		receiptStatusBody(r.sha, contextName, "success", r.origin))
+	r.receipt(held)
+	tail := r.receipt(eligible)
 	r.set("graphql "+contextName, http.StatusOK, fmt.Sprintf(`{"data":{"rateLimit":{"cost":1},"repository":{"object":{"status":{"context":{"context":%q,"state":"SUCCESS","createdAt":%q}}}}}}`,
 		contextName, githubTime(r.origin)))
 	r.expire(true)
@@ -1051,6 +1053,7 @@ func TestStepFRepairCeilingLeavesLastPassSlotForOtherResource(t *testing.T) {
 		paths = append(paths, request.Method+" "+request.Path)
 	}
 	debts, answered := r.debts()
+	t.Logf("requests=%v receipts=%d answered=%d", paths, debts, answered)
 	if !slices.Equal(paths, []string{"POST /graphql"}) || debts != 2 || answered != 1 {
 		t.Fatalf("requests=%v receipts=%d answered=%d, want one GraphQL POST and one of two receipts covered", paths, debts, answered)
 	}
