@@ -19,7 +19,7 @@ def walk(a, b, at, found):
     elif a != b: found.append((at, 'another value', str(a)[:60], str(b)[:60]))
 kinds = {'list': [(t['target'], None) for t in targets]}
 keys = list(dict.fromkeys(i['key'] for t in targets[:12] for i in (lambda x: x if isinstance(x, list) else x.get('items', x.get('issues', [])))(json.loads(get(A, t['target'])[1])) if isinstance(i, dict) and 'key' in i))[:12]; at = dict(u.parse_qsl(targets[0]['target'].split('?')[1]))['as_of']; q = '?' + u.urlencode({'as_of': at})
-kinds.update({'one issue': [(f'/api/v1/issues/{k}{q}', None) for k in keys], 'comments': [(f'/api/v1/issues/{k}/comments{q}', None) for k in keys], 'results': [(f'/api/v1/issues/{k}/results{q}', None) for k in keys], 'open asks': [(f'/api/v1/asks/open{q}', None)], 'inbox': [(f'/api/v2/me/inbox{q}', None)]})
+kinds.update({'one issue': [(f'/api/v1/issues/{k}{q}', None) for k in keys], 'comments': [(f'/api/v1/issues/{k}/comments{q}', None) for k in keys], 'results': [(f'/api/v1/issues/{k}/results{q}', None) for k in keys], 'open asks': [(f'/api/v1/asks/open{q}&project={u.quote(p)}', None) for p in dict.fromkeys(k.rsplit('-', 1)[0] for k in keys)], 'inbox': [(f'/api/v2/me/inbox{q}', None)]})
 if replay != 'none': kinds['search'] = [(x['target'] + '&' + u.urlencode({'as_of': x['as_of']}), 0) for x in json.load(open(replay))]
 for kind, reads in kinds.items():
     alike, tally, example, odd = 0, collections.Counter(), {}, collections.Counter()
