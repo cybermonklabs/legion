@@ -175,8 +175,8 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if _, err := config.ReadSeedFile("BROKER_NATS_SEED_FILE", settings.SeedFile, nkeys.PrefixByteUser); err != nil {
 		return nil, err
 	}
-	if _, err := stepLayouts(); err != nil {
-		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
+	if _, err := sessionLayout(); err != nil {
+		return nil, fmt.Errorf("natscallout: the layout step's declaration: %w", err)
 	}
 	lookup := func(name string) (string, bool) {
 		switch name {

@@ -26,7 +26,7 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 // publishes `>`, whose stream creates the cut's verifier refuses.
 func containmentArgs() *gcp.ClusteredNatsHubArgs {
 	args := accountLayoutArgs()
-	args.AccountLayout = string(natslayout.StepContainment)
+	args.AccountLayout = string(natslayout.StepSession)
 	args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
 	return args
 }
@@ -48,7 +48,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	require.NotContains(t, unset.PodAnnotations, natslayout.StepAnnotation)
 	step, err := gcp.ResolveClusteredNatsHub(containmentArgs())
 	require.NoError(t, err)
-	require.Contains(t, step.AuthConf, `server_tags: ["`+natslayout.StepTag(natslayout.StepContainment)+`"]`+"\n")
+	require.Contains(t, step.AuthConf, `server_tags: ["`+natslayout.StepTag(natslayout.StepSession)+`"]`+"\n")
 	require.Contains(t, step.AuthConf, "accounts {\n")
 	require.Contains(t, step.AuthConf, "  "+natslayout.ClientsAccount+" {\n")
 	require.Contains(t, step.AuthConf, `    account: "`+natslayout.ClientsAccount+`"`+"\n")
@@ -59,7 +59,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 		require.Equal(t, natslayout.ClientsAccount, u.Account, "%s sits outside CLIENTS", u.Name)
 	}
 	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change must change the callout pod-roll digest, so the pods roll")
-	require.Equal(t, string(natslayout.StepContainment), step.PodAnnotations[natslayout.StepAnnotation])
+	require.Equal(t, string(natslayout.StepSession), step.PodAnnotations[natslayout.StepAnnotation])
 
 	for _, row := range []struct {
 		name, input, message string
@@ -67,7 +67,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	}{
 		{"an unknown step", "accountLayout", `"serving" is no layout step`, func(a *gcp.ClusteredNatsHubArgs) { a.AccountLayout = "serving" }},
 		{"a step with no callout", "accountLayout", "needs authCallout", func(a *gcp.ClusteredNatsHubArgs) {
-			a.AccountLayout = string(natslayout.StepContainment)
+			a.AccountLayout = string(natslayout.StepSession)
 			a.AuthCallout = nil
 			a.Users = a.Users[:len(a.Users)-1]
 		}},

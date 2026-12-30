@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func main() {
@@ -50,6 +51,7 @@ func run(args []string) error {
 	daemonProjects := flags.String("daemon-projects", "", "the verified daemon account's exchange row, account=PROJECT[,PROJECT]")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after its first service request every service is refused")
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
+	changedKinds := flags.String("changed-kinds", "", "the kinds that have changed over into their own accounts, as BROKER_NATS_CHANGED_KINDS names them")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
 	serviceGrants := flags.String("service-grants", "", "a directory whose file <kind>.json holds the grant a user named <kind>/… is answered with in place of its own, read at each decision")
@@ -60,6 +62,10 @@ func run(args []string) error {
 	services, err := config.ParseNATSServices(*listed, boot.Settings{})
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
+	}
+	changed, err := natslayout.ParseKinds(*changedKinds)
+	if err != nil {
+		return fmt.Errorf("-changed-kinds: %w", err)
 	}
 	clickHouseIssuer, err := config.ParseNATSClickHouseIssuer(*clickHouse)
 	if err != nil {
@@ -129,6 +135,7 @@ func run(args []string) error {
 		ClickHouseIssuer: clickHouseIssuer,
 		DaemonProjects:   projectLookup,
 		Hold:             hold,
+		Changed:          changed,
 	}, decide)
 	if err != nil {
 		return err

@@ -35,9 +35,9 @@ import (
 // request through the cut's crossing gets its reply there.
 func TestTheContainmentRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
 	t.Parallel()
-	l := natsLayout(t, natslayout.StepContainment)
+	l := natsLayout(t, natslayout.StepSession)
 	sides, added := storeSides(t, l, bus.Stream)
-	r := startStepRig(t, natslayout.StepContainment, nil, "", added...)
+	r := startStepRig(t, natslayout.StepSession, nil, "", added...)
 	text := r.hub.text(t, r.l)
 	_, rendered, ok := strings.Cut(text, "# "+rigDispatch+"\n")
 	require.True(t, ok)
@@ -203,7 +203,7 @@ type outboxInboxRig struct {
 
 func startOutboxInboxRig(t *testing.T, mutate func(t *testing.T, l *natslayout.Layout, inbox string)) *outboxInboxRig {
 	t.Helper()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	r := &outboxInboxRig{inbox: natsgrant.DispatchOutboxInbox(rigDispatch), seed: h.seeds[rigDispatch], sides: map[string]*rigClient{}}
 	if mutate != nil {
@@ -241,7 +241,7 @@ func startOutboxInboxRig(t *testing.T, mutate func(t *testing.T, l *natslayout.L
 // removes it.
 func TestEachStoreAccountsOperatorUserReachesOnlyItsAccount(t *testing.T) {
 	t.Parallel()
-	l := natsLayout(t, natslayout.StepContainment)
+	l := natsLayout(t, natslayout.StepSession)
 	stores := l.StoreAccounts()
 	var added []*rigStatic
 	admins := map[string]*rigStatic{}
@@ -249,7 +249,7 @@ func TestEachStoreAccountsOperatorUserReachesOnlyItsAccount(t *testing.T) {
 		admins[a.Name] = &rigStatic{name: "layout-admin-" + strings.ToLower(a.Name), account: a.Name, grant: adminGrant}
 		added = append(added, admins[a.Name])
 	}
-	r := startStepRig(t, natslayout.StepContainment, nil, "held", added...)
+	r := startStepRig(t, natslayout.StepSession, nil, "held", added...)
 	sides := map[string]*rigClient{}
 	canaries := map[string]jetstream.Stream{}
 	for _, a := range stores {
@@ -398,7 +398,7 @@ func accountNames(l natslayout.Layout) []string {
 // it. kick-outside-hold: released, the census user is refused; held, its LDM is refused.
 func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	c := startRigCluster(t, h.text(t, l))
 	callout := h.startCallout(t, c.urls(), "held")
@@ -407,12 +407,12 @@ func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 	listener := static(t, c.servers[1].url, rigListener, h.seeds[rigListener])
 	clickHouse, err := callout.clickHouseClient(t, c.servers[2].url)
 	require.NoError(t, err)
-	operator, err := operatorUserIn(t, c.servers[0].url, natslayout.JetStreamAccount)
+	operator, err := operatorUserIn(t, c.servers[0].url, natslayout.GlobalAccount)
 	require.NoError(t, err)
 	got := censusOf(t, census, c.names, accountNames(l))
 	require.Equal(t, natslayout.ClientsAccount, connectionOf(t, got, c.names[1], listener).Account)
 	require.Equal(t, natslayout.ClickHouseAccount, connectionOf(t, got, c.names[2], clickHouse).Account)
-	require.Equal(t, natslayout.JetStreamAccount, connectionOf(t, got, c.names[0], operator).Account)
+	require.Equal(t, natslayout.GlobalAccount, connectionOf(t, got, c.names[0], operator).Account)
 	for _, server := range c.names {
 		for _, account := range accountNames(l) {
 			require.True(t, slices.ContainsFunc(got.Accounts, func(g natscensus.AccountGraph) bool { return g.Server == server && g.Account == account }),
@@ -444,7 +444,7 @@ func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 // account read.
 func TestTheHoldCensusSeesEveryContainmentAccount(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	var added []*rigStatic
 	for _, name := range accountNames(l) {

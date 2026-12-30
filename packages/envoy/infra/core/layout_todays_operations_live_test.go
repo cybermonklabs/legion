@@ -423,7 +423,7 @@ var todayListenerAccounts = []struct {
 	account, stream string
 	defaultRoot     bool
 }{
-	{natslayout.JetStreamAccount, bus.Stream, true},
+	{natslayout.GlobalAccount, bus.Stream, true},
 	{natslayout.LegacyAccount, kvStream(bus.InterestBucket), false},
 	{natslayout.RoleClaimsAccount, kvStream(bus.RoleClaimBucket), false},
 	{natslayout.CIStateAccount, kvStream(bus.CIStateBucket), true},
@@ -469,7 +469,7 @@ func (d *todayRig) accountReplies(t *testing.T, conn *rigClient, name, machine s
 		require.NoError(t, conn.Flush())
 		require.True(t, conn.LastError() == before, "the server refused %s: %v", subject, conn.LastError())
 	}
-	accounts := declaredStep(t, natslayout.StepContainment, productionInputs(t, nil)).StoreAccounts()
+	accounts := declaredStep(t, natslayout.StepSession, productionInputs(t, nil)).StoreAccounts()
 	t.Run("own-machine", func(t *testing.T) {
 		for _, a := range accounts {
 			subscribe(t, listenerPrefix(machine, a.Name), name != rigHost)
@@ -573,9 +573,9 @@ func todayPushConsumers(kind string) []todayPush {
 	switch kind {
 	case natsgrant.KindDispatch:
 		return []todayPush{
-			{label: bus.DispatchDeliveryDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchDeliveryDurable, filter: "notifications.github.>", subject: "notifications.github.acme.repo.push", acks: true},
-			{label: bus.DispatchJobDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchJobDurable, filter: "notifications.github.*.*.job.>", subject: "notifications.github.acme.repo.job.done", acks: true},
-			{label: bus.DispatchLegionStateDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchLegionStateDurable, filter: "notifications.legion.*.state", subject: "notifications.legion.p1.state", acks: true},
+			{label: bus.DispatchDeliveryDurable, account: natslayout.GlobalAccount, stream: bus.Stream, name: bus.DispatchDeliveryDurable, filter: "notifications.github.>", subject: "notifications.github.acme.repo.push", acks: true},
+			{label: bus.DispatchJobDurable, account: natslayout.GlobalAccount, stream: bus.Stream, name: bus.DispatchJobDurable, filter: "notifications.github.*.*.job.>", subject: "notifications.github.acme.repo.job.done", acks: true},
+			{label: bus.DispatchLegionStateDurable, account: natslayout.GlobalAccount, stream: bus.Stream, name: bus.DispatchLegionStateDurable, filter: "notifications.legion.*.state", subject: "notifications.legion.p1.state", acks: true},
 			todayKeyWatch("watch-redelivery", natslayout.RedeliveryAccount, bus.WebhookRedeliveryBucket, "watch-dispatch-redelivery"),
 			todayKeyWatch("watch-ci-state", natslayout.CIStateAccount, bus.CIStateBucket, "watch-dispatch-ci-state"),
 			todayKeyWatch("watch-merge-state", natslayout.CIStateAccount, bus.MergeStateBucket, "watch-dispatch-merge-state"),

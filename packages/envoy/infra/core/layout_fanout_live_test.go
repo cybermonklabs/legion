@@ -297,7 +297,7 @@ func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 	buckets := []string{kvStream(native.PresenceBucket), kvStream(native.PositionsBucket)}
 	run := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
-		h := newRigHub(t, natslayout.StepContainment)
+		h := newRigHub(t, natslayout.StepSession)
 		l := h.layout(t, nil)
 		if mutate != nil {
 			mutate(&l)
@@ -347,7 +347,7 @@ func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 // get and the store side's same get reads (other-stream).
 func TestTheFanoutLivenessGetCrossesAlone(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	liveness, presence := kvStream(topology.FanoutLivenessBucket), kvStream(native.PresenceBucket)
 	sides, added := storeSides(t, l, liveness, presence)
@@ -405,7 +405,7 @@ var fixtureReaders = []natslayout.Reader{
 // (fanout-create).
 func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	in := productionInputs(t, nil)
 	in.FanoutReaders = fixtureReaders
 	l := h.layout(t, &in)
@@ -477,7 +477,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 // FANOUT. Each row stands alone, as the mutant runner runs it.
 func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	sides, added := storeSides(t, l, native.MailboxStream, bus.Stream)
 	probes := map[string]*rigStatic{}
