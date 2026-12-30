@@ -2136,7 +2136,8 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	_ = keep
+	if err := tx.Rollback(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
