@@ -1170,7 +1170,7 @@ func (h *Horizon) WriterFloor(ctx context.Context, marks ...Mark) (floor int64, 
 		floor = safe
 	}
 	for _, mark := range marks {
-		if mark.Log == log && oldest > mark.Xid {
+		if oldest > mark.Xid {
 			return max(floor, mark.Newest), true, nil
 		}
 	}
