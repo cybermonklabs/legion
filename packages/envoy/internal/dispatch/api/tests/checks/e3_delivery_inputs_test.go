@@ -492,6 +492,67 @@ func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 	}
 }
 
+const nightDeploy = 77
+
+func (rig *deliveryEpochRig) fillKeys(t *testing.T, number int, projects ...string) {
+	t.Helper()
+	rig.write(t, "no log of a pull request's keys", `alter table delivery_pull_requests disable trigger user`)
+	rig.write(t, "the keys of the pull request", `update delivery_pull_requests set target_project_keys = $2 where number = $1`, number, projects)
+}
+
+func TestADeliveryBodyFollowsTheStoredKeysOfItsRowsAtTheTimedRefresh(t *testing.T) {
+	t.Parallel()
+	mergeSeen := func(t *testing.T, rig *deliveryEpochRig) { rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour)) }
+	openKeys := func(t *testing.T, rig *deliveryEpochRig) { rig.fillKeys(t, 3, "OPEN") }
+	for _, tc := range []deliveryInputCase{
+		{
+			name: "a pull request whose own keys hide it, though nothing logs them", person: "carol", text: "feat: change 3", shown: true, recomputes: 4,
+			before: mergeSeen, change: func(t *testing.T, rig *deliveryEpochRig) { rig.fillKeys(t, 3, "VAULT") },
+		},
+		{
+			name: "a pull request that its own keys hide until they change", person: "carol", text: "feat: change 3", recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				mergeSeen(t, rig)
+				rig.fillKeys(t, 3, "VAULT")
+			},
+			change: openKeys,
+		},
+		{
+			name: "a waiting pull request that its own keys hide until they change", person: "carol", text: `"waiting":[{`, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				rig.mergeUnattributed(t, 3, rig.noon.Add(-4*24*time.Hour))
+				rig.fillKeys(t, 3, "VAULT")
+			},
+			change: openKeys,
+		},
+		{
+			name: "a deploy whose commit becomes the head of a hidden pull request", person: "carol", sub: "pipeline", text: `"success":1`, shown: true, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				started, done := rig.noon.Add(-2*time.Hour), rig.noon.Add(-time.Hour)
+				apitest.SeedPipelineRun(t, rig.Database.Pool, delivery.DeliveryRun{
+					RunID: nightDeploy, Kind: delivery.DeliveryRunKindDeploy, HeadBranch: new("main"), Event: new("push"),
+					StartedAt: started, CompletedAt: &done, Conclusion: new(delivery.DeliveryRunConclusionSuccess),
+				}, []apitest.PipelineFixtureJob{{Name: "release / release", Conclusion: "success", Start: started, End: done}})
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) {
+				if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, api.ServerDepsForTest(rig.Served).Events, delivery.PullRequestHead{
+					Repo: "acme/widgets", Number: nightDeploy, HeadSHA: "s" + strconv.Itoa(nightDeploy), HeadRef: "work", BaseRef: "main", State: "open",
+					IssueKey: &rig.vault, AttributionSource: "title", AttributionReason: "the title", AttributionComplete: true,
+					URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(nightDeploy),
+				}); err != nil {
+					t.Fatalf("open a pull request at the deploy's commit: %v", err)
+				}
+				rig.readHeadWords(t, nightDeploy)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			requireDeliveryBodyFollows(t, tc)
+		})
+	}
+}
+
 func TestAChangeBetweenTheReadsOfOneDeliveryBodyIsFoundAtTheTimedRefresh(t *testing.T) {
 	t.Parallel()
 	seenSession := func(t *testing.T, rig *deliveryEpochRig) {
