@@ -38,7 +38,6 @@ import {
   seedSurface,
 } from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
-import { readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
@@ -1780,7 +1779,7 @@ test("the question keeps at least half the card's width at each width the two la
       await page.setViewportSize({ height: 900, width });
       for (const kind of ["question", "decision", "approval"] as const) {
         const card = await openItem(page, items[kind]);
-        const question = card.locator("[data-ask-question]").filter({ visible: true }).first();
+        const question = card.locator(QUESTION_WORDS).filter({ visible: true }).first();
         await expect(question, `${width} px: the ${kind}'s question`).toBeVisible();
         const cardWidth = (await card.boundingBox())?.width ?? 0;
         const questionWidth = (await question.boundingBox())?.width ?? 0;
@@ -1799,6 +1798,8 @@ test("the question keeps at least half the card's width at each width the two la
   }
 });
 
+const QUESTION_WORDS =
+  '[data-ask-question], [data-proof-block-type="ask"] [data-proof-block-content]';
 const DRAWN_PARTS: Record<Kind, readonly string[]> = {
   approval: [
     "card",
@@ -1815,11 +1816,10 @@ const DRAWN_PARTS: Record<Kind, readonly string[]> = {
   thread: ["card", "head", "kind", "foot", "reply"],
 };
 
-interface WordingHold {
+interface TextHold {
   readonly held: () => number;
   readonly hold: () => void;
   readonly release: () => void;
-  readonly textLanded: () => number;
 }
 
 async function frames(page: Page, count: number): Promise<void> {
@@ -1837,35 +1837,29 @@ async function expectStill(
   item: Item,
   kind: Kind,
   numbers: Record<string, number>,
-  wording?: WordingHold
+  text?: TextHold
 ): Promise<void> {
   for (const { height, width } of STILL_WIDTHS) {
     await page.setViewportSize({ height, width });
     for (const load of ["load", "reload"] as const) {
       const at = `${width} px, a ${kind} after a ${load}`;
-      const heldBefore = wording?.held() ?? 0;
-      const textBefore = wording?.textLanded() ?? 0;
-      wording?.hold();
-      if (load === "load") await openItem(page, item, "/", wording === undefined);
+      const heldBefore = text?.held() ?? 0;
+      text?.hold();
+      if (load === "load") await openItem(page, item, "/", text === undefined);
       else {
         await page.reload();
         await expect(
           itemView(page).locator(item.card).filter({ visible: true }).first()
         ).toBeVisible();
       }
-      if (wording !== undefined) {
+      if (text !== undefined) {
         await expect
-          .poll(() => wording.held(), {
-            message: `${at}: the block's own wording is held while the card is drawn`,
+          .poll(() => text.held(), {
+            message: `${at}: the document's text is held while the card is drawn`,
           })
           .toBeGreaterThan(heldBefore);
-        await expect
-          .poll(() => wording.textLanded(), {
-            message: `${at}: the document's own text lands while the block's wording is held`,
-          })
-          .toBeGreaterThan(textBefore);
         await frames(page, 3);
-        wording.release();
+        text.release();
       }
       const drawn = await settledParts(page, at);
       for (const part of DRAWN_PARTS[kind]) {
@@ -1880,16 +1874,12 @@ async function expectStill(
 
 const DOCUMENT_TEXT = /^\/api\/v1\/artifacts\/[^/]+\/text$/u;
 
-async function holdBlockWording(page: Page): Promise<WordingHold> {
+async function holdDocumentText(page: Page): Promise<TextHold> {
   let gate = Promise.withResolvers<void>();
   gate.resolve();
   let held = 0;
-  let textLanded = 0;
-  page.on("requestfinished", (request) => {
-    if (DOCUMENT_TEXT.test(new URL(request.url()).pathname)) textLanded += 1;
-  });
   await page.route(
-    (url) => readsTextWithBlocks(url),
+    (url) => DOCUMENT_TEXT.test(url.pathname),
     async (route) => {
       held += 1;
       await gate.promise;
@@ -1902,7 +1892,6 @@ async function holdBlockWording(page: Page): Promise<WordingHold> {
       gate = Promise.withResolvers<void>();
     },
     release: () => gate.resolve(),
-    textLanded: () => textLanded,
   };
 }
 
@@ -1912,11 +1901,11 @@ for (const kind of KINDS) {
     page,
   }, testInfo: TestInfo) => {
     const items = await seedItems();
-    await watchParts(page, CARD_PARTS);
-    const wording = kind === "decision" ? await holdBlockWording(page) : undefined;
+    await watchParts(page, { ...CARD_PARTS, question: QUESTION_WORDS });
+    const text = kind === "decision" ? await holdDocumentText(page) : undefined;
     const numbers: Record<string, number> = {};
     try {
-      await expectStill(page, items[kind], kind, numbers, wording);
+      await expectStill(page, items[kind], kind, numbers, text);
     } finally {
       await recordNumbers(testInfo, numbers, "moves");
     }

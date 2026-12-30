@@ -159,7 +159,12 @@ import { RequirementMarks } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
-import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
+import {
+  type AskBlockHost,
+  type AskBlockSlots,
+  type ServedAsk,
+  servedAskOfBlock,
+} from "./typed-block-drawing";
 import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
 
@@ -250,6 +255,12 @@ export interface DocumentToolbar {
   approvedVersion?: number | undefined;
 }
 
+export interface HostedBlock {
+  readonly blockId: string;
+  readonly onSlots: (slots: AskBlockSlots | undefined) => void;
+  readonly onUndrawn: () => void;
+}
+
 export interface ProofDocumentProps {
   anchoredThread?: {
     readonly blockId: string;
@@ -263,7 +274,7 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
-  hostedBlockId?: string;
+  hostedBlock?: HostedBlock;
   insertions?: "files" | "menus";
   isClosed: boolean;
   owner: MarginOwner;
@@ -359,7 +370,7 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
-  hostedBlockId,
+  hostedBlock,
   insertions,
   isClosed,
   owner,
@@ -589,6 +600,24 @@ export function ProofDocument({
   const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
+  const hostedHost =
+    hostedBlock === undefined
+      ? undefined
+      : askBlockHosts.find((host) => String(host.node.attrs.blockId) === hostedBlock.blockId);
+  const hostedHeader = hostedHost?.header;
+  const hostedFooter = hostedHost?.footer;
+  useLayoutEffect(() => {
+    if (hostedBlock === undefined || hostedHeader === undefined || hostedFooter === undefined) {
+      return;
+    }
+    hostedBlock.onSlots({ footer: hostedFooter, header: hostedHeader });
+    return () => hostedBlock.onSlots(undefined);
+  }, [hostedBlock, hostedFooter, hostedHeader]);
+  const hostedUndrawn =
+    hostedBlock !== undefined && hostedHeader === undefined && loadError !== undefined;
+  useEffect(() => {
+    if (hostedUndrawn) hostedBlock?.onUndrawn();
+  }, [hostedBlock, hostedUndrawn]);
   const servedAsk = useMemo(() => {
     const asks = asksQuery.data ?? [];
     const byBlock = new Map<string, ServedAsk | undefined>();
@@ -1664,7 +1693,7 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
-            if (blockId === hostedBlockId) return null;
+            if (blockId === hostedBlock?.blockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}

@@ -89,7 +89,7 @@ import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 // SLOW(>=2s): six Inbox rows seeded, the column read at two widths, then an answer read back.
-test("the Inbox shows a decision block in the reading pane and answers it in two taps", async ({
+test("the Inbox opens a decision at its block in the reading pane, brings it back from the document's end, and answers it in two taps", async ({
   browser,
 }) => {
   const seed = await seedInbox();
@@ -111,41 +111,37 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
       await expect(block).toContainText(DECISION_QUESTION);
       await expect(pane.getByTestId("pane-section-bar")).toBeVisible();
-      await expect
-        .poll(async () => {
-          const offsets = await paneOffsets(page, DECISION_BLOCK);
-          return offsets.head - offsets.columnTop;
-        })
-        .toBeLessThanOrEqual(48);
-      expect((await restingColumn(page)).top, "the column opens at its top").toBe(0);
+      await expect(block.getByText(DECISION_QUESTION, { exact: true })).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(block.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
+      await restingColumn(page);
       const placed = await paneOffsets(page, DECISION_BLOCK);
-      expect(placed.head - placed.columnTop).toBeGreaterThanOrEqual(0);
-      expect(placed.head - placed.columnTop).toBeLessThanOrEqual(48);
-      expect(placed.heading, "the document's heading stands below the card's head").toBeGreaterThan(
-        placed.headBottom
+      expect(placed.head, "the card's head stays at the column's top").toBeGreaterThanOrEqual(
+        placed.columnTop
       );
-      expect(placed.block).toBeGreaterThan(placed.heading);
-      expect(placed.block).toBeGreaterThan(placed.columnBottom);
+      expect(placed.head - placed.columnTop).toBeLessThanOrEqual(8);
+      const first =
+        placed.heading >= placed.headBottom - 1
+          ? placed.heading - placed.headBottom
+          : placed.block - placed.headBottom;
+      expect(
+        first,
+        "the section's heading or the question stands under the head"
+      ).toBeLessThanOrEqual(8);
+      expect(first).toBeGreaterThanOrEqual(-1);
     }
-
-    await (await openCardMore(await headControls(page)))
-      .getByRole("menuitem", { name: "Show in the document" })
-      .click();
-    await expect
-      .poll(async () => {
-        const offsets = await paneOffsets(page, DECISION_BLOCK);
-        return offsets.block >= offsets.columnTop - 1 && offsets.block < offsets.columnBottom;
-      })
-      .toBe(true);
 
     const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
     const firstOption = card.getByRole("radio").first();
+    await paneScroller(page).evaluate((column) => column.scrollTo({ top: column.scrollHeight }));
     await expect(firstOption).not.toBeInViewport();
-    await (await openCardMore(await headControls(page)))
-      .getByRole("menuitem", { name: "Skip to the answer" })
-      .click();
+    const menu = await openCardMore(await headControls(page));
+    await expect(menu.getByRole("menuitem", { name: "Show in the document" })).toHaveCount(0);
+    await menu.getByRole("menuitem", { name: "Skip to the answer" }).click();
     await expect(firstOption).toBeFocused();
-    await expect(firstOption).toBeInViewport({ ratio: 1 });
+    await expect(block.getByText(DECISION_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(block.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
     const answerBox = card.locator("[data-held-foot] [data-ask-answer]");
     await expect(answerBox).toHaveValue("");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
@@ -161,6 +157,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     await alice.close();
   }
 });
+
 // SLOW(>=2s): six Inbox rows seeded, a version's changes read and approved, then another opened.
 test("the reading pane approves a version and marks what changed since the last approval", async ({
   browser,
@@ -930,11 +927,8 @@ test("on a phone the reading view answers a decision block, steps and approves a
 
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
-    await expect(block).toContainText(DECISION_QUESTION);
-    await (await openCardMore(await headControls(page)))
-      .getByRole("menuitem", { name: "Show in the document" })
-      .click();
-    await expect(block).toBeInViewport();
+    await expect(block.getByText(DECISION_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(block.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
     const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
     await (await openCardMore(await headControls(page)))
       .getByRole("menuitem", { name: "Skip to the answer" })
@@ -1088,7 +1082,7 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
 });
 
 // SLOW(>=2s): six questions seeded, then the decision block's document drawn and placed.
-test("on a phone Show in the document slides the strip away @phone @phone-only", async ({
+test("on a phone Skip to the answer from the document's top slides the strip away @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedInbox();
@@ -1103,13 +1097,14 @@ test("on a phone Show in the document slides the strip away @phone @phone-only",
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     const scroller = paneScroller(page);
-    const start = await scroller.evaluate((element) => element.scrollTop);
+    await restingColumn(page);
+    await scroller.evaluate((element) => element.scrollTo({ top: 0 }));
+    await expect(block.getByRole("radio").first()).not.toBeInViewport();
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await (await openCardMore(await headControls(page)))
-      .getByRole("menuitem", { name: "Show in the document" })
+      .getByRole("menuitem", { name: "Skip to the answer" })
       .click();
-    await expect
-      .poll(() => scroller.evaluate((element) => element.scrollTop))
-      .toBeGreaterThan(start);
+    await expect(block.getByRole("radio").first()).toBeInViewport({ ratio: 1 });
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
   } finally {
     await alice.close();

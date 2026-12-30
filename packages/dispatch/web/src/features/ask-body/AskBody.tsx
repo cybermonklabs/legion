@@ -55,6 +55,7 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { approvalDocuments } from "../doc/approval-documents";
+import type { AskBlockSlots } from "../doc/typed-block-drawing";
 import { AskAnswerArea, AskAnswerNotes, type AskAnswerParts } from "../inbox/AskAnswerArea";
 import { AskReaches } from "../inbox/AskRecipients";
 import {
@@ -269,12 +270,13 @@ export interface AskBodyProps {
   // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: the tabs, the version and the document of an approval, which the Inbox draws and the card places below the conversation
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: the card's own last lines (a stale read, the edit history, the references), which stand under the question wherever the body draws it
+  blockEnd?: ReactNode;
+  blockSlots?: AskBlockSlots;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -301,9 +303,10 @@ export function AskBody({
   answerFirst = false,
   artifactSlug,
   ask,
-  documentPanel,
   documents,
   approvalFoot,
+  blockEnd,
+  blockSlots,
   holdsFoot = false,
 
   documentLink,
@@ -395,7 +398,8 @@ export function AskBody({
       ? ASK_FORM_WORDS.placeholder.note
       : answerPlaceholder;
   const outline = frame === "outline";
-  const inBlock = frame === "block" || outline;
+  const section = blockSlots?.footer.closest<HTMLElement>('[data-proof-block-type="ask"]') ?? null;
+  const inBlock = frame === "block" || outline || section !== null;
   const retriedNote = useRef<typeof mutation.kept>(undefined);
   useLayoutEffect(() => {
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
@@ -467,7 +471,19 @@ export function AskBody({
     urgency === "high" ? kindWords || showHighUrgency : urgency === "blocking" && kindWords;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const [ownRoot, setOwnRoot] = useState<HTMLDivElement | null>(null);
+  const answering = completed === null;
+  const root = section === null ? ownRoot : answering ? section : null;
+  const recordQuote = quote?.record;
+  useLayoutEffect(() => {
+    if (section === null || !answering) return undefined;
+    section.setAttribute("data-ask-answering", "");
+    return () => section.removeAttribute("data-ask-answering");
+  }, [answering, section]);
+  useLayoutEffect(() => {
+    if (section === null || answering) return undefined;
+    return recordQuote?.(section);
+  }, [answering, recordQuote, section]);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
@@ -953,10 +969,28 @@ export function AskBody({
       rewrite={isApproval || completed !== null ? undefined : rewriting.badge}
     />
   ) : null;
+  const inQuestionBlock = (slots: AskBlockSlots, block: ReactNode, foot: ReactNode) => (
+    <>
+      {createPortal(
+        <div className="@container/ask-body">
+          {byline}
+          {instructionsBox}
+        </div>,
+        slots.header
+      )}
+      {createPortal(
+        <div className="@container/ask-body" data-ask-body={answering ? "" : undefined}>
+          {block}
+          {blockEnd}
+        </div>,
+        slots.footer
+      )}
+      {foot}
+    </>
+  );
   if (completed !== null) {
-    return (
+    const record = (
       <>
-        {byline}
         {frame === "outline" ? null : (
           <AskCompletionCard
             agentNames={agentNames}
@@ -966,17 +1000,15 @@ export function AskBody({
             ask={completed}
             documentLink={documentLink}
             edits={edits}
-            frame={frame}
+            frame={section === null ? frame : "block"}
             framed={framed}
             markRef={markRecord}
             onChangeAnswer={canChangeAnswer ? startChanging : undefined}
             owner={askOwner}
             palette={palette}
-            quoteRef={quote?.record}
+            quoteRef={section === null ? recordQuote : undefined}
             renderText={renderText}
-          >
-            {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
-          </AskCompletionCard>
+          />
         )}
         {unsentAnswer === "" ? null : (
           <UnsentBox
@@ -999,6 +1031,13 @@ export function AskBody({
           />
         )}
         {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
+      </>
+    );
+    if (blockSlots !== undefined) return inQuestionBlock(blockSlots, record, thread);
+    return (
+      <>
+        {byline}
+        {record}
         {thread}
         {documents === undefined ? null : (
           <div className={`mt-4 min-w-0 ${AFTER_RULED_THREAD}`} data-ask-documents="">
@@ -1209,7 +1248,7 @@ export function AskBody({
         marks={marks}
         palette={palette}
       />
-      {inBlock ||
+      {frame === "block" ||
       displayedAsk.block_id == null ||
       displayedAsk.block_artifact === undefined ? null : (
         <p
@@ -1234,16 +1273,77 @@ export function AskBody({
       />
     </div>
   );
+  const framedQuestion = (
+    <>
+      {question}
+      <div className="mt-3 empty:hidden" data-ask-about="">
+        {about}
+      </div>
+    </>
+  );
+  const choices = (
+    <>
+      {isApproval && documentLink ? (
+        <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
+          <AskApprovalLink ask={displayedAsk} marks={marks} />
+        </p>
+      ) : null}
+      {approvalState === undefined ? null : (
+        <div className="mt-2" data-quote-skip="">
+          {approvalState}
+        </div>
+      )}
+      {displayedAsk.approval === undefined ? null : (
+        <EarlierApproval
+          agentNames={agentNames}
+          approval={displayedAsk.approval}
+          marks={marks}
+          palette={palette}
+        />
+      )}
+      {approvalFoot !== undefined ||
+      options === null ||
+      (framed && isApproval && !approvalAwaits) ? null : (
+        <div className={outline ? "mt-1" : "mt-3"} ref={inBlock ? undefined : optionsBox}>
+          {options}
+        </div>
+      )}
+    </>
+  );
+  const changedLine = askChanged ? (
+    <p
+      className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
+      {...marks?.pageChrome}
+    >
+      {ASK_FORM_WORDS.changed}
+    </p>
+  ) : null;
+  const foot =
+    answerFirst && !inFoot
+      ? [heldForm, threadBlock]
+      : [threadBlock, inFoot ? turnRegion : null, heldForm];
+  if (blockSlots !== undefined) {
+    return inQuestionBlock(
+      blockSlots,
+      <>
+        {framedQuestion}
+        {choices}
+        {inFoot ? null : turnRegion}
+        {changedLine}
+      </>,
+      <>
+        {foot}
+        <AskMenuOverlays {...menu.overlays} />
+      </>
+    );
+  }
   const rest = (
     <>
       {framed ? (
         <>
           {byline}
           {boxSlot === null ? instructionsBox : null}
-          {question}
-          <div className="mt-3 empty:hidden" data-ask-about="">
-            {about}
-          </div>
+          {framedQuestion}
         </>
       ) : outline ? (
         <>
@@ -1275,45 +1375,9 @@ export function AskBody({
         </CardAskHeader>
       )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
-      {isApproval && documentLink ? (
-        <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
-          <AskApprovalLink ask={displayedAsk} marks={marks} />
-        </p>
-      ) : null}
-      {approvalState === undefined ? null : (
-        <div className="mt-2" data-quote-skip="">
-          {approvalState}
-        </div>
-      )}
-      {displayedAsk.approval === undefined ? null : (
-        <EarlierApproval
-          agentNames={agentNames}
-          approval={displayedAsk.approval}
-          marks={marks}
-          palette={palette}
-        />
-      )}
-      {approvalFoot !== undefined ||
-      options === null ||
-      (framed && isApproval && !approvalAwaits) ? null : (
-        <div className={outline ? "mt-1" : "mt-3"} ref={inBlock ? undefined : optionsBox}>
-          {options}
-        </div>
-      )}
-      {documentPanel === undefined ? null : (
-        <div className="mt-4" data-ask-documents={framed ? "" : undefined}>
-          {documentPanel}
-        </div>
-      )}
+      {choices}
       {inFoot ? null : turnRegion}
-      {askChanged ? (
-        <p
-          className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
-          {...marks?.pageChrome}
-        >
-          {ASK_FORM_WORDS.changed}
-        </p>
-      ) : null}
+      {changedLine}
       {documents !== undefined
         ? [
             threadBlock,
@@ -1327,9 +1391,7 @@ export function AskBody({
             inFoot ? turnRegion : null,
             heldForm,
           ]
-        : answerFirst && !inFoot
-          ? [heldForm, threadBlock]
-          : [threadBlock, inFoot ? turnRegion : null, heldForm]}
+        : foot}
       <AskMenuOverlays {...menu.overlays} />
     </>
   );
@@ -1339,7 +1401,7 @@ export function AskBody({
       className="@container/ask-body"
       data-ask-answering=""
       data-ask-body=""
-      ref={setRoot}
+      ref={setOwnRoot}
       tabIndex={root !== null && keyRoot === root ? -1 : undefined}
     >
       {framed ? null : about}
