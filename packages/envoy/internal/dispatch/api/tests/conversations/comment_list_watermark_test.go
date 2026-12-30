@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -506,7 +507,7 @@ func TestACommentWriteHeldOpenBlocksNoOtherWriteOnTheSameIssue(t *testing.T) {
 		t.Fatalf("set the second writer's lock timeout: %v", err)
 	}
 	if _, err := other.Exec(ctx, `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The write that must not wait.')
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"bob"}', 'The write that must not wait.')
 	`, issue.Key); err != nil {
 		t.Fatalf("the second write on %s waited on the held one: %v", issue.Key, err)
 	}
@@ -542,8 +543,8 @@ func TestOverlappingCommitsEachAddToTheWatermark(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `
-			insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A comment.')
-		`, issue.Key); err != nil {
+			insert into comments (issue_key, author, body) values ($1, $2, 'A comment.')
+		`, issue.Key, model.Actor{Kind: "user", ID: fmt.Sprintf("writer-%d", writer)}); err != nil {
 			t.Fatalf("writer %d's comment: %v", writer, err)
 		}
 		open = append(open, tx)

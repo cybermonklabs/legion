@@ -122,7 +122,7 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 		first := f.run.plan.comments[0]
 		holder, release := beginSeedLockHolder(t, f.database)
 		if _, err := holder.Exec(ctx, `
-			insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'held')
+			insert into comments (id, issue_key, author, body, node_kind, node_address) values ($1::uuid, $2, $3::jsonb, 'held', 'comment', $1::uuid::text)
 		`, first.ID, seedLockIssue, seedActor); err != nil {
 			t.Fatalf("hold the id of the batch's first comments row: %v", err)
 		}

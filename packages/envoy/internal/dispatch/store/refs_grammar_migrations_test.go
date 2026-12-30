@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -145,6 +147,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
@@ -204,7 +207,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		owed  owedSource
 	}{{"comments", fixture.comment, comment}, {"asks", fixture.ask, ask}} {
 		write("drain the queue", `delete from refs_grammar_owed`)
-		write("anchor the "+item.owed.kind, `update `+item.table+`
+		facts.ExecItems(t, store.Pool, `update `+item.table+`
 			set anchor = jsonb_build_object('artifact_id', $2::text, 'quote', 'Blocked')
 			where id = $1`, item.id, fixture.document)
 		assertOwedIn(t, store, queue, item.owed)
@@ -218,7 +221,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 			where id = $1`, item.id)
 		assertOwedIn(t, store, queue)
 
-		write("anchor the "+item.owed.kind+" to another document", `update `+item.table+`
+		facts.ExecItems(t, store.Pool, `update `+item.table+`
 			set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))
 			where id = $1`, item.id, notes)
 		assertOwedIn(t, store, queue, item.owed)
@@ -255,11 +258,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
 		t.Fatalf("drain the queue: %v", err)
 	}
-	if _, err := store.Pool.Exec(ctx, `
-		update asks set block_id = 'q1', block_artifact_id = $2 where id = $1
-	`, fixture.ask, fixture.document); err != nil {
-		t.Fatalf("settle the question block: %v", err)
-	}
+	facts.ExecItems(t, store.Pool, `update asks set block_id = 'q1', block_artifact_id = $2 where id = $1`, fixture.ask, fixture.document)
 	assertOwedIn(t, store, queue, ask, scope)
 
 	const read = `select o.kind, o.id::text, o.enqueued_at from refs_grammar_owed o order by o.enqueued_at, o.kind, o.id limit 200`
