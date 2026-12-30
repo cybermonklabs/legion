@@ -129,7 +129,7 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 		b, errB := registry.RolesHeldBy(bare)
 		return errA == nil && errB == nil && slices.Equal(a, []string{"reviewer"}) && slices.Equal(b, []string{"planner"})
 	})
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()})
 	want := map[string][]string{stale: {}, holder: {"reviewer"}, bare: {"planner"}}
 
 	rows := sessionRows(t, registry, state)
@@ -167,7 +167,7 @@ func TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes(t *te
 		map[string][]string{sender: nil, target: nil},
 		[]string{sender, target})
 	claimRoles(t, registry, sender, "reviewer")
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()})
 	if got := publishedSender(t, state, sender, target).Roles; !slices.Equal(got, []string{"reviewer"}) {
 		t.Fatalf("control: a send from the claim's holder stamps roles %v, want [reviewer]", got)
 	}
@@ -214,11 +214,16 @@ func refuseRoleClaimView(t *testing.T, registry *store.Registry) func() {
 
 func replaceRoleClaimWatcher(t *testing.T, registry *store.Registry, handle func(bus.KeyValue) bus.KeyValue) *kvwatch.Watcher {
 	t.Helper()
-	field := reflect.ValueOf(registry).Elem().FieldByName("roleWatcher")
+	return replaceUnfedWatcher(t, registry, "roleWatcher", "role claims", handle)
+}
+
+func replaceUnfedWatcher(t *testing.T, registry *store.Registry, slot, name string, handle func(bus.KeyValue) bus.KeyValue) *kvwatch.Watcher {
+	t.Helper()
+	field := reflect.ValueOf(registry).Elem().FieldByName(slot)
 	watcher := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
 	current := watcher.Interface().(*kvwatch.Watcher)
 	current.Stop()
-	replacement := kvwatch.New("role claims", handle(current.KV()), feedsNothing{})
+	replacement := kvwatch.New(name, handle(current.KV()), feedsNothing{})
 	watcher.Set(reflect.ValueOf(replacement))
 	t.Cleanup(replacement.Stop)
 	return replacement
@@ -364,7 +369,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 	claimRoles(t, registry, holder, "reviewer", "planner")
 	claimRoles(t, registry, target, "architect")
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()})
 
 	js := client.JS()
 	old, err := js.KeyValue(bus.RoleClaimBucket)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -38,10 +39,7 @@ type parentApprovalVersion int
 
 func (v *parentApprovalVersion) UnmarshalJSON(raw []byte) error {
 	var number int
-	if err := json.Unmarshal(raw, &number); err != nil {
-		return err
-	}
-	if number < 1 {
+	if err := json.Unmarshal(raw, &number); err != nil || number < 1 {
 		return errors.New("document version must be a positive integer")
 	}
 	*v = parentApprovalVersion(number)
@@ -51,7 +49,7 @@ func (v *parentApprovalVersion) UnmarshalJSON(raw []byte) error {
 type parentApprovalLink string
 
 func (link *parentApprovalLink) UnmarshalJSON(raw []byte) error {
-	if string(raw) == "null" {
+	if raw[0] != '"' {
 		return errors.New("parent block link must be a string")
 	}
 	return json.Unmarshal(raw, (*string)(link))
@@ -60,7 +58,7 @@ func (link *parentApprovalLink) UnmarshalJSON(raw []byte) error {
 type parentApprovalLinks map[string]parentApprovalLink
 
 func (links *parentApprovalLinks) UnmarshalJSON(raw []byte) error {
-	if string(raw) == "null" {
+	if raw[0] != '{' {
 		return errors.New("parent block links must be a JSON object")
 	}
 	return json.Unmarshal(raw, (*map[string]parentApprovalLink)(links))
@@ -70,13 +68,13 @@ var _ routing.JSONBodyValidator = (*parentApprovalInput)(nil)
 
 func (input *parentApprovalInput) ValidateJSONBody(_ []byte) error {
 	if input.SpecVersion == 0 && input.VerificationVersion == 0 {
-		return errorf(apicode.InvalidJSON, "Give spec_version, verification_version, or both.")
+		return core.Errorf(apicode.InvalidJSON, "Give spec_version, verification_version, or both.")
 	}
 	if input.SpecVersion == 0 && input.Divides != nil {
-		return errorf(apicode.InvalidJSON, "Give spec_version with divides.")
+		return core.Errorf(apicode.InvalidJSON, "Give spec_version with divides.")
 	}
 	if input.VerificationVersion == 0 && input.Carries != nil {
-		return errorf(apicode.InvalidJSON, "Give verification_version with carries.")
+		return core.Errorf(apicode.InvalidJSON, "Give verification_version with carries.")
 	}
 	return nil
 }
@@ -122,152 +120,166 @@ func (d parentApprovalDocument) named() model.AskApprovalDocument {
 }
 
 func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[parentApprovalInput](r)
-	actor, _, ok := s.admittedCaller(w, r)
+	input := core.V2Body[parentApprovalInput](r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	recorded, err := bearerSessionActor(r, actor, nil)
+	recorded, err := s.BearerSessionActor(r, actor, nil)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	answer, refusal, err := s.takeParentApproval(r.Context(), r.PathValue("key"), deref(actor.Project), recorded, input)
+	answer, refusal, err := s.takeParentApproval(r.Context(), r.PathValue("key"), core.Deref(actor.Project), recorded, input)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if refusal != "" {
-		writeError(w, r, apicode.ParentApprovalNeedsPerson, refusal)
+		core.WriteError(w, r, apicode.ParentApprovalNeedsPerson, refusal)
 		return
 	}
 	status := http.StatusOK
 	if answer.created {
 		status = http.StatusCreated
 	}
-	WriteJSON(w, status, answer)
+	core.WriteJSON(w, status, answer)
 }
 
 func (s *server) takeParentApproval(ctx context.Context, key, project string, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
 	var response parentApprovalResponse
-	tx, err := s.begin(ctx)
+	owner := core.IssueOwner(key)
+	var parent string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if parent, err = lockParentApprover(ctx, tx, key, project, actor.ID); err != nil {
+			return err
+		}
+		return s.RequireOpenOwner(ctx, tx, owner)
+	})
 	if err != nil {
 		return response, "", err
 	}
 	defer tx.Rollback(ctx)
-	owner := issueOwner(key)
-	parent, err := lockParentApprover(ctx, tx, key, project, actor.ID)
-	if err != nil {
-		return response, "", err
-	}
-	if err := s.requireOpenOwner(ctx, tx, owner); err != nil {
-		return response, "", err
-	}
-	ctx, ledger := s.deps.Docs.Join(ctx, tx)
+	ctx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
-	var documents []parentApprovalDocument
-	var notice, refusal string
-	var refused parentApprovalDocument
-	for _, target := range []struct {
-		kind, label, refName string
-		version              int
-		links                parentApprovalLinks
-	}{
-		{"requirement", "spec", "spec", int(input.SpecVersion), input.Divides},
-		{"check", "Verification", "", int(input.VerificationVersion), input.Carries},
-	} {
-		if target.version == 0 {
-			continue
-		}
-		var childDoc model.Artifact
-		if target.kind == "requirement" {
-			childDoc, err = parentApprovalSpec(ctx, tx, key)
-		} else {
-			childDoc, _, err = s.verificationDocument(ctx, tx, key, "")
-		}
-		if err != nil {
-			return response, "", err
-		}
-		if childDoc.ID == "" || childDoc.Kind != "doc" || childDoc.DeletedAt != nil {
-			if notice == "" {
-				notice = fmt.Sprintf("No approval recorded. %s has no %s document to review.", key, target.label)
+	type parentJudgment struct {
+		documents       []parentApprovalDocument
+		notice, refusal string
+		refused         parentApprovalDocument
+	}
+	judge := func() (parentJudgment, error) {
+		var documents []parentApprovalDocument
+		var notice, refusal string
+		var refused parentApprovalDocument
+		for _, target := range []struct {
+			kind, label, refName string
+			version              int
+			links                parentApprovalLinks
+		}{
+			{"requirement", "spec", "spec", int(input.SpecVersion), input.Divides},
+			{"check", "Verification", "", int(input.VerificationVersion), input.Carries},
+		} {
+			if target.version == 0 {
+				continue
 			}
-			continue
-		}
-		latest, err := settledVersionNumber(ctx, tx, childDoc.ID)
-		if err != nil {
-			return response, "", err
-		}
-		if latest != target.version {
-			if notice == "" {
-				if latest == 0 {
-					notice = fmt.Sprintf("No approval recorded. %s (document %s) has no stored version.", childDoc.Name, childDoc.ID)
-				} else {
-					notice = fmt.Sprintf("No approval recorded. %s (document %s) is at version %d. Review that version first.", childDoc.Name, childDoc.ID, latest)
-				}
-			}
-			continue
-		}
-		documents = append(documents, parentApprovalDocument{artifact: childDoc, version: target.version})
-		standing, err := readNewestDesignReview(ctx, tx, childDoc.ID)
-		if err != nil {
-			return response, "", err
-		}
-		if standing != nil && standing.State == "changes_requested" {
-			refusal = fmt.Sprintf("A person requested changes to version %d of %s. A person must approve the document before you approve a later version.", standing.Version, childDoc.Name)
-			refused = documents[len(documents)-1]
-			break
-		}
-		if standing != nil && standing.Version == target.version {
-			documents[len(documents)-1].existing = standing
-			continue
-		}
-		var parentDoc model.Artifact
-		if len(target.links) != 0 {
+			var childDoc model.Artifact
+			var err error
 			if target.kind == "requirement" {
-				parentDoc, err = parentApprovalSpec(ctx, tx, parent)
+				childDoc, err = parentApprovalSpec(ctx, tx, key)
 			} else {
-				parentDoc, _, err = s.verificationDocument(ctx, tx, parent, "")
+				childDoc, _, err = s.VerificationDocument(ctx, tx, key, "")
 			}
 			if err != nil {
-				return response, "", err
+				return parentJudgment{}, err
 			}
-		}
-		refName := target.refName
-		if refName == "" {
-			refName = parentDoc.Slug
-		}
-		verdict, err := s.judgeParentDocument(ctx, tx, parent, target.kind, refName, parentDoc, childDoc, target.version, target.links)
-		if err != nil {
-			var unavailable parentApprovalNotice
-			if errors.As(err, &unavailable) {
+			if childDoc.ID == "" || childDoc.Kind != "doc" || childDoc.DeletedAt != nil {
 				if notice == "" {
-					notice = string(unavailable)
+					notice = fmt.Sprintf("No approval recorded. %s has no %s document to review.", key, target.label)
 				}
 				continue
 			}
-			return response, "", err
+			latest, err := core.SettledVersionNumber(ctx, tx, childDoc.ID)
+			if err != nil {
+				return parentJudgment{}, err
+			}
+			if latest != target.version {
+				if notice == "" {
+					if latest == 0 {
+						notice = fmt.Sprintf("No approval recorded. %s (document %s) has no stored version.", childDoc.Name, childDoc.ID)
+					} else {
+						notice = fmt.Sprintf("No approval recorded. %s (document %s) is at version %d. Review that version first.", childDoc.Name, childDoc.ID, latest)
+					}
+				}
+				continue
+			}
+			documents = append(documents, parentApprovalDocument{artifact: childDoc, version: target.version})
+			standing, err := readNewestDesignReview(ctx, tx, childDoc.ID)
+			if err != nil {
+				return parentJudgment{}, err
+			}
+			if standing != nil && standing.State == "changes_requested" {
+				refusal = fmt.Sprintf("A person requested changes to version %d of %s. A person must approve the document before you approve a later version.", standing.Version, childDoc.Name)
+				refused = documents[len(documents)-1]
+				break
+			}
+			if standing != nil && standing.Version == target.version {
+				documents[len(documents)-1].existing = standing
+				continue
+			}
+			var parentDoc model.Artifact
+			if len(target.links) != 0 {
+				if target.kind == "requirement" {
+					parentDoc, err = parentApprovalSpec(ctx, tx, parent)
+				} else {
+					parentDoc, _, err = s.VerificationDocument(ctx, tx, parent, "")
+				}
+				if err != nil {
+					return parentJudgment{}, err
+				}
+			}
+			refName := target.refName
+			if refName == "" {
+				refName = parentDoc.Slug
+			}
+			verdict, err := s.judgeParentDocument(ctx, tx, parent, target.kind, refName, parentDoc, childDoc, target.version, target.links)
+			if err != nil {
+				var unavailable parentApprovalNotice
+				if errors.As(err, &unavailable) {
+					if notice == "" {
+						notice = string(unavailable)
+					}
+					continue
+				}
+				return parentJudgment{}, err
+			}
+			refusal = verdict.refusal
+			if refusal != "" {
+				refused = documents[len(documents)-1]
+				break
+			}
+			documents[len(documents)-1].reason = verdict.reason
 		}
-		refusal = verdict.refusal
-		if refusal != "" {
-			refused = documents[len(documents)-1]
-			break
+		if refusal != "" || notice != "" {
+			return parentJudgment{documents: documents, notice: notice, refusal: refusal, refused: refused}, nil
 		}
-		documents[len(documents)-1].reason = verdict.reason
+		named := make([]model.AskApprovalDocument, len(documents))
+		for i, document := range documents {
+			named[i] = document.named()
+		}
+		_, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, tx, named, specform.ActParentApproval)
+		return parentJudgment{documents: documents}, err
 	}
+	judged, err := docs.UnderWriteSchema(ctx, judge)
+	if err != nil {
+		return response, "", err
+	}
+	documents, notice, refusal, refused := judged.documents, judged.notice, judged.refusal, judged.refused
 	if refusal != "" {
 		return response, fmt.Sprintf("%s (document %s) v%d: %s", refused.artifact.Name, refused.artifact.ID, refused.version, refusal), nil
 	}
 	if notice != "" {
 		return unrecordedParentApproval(notice), "", nil
-	}
-	named := make([]model.AskApprovalDocument, len(documents))
-	for i, document := range documents {
-		named[i] = document.named()
-	}
-	if _, err := s.deps.SpecForm.refuseSpecForm(ctx, tx, named, specform.ActParentApproval); err != nil {
-		return response, "", err
 	}
 	response.Reviews = make([]model.ArtifactReview, len(documents))
 	for i, document := range documents {
@@ -275,11 +287,11 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 			response.Reviews[i] = *document.existing
 			continue
 		}
-		if err := taskApprovalReviewChanged(ctx, tx, document.artifact.ID, document.version, "approved", false); err != nil {
+		if err := core.TaskApprovalReviewChanged(ctx, tx, document.artifact.ID, document.version, "approved", false); err != nil {
 			return parentApprovalResponse{}, "", err
 		}
 		response.created = true
-		if err := ledger.PlanParentReview(ctx, s.deps.Events, document.artifact, document.version, parent, actor, document.reason, func(review model.ArtifactReview, _ model.Event) {
+		if err := ledger.PlanParentReview(ctx, s.Deps.Events, document.artifact, document.version, parent, actor, document.reason, func(review model.ArtifactReview, _ model.Event) {
 			response.Reviews[i] = review
 		}); err != nil {
 			return parentApprovalResponse{}, "", err
@@ -292,11 +304,11 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 }
 
 func lockParentApprover(ctx context.Context, tx pgx.Tx, key, callerProject, session string) (string, error) {
-	forbidden := errorf(apicode.ParentApproverRequired, "Only the session that holds the child's parent architect claim can approve it.")
+	forbidden := core.Errorf(apicode.ParentApproverRequired, "Only the session that holds the child's parent architect claim can approve it.")
 	var parent *string
 	if err := tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", errorf(apicode.IssueNotFound, "Issue %s was not found.", key)
+			return "", core.Errorf(apicode.IssueNotFound, "Issue %s was not found.", key)
 		}
 		return "", err
 	}
@@ -319,28 +331,28 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key, callerProject, sess
 	}
 	_, issue, agent, proved := legionclaim.CutClaimToken(claim)
 	if !stillParent || !proved || issue != *parent || agent != "architect" ||
-		callerProject != "" && !access.CredentialCovers(listedCredential(ctx, callerProject), project, private) {
+		callerProject != "" && !access.CredentialCovers(core.ListedCredential(ctx, callerProject), project, private) {
 		return "", forbidden
 	}
 	if childProject != project {
-		return "", errorf(apicode.ParentApprovalNeedsPerson, "Issue %s belongs to a different project from its parent. A person must approve its design.", key)
+		return "", core.Errorf(apicode.ParentApprovalNeedsPerson, "Issue %s belongs to a different project from its parent. A person must approve its design.", key)
 	}
 	return *parent, nil
 }
 
-func parentApprovalSpec(ctx context.Context, q queryer, issue string) (model.Artifact, error) {
+func parentApprovalSpec(ctx context.Context, q core.Queryer, issue string) (model.Artifact, error) {
 	var id *string
 	if err := q.QueryRow(ctx, `select `+refs.IssueSpec(`$1::text`), issue).Scan(&id); err != nil || id == nil {
 		return model.Artifact{}, err
 	}
-	return artifactMetadata(ctx, q, *id)
+	return core.ArtifactMetadata(ctx, q, *id)
 }
 
 type parentDocumentVerdict struct {
 	reason, refusal string
 }
 
-func (s *server) judgeParentDocument(ctx context.Context, q queryer, parent, kind, refName string,
+func (s *server) judgeParentDocument(ctx context.Context, q core.Queryer, parent, kind, refName string,
 	parentDoc, childDoc model.Artifact, version int, links parentApprovalLinks) (parentDocumentVerdict, error) {
 	current, err := readParentApprovalContent(ctx, q, childDoc, version, kind)
 	if err != nil {
@@ -386,7 +398,7 @@ func (s *server) judgeParentDocument(ctx context.Context, q queryer, parent, kin
 		relation = "divides"
 	}
 	for _, id := range slices.Sorted(maps.Keys(links)) {
-		ref, ok := text.ParseRef(string(links[id]), s.deps.Origins)
+		ref, ok := text.ParseRef(string(links[id]), s.Deps.Origins)
 		if !ok || ref.Kind != "block" || ref.Item != "" || ref.IssueKey != parent ||
 			ref.ID != refName || ref.Pin != 0 && ref.Pin != approvedParent || targets.blocks[ref.Block] == nil {
 			return refuse("The %s %q does not name an approved parent %s.", kind, id, kind)
@@ -416,7 +428,7 @@ type parentApprovalContent struct {
 	blocks map[string]*pmdoc.Node
 }
 
-func readParentApprovalContent(ctx context.Context, q queryer, doc model.Artifact, version int, kind string) (parentApprovalContent, error) {
+func readParentApprovalContent(ctx context.Context, q core.Queryer, doc model.Artifact, version int, kind string) (parentApprovalContent, error) {
 	if version == 0 {
 		return parentApprovalContent{}, nil
 	}
@@ -455,7 +467,7 @@ func readParentApprovalContent(ctx context.Context, q queryer, doc model.Artifac
 
 var standingParentApprovalBasisSQL = docs.StandingDesignVersionSQL("$1")
 
-func readParentApprovalBasis(ctx context.Context, q queryer, artifactID string, protectChecks bool) (int, error) {
+func readParentApprovalBasis(ctx context.Context, q core.Queryer, artifactID string, protectChecks bool) (int, error) {
 	var version int
 	if protectChecks {
 		err := q.QueryRow(ctx, `select coalesce(max(version), 0) from artifact_reviews
@@ -469,7 +481,7 @@ func readParentApprovalBasis(ctx context.Context, q queryer, artifactID string, 
 	return version, err
 }
 
-func readNewestDesignReview(ctx context.Context, q queryer, artifactID string) (*model.ArtifactReview, error) {
+func readNewestDesignReview(ctx context.Context, q core.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	review, err := docs.ScanReview(q.QueryRow(ctx, `select `+docs.ReviewColumns+`
 		from artifact_reviews where artifact_id = $1 and `+docs.DesignReviewAuthoritySQL+`
 		order by `+docs.ReviewOrder+` limit 1`, artifactID))

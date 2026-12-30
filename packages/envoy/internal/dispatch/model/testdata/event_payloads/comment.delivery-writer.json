@@ -1,0 +1,15 @@
+{
+  "type": "comment.delivery",
+  "payload": {
+    "comment_id": "66666666-6666-4666-8666-666666666666",
+    "ask_id": null,
+    "target": "role:acme-reviewer",
+    "attempt": 2,
+    "delivery": "btw",
+    "session_id": null,
+    "state": "failed",
+    "duplicate": true,
+    "error": "The target session could not be reached.",
+    "reply_id": null
+  }
+}
