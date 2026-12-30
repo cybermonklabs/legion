@@ -14,7 +14,7 @@ var routePutV1AsksIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerFollowerForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
-	Handler:     core.AskRoute((*askroutes.Routes).Follow),
+	Handler:     askRoute((*askroutes.Routes).Follow),
 	Successor:   core.SuccessorIs(http.MethodPut, "/asks/{id}/followers/{session_id}"),
 	WriteClass:  core.ScopeProjectForAPI,
 	ID:          &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},

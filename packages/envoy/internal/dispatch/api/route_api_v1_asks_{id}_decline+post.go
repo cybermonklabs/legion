@@ -32,7 +32,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words. " +
 		"A token the secrets broker minted for a person's pod acts for its person but does not decline for " +
 		"them: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler:     core.AskRoute((*askroutes.Routes).Decline),
+	Handler:     askRoute((*askroutes.Routes).Decline),
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  core.ScopeProjectForAPI,

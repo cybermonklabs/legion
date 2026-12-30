@@ -44,7 +44,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"state refuses, 409 ISSUE_CLOSED on a closed issue. 404 ASK_NOT_FOUND for an id no ask has and, before " +
 			"every rule over what the stored ask holds, for an ask the caller may not read: one of a project it does " +
 			"not read, or of an agent's conversation that the conversation's rule does not let it read.",
-		Handler:  func(w http.ResponseWriter, r *http.Request) { s.AskRoutes().PutStateV2(w, r, core.V2BodyArm(r)) },
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().PutStateV2(w, r, core.V2BodyArm(r))
+		},
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
 			"answered":  askroutes.AnswerAskStateInput{},

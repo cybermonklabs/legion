@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-func (s *Server) AskRoutes() *askroutes.Routes {
-	return &askroutes.Routes{Kit: AskKit{s}, Asks: s.AskUses(), Clock: s.Clock()}
-}
-
-func AskRoute(answer func(h *askroutes.Routes, w http.ResponseWriter, r *http.Request)) func(*Server, http.ResponseWriter, *http.Request) {
-	return func(s *Server, w http.ResponseWriter, r *http.Request) { answer(s.AskRoutes(), w, r) }
-}
-
 func (s *Server) AskOwner(owner Owner) askroutes.Owner {
 	asked := askroutes.Owner{Owner: asking.Owner{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}}
 	if key := owner.IssueKey; key != nil {
@@ -112,17 +104,4 @@ func (k AskKit) RewriteModel(r *http.Request) (reviewer.Model, bool, error) {
 	}
 	chosen, err := k.RequestModel(r, base)
 	return chosen, k.Deps.RewriteDefine != nil, err
-}
-
-func (k AskKit) RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
-	if run := requested.Run; run != nil {
-		k.Publish(ctx, requested.Events...)
-		PartialWriteRecipients(ctx)
-		started := askRewriteRun{Run: *run, model: with}
-		if asked := run.Waiting; asked != nil {
-			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
-		}
-		k.Detached.Go(func() { k.runAskRewrite(k.PostContext(), started) })
-	}
-	k.recordRewriteRequest(person, requested.Project, route)
 }

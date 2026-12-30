@@ -39,7 +39,7 @@ var routePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
 		fmt.Sprintf("Markdown larger than before and larger than %d MiB, or heavier than before and heavier than %s ",
 			pmdoc.MaxDocumentBytes>>20, core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
 		"weighted elements. The ask text stays unchanged.",
-	Handler:       core.AskRoute((*askroutes.Routes).Edit),
+	Handler:       askRoute((*askroutes.Routes).Edit),
 	Successor:     core.SuccessorIs(http.MethodPatch, "/asks/{id}"),
 	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,

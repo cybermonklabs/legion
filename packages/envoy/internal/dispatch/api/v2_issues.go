@@ -548,7 +548,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if inDocument != "" {
 		open = asks.OpenInDocument(key, inDocument)
 	}
-	return s.AskRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
+	return s.askRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
 }
 
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {

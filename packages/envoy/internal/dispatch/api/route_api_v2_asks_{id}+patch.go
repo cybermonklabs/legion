@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one of a project it does not read, or of an agent's conversation that the conversation's rule does not " +
 			"let it read.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
-			s.AskRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r))
+			(&server{Server: s}).askRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r))
 		},
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.EditAskV2Input{}},

@@ -94,8 +94,6 @@ const AsOfParameterForTest = AsOfParameter
 
 var AskRewriteBoundForTest = AskRewriteBound
 
-type AskRewriteRunForTest = askRewriteRun
-
 type AsksWaitingCountForTest = AsksWaitingCount
 
 type AuthorityRuleForTest = AuthorityRuleForAPI

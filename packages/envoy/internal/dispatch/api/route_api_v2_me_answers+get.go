@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to " +
 			"200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
-			s.AskRoutes().ListMyAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
+			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
 		},
 		Resource: "answers", Kind: core.KindCollectionForAPI,
 		Query:    askroutes.MyAnswersV2Query{},

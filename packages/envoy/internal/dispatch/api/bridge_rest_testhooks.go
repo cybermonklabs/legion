@@ -85,7 +85,7 @@ var FindEndUnderIssueForTest = findEndUnderIssue
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
 
-func HandlerRefusalMessageForTest(v *core.HandlerRefusal) string { return v.Message }
+func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
@@ -236,7 +236,7 @@ type SendOutcomeFieldsForTest struct {
 
 var ServerAsOfGateForTest = (*server).asOfGate
 
-var ServerAskRewriteRefusalForTest = (*server).AskRewriteRefusal
+var ServerAskRewriteRefusalForTest = (*server).askRewriteRefusal
 
 var ServerBearerSessionActorForTest = (*server).BearerSessionActor
 
@@ -342,6 +342,8 @@ func SideQuestionClaimIdForTest(v *sideQuestionClaim) string { return v.id }
 func SideQuestionClaimQuestionForTest(v *sideQuestionClaim) string { return v.question }
 
 func SideQuestionClaimWriterForTest(v *sideQuestionClaim) string { return v.writer }
+
+const SideQuestionPollForTest = sideQuestionPoll
 
 type StoreAttributeReadForTest = storeAttributeRead
 

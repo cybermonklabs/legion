@@ -192,8 +192,6 @@ const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeo
 
 const ServerTransactionBoundForTest = ServerTransactionBound
 
-const SideQuestionPollForTest = sideQuestionPoll
-
 var SocketRouteForTest = SocketRoute
 
 type TransactionBoundKeyForTest = TransactionBoundKey

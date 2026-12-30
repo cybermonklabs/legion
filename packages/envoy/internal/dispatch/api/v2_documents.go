@@ -236,7 +236,7 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 	if !s.RequireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	written := s.AskRoutes().NewWritten(r)
+	written := s.askRoutes().NewWritten(r)
 	status, answer, answered := s.requestApproval(w, r, core.V2Body[approvalRequestInput](r), written.ReadBack)
 	if !answered {
 		return

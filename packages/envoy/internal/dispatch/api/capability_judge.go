@@ -40,16 +40,16 @@ func allowedStep() core.CapabilityStepAnswer {
 	return core.CapabilityStepAnswer{Verdict: verdictAllowed}
 }
 
-func deniedStep(refusal core.HandlerRefusal) core.CapabilityStepAnswer {
-	return core.CapabilityStepAnswer{Verdict: verdictDenied, Code: refusal.Code, Message: refusal.Message}
+func deniedStep(refusal handlerRefusal) core.CapabilityStepAnswer {
+	return core.CapabilityStepAnswer{Verdict: verdictDenied, Code: refusal.code, Message: refusal.message}
 }
 
 func unreadableTargetStep() core.CapabilityStepAnswer {
 	return core.CapabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonTargetNotReadable}
 }
 
-func inputRefusedStep(refusal core.HandlerRefusal, input string) core.CapabilityStepAnswer {
-	return core.CapabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonInputRefused, Code: refusal.Code, Input: input, Message: refusal.Message}
+func inputRefusedStep(refusal handlerRefusal, input string) core.CapabilityStepAnswer {
+	return core.CapabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonInputRefused, Code: refusal.code, Input: input, Message: refusal.message}
 }
 
 func inputNotResolvedStep(input, why string) core.CapabilityStepAnswer {
@@ -126,8 +126,8 @@ const indexedPathBytes = 2000
 func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, caller core.RuleCaller, planned plannedStep, judge core.CapabilityJudge) (core.CapabilityStepAnswer, error) {
 	step := core.RuleStep{Route: planned.route, Path: planned.values, SentPath: planned.path, Body: planned.body, File: planned.call.file, StandIns: planned.call.standIns, Linked: planned.call.linked,
 		RefusalOf: func(err error) (int, string, string) {
-			refusal := s.HandlerRefusalOf(nil, err)
-			return refusal.Status, refusal.Code, refusal.Message
+			refusal := s.handlerRefusalOf(nil, err)
+			return refusal.status, refusal.code, refusal.message
 		}}
 	var q core.Queryer = tx
 	if len(step.StandIns) > 0 {
@@ -176,8 +176,8 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 		if errors.Is(err, errStepReadsStandIn) {
 			return core.CapabilityStepAnswer{}, err
 		}
-		refusal := s.HandlerRefusalOf(r, err)
-		if refusal.Status >= http.StatusInternalServerError {
+		refusal := s.handlerRefusalOf(r, err)
+		if refusal.status >= http.StatusInternalServerError {
 			return core.CapabilityStepAnswer{}, err
 		}
 		if leftOut := step.LeftOutRefusal(err); leftOut != nil {
@@ -189,8 +189,8 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 		return deniedStep(refusal), nil
 	}
 	inputRefused := func(err error) (core.CapabilityStepAnswer, error) {
-		refusal := s.HandlerRefusalOf(r, err)
-		if refusal.Status >= http.StatusInternalServerError {
+		refusal := s.handlerRefusalOf(r, err)
+		if refusal.status >= http.StatusInternalServerError {
 			return core.CapabilityStepAnswer{}, err
 		}
 		var member *bodyInputRefusal

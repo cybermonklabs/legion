@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issues and project documents; under another state, every ask of state open it keeps, one on a closed issue " +
 			"among them), and as_of the database time the read was made at.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
-			s.AskRoutes().ListV2(w, r, core.V2Query[askroutes.AskListV2Query](r))
+			(&server{Server: s}).askRoutes().ListV2(w, r, core.V2Query[askroutes.AskListV2Query](r))
 		},
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		TimeFields:   []string{"created_at"},

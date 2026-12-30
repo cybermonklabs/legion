@@ -53,6 +53,8 @@ var AppendGoingEventForTest = appendGoingEvent
 
 var AppendTaskNoticeMessagesForTest = appendTaskNoticeMessages
 
+type AskRewriteRunForTest = askRewriteRun
+
 type AttemptClaimFieldsForTest struct {
 	Attempt   int
 	ClaimedAt time.Time
@@ -255,7 +257,7 @@ type GoingRunInputForTest = goingRunInput
 
 var GoingStepsForTest = goingSteps
 
-func HandlerRefusalCodeForTest(v *core.HandlerRefusal) string { return v.Code }
+func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
 
 type HandlerRefusalFieldsForTest struct {
 	Code    string
@@ -263,9 +265,9 @@ type HandlerRefusalFieldsForTest struct {
 	Status  int
 }
 
-type HandlerRefusalForTest = core.HandlerRefusal
+type HandlerRefusalForTest = handlerRefusal
 
-func HandlerRefusalStatusForTest(v *core.HandlerRefusal) int { return v.Status }
+func HandlerRefusalStatusForTest(v *handlerRefusal) int { return v.status }
 
 const HandoffRequestLimitForTest = handoffRequestLimit
 
@@ -458,8 +460,8 @@ func NewGateReaderForTest(f GateReaderFieldsForTest) *GateReader {
 	return &GateReader{s: f.S}
 }
 
-func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *core.HandlerRefusal {
-	return &core.HandlerRefusal{Code: f.Code, Message: f.Message, Status: f.Status}
+func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *handlerRefusal {
+	return &handlerRefusal{code: f.Code, message: f.Message, status: f.Status}
 }
 
 func NewHeadStatesForTest(f HeadStatesFieldsForTest) *headStates {
@@ -673,11 +675,11 @@ func ServerAfterIssueLoadForTest(v *server) *func(ctx context.Context, key strin
 
 var ServerAppendEventForTest = (*server).AppendEvent
 
-var ServerApplyAskRewriteForTest = (*server).ApplyAskRewrite
+var ServerApplyAskRewriteForTest = (*server).applyAskRewrite
 
 var ServerAskReadsForTest = (*server).AskReads
 
-var ServerAskRoutesForTest = (*server).AskRoutes
+var ServerAskRoutesForTest = (*server).askRoutes
 
 var ServerBackgroundForTest = (*server).background
 
@@ -779,7 +781,7 @@ func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
 
 func ServerGraphExcerptLogsForTest(v *server) **slog.Logger { return &v.GraphExcerptLogs }
 
-var ServerHandlerRefusalOfForTest = (*server).HandlerRefusalOf
+var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
 
 var ServerGraphReaderForTest = (*server).GraphReader
 

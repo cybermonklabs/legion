@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy " +
 			"listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
-			s.AskRoutes().GetV2(w, r, core.V2Query[askroutes.AskReadV2Query](r))
+			(&server{Server: s}).askRoutes().GetV2(w, r, core.V2Query[askroutes.AskReadV2Query](r))
 		},
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
 		Query:       askroutes.AskReadV2Query{},

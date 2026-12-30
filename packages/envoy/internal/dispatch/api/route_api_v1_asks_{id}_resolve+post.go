@@ -25,7 +25,7 @@ var routePostV1AsksIdResolve = core.DeclareRoute(core.RouteDecl{
 		"409 ASK_RESOLVED to every caller. A refused close leaves the approval request open in the person's " +
 		"Inbox. The successor PUT /api/v2/asks/{id}/state accepts resolved or retracted and holds an approval " +
 		"request to the same author rule (403 NOT_AUTHOR).",
-	Handler:    core.AskRoute((*askroutes.Routes).Resolve),
+	Handler:    askRoute((*askroutes.Routes).Resolve),
 	Successor:  core.SuccessorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},

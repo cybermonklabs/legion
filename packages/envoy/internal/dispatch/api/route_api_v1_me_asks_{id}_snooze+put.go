@@ -14,7 +14,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
 	Sight:       core.SightUntilPrivateForAPI,
 	Description: "Snooze an inbox row for the caller until snoozed_until.",
-	Handler:     core.AskRoute((*askroutes.Routes).PutSnooze),
+	Handler:     askRoute((*askroutes.Routes).PutSnooze),
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
 	WriteClass:  core.ScopeSessionForAPI,
