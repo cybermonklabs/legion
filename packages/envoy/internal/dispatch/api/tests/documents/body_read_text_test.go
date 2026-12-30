@@ -63,7 +63,7 @@ func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Ha
 			t.Errorf("the API's log names %q of the failed read: %s", leaked, logs)
 		}
 	}
-	apitest.HoldConversionLine(t, logs, "dispatch: a request body could not be read", apicode.RequestBodyUnreadable.Name(), operation)
+	apitest.RequireConversionLog(t, logs, "", "dispatch: a request body could not be read", apicode.RequestBodyUnreadable.Name(), []string{operation})
 }
 
 // A JSON body whose read fails partway is refused 400 REQUEST_BODY_UNREADABLE on a route in the

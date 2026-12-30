@@ -298,7 +298,6 @@ go_library(
         "link_seed.go",
         "list_answers.go",
         "listener_front.go",
-        "listener_refusal_words.go",
         "listener_takeover.go",
         "live_events.go",
         "live_events_horizon.go",

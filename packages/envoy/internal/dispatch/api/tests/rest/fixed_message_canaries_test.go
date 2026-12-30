@@ -77,7 +77,7 @@ func TestAListenersFailureTextReachesNeitherTheSubscriberListNorTheAPILog(t *tes
 			http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "the Envoy listener did not answer", canary)
 		operations = append(operations, "GET /api/"+version+"/issues/{key}/subscribers")
 	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", operations)
+	apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", operations)
 }
 
 // A claim of an issue that a session holds, whose listener refuses the read of that session with
@@ -105,7 +105,7 @@ func TestAListenersFailureTextReachesNeitherTheClaimNorTheAPILog(t *testing.T) {
 			http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "the Envoy listener did not say whether session planner is still working", canary)
 		operations = append(operations, write.method+" /api/"+write.version+"/issues/{key}/claim")
 	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not say whether a claim's holder is still working", "ENVOY_UNAVAILABLE", operations)
+	apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not say whether a claim's holder is still working", "ENVOY_UNAVAILABLE", operations)
 }
 
 type failingUnsubscribeBody struct {
@@ -267,7 +267,7 @@ func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheA
 				}, "alice"), row.status, row.code, row.message, canary)
 				operations = append(operations, "PUT "+route)
 			}
-			apitest.RequireConversionLog(t, &logs, canary, row.logged, row.code, operations)
+			apitest.RequireConversionLog(t, logs.String(), canary, row.logged, row.code, operations)
 		})
 	}
 }
@@ -299,5 +299,5 @@ func TestAPlainRewritesUnreadableBodyErrorReachesNeitherTheAnswerNorTheAPILog(t 
 			"POST /asks/{id}/rewrites takes no body, and this one could not be read", canary)
 		operations = append(operations, "POST /api/"+version+"/asks/{id}/rewrites")
 	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the body of a plain rewrite could not be read", "INVALID_JSON", operations)
+	apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the body of a plain rewrite could not be read", "INVALID_JSON", operations)
 }
