@@ -357,6 +357,8 @@ export interface Keymap {
 interface Resolution {
   exact: Registration | undefined;
   partial: boolean;
+  /** The presses complete some binding's key, whether or not that binding applies now. */
+  complete: boolean;
 }
 
 export function createKeymap(options: KeymapOptions = {}): Keymap {
@@ -445,6 +447,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     const stack: KeymapScope[] = scopes.includes(DIALOG_SCOPE)
       ? [DIALOG_SCOPE]
       : ["global", ...scopes];
+    let complete = false;
     for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
       const scope = stack[depth];
       let exact: Registration | undefined;
@@ -463,20 +466,24 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
             continue;
           }
           if (chord.length > presses.length) {
-            partial = true;
-          } else if (binding.fallback === true) {
-            if (fallback === undefined && binding.when?.() !== false) fallback = registration;
-          } else if (exact === undefined && binding.when?.() !== false) {
-            exact = registration;
+            // In a text field a first press is the person's letter unless its binding applies now.
+            if (!editable || binding.when?.() !== false) partial = true;
+          } else {
+            complete = true;
+            if (binding.fallback === true) {
+              if (fallback === undefined && binding.when?.() !== false) fallback = registration;
+            } else if (exact === undefined && binding.when?.() !== false) {
+              exact = registration;
+            }
           }
         }
       }
       const chosen = exact ?? fallback;
       if (chosen !== undefined || partial) {
-        return { exact: chosen, partial };
+        return { complete, exact: chosen, partial };
       }
     }
-    return { exact: undefined, partial: false };
+    return { complete, exact: undefined, partial: false };
   };
 
   const unread = (event: KeyboardEvent): boolean =>
@@ -502,7 +509,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     const press = pressOf(event);
     const presses = [...pending, press];
     const resolution = resolve(presses, editable);
-    if (resolution.exact === undefined && !resolution.partial && pending.length > 0) {
+    if (
+      resolution.exact === undefined &&
+      !resolution.partial &&
+      !resolution.complete &&
+      pending.length > 0
+    ) {
       return { presses: [press], resolution: resolve([press], editable) };
     }
     return { presses, resolution };
@@ -514,6 +526,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       : ["global", ...scopes];
     const exact: KeymapActionId[] = [];
     let partial = false;
+    let complete = false;
     for (const { binding, chords, scope } of registrations) {
       if (!stack.includes(scope) || (editable && binding.inEditable !== true)) continue;
       for (const chord of chords) {
@@ -523,11 +536,15 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         ) {
           continue;
         }
-        if (chord.length > presses.length) partial = true;
-        else if (binding.catalogueAction !== undefined) exact.push(binding.catalogueAction);
+        if (chord.length > presses.length) {
+          if (!editable || binding.when?.() !== false) partial = true;
+        } else {
+          complete = true;
+          if (binding.catalogueAction !== undefined) exact.push(binding.catalogueAction);
+        }
       }
     }
-    return { exact, partial };
+    return { complete, exact, partial };
   };
 
   return {
@@ -590,7 +607,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       const editable = isEditableTarget(event.target);
       const press = pressOf(event);
       const read = matchesOf([...pending, press], editable);
-      if (read.exact.length === 0 && !read.partial && pending.length > 0) {
+      if (!read.complete && !read.partial && pending.length > 0) {
         return matchesOf([press], editable).exact;
       }
       return read.exact;
