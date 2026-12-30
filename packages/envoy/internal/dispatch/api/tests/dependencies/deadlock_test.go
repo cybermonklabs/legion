@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -127,7 +128,18 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 	}
 	t.Run("an admission whose first attempt alone is ended", func(t *testing.T) {
 		kind := kindNamed(t, "check_admission")
-		apitest.WantStatus(t, "the admission", ends(1, kind.request(kind.seed(t, rig, "ENDEDONCE"))), http.StatusOK)
+		roles := kind.seed(t, rig, "ENDEDONCE")
+		counted := func() (writes int) {
+			for line := range strings.Lines(string(api.ServerDepsForTest(rig.Served).Metrics.Text("envoy_dispatch_tree_lock_trees"))) {
+				_, _ = fmt.Sscanf(line, "envoy_dispatch_tree_lock_trees_count %d", &writes)
+			}
+			return writes
+		}
+		before := counted()
+		apitest.WantStatus(t, "the admission", ends(1, kind.request(roles)), http.StatusOK)
+		if writes := counted() - before; writes != 1 {
+			t.Errorf("the series count the trees of %d writes, want 1", writes)
+		}
 	})
 	if !strings.Contains(logged.String(), `cause="PostgreSQL ended it as a deadlock"`) {
 		t.Errorf("the log names no write that PostgreSQL ended:\n%s", logged)

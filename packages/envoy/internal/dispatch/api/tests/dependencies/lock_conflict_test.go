@@ -148,8 +148,8 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 			func() *writing { close(resume); return write },
 			moving(t, rig.Database))
 		wantConflict(t, answer)
-		if !strings.Contains(answer.Body.String(), roles.key("child")) {
-			t.Errorf("the answer does not name %s, which the change closed: %s", roles.key("child"), answer.Body)
+		if body := answer.Body.String(); !strings.Contains(body, roles.key("child")) || strings.Contains(body, "nothing was applied") {
+			t.Errorf("the answer does not say that the change closed %s: %s", roles.key("child"), body)
 		}
 		requireStatusOf(t, roles, "child", "done")
 		requireStatusOf(t, roles, "issue", "todo")
@@ -170,8 +170,9 @@ func appears(t *testing.T, database *store.Store, key, parent string) {
 		from cast(split_part($1, '-', 2) as int) n`, key, parent)
 }
 
-//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+//nolint:paralleltest // it installs the process's default log.
 func TestTheBootRepairReopensOnceTheTreeIsFree(t *testing.T) {
+	logged := apitest.CaptureLog(t)
 	rig := newDependencyRig(t)
 	roles := planting("issue", "second", "third", "fourth").then(func(roles dependencyRoles) {
 		roles.set("issue root", `status = 'done', closed_at = now()`)
@@ -183,6 +184,8 @@ func TestTheBootRepairReopensOnceTheTreeIsFree(t *testing.T) {
 		moving(t, rig.Database))
 	apitest.WantStatus(t, "the repair", answer, http.StatusNoContent)
 	requireStatusOf(t, roles, "issue root", "in_progress")
+	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 2`, `envoy_dispatch_tree_lock_conflicts_total 1`, `envoy_dispatch_tree_lock_trees_count 2`)
+	wantConflictLogged(t, logged.String(), "parent-status-repair", "its issue trees changed in each round", "rounds=3")
 }
 
 //nolint:paralleltest // it installs the process's default log.
@@ -353,9 +356,17 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 		{"a link", []int{1023, 1024}, func(issues []string) *http.Request {
 			return roles.as(roles.daemon(), http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{"blocked_by": issues})
 		}},
+		{"a link by a person", []int{1023, 1024}, func(issues []string) *http.Request {
+			return apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{"blocked_by": issues}, "bob")
+		}},
 		{"a plan", []int{1023, 1024}, func(issues []string) *http.Request {
 			task, _ := work(issues)
 			return roles.planRequest("issue", 1, task)
+		}},
+		{"a plan that also delegates", []int{1023, 1024}, func(issues []string) *http.Request {
+			visible, guess := issues[:len(issues)-1], issues[len(issues)-1]
+			task, _ := work(visible)
+			return roles.planRequest("issue", 1, task, map[string]any{"id": "child", "role": "implementer", "child_issue": guess})
 		}},
 		{"an import", []int{1023, 1024}, func(issues []string) *http.Request {
 			task, qualified := work(issues)

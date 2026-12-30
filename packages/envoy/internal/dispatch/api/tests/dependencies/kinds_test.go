@@ -681,30 +681,3 @@ func outage(roles dependencyRoles, body map[string]any) *http.Request {
 	roles.t.Helper()
 	return roles.as(roles.daemon(), http.MethodPost, "/api/v2/projects/"+roles.project+"/legion-outages", body)
 }
-
-//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
-func TestEachDependencyWriteHoldsTheDependencyLock(t *testing.T) {
-	rig := newDependencyRig(t)
-	for i, kind := range dependencyKinds() {
-		t.Run(kind.name, func(t *testing.T) {
-			roles := kind.seed(t, rig, fmt.Sprintf("DEP%d", i+1))
-			for _, role := range slices.Concat(kind.exclusive, kind.shared, kind.ownKeys) {
-				roles.key(role)
-			}
-			before := rig.graph(t)
-			var answer *httptest.ResponseRecorder
-			t.Run("witnessed", func(t *testing.T) {
-				if !kind.noDeploymentLock {
-					apitest.InstallDependencyWitness(t, rig.Database, apitest.WitnessTrees)
-				}
-				answer = rig.Serve(kind.request(roles))
-			})
-			if answer.Code/100 != 2 {
-				t.Fatalf("%s answered %d %s", kind.name, answer.Code, answer.Body.String())
-			}
-			if changed := rig.graph(t) != before; changed == kind.keepsGraph {
-				t.Errorf("%s changed the wait graph: %t, want %t", kind.name, changed, !kind.keepsGraph)
-			}
-		})
-	}
-}

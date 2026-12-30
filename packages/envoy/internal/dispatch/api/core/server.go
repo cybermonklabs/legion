@@ -251,6 +251,9 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// TreeLocks counts in Metrics what the issue-tree locks of each server of these Deps cost: the API's
+	// writes and the boot repair's.
+	TreeLocks TreeLockSeries
 	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
 	// every access line this package writes charges: the table's routes (routeHandler), the
 	// document socket and the live socket. Nil charges nothing, as this package's tests run.

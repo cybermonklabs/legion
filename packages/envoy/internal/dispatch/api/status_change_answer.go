@@ -81,6 +81,9 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
 		return
 	}
+	if body.Code == apicode.WriteConflict.Name() && len(changed) != 0 {
+		body.Error = "the dependency graph changed while this write was locking it; the changes that this answer lists stand, and nothing after them was applied"
+	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
 	core.WriteJSON(w, refused.Status, core.StatusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }

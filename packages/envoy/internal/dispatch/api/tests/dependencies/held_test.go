@@ -77,13 +77,21 @@ func TestEachDependencyWriteHoldsTheTreesOfItsRow(t *testing.T) {
 	for i, kind := range dependencyKinds() {
 		t.Run(kind.name, func(t *testing.T) {
 			roles := kind.seed(t, rig, fmt.Sprintf("HELD%d", i+1))
-			want := kind.locks(roles)
-			write := start(t, rig.Handler, kind.request(roles), appendsEvent)
-			if held := dependencyLocksOf(t, rig.Database, write.arrives(t)); !maps.Equal(held, want) {
-				t.Errorf("%s holds\n%v\nwant\n%v", kind.name, held, want)
-			}
-			if answer := write.answers(t); answer.Code/100 != 2 {
-				t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
+			want, before := kind.locks(roles), rig.graph(t)
+			t.Run("witnessed", func(t *testing.T) {
+				if !kind.noDeploymentLock {
+					apitest.InstallDependencyWitness(t, rig.Database)
+				}
+				write := start(t, rig.Handler, kind.request(roles), appendsEvent)
+				if held := dependencyLocksOf(t, rig.Database, write.arrives(t)); !maps.Equal(held, want) {
+					t.Errorf("%s holds\n%v\nwant\n%v", kind.name, held, want)
+				}
+				if answer := write.answers(t); answer.Code/100 != 2 {
+					t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
+				}
+			})
+			if changed := rig.graph(t) != before; changed == kind.keepsGraph {
+				t.Errorf("%s changed the wait graph: %t, want %t", kind.name, changed, !kind.keepsGraph)
 			}
 		})
 	}

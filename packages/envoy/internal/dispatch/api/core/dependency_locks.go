@@ -22,10 +22,13 @@ type TreeLockSeries struct {
 
 type dependencyWriteMark struct{}
 
+type dependencyWrite struct{ locks, counted atomic.Bool }
+
 // MarkDependencyWrites answers a context that remembers whether a write under it took the locks of a
-// dependency write, so that RefuseWriteConflict knows the deadlocks of those writes from the others.
+// dependency write, so that RefuseWriteConflict knows the deadlocks of those writes from the others. It
+// is of one write, however often that write runs again, so that the series count its trees once.
 func MarkDependencyWrites(ctx context.Context) context.Context {
-	return context.WithValue(ctx, dependencyWriteMark{}, new(atomic.Bool))
+	return context.WithValue(ctx, dependencyWriteMark{}, new(dependencyWrite))
 }
 
 // MarkDependencyWrite notes in ctx a dependency write. LockDependencyWrite notes each one that takes
@@ -33,14 +36,14 @@ func MarkDependencyWrites(ctx context.Context) context.Context {
 // steps, beside writes that take the same owners in one. A status change plans under issue owners in a
 // transaction of its own, before it takes a tree.
 func MarkDependencyWrite(ctx context.Context) {
-	if mark, ok := ctx.Value(dependencyWriteMark{}).(*atomic.Bool); ok {
-		mark.Store(true)
+	if write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite); ok {
+		write.locks.Store(true)
 	}
 }
 
 func isDependencyWrite(ctx context.Context) bool {
-	mark, ok := ctx.Value(dependencyWriteMark{}).(*atomic.Bool)
-	return ok && mark.Load()
+	write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite)
+	return ok && write.locks.Load()
 }
 
 // LockDependencyWrite is treelocks.Lock with refusals: tooMany is the code of a write that would
@@ -49,21 +52,25 @@ func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treel
 	MarkDependencyWrite(ctx)
 	trees, err := treelocks.Lock(ctx, tx, write)
 	if many, ok := errors.AsType[*treelocks.TooManyError](err); ok {
-		s.TreeLocks.RoundsRepeated.Add(int64(many.Rounds - 1))
-		s.TreeLocks.Trees.Observe(float64(many.Trees))
+		s.countTrees(ctx, many.Rounds, many.Trees)
 		return nil, Errorf(tooMany, "the dependency graph reads more than 1,024 issue trees")
 	}
 	if conflict, ok := errors.AsType[*treelocks.ConflictError](err); ok {
-		s.TreeLocks.RoundsRepeated.Add(int64(conflict.Rounds - 1))
-		s.TreeLocks.Trees.Observe(float64(conflict.Needed))
+		s.countTrees(ctx, conflict.Rounds, conflict.Needed)
 		return nil, s.writeConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
 	}
 	if err != nil {
 		return nil, err
 	}
-	s.TreeLocks.RoundsRepeated.Add(int64(trees.Rounds - 1))
-	s.TreeLocks.Trees.Observe(float64(trees.Count()))
+	s.countTrees(ctx, trees.Rounds, trees.Count())
 	return trees, nil
+}
+
+func (s *Server) countTrees(ctx context.Context, rounds, trees int) {
+	s.Deps.TreeLocks.RoundsRepeated.Add(int64(rounds - 1))
+	if write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite); !ok || !write.counted.Swap(true) {
+		s.Deps.TreeLocks.Trees.Observe(float64(trees))
+	}
 }
 
 // RefuseWriteConflict maps the error of a write's transaction. A check that meets an issue created
@@ -84,7 +91,7 @@ func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 }
 
 func (s *Server) writeConflict(ctx context.Context, cause string, attributes ...any) *apicode.Refused {
-	s.TreeLocks.Conflicts.Inc()
+	s.Deps.TreeLocks.Conflicts.Inc()
 	s.Log().WarnContext(ctx, "dispatch: a dependency write was refused with WRITE_CONFLICT",
 		append([]any{"route", RouteName(ctx), "cause", cause}, attributes...)...)
 	return WriteConflictRefusal()
