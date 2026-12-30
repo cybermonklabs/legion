@@ -119,6 +119,7 @@ go_test(
         "owner_rules_test.go",
         "owner_turn_agent_marks_test.go",
         "owner_turn_answers_test.go",
+        "owner_turn_exempt_test.go",
         "owner_turn_rig_test.go",
         "owner_turn_test.go",
         "policy_hooks_test.go",
