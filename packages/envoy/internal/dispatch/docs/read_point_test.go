@@ -302,3 +302,47 @@ func TestABatchMovingAdjacentBlocksKeepsTypingInTheBlocksTheyPass(t *testing.T) 
 		t.Errorf("the original Alpha block holds %q, want %q", got, want)
 	}
 }
+
+// TestAnEditOfTheSameTextOverABlockWithNoID: the edit writes a missing block id beside its own text,
+// which it leaves as it was. Its answer counts that id as a change only for a caller that named the
+// document it had read.
+func TestAnEditOfTheSameTextOverABlockWithNoID(t *testing.T) {
+	t.Parallel()
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprintf("names the document it read %t", named), func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := readPointGuardWarmService(t)
+			readPointGuardBrowserAddsParagraph(t, service, artifactID, readPointGuardNewParagraph)
+			token, err := service.currentToken(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the document's token: %v", err)
+			}
+			var precondition *model.EditPrecondition
+			if named {
+				precondition = &model.EditPrecondition{Document: token}
+			}
+			var outcome EditOutcome
+			if err := joinedWrite(service, func(ctx context.Context) (err error) {
+				outcome, err = service.ApplyOps(ctx, artifactID, []model.EditOp{{
+					Op: "replace", Find: "Bravo paragraph holds", With: "Bravo paragraph holds",
+				}}, readPointGuardAgent, precondition)
+				return err
+			}); err != nil {
+				t.Fatalf("write the same text: %v", err)
+			}
+			if outcome.Changed != named || !slices.Equal(outcome.Unchanged, []int{0}) {
+				t.Errorf("the edit answers changed %t with unchanged operations %v, want %t and [0]", outcome.Changed, outcome.Unchanged, named)
+			}
+			if written, err := service.currentToken(context.Background(), artifactID); err != nil || written != outcome.Token || written == token {
+				t.Errorf("the document's token is %q after the edit, error %v; want the answered %q, another than %q", written, err, outcome.Token, token)
+			}
+			tree, err := service.docTree(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the edited document: %v", err)
+			}
+			if last := tree.Children[len(tree.Children)-1]; last.ID() == "" || pmdoc.TextContent(last) != readPointGuardNewParagraph {
+				t.Errorf("the added paragraph has id %q and text %q, want a new id and its own text", last.ID(), pmdoc.TextContent(last))
+			}
+		})
+	}
+}
