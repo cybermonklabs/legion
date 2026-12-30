@@ -3,7 +3,7 @@ import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BoundFunctions, queries } from "@testing-library/react";
 import type { Coverage, Receipt, Selection } from "../../../../shared/contract";
-import { apiRoutes } from "../../../../shared/page-markers";
+import { apiRoutes, windowKey } from "../../../../shared/page-markers";
 import { type SessionSkills, type SkillRead, sessionSkillsSchema } from "../../../../shared/skills";
 import type {
   IssueRow,
@@ -107,7 +107,7 @@ function renderInspector(
 ) {
   if (target.kind === "session")
     client.setQueryData(transcriptPages(target, selection, receipt).queryKey, {
-      pages,
+      pages: pages.map((page) => ({ ...page, readFor: windowKey(selection.window) })),
       pageParams: pages.map((_, index) => {
         const previous = pages[index - 1];
         return previous?.entries.next
@@ -161,13 +161,18 @@ test("the Events tab withholds earlier cached markers when a later page reports 
     },
     markers: { rows: [], next: null },
   });
-  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = new URL(String(input), "http://activity.test/");
-    expect(url.pathname).toBe(apiRoutes.timelineMarkers);
-    expect(url.searchParams.get("generation")).toBe(receipt.generation);
-    expect(url.searchParams.has("cursor")).toBe(false);
-    return Response.json(heldPage(checkedAgain));
-  });
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://activity.test/");
+        expect(url.pathname).toBe(apiRoutes.timelineMarkers);
+        expect(url.searchParams.get("generation")).toBe(receipt.generation);
+        expect(url.searchParams.has("cursor")).toBe(false);
+        return Response.json(heldPage(checkedAgain));
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
   try {
     const page = renderInspector(
       { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
@@ -229,22 +234,27 @@ test.each(["stale_generation", "invalid_cursor"] as const)(
   async (code) => {
     const cursors: (string | null)[] = [];
     const next = "fixture-page-two";
-    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = new URL(String(input), "http://activity.test/");
-      expect(url.pathname).toBe(apiRoutes.timelineMarkers);
-      const cursor = url.searchParams.get("cursor");
-      cursors.push(cursor);
-      if (cursors.length === 2) {
-        return Response.json(
-          { error: { code, message: "The requested page could not be served." } },
-          { status: code === "stale_generation" ? 409 : 400 }
-        );
-      }
-      return Response.json({
-        receipt,
-        markers: cursor ? { rows: [formerMark], next: null } : { rows: [drawerMark], next },
-      });
-    });
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (input: RequestInfo | URL) => {
+          const url = new URL(String(input), "http://activity.test/");
+          expect(url.pathname).toBe(apiRoutes.timelineMarkers);
+          const cursor = url.searchParams.get("cursor");
+          cursors.push(cursor);
+          if (cursors.length === 2) {
+            return Response.json(
+              { error: { code, message: "The requested page could not be served." } },
+              { status: code === "stale_generation" ? 409 : 400 }
+            );
+          }
+          return Response.json({
+            receipt,
+            markers: cursor ? { rows: [formerMark], next: null } : { rows: [drawerMark], next },
+          });
+        },
+        { preconnect: globalThis.fetch.preconnect }
+      )
+    );
     try {
       const page = renderInspector(drawerTarget, () => undefined);
       fireEvent.click(page.getByRole("tab", { name: "Events" }));
@@ -289,22 +299,27 @@ test("the Events tab rereads a surviving marker after a same-generation visibili
       },
     ],
   };
-  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = new URL(String(input), "http://activity.test/");
-    expect(url.searchParams.get("generation")).toBe(receipt.generation);
-    const cursor = url.searchParams.get("cursor");
-    cursors.push(cursor);
-    if (cursors.length === 1) {
-      return Response.json({
-        receipt,
-        markers: { rows: [drawerMark, formerMark], next },
-      });
-    }
-    return Response.json({
-      receipt: heldReceipt,
-      markers: { rows: cursor ? [] : [drawerMark], next: null },
-    });
-  });
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://activity.test/");
+        expect(url.searchParams.get("generation")).toBe(receipt.generation);
+        const cursor = url.searchParams.get("cursor");
+        cursors.push(cursor);
+        if (cursors.length === 1) {
+          return Response.json({
+            receipt,
+            markers: { rows: [drawerMark, formerMark], next },
+          });
+        }
+        return Response.json({
+          receipt: heldReceipt,
+          markers: { rows: cursor ? [] : [drawerMark], next: null },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
   try {
     const page = renderInspector(drawerTarget, () => undefined);
     fireEvent.click(page.getByRole("tab", { name: "Events" }));

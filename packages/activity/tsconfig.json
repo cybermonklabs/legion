@@ -16,9 +16,11 @@
   "include": [
     "e2e",
     "perf",
+    "scripts",
     "server",
     "shared",
     "web/src",
+    "web/test",
     "playwright.config.ts",
     "vite.config.ts"
   ]

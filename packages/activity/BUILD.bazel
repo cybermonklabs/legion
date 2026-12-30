@@ -2,8 +2,6 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
 
-# The read pool, its store lane and the service tests start worker processes and wait on their
-# restarts, so each runs as its own lane to keep every run inside a small test's 60 seconds.
 _POOL_TESTS = ["server/read-pool.test.ts"]
 
 _STORE_TESTS = ["server/read-pool-store.test.ts"]
@@ -17,8 +15,6 @@ _SERVICE_TESTS = [
     "server/warm.test.ts",
 ]
 
-# The first data set's warming state and the data age limit run as their own lane, to keep it and
-# the main lane each inside a small test's 60 seconds.
 _WARMING_TESTS = [
     "server/first-generation-service.test.ts",
     "server/first-generation-setup.test.ts",
@@ -29,13 +25,12 @@ _WARMING_TESTS = [
     "web/src/warming.test.ts",
 ]
 
-# The scan for copied marker and route values reads the whole package's code, the other lanes'
-# test files and the browser tests among it, and the scan for modules that a test file loads before
-# its DOM reads every test file, so they run as their own lane that holds all of them.
 _MARKER_TESTS = [
     "shared/marker-literals.test.ts",
     "web/test/dom-load.test.ts",
 ]
+
+_SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
 _TEST_PATTERNS = [
     "**/*.test.ts",
@@ -93,7 +88,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -120,7 +115,6 @@ _CONFIG = [
     "//packages/test-fixtures:srcs",
 ]
 
-# Each test lane holds only its own test files, so `bun test` runs those alone.
 _TEST_DATA = glob(
     _SOURCES,
     allow_empty = True,
@@ -133,9 +127,6 @@ _APP = glob(
     exclude = ["web/dist/**"],
 ) + _CONFIG
 
-# The preview API check runs against the built artifact. The app build leaves its scripts out.
-# The typecheck includes perf/ and the browser tests in e2e/, and the main Bun lane holds the
-# scripts that its tests import.
 _PERF_SCRIPTS = glob(
     ["perf/**"],
     allow_empty = True,
@@ -151,8 +142,6 @@ _OUTPUTS = [
     ".codegraph/**",
 ]
 
-# The route table checks each route path that a non-code file of the package names. The folders
-# that other data already holds are left out, so no file is listed twice.
 _OTHER_FILES = glob(
     ["**/*"],
     exclude = _OUTPUTS + [
@@ -170,6 +159,15 @@ _OTHER_FILES = glob(
         "perf/**",
     ] + [pattern for pattern in _SOURCES if pattern.endswith("/**")],
 )
+
+_TYPECHECK_DATA = _APP + glob(
+    [
+        "e2e/**",
+        "perf/**",
+        "scripts/**",
+    ],
+    allow_empty = True,
+) + ["playwright.config.ts"]
 
 bun_test(
     name = "bun_test",
@@ -212,8 +210,6 @@ bun_test(
     data = _TEST_DATA,
 )
 
-# The scan reads every file of the package, BUILD.bazel among them, so its data is the whole
-# package tree.
 bun_test(
     name = "bun_test_markers",
     size = "small",
@@ -223,6 +219,16 @@ bun_test(
         ["**/*"],
         exclude = _OUTPUTS,
     ) + [label for label in _CONFIG if label.startswith("//")],
+)
+
+bun_test(
+    name = "bun_test_source_names",
+    size = "small",
+    srcs = _SOURCE_NAMES_TESTS,
+    bun_args = ["./" + path for path in _SOURCE_NAMES_TESTS],
+    data = [path for path in _TYPECHECK_DATA if path not in _SOURCE_NAMES_TESTS],
+    script = None,
+    tools = ["node"],
 )
 
 [
@@ -239,13 +245,8 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _APP + glob(
-        [
-            "e2e/**",
-            "perf/**",
-        ],
-        allow_empty = True,
-    ) + ["playwright.config.ts"],
+    data = _TYPECHECK_DATA,
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 
