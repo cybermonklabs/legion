@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -484,6 +486,81 @@ func wantEachStateOnce(t *testing.T, rig *checkStatesRig, after int64, want int)
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Errorf("the next settle left %d marks, want none", left)
 	}
+}
+
+func TestEachPartOfASettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	const states = 6
+	owned := func(t *testing.T) (*checkStatesRig, func(ctx context.Context) error, *checkStatesSettler) {
+		rig := newManyHeadsRig(t, 2, 3)
+		settler := startedSettler(t, rig, "a settler that waits")
+		settler.schedule.part = 2
+		return rig, func(ctx context.Context) error {
+			if ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(ctx), rig.issue); !ran || failed || owed {
+				return fmt.Errorf("the settle answered ran=%v failed=%v owed=%v", ran, failed, owed)
+			}
+			return nil
+		}, settler
+	}
+	requireOnce := func(t *testing.T, rig *checkStatesRig, after int64, published <-chan model.Event) {
+		t.Helper()
+		wantEachStateOnce(t, rig, after, states)
+		if sent := len(published); sent != states {
+			t.Errorf("the broker's subscriber holds %d events, want each of the %d states once", sent, states)
+		}
+	}
+	t.Run("the first", func(t *testing.T) {
+		t.Parallel()
+		rig, settle, _ := owned(t)
+		published, unsubscribe := rig.served.deps.Events.Subscribe()
+		defer unsubscribe()
+		after := lastEventID(t, rig.database)
+		storetest.RequireWaitWithoutConnection(t, rig.database, store.IssueOwner(rig.issue), "the settle", settle)
+		requireOnce(t, rig, after, published)
+	})
+	t.Run("a later one", func(t *testing.T) {
+		t.Parallel()
+		rig, settle, settler := owned(t)
+		published, unsubscribe := rig.served.deps.Events.Subscribe()
+		defer unsubscribe()
+		after := lastEventID(t, rig.database)
+		busy := make(chan pgx.Tx, 1)
+		parts := 0
+		settler.hooks.afterPart = func(string) {
+			if parts++; parts != 1 {
+				return
+			}
+			holder, err := rig.database.Pool.BeginInTurn(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+				return store.LockOwner(ctx, tx, store.IssueOwner(rig.issue))
+			})
+			if err != nil {
+				t.Errorf("hold the turn of %s after the first part: %v", rig.issue, err)
+			}
+			busy <- holder
+		}
+		settled := make(chan error, 1)
+		go func() { settled <- settle(context.Background()) }()
+		holder := testwait.Receive(t, "a write to take the issue after the first part", busy)
+		if holder == nil {
+			t.FailNow()
+		}
+		defer holder.Rollback(context.Background())
+		testwait.Until(t, "the second part to wait in memory with no connection", func() (string, bool) {
+			waiting, connections := rig.database.Pool.WritersInMemoryForTest(), rig.database.Pool.Stat().AcquiredConns()
+			return fmt.Sprintf("%d writers wait in memory, and the holder and others use %d connections", waiting, connections),
+				waiting == 1 && connections == 1
+		})
+		if sent := len(published); sent != settler.schedule.part {
+			t.Errorf("the settle published %d events before its second part, want the %d of the first", sent, settler.schedule.part)
+		}
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("end the write that holds %s: %v", rig.issue, err)
+		}
+		if err := testwait.Receive(t, "the settle to end once the issue is free", settled); err != nil {
+			t.Fatal(err)
+		}
+		requireOnce(t, rig, after, published)
+	})
 }
 
 // TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved: between two parts of a settle another process
