@@ -30,7 +30,6 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers.
   It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
   Git fetches no object from one object format into another, so a run reads its origin's format before it fetches: it replaces a kept clone of another format and refuses an origin that names no ref.
-  `event-jobs merge-proofs-job` replaces its kept clone by the same rule, and takes the format from the commit that its walk starts after.
   After a repository's first run, it reads pull request facts from the event store alone.
 
 - `event-jobs merge-proofs-job` alone writes `events.git_merge_proofs`.
@@ -42,6 +41,7 @@ The three share one module, which pins their dependency versions, and one image;
   A disk-full failure stops the run before the comparison advances the journal.
   See `TestMergeProofsJobWritesInFrontierOrder` and `TestMergeProofsJobDiskFullKeepsPendingMerge` in [writer tests](cmd/event-jobs/mergeproofsjob_test.go).
   The numeric GitHub repository ID identifies the clone and the journal across project registrations.
+  The writer replaces a kept clone of another object format as `git-facts` does, and takes the format from the commit that its walk starts after.
   The scoped registration and credential must authorize the current project, repository and default ref.
   See `TestMergeProofsJobKeepsRepositoryStateAcrossProjects` in the [remapping test](cmd/event-jobs/mergeproofsjob_remap_test.go).
   If a rename leaves proof rows under the previous name for that ID, the writer stops until the stored name and binding agree.
