@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -626,6 +627,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				db = storetest.Open(t)
 				dsn = db.Pool.Config().ConnString()
 				seedReleaseFill(t, db, 2)
+				facts.LetRowsDiffer(t, db.Pool)
 				answered = seedReleasePassWork(t, db)
 				migrateSQL(t, db, migrateOwnerless)
 			} else {

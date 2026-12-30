@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
@@ -41,6 +42,7 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		t.Fatalf("the document's ref_key fits the store bound, so this proves nothing")
 	}
 
+	facts.LetRowsDiffer(t, database.Pool)
 	commentID := "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f40"
 	author := model.Actor{Kind: "user", ID: "alice"}
 	tx, err := database.Pool.Begin(ctx)
@@ -97,13 +99,14 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	pastSession := randText(3000)
 	author := model.Actor{Kind: "session", ID: pastSession}
 	commentID := "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f41"
+	at := time.Now().UTC().Truncate(time.Microsecond)
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	stored, err := core.CommentStoredForTest(ctx, tx, commentID, author, time.Now().UTC(), graphstore.VisibilityProject, nil, nil, "CA", nil)
+	stored, err := core.CommentStoredForTest(ctx, tx, commentID, author, at, graphstore.VisibilityProject, nil, nil, "CA", nil)
 	if err != nil {
 		t.Fatalf("read what the comment states: %v", err)
 	}
@@ -114,16 +117,16 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 		t.Fatalf("write the comment's node: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, node_kind, node_address)
-		values ($1::uuid, $2, $3, 'A remark by a very long session.', $4, $1)
-	`, commentID, issue.Key, `{"kind":"session","id":"`+pastSession+`"}`, graphstore.KindComment); err != nil {
+		insert into comments (id, issue_key, author, body, node_kind, node_address, created_at)
+		values ($1::uuid, $2, $3, 'A remark by a very long session.', $4, $1, $5)
+	`, commentID, issue.Key, `{"kind":"session","id":"`+pastSession+`"}`, graphstore.KindComment, at); err != nil {
 		t.Fatalf("insert the comment row: %v", err)
 	}
 	if err := graphstore.Caused(ctx, tx, core.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
 		t.Fatalf("state what the comment is: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return graphstore.QueueAuthored(b, graphstore.KindComment, commentID, author, time.Now().UTC(), graphstore.NoEvent)
+		return graphstore.QueueAuthored(b, graphstore.KindComment, commentID, author, at, graphstore.NoEvent)
 	}); err != nil {
 		t.Fatalf("record who wrote the comment: %v", err)
 	}

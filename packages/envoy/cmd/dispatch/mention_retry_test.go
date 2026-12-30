@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -245,8 +246,8 @@ func TestARetryOfAMentionGoesOutInItsOwnMode(t *testing.T) {
 		rig := startMentionRetryRig(t)
 		comment := rig.mention(t)
 		const ended = "not sent: the relay could not send it within 72 hours of its write"
+		facts.ExecItems(t, rig.database.Pool, `update comments set created_at = created_at - interval '4 days' where id = $1`, comment)
 		for _, aged := range []struct{ what, statement string }{
-			{"the comment", `update comments set created_at = created_at - interval '4 days' where id = $1`},
 			{"attempt 1, ended for its age", `
 				update comment_deliveries set created_at = created_at - interval '4 days', state = 'failed', error = '` + ended + `', envelope_id = null
 				where comment_id = $1`},
