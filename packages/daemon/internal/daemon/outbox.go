@@ -3353,10 +3353,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		if payload.RetryFailedLaunch == nil {
-			if err := r.stopElsewhere(ctx, issue, establishedChildStart); err != nil {
-				return err
-			}
+		if err := r.stopElsewhere(ctx, issue, establishedChildStart); err != nil {
+			return err
 		}
 		if found && machine.Claim().Tree != issue.Tree && (payload.RetryFailedLaunch == nil || machine.Claim().Tree == issue.Key) {
 			if err := machine.Retree(ctx, issue.Tree); err != nil {
@@ -3874,7 +3872,7 @@ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue, keepsTas
 		if tree == issue.Tree || keepsTaskTree && tree == issue.Key {
 			continue
 		}
-		still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{})
+		still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{CutsTurn: true})
 		if err != nil {
 			return err
 		}
