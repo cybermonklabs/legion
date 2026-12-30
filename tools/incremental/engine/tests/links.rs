@@ -621,6 +621,55 @@ fn a_unit_has_what_up_out_of_a_directory_leads_to_where_it_sees_the_path_in_part
     up.keeps(true);
 }
 
+/// Many units ask for [`UP`] and are kept, and a pass writes. Whether one of them now has another answer for that path takes
+/// one look at it for all of them, and not one for each: a link of hundreds of steps asked this of each of them. That one
+/// look is of what is there now: where the engine still keeps a look at the path from before a change, the change is seen.
+#[test]
+fn a_path_that_goes_up_is_looked_at_once_for_all_units_that_asked_for_it() {
+    const READERS: usize = 8;
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("out/d1")).unwrap();
+    let _up = Up::new(&scratch, "r.out");
+    scratch.write("w.in", "w1");
+    let readers: Vec<String> = (0..READERS).map(|at| format!("r{at}")).collect();
+    let run = |name: &str| {
+        let (asked, to, text) = match name {
+            "m" => (file("in"), "out/d0/m".to_owned(), scratch.read("in")),
+            "w" => (file("w.in"), "out/d1/w".to_owned(), scratch.read("w.in")),
+            reader => (file(UP), format!("{reader}.out"), at(&scratch, UP)),
+        };
+        scratch.write(&to, &text);
+        with_path(done(name, vec![Asked::Alone(asked)]), "out", &to)
+    };
+    let mut units = vec![unit("m"), unit("w")];
+    units.extend(readers.iter().map(|reader| needs(reader, &["m"])));
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+    // `w` runs and writes, and the readers are kept on what they asked before.
+    sleep(Duration::from_millis(60));
+    scratch.write("w.in", "w2");
+    let mut engine = scratch.engine(&mut plugin);
+    let ends = drive(&mut engine, &[], 4).unwrap();
+    assert!(matches!(ends["w"], End::Ran(..)) && readers.iter().all(|reader| ends[reader] == KEPT), "{ends:?}");
+    let before = engine.looked_again();
+    assert_eq!(engine.went_up_early(true, readers[..1].iter().map(String::as_str)), None);
+    let one = engine.looked_again() - before;
+    assert!(one > 0, "a look at the path is not counted, so this shows nothing");
+    let before = engine.looked_again();
+    assert_eq!(engine.went_up_early(true, readers.iter().map(String::as_str)), None);
+    assert_eq!(engine.looked_again() - before, one, "looks for {READERS} units, where one unit takes {one}");
+    for reader in &readers {
+        assert_eq!(scratch.read(&format!("{reader}.out")), at(&scratch, UP));
+    }
+    // The engine keeps a look at the path, and then the file that it leads to goes.
+    let kept = engine.as_read(Instant::now(), SystemTime::now(), vec![file(UP)]).unwrap();
+    assert!(kept[0].1.is_some(), "the engine keeps no answer for the path, so this shows nothing: {kept:?}");
+    fs::remove_file(scratch.path("out/d0/m")).unwrap();
+    let went = engine.went_up_early(true, readers[..1].iter().map(String::as_str));
+    assert_eq!(went.map(|(unit, _)| unit).as_deref(), Some("r0"), "the look that was kept answered");
+}
+
 /// The load of the host read a file by a path that leads to what a unit makes and does not say so. `link` leads to
 /// `out/p/m`, which `m` makes in a run from nothing, and `u` is made from what the load read of it. The run must not end
 /// well with the old value, as it must not where the load read the path that says where it leads (the control).
