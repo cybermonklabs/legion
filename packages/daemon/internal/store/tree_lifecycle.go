@@ -144,14 +144,6 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
-		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStartRow)
-		if err != nil {
-			return err
-		}
-		if stop != 0 {
-			return fmt.Errorf("launch claim %s: start row %d at or before stop row %d: %w",
-				c.Token, c.LastStartRow, stop, supervise.ErrStartStopped)
-		}
 		return nil
 	}
 	if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) {
