@@ -45,6 +45,8 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
 		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
+
+		"OperatorClosedIn(" + bus.Stream + ")": OperatorClosedIn([]string{bus.Stream}, []string{bus.Stream}),
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["ProofFrontier("+list+")"] = frontier

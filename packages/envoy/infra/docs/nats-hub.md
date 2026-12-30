@@ -1966,8 +1966,13 @@ in at that level can publish on a subject of the list, except one with an exempt
 `packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
+Level 2 has the denies of level 1. It exempts the operator's users from some of them on a closed hub, one
+whose stores have not moved in yet. An auth service that offers no level above 1 also ignores the tag
+`closed` and lets every client in. So give a new hub that starts closed level 2, and lower the level
+only after the hub is open.
+
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-1`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-2`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.

@@ -88,6 +88,30 @@ func OperatorHeldIn(streams []string) Permissions {
 	return withRoleLeaseKeyDeny(WithFlowControlDeny(held), RoleLeaseKeys())
 }
 
+// OperatorClosedIn is what the operator user of a store account holds on a new hub that is closed
+// until its stores have moved in: OperatorHeldIn of streams, the streams the account stores, with the
+// create and the update of each. For each of mirrored, the ones among them that a mirror copies, it
+// holds the stored-message get, by which a move finds the last message for each consumer, the reads of
+// its consumers (MoveReaderRows) and the create, the reset and the delete of every one.
+// A session's consumer gets its name while the old hub runs and NATS grants no beginning of a name,
+// so these rows name the stream alone. No pull, acknowledgement or pause is among them.
+func OperatorClosedIn(streams, mirrored []string) Permissions {
+	grant := OperatorHeldIn(streams)
+	for _, stream := range streams {
+		grant.Publish = union(grant.Publish, []string{jsAPI + "STREAM.CREATE." + stream, jsAPI + "STREAM.UPDATE." + stream})
+	}
+	grant.Publish = union(grant.Publish, MoveReaderRows(mirrored))
+	for _, stream := range mirrored {
+		grant.Publish = union(grant.Publish, []string{
+			jsAPI + "STREAM.MSG.GET." + stream,
+			jsAPI + "CONSUMER.CREATE." + stream + ".>",
+			jsAPI + "CONSUMER.RESET." + stream + ".*",
+			jsAPI + "CONSUMER.DELETE." + stream + ".*",
+		})
+	}
+	return grant
+}
+
 // MoveSourceRows are the rows the held operator's user needs in the account a layout step's move
 // takes store, a stream by its name, out of: the store's snapshot, and the acknowledgements of the
 // chunks the snapshot sends, which nats-server sends to a deliver subject its requester chooses
@@ -109,6 +133,21 @@ func MoveDestinationRows(store string) []string {
 		"$JS.SNAPSHOT.RESTORE." + store + ".*",
 		jsAPI + "STREAM.DELETE." + store,
 	}
+}
+
+// MoveReaderRows are the reads of the consumers of each of streams, the streams a mirror copies: the
+// stream's info, its consumers' names and list, and each consumer's info. None reads a message.
+func MoveReaderRows(streams []string) []string {
+	var rows []string
+	for _, stream := range streams {
+		rows = append(rows,
+			jsAPI+"STREAM.INFO."+stream,
+			jsAPI+"CONSUMER.NAMES."+stream,
+			jsAPI+"CONSUMER.LIST."+stream,
+			jsAPI+"CONSUMER.INFO."+stream+".*",
+		)
+	}
+	return rows
 }
 
 // GlobalSourceMoveRows are the source rows (MoveSourceRows) of stores, the stores a step moves

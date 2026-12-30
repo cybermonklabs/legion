@@ -445,6 +445,10 @@ The three share one module, which pins their dependency versions, and one image;
   No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
   The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.
 
+- A new hub is closed until its stores have moved in: while its servers carry the tag `closed`, the auth service lets in the operator's own entry alone, as if the hold's row read `held`, and refuses everybody else.
+  The operator's rights to make and set each store, and to make, set back and delete the consumers of the two streams that a mirror copies, hang on that tag and never on a hold, since a hub in use would otherwise give them in every hold.
+  Only the command that moves the stores writes the tag and takes it out, so no deploy closes a hub in use or opens a closed one.
+
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
 
 ### The infrastructure module

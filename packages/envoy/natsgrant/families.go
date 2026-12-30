@@ -20,6 +20,7 @@ const (
 	writerFanout        = "kind:" + KindFanout
 	writerRoleStorage   = "kind:role-storage"
 	writerStoreOperator = "OperatorHeldIn"
+	writerClosedStore   = "OperatorClosedIn"
 )
 
 var writerHeldOperator = operatorBuilder(OperatorPhaseHeld)
@@ -62,8 +63,8 @@ func protectedFamilies() []protectedFamily {
 	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
 	list.unheard = true
 	return []protectedFamily{
-		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator),
-		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
+		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator, writerClosedStore),
+		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator, writerClosedStore),
 		family(native.ContextPrefix + ">"),
 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
 		list,
@@ -73,7 +74,7 @@ func protectedFamilies() []protectedFamily {
 		family(bus.RoleDeadLetterSubjects),
 		family(native.CatchupVisibilitySubject, writerCatchupStore),
 		family(envoyLane+"catchup.witness", writerCatchupStore),
-		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
+		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator, writerClosedStore),
 		family(envoyLane+"brokerwake.>", writerBrokerWake),
 		family(envoyLane + "mark.owner.>"),
 		family(envoyLane + "mark.*.*"),

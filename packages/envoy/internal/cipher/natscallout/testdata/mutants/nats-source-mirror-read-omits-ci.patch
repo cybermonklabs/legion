@@ -1,0 +1,14 @@
+# nats-source-mirror-read-omits-ci: before a hold, the operator of the old hub reads the consumers of the notification stream alone.
+# package: ./internal/cipher/natscallout/
+# must fail: TestReleasedOperatorReadsBothMirrorConsumerStates
+--- a/packages/envoy/internal/cipher/natscallout/placement.go
++++ b/packages/envoy/internal/cipher/natscallout/placement.go
+@@ -59,7 +59,7 @@
+ 	for _, step := range carriedSteps {
+ 		streams = append(streams, layouts[step].MirroredStreams(natslayout.SourceGlobal)...)
+ 	}
+-	return natsgrant.MoveReaderRows(streams), nil
++	return natsgrant.MoveReaderRows(streams[:1]), nil
+ })
+ 
+ // moveRows are the rows the operator user of account holds for the moves of layout's step beside

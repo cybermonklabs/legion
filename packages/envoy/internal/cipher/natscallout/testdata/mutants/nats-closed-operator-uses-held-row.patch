@@ -1,0 +1,19 @@
+# nats-closed-operator-uses-held-row: the tag closed is dropped where the operator is judged, so the hold's row alone decides, and before the hold a closed hub lets in no store account's user.
+# package: ./internal/cipher/natscallout/
+# must fail: TestClosedHubAdmitsOnlyItsVerifiedOperator
+# must fail: TestClosedOperatorCopiesReaderAtItsPosition
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -319,10 +319,8 @@
+ // decideOperator answers the operator entry's user. A closed hub answers each as while the hold's row
+ // reads held, and does not read the row, so a database that does not answer keeps nobody out of it.
+ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, closed bool, expiry time.Time) (Decision, error) {
+-	phase, holdErr := natsgrant.OperatorPhaseHeld, error(nil)
+-	if !closed {
+-		phase, holdErr = deps.Hold.phase(ctx)
+-	}
++	closed = false
++	phase, holdErr := deps.Hold.phase(ctx)
+ 	if holdErr != nil {
+ 		phase = natsgrant.OperatorPhaseReleased
+ 	}

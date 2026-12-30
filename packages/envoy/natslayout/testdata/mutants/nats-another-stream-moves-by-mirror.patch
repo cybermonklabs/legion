@@ -1,0 +1,15 @@
+# nats-another-stream-moves-by-mirror: the CI copy stream moves by a mirror too, so a closed hub gives the operator the calls on its consumers.
+# package: ./natslayout/
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestMirroredStreamsAreTheAccountsOwn
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -73,7 +73,7 @@
+ 
+ func (st store) moveMethod() MoveMethod {
+ 	switch st.stream {
+-	case bus.Stream, topology.CIEventsStream:
++	case bus.Stream, topology.CIEventsStream, topology.CICopiesStream:
+ 		return MoveByMirror
+ 	}
+ 	return MoveByBackupRestore

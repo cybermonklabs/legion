@@ -144,6 +144,15 @@ LOGIN = [
     "TestLoginSizeStartsWithAShortListAndNoHub",
 ]
 
+# keep
+CLOSED_OPERATOR = [
+    "TestClosedHubAdmitsOnlyItsVerifiedOperator",
+    "TestClosedOperatorCopiesReaderAtItsPosition",
+    "TestClosedOperatorCreatesAndUpdatesEachDestinationStore",
+    "TestReleasedOperatorReadsBothMirrorConsumerStates",
+    "TestServingOperatorCannotMutateCopiedProtectedReaders",
+]
+
 go_library(
     name = "natscallout",
     srcs = [
@@ -203,6 +212,7 @@ go_test(
         "answerkeys_test.go",
         "callout_test.go",
         "clickhouse_test.go",
+        "closed_operator_test.go",
         "consumer_drill_test.go",
         "deadline_test.go",
         "decide_test.go",
@@ -256,7 +266,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + CLOSED_OPERATOR),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]),

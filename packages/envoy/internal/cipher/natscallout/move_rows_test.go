@@ -24,17 +24,32 @@ func declaredLayout(t testing.TB, step natslayout.Step) natslayout.Layout {
 	return layout
 }
 
+// mirroredStreams are the streams that a mirror copies to the new hub, by the store account that
+// takes each, written by hand apart from the declaration.
+var mirroredStreams = map[string]string{"JETSTREAM": "ENVOY_NOTIFICATIONS", "STORE": "ENVOY_CI_EVENTS"}
+
+// mirrorReaderAdditions are the reads of both mirrored streams' consumers that Operator(released)
+// lacks, written by hand apart from natsgrant.MoveReaderRows.
+var mirrorReaderAdditions = []string{
+	"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+	"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.CONSUMER.NAMES.ENVOY_CI_EVENTS",
+	"$JS.API.CONSUMER.LIST.ENVOY_CI_EVENTS", "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.*",
+}
+
 // noTagOperatorGrant is the grant the operator's user service is answered with in phase from a
-// server with no step tag: the phase's grant, and while held, as its one addition, the source rows
-// of every declared step's moves out of the global account that Operator(held) lacks
-// (globalSourceAdditions).
+// server with no step tag: the phase's grant, and as its one addition, while released, the reads of
+// the mirrored streams' consumers (mirrorReaderAdditions), and while held, the source rows of every
+// declared step's moves out of the global account that Operator(held) lacks (globalSourceAdditions).
 func noTagOperatorGrant(t testing.TB, phase natsgrant.OperatorPhase) natsgrant.Permissions {
 	t.Helper()
 	grant := natsgrant.Operator(phase)
-	if phase != natsgrant.OperatorPhaseHeld {
-		return grant
+	switch phase {
+	case natsgrant.OperatorPhaseReleased:
+		return with(grant, mirrorReaderAdditions, nil)
+	case natsgrant.OperatorPhaseHeld:
+		return with(grant, globalSourceAdditions(t), nil)
 	}
-	return with(grant, globalSourceAdditions(t), nil)
+	return grant
 }
 
 // globalSourceAdditions are the source rows of every declared step's moves out of the global
@@ -84,6 +99,31 @@ func TestTheGlobalSourceRowsAreOnlyTheAdditions(t *testing.T) {
 	}
 }
 
+// Before a hold, and while its row cannot be read, the operator's user service with no step tag, in
+// the account that holds every store of the old hub, also holds the reads of the consumers of both
+// streams that a mirror copies. It holds them there alone: neither the prepare phase nor the held
+// phase, which lists every stream's consumers itself, gains one, and under a step tag no phase does.
+func TestTheMirrorReaderRowsAreTheOldHubsAlone(t *testing.T) {
+	t.Parallel()
+	r := newPlacementRig(t, config.NATSOperator)
+	granted := func(tags ...string) natsgrant.Permissions {
+		decision, _, refused := r.placed(t, operatorService, tags...)
+		require.Nil(t, refused, "the operator's service user from a server tagged %q", tags)
+		return decision.Grant
+	}
+	r.hold.set(holdAnswer{})
+	require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseReleased), granted(), "the grant while the hold row cannot be read")
+	for _, phase := range operatorPhases {
+		r.setPhase(t, phase)
+		require.Equal(t, noTagOperatorGrant(t, phase), granted(), "the grant with no step tag under %s", phase)
+		for step, tag := range stepTags {
+			for _, row := range mirrorReaderAdditions {
+				require.NotContains(t, granted(tag).Publish, row, "the grant at %s under %s", step, phase)
+			}
+		}
+	}
+}
+
 // storeOperatorGrant is the grant the operator user of the store account declared is answered with
 // under a hold at layout's step: the held operator's rows of the streams the account holds
 // (natsgrant.OperatorHeldIn) and, after them, the destination rows (natsgrant.MoveDestinationRows)
@@ -99,6 +139,36 @@ func storeOperatorGrant(layout natslayout.Layout, declared natslayout.Account) n
 			if !slices.Contains(grant.Publish, row) {
 				grant.Publish = append(grant.Publish, row)
 			}
+		}
+	}
+	return grant
+}
+
+// closedStoreGrant is the grant the operator user of the store account declared is answered with on a
+// closed hub at layout's step, written by hand apart from natsgrant.OperatorClosedIn: its grant under a
+// hold (storeOperatorGrant), the create and the update of each stream the account holds, the snapshot of
+// each store that a move brings into it and, for the account's mirrored stream (mirroredStreams), the
+// stored-message get, the reads of its consumers and the create, the reset and the delete of every one,
+// each once.
+func closedStoreGrant(layout natslayout.Layout, declared natslayout.Account) natsgrant.Permissions {
+	grant := storeOperatorGrant(layout, declared)
+	var rows []string
+	for _, stream := range declared.JetStream.Streams {
+		rows = append(rows, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
+	}
+	for _, m := range layout.Moves {
+		if m.To == declared.Name {
+			rows = append(rows, "$JS.API.STREAM.SNAPSHOT."+m.Store, "$JS.SNAPSHOT.ACK."+m.Store+".>")
+		}
+	}
+	if stream, ok := mirroredStreams[declared.Name]; ok {
+		rows = append(rows, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.STREAM.INFO."+stream, "$JS.API.CONSUMER.NAMES."+stream, "$JS.API.CONSUMER.LIST."+stream,
+			"$JS.API.CONSUMER.INFO."+stream+".*", "$JS.API.CONSUMER.CREATE."+stream+".>", "$JS.API.CONSUMER.RESET."+stream+".*",
+			"$JS.API.CONSUMER.DELETE."+stream+".*")
+	}
+	for _, row := range rows {
+		if !slices.Contains(grant.Publish, row) {
+			grant.Publish = append(grant.Publish, row)
 		}
 	}
 	return grant
@@ -185,7 +255,7 @@ func TestEachMovedStoreRowSitsInItsTwoAccountsOnly(t *testing.T) {
 	shared := []string{"$JS.API.STREAM.DELETE.*", "$JS.API.CONSUMER.DELETE.*.*"}
 	const step = natslayout.StepContainment
 	layout := declaredLayout(t, step)
-	require.Contains(t, layout.Moves, natslayout.Move{Store: "ENVOY_MAILBOXES", From: natslayout.SourceGlobal, To: natslayout.MailboxesAccount})
+	require.Contains(t, layout.Moves, natslayout.Move{Store: "ENVOY_MAILBOXES", From: natslayout.SourceGlobal, To: natslayout.MailboxesAccount, Method: natslayout.MoveByBackupRestore})
 	r := newPlacementRig(t, config.NATSOperator)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	placed := heldPlacements(t, r, string(step))
@@ -218,5 +288,57 @@ func TestEachMovedStoreRowSitsInItsTwoAccountsOnly(t *testing.T) {
 			}
 		}
 		require.Len(t, held, 2, "%s's move from %s to %s has a placed user in %v only", m.Store, m.From, m.To, held)
+	}
+}
+
+// On a closed hub the operator user of each move's destination account, and of no other, holds the
+// store's create, update, restore with its chunks and delete, and for a mirrored stream the create, the
+// reset and the delete of every consumer. Each is admitted by the answered user's allow and refused by
+// no deny of it, judged by nats-server's matcher. The deletes that an account's user holds for its
+// whole account, and the one consumer create that the operator's user in CLIENTS holds in the prepare
+// phase, are not counted as another account's row.
+func TestEachClosedHubRowSitsInItsStoreAccountOnly(t *testing.T) {
+	t.Parallel()
+	shared := []string{"$JS.API.STREAM.DELETE.*", "$JS.API.CONSUMER.DELETE.*.*", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*"}
+	layout := declaredLayout(t, natslayout.StepContainment)
+	r := newPlacementRig(t, config.NATSOperator)
+	r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	users := []string{natscred.ServiceUser, natscred.HoldCensusUser}
+	for user := range storeOperatorUsers["containment"] {
+		users = append(users, user)
+	}
+	var placed []placedGrant
+	for _, user := range users {
+		_, answered, refused := r.placed(t, natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}, containmentTag, closedTag)
+		require.Nil(t, refused, "%s on the closed hub", user)
+		placed = append(placed, placedGrant{user: user, account: answered.Audience, grant: natsgrant.Permissions{Publish: answered.Pub.Allow, PublishDeny: answered.Pub.Deny}})
+	}
+	require.NotEmpty(t, layout.Moves)
+	for _, m := range layout.Moves {
+		rows := []string{"$JS.API.STREAM.CREATE." + m.Store, "$JS.API.STREAM.UPDATE." + m.Store, "$JS.API.STREAM.RESTORE." + m.Store,
+			"$JS.SNAPSHOT.RESTORE." + m.Store + ".x", "$JS.API.STREAM.DELETE." + m.Store}
+		if mirroredStreams[m.To] == m.Store {
+			for _, name := range []string{"clickhouse-notifications", "listener-example-hub", "s-ses_a"} {
+				consumer := m.Store + "." + name
+				rows = append(rows, "$JS.API.CONSUMER.CREATE."+consumer, "$JS.API.CONSUMER.CREATE."+consumer+".notifications.x",
+					"$JS.API.CONSUMER.RESET."+consumer, "$JS.API.CONSUMER.DELETE."+consumer)
+			}
+		}
+		holders := 0
+		for _, p := range placed {
+			if p.account == m.To {
+				holders++
+				for _, row := range rows {
+					require.True(t, admits(p.grant, row), "%s in %s is refused %s", p.user, p.account, row)
+				}
+				continue
+			}
+			others := p.grant
+			others.Publish = slices.DeleteFunc(slices.Clone(others.Publish), func(entry string) bool { return slices.Contains(shared, entry) })
+			for _, row := range rows {
+				require.False(t, admits(others, row), "%s in %s holds %s, a row of %s", p.user, p.account, row, m.To)
+			}
+		}
+		require.Equal(t, 1, holders, "the operator's users in %s", m.To)
 	}
 }

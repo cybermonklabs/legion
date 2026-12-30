@@ -156,6 +156,9 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 	if subject.step != "" {
 		tags = []string{stepTags[string(subject.step)]}
 	}
+	if subject.closed {
+		tags = append(tags, closedTag)
+	}
 	req := r.request(t, occupant, tags)
 	req.UserNkey, req.ServerID, req.ClientName = r.userKey, r.server, r.clientName
 	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
@@ -186,6 +189,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 		held := []string{natscred.HoldCensusUser}
 		for user := range storeOperatorUsers[string(step)] {
 			held = append(held, user)
+			subjects = append(subjects, answerSubject{kind: "operator", user: user, closed: true, step: step})
 		}
 		for _, user := range held {
 			subjects = append(subjects, answerSubject{kind: "operator", user: user, phase: "held", step: step})
@@ -309,6 +313,7 @@ func TestLoginSizeNamesTheClient(t *testing.T) {
 		{answerSubject{kind: "session", path: "native", step: "containment"}, "kind session (path native, layout step containment)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held"}, "kind operator (user example-user, hold phase held)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held", step: "containment"}, "kind operator (user example-user, hold phase held, layout step containment)"},
+		{answerSubject{kind: "operator", user: "example-user", closed: true, step: "containment"}, "kind operator (user example-user, closed hub, layout step containment)"},
 	} {
 		require.Equal(t, row.want, row.subject.String())
 	}

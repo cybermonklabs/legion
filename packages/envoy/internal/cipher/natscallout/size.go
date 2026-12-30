@@ -36,6 +36,7 @@ type answerSubject struct {
 	kind, user string
 	path       sessionpath.Path
 	phase      natsgrant.OperatorPhase
+	closed     bool
 	step       natslayout.Step
 }
 
@@ -45,7 +46,13 @@ func (s answerSubject) String() string {
 		details = append(details, "path "+string(s.path))
 	}
 	if s.user != "" {
-		details = append(details, "user "+s.user, "hold phase "+string(s.phase))
+		details = append(details, "user "+s.user)
+	}
+	if s.phase != "" {
+		details = append(details, "hold phase "+string(s.phase))
+	}
+	if s.closed {
+		details = append(details, "closed hub")
 	}
 	if s.step != natslayout.StepNone {
 		details = append(details, "layout step "+string(s.step))
@@ -187,7 +194,12 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		for _, user := range entry.Users() {
 			for _, phase := range natsgrant.OperatorPhases() {
 				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user, phase: phase}, service, func(layout natslayout.Layout) (Decision, bool, error) {
-					return operatorDecision(entry, user, layout, phase)
+					return operatorDecision(entry, user, layout, false, phase)
+				}})
+			}
+			if natslayout.IsOperatorUser(user) {
+				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user, closed: true}, service, func(layout natslayout.Layout) (Decision, bool, error) {
+					return operatorDecision(entry, user, layout, true, natsgrant.OperatorPhaseHeld)
 				}})
 			}
 		}

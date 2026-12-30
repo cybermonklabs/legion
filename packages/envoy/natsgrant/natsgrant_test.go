@@ -1051,10 +1051,11 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	}
 	require.Contains(t, declared, "ENVOY_CI_EVENTS")
 	const (
-		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
-		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
+		cut    = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
+		kept   = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
+		closed = "no cut: the auth service lets the operator alone into a closed hub, whose stores the operator makes before the hold"
 	)
-	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept}
+	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept, "OperatorClosedIn(ENVOY_NOTIFICATIONS)": closed}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}
@@ -1233,7 +1234,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
 			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
-			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
+			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn" || fn == "OperatorClosedIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}
 }
