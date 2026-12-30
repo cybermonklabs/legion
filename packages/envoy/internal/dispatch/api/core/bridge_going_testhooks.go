@@ -22,6 +22,8 @@ type DeciderFieldsForTest struct {
 	Timeout time.Duration
 }
 
+var GoingCLIOnlyForTest = GoingCLIOnly
+
 const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
@@ -32,7 +34,11 @@ const GoingGrantSessionEndedForTest = goingGrantSessionEnded
 
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
+var GoingOneOfArgumentsForTest = goingOneOfArguments
+
 const GoingReplyFrameForTest = goingReplyFrame
+
+var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
