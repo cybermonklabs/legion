@@ -478,7 +478,7 @@ func repoOwnerRow(rule copyTableRule) (owned, private string) {
 	return "(" + strings.Join(owners, " or ") + ")", "(" + strings.Join(privates, " or ") + ")"
 }
 
-func repositoryOwnersSQL(byTable map[string][]copyRepoColumn, selection string) string {
+func repositoryOwnersSQL(selection string) string {
 	var owners []string
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
 		rule := copyRules[table]
@@ -490,9 +490,6 @@ func repositoryOwnersSQL(byTable map[string][]copyRepoColumn, selection string) 
 			continue
 		}
 		for _, col := range rule.RepoCols {
-			if !copyHoldsColumn(byTable, table, col) {
-				continue
-			}
 			c := "t." + quoteIdent(col)
 			owners = append(owners, fmt.Sprintf("select %s, %s from %s t where %s and %s <> ''", copyRepoNameSQL(c), private, quoteIdent(table), owned, c))
 		}
@@ -510,15 +507,15 @@ forks as (
 ` + selection
 }
 
-func privateRepositoriesSQL(byTable map[string][]copyRepoColumn) string {
-	return repositoryOwnersSQL(byTable, `select repo from named where private
+func privateRepositoriesSQL() string {
+	return repositoryOwnersSQL(`select repo from named where private
 union
 select f.repo from forks f where not exists (select 1 from named n where n.repo = f.repo and not n.private)
 order by 1`)
 }
 
-func publicRepositoriesSQL(byTable map[string][]copyRepoColumn) string {
-	return repositoryOwnersSQL(byTable, `select repo from named where not private order by 1`)
+func publicRepositoriesSQL() string {
+	return repositoryOwnersSQL(`select repo from named where not private order by 1`)
 }
 
 const copyRepositoryImageDraws = 64
@@ -555,11 +552,7 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 		return renamesOf(), reseedDocuments(ctx, database, saved.Reseed)
 	}
 	pool := database.Pool
-	byTable, err := keptTextColumns(ctx, pool)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := pool.Query(ctx, privateRepositoriesSQL(byTable), privateProjects)
+	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
 	if err != nil {
 		return nil, fmt.Errorf("read the private repositories: %w", err)
 	}
@@ -571,13 +564,17 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	if err != nil {
 		return nil, err
 	}
-	rows, err = pool.Query(ctx, publicRepositoriesSQL(byTable), privateProjects)
+	rows, err = pool.Query(ctx, publicRepositoriesSQL(), privateProjects)
 	if err != nil {
 		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
 	}
 	public, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
+	byTable, err := keptTextColumns(ctx, pool)
+	if err != nil {
+		return nil, err
 	}
 	saved.Repos, saved.Names = repos, make([]string, len(repos))
 	for i, repo := range repos {
@@ -612,7 +609,7 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	if err != nil {
 		return nil, err
 	}
-	if err := blankUnnamedRepoValues(ctx, tx, byTable, privateProjects); err != nil {
+	if err := blankUnnamedRepoValues(ctx, tx, privateProjects); err != nil {
 		return nil, err
 	}
 	saved.Reseed = reseed
@@ -622,7 +619,7 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	return renames, reseedDocuments(ctx, database, reseed)
 }
 
-func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, privateProjects []string) error {
+func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
 		rule := copyRules[table]
 		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(rule.RepoCols) == 0 {
@@ -633,9 +630,6 @@ func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, byTable map[string][
 			continue
 		}
 		for _, col := range rule.RepoCols {
-			if !copyHoldsColumn(byTable, table, col) {
-				continue
-			}
 			c := quoteIdent(col)
 			if _, err := tx.Exec(ctx, fmt.Sprintf(`update %[1]s t set %[2]s = regexp_replace(t.%[2]s, '[^\n]', 'x', 'g')
 				where %[3]s and t.%[2]s <> '' and t.%[2]s !~ $2 and t.%[2]s !~* $3`, quoteIdent(table), c, private),
