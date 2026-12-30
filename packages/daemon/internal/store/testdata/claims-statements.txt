@@ -97,6 +97,7 @@ internal/store Store.PutClaimActivity 1 token
 internal/store Store.PutClaimStep 1 token
 internal/store Store.ReadClaim 1 token
 internal/store Store.RecordClaimsTx 1 live
+internal/store Store.ReleaseDelivery 1 token
 internal/store Store.ReleasePodReplacement 1 token
 internal/store Store.RetireObsoleteWorkAtBoot 1 issue-probe
 internal/store Store.ShownClaimsPage 1 shown
@@ -104,6 +105,7 @@ internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token
 internal/store Store.StoredClaimMayRunIn 1 token
 internal/store Store.TreeLiveClaims 1 tree-live
+internal/store Store.TreeOfRetaken 1 token
 internal/store UnappliedLaunchesTx 1 launch-replay
 internal/store advancePhaseWork 1 token
 internal/store advancePhaseWork 2 token

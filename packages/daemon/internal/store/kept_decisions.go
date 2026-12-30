@@ -42,6 +42,19 @@ func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Tok
 	return nil
 }
 
+func putBackWhatAConfirmationTold(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
+	var told []byte
+	err := tx.QueryRow(ctx, `select kept_decisions from pending_task_deliveries
+		where claim_token = $1 and delivery_id = $2 and confirmed_at is not null for update`, string(token), delivery).Scan(&told)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read what the confirmation of delivery %s on %s told: %w", delivery, token, err)
+	}
+	return putBackARetakenConfirmation(ctx, tx, token, delivery, told)
+}
+
 func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
 	if len(kept) == 0 {
 		return nil
@@ -51,10 +64,10 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 		string(token), delivery); err != nil {
 		return fmt.Errorf("move what the task of %s held to delivery %s: %w", token, delivery, err)
 	}
-	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_delivery = $2
+	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
 		where held_by_claim = $1 and held_by_delivery is not null and held_by_delivery <> $2`,
 		string(token), delivery); err != nil {
-		return fmt.Errorf("move the approval the task of %s held to delivery %s: %w", token, delivery, err)
+		return fmt.Errorf("release the approval that the task before delivery %s held for %s: %w", delivery, token, err)
 	}
 	if _, err := tx.Exec(ctx, `update parked_decisions set claimed_by = null, held_by_claim = $1, held_by_delivery = $2
 		from jsonb_to_recordset(coalesce($3::jsonb -> 'decisions', '[]'::jsonb)) as named (ref text, at timestamptz),
@@ -67,8 +80,10 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 		return fmt.Errorf("hold what the task queued on %s as delivery %s names: %w", token, delivery, err)
 	}
 	if _, err := tx.Exec(ctx, `update readmitted_approvals set claimed_by = null, held_by_claim = $1, held_by_delivery = $2
-		from claims holder, (select ($3::jsonb ->> 'approved')::int as approved, ($3::jsonb ->> 'latest')::int as latest) as named
+		from claims holder, (select coalesce(nullif($3::jsonb ->> 'step', ''), 'spec') as step, coalesce($3::jsonb ->> 'artifact', '') as artifact,
+			($3::jsonb ->> 'approved')::int as approved, ($3::jsonb ->> 'latest')::int as latest) as named
 		where holder.token = $1 and readmitted_approvals.issue = holder.tree
+		and readmitted_approvals.step = named.step and readmitted_approvals.artifact = named.artifact
 		and readmitted_approvals.approved_version = named.approved and readmitted_approvals.latest_version = named.latest
 		and (readmitted_approvals.held_by_claim = $1 or readmitted_approvals.claimed_by = any(holder.delivered_rows)
 			or (readmitted_approvals.claimed_by is null and readmitted_approvals.held_by_claim is null))`,
@@ -91,15 +106,50 @@ func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 			return fmt.Errorf("tell what the delivery %s on %s held: %w", delivery, token, err)
 		}
 	}
-	return releaseKeptDecisions(ctx, tx, token, delivery)
+	_, err := releaseKeptDecisions(ctx, tx, token, delivery)
+	return err
 }
 
-func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
+func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) (released bool, err error) {
 	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		if _, err := tx.Exec(ctx, `update `+table+` set held_by_claim = null, held_by_delivery = null
-			where held_by_claim = $1 and held_by_delivery = $2`, string(token), delivery); err != nil {
-			return fmt.Errorf("leave what the delivery %s on %s held kept: %w", delivery, token, err)
+		freed, err := tx.Exec(ctx, `update `+table+` set held_by_claim = null, held_by_delivery = null
+			where held_by_claim = $1 and held_by_delivery = $2`, string(token), delivery)
+		if err != nil {
+			return false, fmt.Errorf("leave what the delivery %s on %s held kept: %w", delivery, token, err)
+		}
+		released = released || freed.RowsAffected() > 0
+	}
+	return released, nil
+}
+
+// ReleaseDelivery gives back what delivery holds for the claim token. With takenBack it first owes again the
+// decisions that the stored confirmation of delivery told. It answers whether it gave anything back, and the
+// claim's tree then.
+func (s *Store) ReleaseDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, takenBack bool) (tree string, released bool, err error) {
+	if takenBack {
+		if err := putBackWhatAConfirmationTold(ctx, tx, token, delivery); err != nil {
+			return "", false, err
 		}
 	}
-	return nil
+	if released, err = releaseKeptDecisions(ctx, tx, token, delivery); err != nil || !released {
+		return "", false, err
+	}
+	if err := tx.QueryRow(ctx, "select tree from claims where token = $1", string(token)).Scan(&tree); err != nil {
+		return "", false, fmt.Errorf("read the tree of %s, whose delivery %s gave back what it held: %w", token, delivery, err)
+	}
+	return tree, true, nil
+}
+
+// TreeOfRetaken answers the tree of the claim token where the store has delivery as its task and has it
+// confirmed. An unconfirmed write of that task then takes the confirmation back.
+func (s *Store) TreeOfRetaken(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) (tree string, retaken bool, err error) {
+	err = tx.QueryRow(ctx, `select holder.tree from pending_task_deliveries pending join claims holder on holder.token = pending.claim_token
+		where pending.claim_token = $1 and pending.delivery_id = $2 and pending.confirmed_at is not null`, string(token), delivery).Scan(&tree)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read whether the delivery %s on %s was confirmed: %w", delivery, token, err)
+	}
+	return tree, true, nil
 }

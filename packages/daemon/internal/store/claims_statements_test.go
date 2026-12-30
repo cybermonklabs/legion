@@ -513,6 +513,18 @@ func fixtureRows() []planRow {
 				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
 				return err
 			})),
+		one("internal/store Store.ReleaseDelivery 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
+			if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
+				values ($1, 'criteria', '', 1, 2, $2, 'delivery-1')`, planIssue, string(planToken)); err != nil {
+				return err
+			}
+			_, _, err := f.st.ReleaseDelivery(ctx, tx, planToken, "delivery-1", false)
+			return err
+		})),
+		one("internal/store Store.TreeOfRetaken 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
+			_, _, err := f.st.TreeOfRetaken(ctx, tx, planToken, "delivery-1")
+			return err
+		})),
 		one("internal/store Store.TreeLiveClaims 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project", "tree"}, Rows: planTreeLive}),
 			func(ctx context.Context, f *planFixture) error {

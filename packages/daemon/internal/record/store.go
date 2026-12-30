@@ -555,31 +555,31 @@ func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) 
 	return parkedDecisions(ctx, tx, tree, false)
 }
 
-func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
+// UnclaimedKept answers what is owed to tree and no message holds: its decisions, and the approval of
+// each design step in the order of DesignSteps.
+func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, []KeptApproval, error) {
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
 		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
-		return nil, KeptApproval{}, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
+		return nil, nil, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
 	}
-	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, tree); err != nil {
-		return nil, KeptApproval{}, fmt.Errorf("lock the approval kept for %s: %w", tree, err)
+	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 order by step for update`, tree); err != nil {
+		return nil, nil, fmt.Errorf("lock the approvals kept for %s: %w", tree, err)
 	}
 	decisions, err := parkedDecisions(ctx, tx, tree, true)
 	if err != nil {
-		return nil, KeptApproval{}, err
+		return nil, nil, err
 	}
-	var approval KeptApproval
-	err = tx.QueryRow(ctx, `select step, readmitted_approvals.artifact, approved_version, latest_version from readmitted_approvals
+	rows, err := tx.Query(ctx, `select step, readmitted_approvals.artifact, approved_version, latest_version from readmitted_approvals
 		join issues owner on owner.key = readmitted_approvals.issue
-		where readmitted_approvals.issue = $1 and `+string(approvalNameable), tree).Scan(&approval.Step, &approval.Artifact,
-		&approval.Approved, &approval.Latest)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, KeptApproval{}, fmt.Errorf("read the approval kept for %s: %w", tree, err)
+		where readmitted_approvals.issue = $1 and `+string(approvalNameable)+` order by array_position($2::text[], step)`, tree, DesignSteps())
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the approvals kept for %s: %w", tree, err)
 	}
-	// kept for one release: design-gate-rows
-	if err == nil && !approval.Step.Valid() {
-		approval = KeptApproval{}
+	approvals, err := pgx.CollectRows(rows, pgx.RowToStructByPos[KeptApproval])
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the approvals kept for %s: %w", tree, err)
 	}
-	return decisions, approval, nil
+	return decisions, approvals, nil
 }
 
 func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool) ([]ParkedDecision, error) {
@@ -608,10 +608,12 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 	return decisions, nil
 }
 
+// KeepReadmittedApproval keeps the approval of its design step for root in the place of an earlier one of
+// that step, free of any claim or hold.
 func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
 	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ($1, $2, $3, $4, $5)
-		on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
+		on conflict (issue, step) do update set artifact = excluded.artifact,
 		approved_version = excluded.approved_version, latest_version = excluded.latest_version,
 		claimed_by = null, held_by_claim = null, held_by_delivery = null`,
 		root, string(approval.Step), approval.Artifact, approval.Approved, approval.Latest); err != nil {
@@ -624,7 +626,7 @@ func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
 	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ($1, $2, $3, $4, $5)
-		on conflict (issue) do nothing`,
+		on conflict (issue, step) do nothing`,
 		root, string(approval.Step.OrSpec()), approval.Artifact, approval.Approved, approval.Latest); err != nil {
 		return fmt.Errorf("owe the approval of %s's %s step at version %d again: %w", root, approval.Step.OrSpec(), approval.Approved, err)
 	}
@@ -633,8 +635,7 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 
 // DropReadmittedApprovalOf drops the approval kept for root where it is of one of steps.
 func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {
-	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and coalesce(nullif(step, ''), $2) = any($3::text[])",
-		root, string(DesignStepSpec), steps); err != nil {
+	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and step = any($2::text[])", root, steps); err != nil {
 		return fmt.Errorf("drop the approval kept for %s of the steps %v: %w", root, steps, err)
 	}
 	return nil
@@ -642,7 +643,7 @@ func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root
 
 func (s *Postgres) DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error {
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1", root); err != nil {
-		return fmt.Errorf("drop the approval kept for %s: %w", root, err)
+		return fmt.Errorf("drop the approvals kept for %s: %w", root, err)
 	}
 	return nil
 }
@@ -656,15 +657,19 @@ func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree
 	return tag.RowsAffected() == 1, nil
 }
 
-func (s *Postgres) ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error) {
-	err = tx.QueryRow(ctx, "select approved_version, latest_version from readmitted_approvals where issue = $1", root).Scan(&approved, &latest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, nil
-	}
+// ReadmittedApprovals answers every approval kept for root, claimed or held ones too, in the order of
+// DesignSteps.
+func (s *Postgres) ReadmittedApprovals(ctx context.Context, tx pgx.Tx, root string) ([]KeptApproval, error) {
+	rows, err := tx.Query(ctx, `select step, artifact, approved_version, latest_version from readmitted_approvals
+		where issue = $1 order by array_position($2::text[], step)`, root, DesignSteps())
 	if err != nil {
-		return 0, 0, fmt.Errorf("read the approval kept for %s: %w", root, err)
+		return nil, fmt.Errorf("read the approvals kept for %s: %w", root, err)
 	}
-	return approved, latest, nil
+	approvals, err := pgx.CollectRows(rows, pgx.RowToStructByPos[KeptApproval])
+	if err != nil {
+		return nil, fmt.Errorf("read the approvals kept for %s: %w", root, err)
+	}
+	return approvals, nil
 }
 
 func keptMarks(kept KeptDecisions) ([]string, []time.Time) {
@@ -696,13 +701,15 @@ func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree strin
 		claimed, err := tx.Exec(ctx, `update readmitted_approvals set claimed_by = $4, held_by_claim = null, held_by_delivery = null
 			from issues owner
 			where owner.key = readmitted_approvals.issue and readmitted_approvals.issue = $1
-			and approved_version = $2 and latest_version = $3 and `+string(approvalNameable),
-			tree, kept.Approved, kept.Latest, row)
+			and approved_version = $2 and latest_version = $3 and step = $5 and readmitted_approvals.artifact = $6
+			and `+string(approvalNameable),
+			tree, kept.Approved, kept.Latest, row, string(kept.Step.OrSpec()), kept.Artifact)
 		if err != nil {
 			return fmt.Errorf("claim the approval named to %s for outbox row %d: %w", tree, row, err)
 		}
 		if claimed.RowsAffected() != 1 {
-			return fmt.Errorf("outbox row %d names the approval kept for %s and could not claim it: a row names only what it claims", row, tree)
+			return fmt.Errorf("outbox row %d names the approval of the %s step kept for %s and could not claim it: a row names only what it claims",
+				row, kept.Step.OrSpec(), tree)
 		}
 	}
 	return nil
@@ -745,8 +752,8 @@ func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue str
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where ref = any($1::text[]) order by issue, ref for update`, refs); err != nil {
 		return fmt.Errorf("lock the decisions that the notice of outbox row %d names: %w", source, err)
 	}
-	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, issue); err != nil {
-		return fmt.Errorf("lock the approval that the notice of outbox row %d names: %w", source, err)
+	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 order by step for update`, issue); err != nil {
+		return fmt.Errorf("lock the approvals kept for the issue that the notice of outbox row %d names: %w", source, err)
 	}
 	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
 		if _, err := tx.Exec(ctx, `update `+table+` set claimed_by = null where claimed_by in (select id from outbox
@@ -783,11 +790,40 @@ func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token cl
 func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
 	approval KeptApproval) error {
 	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
-		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5`,
-		tree, approval.Approved, approval.Latest, string(token), delivery); err != nil {
+		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5
+		and step = $6 and artifact = $7`,
+		tree, approval.Approved, approval.Latest, string(token), delivery, string(approval.Step.OrSpec()), approval.Artifact); err != nil {
 		return fmt.Errorf("release the approval of %s the task %s held for %s names: %w", tree, delivery, token, err)
 	}
 	return nil
+}
+
+// ReleaseUnnamedApproval gives back each approval of tree that delivery holds for token and that is not
+// named, and answers whether there was one.
+func (s *Postgres) ReleaseUnnamedApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
+	named KeptApproval) (bool, error) {
+	released, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
+		where issue = $1 and held_by_claim = $2 and held_by_delivery = $3
+		and (step, artifact, approved_version, latest_version) is distinct from ($4::text, $5::text, $6::integer, $7::integer)`,
+		tree, string(token), delivery, string(named.Step.OrSpec()), named.Artifact, named.Approved, named.Latest)
+	if err != nil {
+		return false, fmt.Errorf("release the approvals of %s that the delivery %s on %s holds and does not name: %w", tree, delivery, token, err)
+	}
+	return released.RowsAffected() > 0, nil
+}
+
+func (s *Postgres) HoldsApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
+	approval KeptApproval) (held bool, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
+	if err := tx.QueryRow(ctx, `select exists (select 1 from readmitted_approvals
+		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5
+		and step = $6 and artifact = $7)`,
+		tree, approval.Approved, approval.Latest, string(token), delivery, string(approval.Step.OrSpec()), approval.Artifact).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the delivery %s on %s holds the approval of %s that it names: %w", delivery, token, tree, err)
+	}
+	return held, nil
 }
 
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
@@ -868,7 +904,7 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 		deleted, err := tx.Exec(ctx, `delete from readmitted_approvals using issues owner
 			where owner.key = readmitted_approvals.issue and owner.tree = $1 and readmitted_approvals.issue = $1
 			and approved_version = $2 and latest_version = $3 and (claimed_by = $4 or claimed_by is null)
-			and coalesce(nullif(step, ''), 'spec') = $5 and ($6 = '' or readmitted_approvals.artifact = $6)`,
+			and step = $5 and readmitted_approvals.artifact = $6`,
 			tree, kept.Approved, kept.Latest, row, string(kept.Step.OrSpec()), kept.Artifact)
 		if err != nil {
 			return KeptDecisions{}, fmt.Errorf("tell the approval named to %s: %w", tree, err)
@@ -884,8 +920,8 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 // it did. An admission that keeps the approval for a new run clears the claim.
 func (s *Postgres) ForgetClaimedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval, row int64) (bool, error) {
 	deleted, err := tx.Exec(ctx, `delete from readmitted_approvals
-		where issue = $1 and approved_version = $2 and latest_version = $3 and claimed_by = $4`,
-		root, approval.Approved, approval.Latest, row)
+		where issue = $1 and approved_version = $2 and latest_version = $3 and claimed_by = $4 and step = $5 and artifact = $6`,
+		root, approval.Approved, approval.Latest, row, string(approval.Step.OrSpec()), approval.Artifact)
 	if err != nil {
 		return false, fmt.Errorf("tell the approval that outbox row %d claims for %s: %w", row, root, err)
 	}

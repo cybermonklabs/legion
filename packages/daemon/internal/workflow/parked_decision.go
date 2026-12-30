@@ -64,18 +64,26 @@ func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) 
 	return store.Issue(ctx, tx, issue.Tree)
 }
 
+// ParkedDecisionTask words what root is owed and no message holds, and answers what it names: each
+// decision, and the approval of the first design step that can be told. A message names one approval, so
+// an approval that cannot be told now does not hold back the other step's.
 func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) (string, *record.KeptDecisions, error) {
-	decisions, approval, err := store.UnclaimedKept(ctx, tx, root.Key)
+	decisions, approvals, err := store.UnclaimedKept(ctx, tx, root.Key)
 	if err != nil {
 		return "", nil, err
 	}
-	owed := record.KeptDecisions{KeptApproval: approval}
+	var owed record.KeptDecisions
 	for _, d := range decisions {
 		owed.Decisions = append(owed.Decisions, d.Mark())
 	}
-	gates, err := ForgetSuperseded(ctx, tx, store, steps, root.Key, owed)
+	gates, err := ForgetSuperseded(ctx, tx, store, steps, root.Key, owed.Decisions, approvals...)
 	if err != nil {
 		return "", nil, err
+	}
+	if first := slices.IndexFunc(approvals, func(approval record.KeptApproval) bool {
+		return keptApprovalTold(gates, steps, root.Key, approval)
+	}); first >= 0 {
+		owed.KeptApproval = approvals[first]
 	}
 	task, kept := KeptDecisionsTask(gates, steps, root.Key, owed)
 	if task == "" {
@@ -86,36 +94,44 @@ func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, step
 
 type KeptGates map[string]map[record.DesignStep]record.DesignGate
 
-func ReadKeptGates(ctx context.Context, tx pgx.Tx, store record.Store, tree string, owed record.KeptDecisions) (KeptGates, error) {
+func ReadKeptGates(ctx context.Context, tx pgx.Tx, store record.Store, tree string, decisions []record.DecisionMark,
+	approvals ...record.KeptApproval) (KeptGates, error) {
 	var issues []string
-	for _, d := range owed.Decisions {
+	for _, d := range decisions {
 		if !slices.Contains(issues, d.Issue) {
 			issues = append(issues, d.Issue)
 		}
 	}
-	if owed.Approved > 0 && !slices.Contains(issues, tree) {
+	owed := func(approval record.KeptApproval) bool { return approval.Approved > 0 }
+	if slices.ContainsFunc(approvals, owed) && !slices.Contains(issues, tree) {
 		issues = append(issues, tree)
 	}
 	return store.Gates(ctx, tx, issues)
 }
 
 func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, tree string,
-	owed record.KeptDecisions) (KeptGates, error) {
-	gates, err := ReadKeptGates(ctx, tx, store, tree, owed)
+	decisions []record.DecisionMark, approvals ...record.KeptApproval) (KeptGates, error) {
+	gates, err := ReadKeptGates(ctx, tx, store, tree, decisions, approvals...)
 	if err != nil {
 		return nil, err
 	}
-	var spent record.KeptDecisions
-	for _, d := range owed.Decisions {
+	var spent []record.KeptDecisions
+	var superseded []record.DecisionMark
+	for _, d := range decisions {
 		if keptSuperseded(gates[d.Issue], steps, d) != nil {
-			spent.Decisions = append(spent.Decisions, d)
+			superseded = append(superseded, d)
 		}
 	}
-	if keptApprovalStands(gates, steps, tree, owed.KeptApproval) && record.GateOpen(gates[tree][owed.Step.OrSpec()]) {
-		spent.KeptApproval = owed.KeptApproval
+	if len(superseded) > 0 {
+		spent = append(spent, record.KeptDecisions{Decisions: superseded})
 	}
-	if len(spent.Decisions) > 0 || spent.Approved > 0 {
-		if _, err := store.ForgetKeptDecisions(ctx, tx, tree, spent, 0); err != nil {
+	for _, approval := range approvals {
+		if keptApprovalStands(gates, steps, tree, approval) && record.GateOpen(gates[tree][approval.Step.OrSpec()]) {
+			spent = append(spent, record.KeptDecisions{KeptApproval: approval})
+		}
+	}
+	for _, gone := range spent {
+		if _, err := store.ForgetKeptDecisions(ctx, tx, tree, gone, 0); err != nil {
 			return nil, err
 		}
 	}
@@ -133,7 +149,7 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 		named = append(named, fmt.Sprintf("%s (%s by %s)", d.Ref, d.Decision, d.Actor))
 	}
 	step := owed.Step.OrSpec()
-	if keptApprovalStands(gates, steps, tree, owed.KeptApproval) && !record.ToldStanding(gates[tree][step]) {
+	if keptApprovalTold(gates, steps, tree, owed.KeptApproval) {
 		kept.KeptApproval = owed.KeptApproval
 	}
 	var parts []string
@@ -158,6 +174,10 @@ func keptApprovalStands(gates KeptGates, steps []record.DesignStep, tree string,
 	step := owed.Step.OrSpec()
 	return owed.Approved > 0 && record.TakesStep(steps, step) &&
 		StepApprovalStands(gates[tree], step, owed.Artifact, owed.Approved, false)
+}
+
+func keptApprovalTold(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
+	return keptApprovalStands(gates, steps, tree, owed) && !record.ToldStanding(gates[tree][owed.Step.OrSpec()])
 }
 
 func KeptApprovalWithheld(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
@@ -217,6 +237,25 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 	return e.CatchUpTheTreesOwed(ctx, tx, trees, now)
 }
 
+// CatchUpOnTheNextApproval queues a catch-up for what tree is owed where that is the approval of a step
+// other than named and no message holds it. A message names one approval, so whatever queues or settles
+// the message of the step named queues the next one in the same transaction.
+func (e *Engine) CatchUpOnTheNextApproval(ctx context.Context, tx pgx.Tx, tree string, named record.DesignStep, now time.Time) error {
+	_, approvals, err := e.store.UnclaimedKept(ctx, tx, tree)
+	if err != nil || !slices.ContainsFunc(approvals, func(approval record.KeptApproval) bool { return approval.Step != named.OrSpec() }) {
+		return err
+	}
+	root, err := e.store.Issue(ctx, tx, tree)
+	if err != nil || root == nil {
+		return err
+	}
+	_, kept, err := e.ParkedDecisionTask(ctx, tx, *root)
+	if err != nil || kept == nil || kept.Approved == 0 {
+		return err
+	}
+	return e.CatchUpTheTreesOwed(ctx, tx, []string{tree}, now)
+}
+
 // ReturnUnreadKept settles a catch-up of issue that nobody read. It owes again
 // forgotten, the part of named that the daemon forgot for that catch-up, and with catchUp it queues a new
 // one for what is owed and no queued catch-up names. An earlier end of the same catch-up has owed it
@@ -246,12 +285,12 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 			trees = append(trees, owner.Tree)
 		}
 	}
-	gates, err := ReadKeptGates(ctx, tx, e.store, root.Tree, record.KeptDecisions{KeptApproval: forgotten.KeptApproval})
+	gates, err := ReadKeptGates(ctx, tx, e.store, root.Tree, nil, forgotten.KeptApproval)
 	if err != nil {
 		return err
 	}
 	if claim.IsTreeRoot(root.Key, root.Tree) && keptApprovalStands(gates, e.cfg.Steps, root.Tree, forgotten.KeptApproval) {
-		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, forgotten.KeptApproval); err != nil {
+		if err := e.oweApprovalAgain(ctx, tx, *root, forgotten.KeptApproval); err != nil {
 			return err
 		}
 	}
@@ -260,6 +299,42 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 		return err
 	}
 	return e.CatchUpTheTreesOwed(ctx, tx, owed, now)
+}
+
+func (e *Engine) oweApprovalAgain(ctx context.Context, tx pgx.Tx, root record.Issue, approval record.KeptApproval) error {
+	if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, approval); err != nil {
+		return err
+	}
+	return record.MarkApprovalsOwed(ctx, tx, e.store, root)
+}
+
+// OweRetakenApproval owes approval again, which a task of run named to the architect of tree, because the
+// turn that read the task did not do it. It stays forgotten where an admission has decided on its step
+// since, and where the gate of its step is open or holds another version or document approved.
+func (e *Engine) OweRetakenApproval(ctx context.Context, tx pgx.Tx, tree string, run uint64, approval record.KeptApproval) error {
+	root, err := e.store.Issue(ctx, tx, tree)
+	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) {
+		return err
+	}
+	step := approval.Step.OrSpec()
+	if decided, err := record.ApprovalDecidedSince(ctx, tx, e.store, *root, step, run); err != nil || decided {
+		return err
+	}
+	gates, err := ReadKeptGates(ctx, tx, e.store, tree, nil, approval)
+	if err != nil || !keptApprovalStands(gates, e.cfg.Steps, tree, approval) || record.GateOpen(gates[tree][step]) {
+		return err
+	}
+	return e.oweApprovalAgain(ctx, tx, *root, approval)
+}
+
+// OweUnnamedApproval gives back an approval of tree that delivery holds for token and that is not named,
+// and queues a catch-up for it. The confirmation of the delivery would delete it, and nobody would hear it.
+func (e *Engine) OweUnnamedApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, named record.KeptApproval) error {
+	released, err := e.store.ReleaseUnnamedApproval(ctx, tx, token, delivery, tree, named)
+	if err != nil || !released {
+		return err
+	}
+	return e.CatchUpOnWhatTheTreeIsOwed(ctx, tx, tree)
 }
 
 func (e *Engine) dropReplacedKept(ctx context.Context, tx pgx.Tx, trees []string) (owed []string, err error) {

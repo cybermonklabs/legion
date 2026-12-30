@@ -52,13 +52,20 @@ func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
 			putOutboxGate(t, pool, records, record.OpenOnBasis(record.DesignGate{Issue: resting, ArtifactID: "artifact-320", LatestVersion: 2},
 				record.GateBasis{Issue: heldTaskRoot, ArtifactID: "artifact-310", Version: 3, Approval: record.EventMark{Seq: 40, At: at},
 					Approver: "user:alice", RegisteredAt: at}))
+			holder := mustClaimToken(t, heldTaskRoot, claim.RoleArchitect)
+			if tc.approval.Approved > 0 {
+				if _, err := pool.Exec(ctx, `insert into readmitted_approvals (issue, step, approved_version, latest_version, held_by_claim, held_by_delivery)
+					values ($1, $2, $3, $4, $5, 'outbox-71')`, heldTaskRoot, tc.approval.Step, tc.approval.Approved, tc.approval.Latest, holder); err != nil {
+					t.Fatalf("hold the approval that the task names: %v", err)
+				}
+			}
 			named, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-310/ask/ask-1", At: at,
 				Issue: heldTaskRoot, Decision: record.DecisionAskAnswered, Actor: "user:alice"}}, KeptApproval: tc.approval})
 			if err != nil {
 				t.Fatalf("encode what the task names: %v", err)
 			}
 			runtime := &workflowRuntime{pool: pool, records: records, gatedSteps: steps}
-			task, kept, _, err := runtime.rootTask(ctx, supervise.Claim{Token: mustClaimToken(t, heldTaskRoot, claim.RoleArchitect), Tree: heldTaskRoot},
+			task, kept, _, err := runtime.rootTask(ctx, supervise.Claim{Token: holder, Tree: heldTaskRoot},
 				supervise.Delivery{ID: "outbox-71", Task: "a person decided on the tree", Kept: named, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("narrow the held task: %v", err)
