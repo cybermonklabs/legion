@@ -48,10 +48,9 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 	registry := metrics.New()
 	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "histogram.example"}, met: registry,
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
-	closeStream, closeNATS := state.connectMessageBus()
+	closeNATS := state.connectMessageBus()
 	t.Cleanup(func() {
 		cancel()
-		closeStream()
 		closeNATS()
 	})
 	testwait.Until(t, "the outbox's reply path confirmed", func() (bool, bool) { return true, state.replyPath.Connected() })
