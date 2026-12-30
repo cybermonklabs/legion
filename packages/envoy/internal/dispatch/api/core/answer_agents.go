@@ -328,6 +328,16 @@ func (w agentsByCaller) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(WriteOnly{w.ResponseWriter}, body)
 }
 
+// FlushError sends what the answer has so far and returns the inner writer's error.
+func (w agentsByCaller) FlushError() error {
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Flush is FlushError for a handler that asks its writer for http.Flusher.
+func (w agentsByCaller) Flush() {
+	_ = w.FlushError()
+}
+
 func agentsShownBy(w http.ResponseWriter) (agentsByCaller, bool) {
 	for {
 		switch writer := w.(type) {
