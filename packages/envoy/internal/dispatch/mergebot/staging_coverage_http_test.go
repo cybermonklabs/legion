@@ -36,7 +36,6 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 		verdict, conclusionReads = mergebot.StagingUnknown, 7
 	}
 	var baseline []int
-	var draftCleanup int
 	names := []string{"covered", "coverage_lost"}
 	if failed {
 		names = append(names, "other_unjudged_input", "draft_covered", "draft_at_repair")
@@ -63,7 +62,15 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 				t.Fatalf("staging did not start with run 100 active: %+v", first)
 			}
 
-			counter, finish := stagingCoverageGitHub(t, first, failed, draft)
+			counter, finish := stagingCoverageGitHub(t, first, failed)
+			turnDraft := func() {
+				r.group.Members = nil
+				r.recordGroup(t)
+				r.readiness.Snapshot.PullRequests[0].Draft = true
+				r.readiness.Evaluation.Judgement = r.group.Judgement
+				r.readiness.Evaluation.PassAt = r.group.PassAt
+				mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+			}
 			step := func(phase string) int {
 				t.Helper()
 				before := len(counter.Requests())
@@ -92,14 +99,13 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 				snapshot.PullRequests = []mergewindow.PullRequest{pull}
 				evaluation.InputFingerprint += "-coverage-lost"
 				evaluation.Admissions = nil
-				evaluation.WaitingForStatusCoverage = failed && !otherUnjudged
+				evaluation.WaitingForStatusCoverage = !otherUnjudged
 				mergebot.StagingEvaluationForTest(r.b, stagingRepo, snapshot, evaluation)
 			}
 			phases := []string{"loss", "conclusion", "held", "repair", "cleanup"}
 			counts := []int{step(phases[0])}
 			if coveredDraft {
-				snapshot.PullRequests[0].Draft = true
-				mergebot.StagingEvaluationForTest(r.b, stagingRepo, snapshot, evaluation)
+				turnDraft()
 			}
 			finish.completed.Store(true)
 			counts = append(counts, step(phases[1]))
@@ -113,11 +119,11 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 				mergebot.StagingEvaluationForTest(r.b, stagingRepo, snapshot, evaluation)
 			}
 			counts = append(counts, step(phases[2]))
-			repaired := r.readiness.Snapshot
 			if name == "draft_at_repair" {
-				repaired.PullRequests[0].Draft = true
+				turnDraft()
+			} else {
+				mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 			}
-			mergebot.StagingEvaluationForTest(r.b, stagingRepo, repaired, r.readiness.Evaluation)
 			counts = append(counts, step(phases[3]))
 			if all := r.all(t); len(all) != 1 || all[0].ID != first.ID || all[0].Verdict != wantVerdict || all[0].EndedAt.IsZero() {
 				t.Fatalf("the original staging did not reach %s exactly once: %+v", wantVerdict, all)
@@ -136,11 +142,10 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 			if len(r.builder.deleted) != 1 || r.builder.deleted[0] != first.Pushes[0].Ref {
 				t.Fatalf("cleanup deleted refs %v, want %s", r.builder.deleted, first.Pushes[0].Ref)
 			}
+			if draft && counts[4] != 0 {
+				t.Fatalf("draft cleanup sent %d GETs after the window withdrew the draft from its next group", counts[4])
+			}
 			if coveredDraft {
-				draftCleanup = counts[4]
-				if draftCleanup != 1 {
-					t.Fatalf("the covered draft cleanup sent %d GETs, want one pull request read", draftCleanup)
-				}
 				return
 			}
 			if !missing {
@@ -160,12 +165,8 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 				t.Fatal("the covered control did not measure every phase")
 			}
 			for i, phase := range phases {
-				want := baseline[i]
-				if draft && phase == "cleanup" {
-					want = draftCleanup
-				}
-				if counts[i] > want {
-					t.Errorf("%s: coverage loss sent %d GETs, covered staging sent %d", phase, counts[i], want)
+				if counts[i] > baseline[i] {
+					t.Errorf("%s: coverage loss sent %d GETs, covered staging sent %d", phase, counts[i], baseline[i])
 				}
 			}
 		})
@@ -177,7 +178,7 @@ type stagingCoverageRun struct {
 	completed atomic.Bool
 }
 
-func stagingCoverageGitHub(t *testing.T, stage mergebot.Staging, failed, draft bool) (*githubtest.Counter, *stagingCoverageRun) {
+func stagingCoverageGitHub(t *testing.T, stage mergebot.Staging, failed bool) (*githubtest.Counter, *stagingCoverageRun) {
 	t.Helper()
 	run := &stagingCoverageRun{}
 	push := stage.Pushes[0]
@@ -250,13 +251,6 @@ func stagingCoverageGitHub(t *testing.T, stage mergebot.Staging, failed, draft b
 				return
 			}
 			body = map[string]any{"total_count": 0, "artifacts": []any{}}
-		case fmt.Sprintf("GET %s/pulls/%d", repo, stage.Members[0].Number):
-			if !draft {
-				githubtest.Unexpected(t, w, r)
-				return
-			}
-			body = map[string]any{"state": "open", "draft": true,
-				"head": map[string]string{"sha": stage.Members[0].Head}, "base": map[string]string{"ref": "main"}}
 		default:
 			githubtest.Unexpected(t, w, r)
 			return

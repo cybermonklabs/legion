@@ -471,7 +471,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		readiness := b.notReadyAtConclusion(ctx, s, push.Run, nil)
 		switch {
 		case readiness.coveragePending || readiness.pending || !readiness.judged:
-			keepResult = pushRun.Completed && (state == RunGreen || readiness.coveragePending)
+			keepResult = pushRun.Completed && readiness.coveragePending
 			if !keepResult {
 				if readiness.pending || readiness.coveragePending {
 					return false, errPeerReadPending

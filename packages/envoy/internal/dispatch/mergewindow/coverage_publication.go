@@ -192,8 +192,23 @@ func (e *Evaluator) publishStatusCoverage(lease *pgxpool.Conn, m *member) bool {
 }
 
 func (r *coverageRevocation) matches(row verdictRow, input string) bool {
-	return r != nil && r.FailureRun == row.id && r.Input == input && row.conclusion == "failure" &&
+	return r != nil && r.Input == input && r.matchesFailure(row)
+}
+
+func (r *coverageRevocation) matchesFailure(row verdictRow) bool {
+	return r != nil && r.FailureRun == row.id && row.conclusion == "failure" &&
 		row.confirmed && row.title == statusCoverageFailureTitle && row.summary == summarySHA(statusCoverageFailureSummary)
+}
+
+func (m *member) keepsCoverageFailure(c change) bool {
+	v := c.verdict
+	if _, lost := m.lostStatuses[v.Head]; !lost || !c.row.coverageRevocation.matchesFailure(c.row) ||
+		v.Conclusion != "failure" || len(v.PullRequests) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(v.PullRequests, func(p PullRequestVerdict) bool {
+		return !p.onlyOwnChecksUnread
+	})
 }
 
 const statusCoverageFailureTitle = "Not judged: a required status lost CI coverage"

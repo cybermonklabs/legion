@@ -188,6 +188,21 @@ func TestAConfirmedStatusLossPublishesOnlyToReplaceASuccess(t *testing.T) {
 	}
 }
 
+func TestIndependentHeadPublishesWhileAnOlderHeadLacksCoverage(t *testing.T) {
+	t.Parallel()
+	w := newStatusLossWindow(t)
+	original := w.open(t, 2, "original.txt", 90*time.Second)
+	onePost := []string{"POST /repos/o/r/check-runs"}
+	quiet := []string{}
+	w.assertPass(t, "initial covered head", "success", []string{original}, nil)
+	w.assertPass(t, "quiet covered head", "", nil, quiet)
+	w.watch(t, 2*time.Minute, 202, 12, 1)
+	w.assertPass(t, "confirmed loss", "failure", []string{original}, onePost)
+	independent := w.open(t, 1, "independent.txt", 150*time.Second)
+	w.assertPass(t, "independent input", "success", []string{independent}, onePost)
+	w.assertPass(t, "quiet independent input", "", nil, quiet)
+}
+
 func TestAnAcknowledgedCoverageLossCanRestoreItsSuccess(t *testing.T) {
 	t.Parallel()
 	w := newStatusLossWindow(t)

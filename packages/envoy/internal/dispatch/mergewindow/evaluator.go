@@ -1243,6 +1243,9 @@ func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[strin
 	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, p.token, p.heads, rows, p.now, reads)
 	p.all = p.all && observed
 	p.creates, p.patches, p.cost.kept, p.cost.withheld, p.cost.waiting = planPosts(verdicts, rows, unread, stays)
+	if !p.journal.named() {
+		p.patches = slices.DeleteFunc(p.patches, p.member.keepsCoverageFailure)
+	}
 	p.left = len(p.creates) + len(p.patches)
 	p.logPlan(verdicts, rows)
 	return true

@@ -132,6 +132,7 @@ type PullRequestVerdict struct {
 	Asked               map[string]int
 	PeerReadUntil       time.Time
 	peerReadOnly        bool
+	onlyOwnChecksUnread bool
 	ConflictReadPending bool
 	Wait                CapWait
 	LowerLayer          int
@@ -1535,6 +1536,10 @@ func (w *window) render(h headJudgement) HeadVerdict {
 			j = judgement{kind: ConflictsWithBase}
 		}
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes, pulls: j.unread.pulls, Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
+		readiness := w.readiness[i]
+		verdict.PullRequests[k].onlyOwnChecksUnread = j.kind == NotJudged &&
+			readiness.Fact == UnreadChecks && len(j.unread.names) == 1 &&
+			j.unread.names[0] == readiness.Unread && j.unread.pulls[readiness.Unread] == w.prs[i].Number
 		verdict.PullRequests[k].judgedNotJudged = published
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
