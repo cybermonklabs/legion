@@ -1,0 +1,11 @@
+--- a/packages/envoy/modelreplay/waya/trace.go
++++ b/packages/envoy/modelreplay/waya/trace.go
+@@ -522,7 +522,7 @@
+ 		known[name] = true
+ 		field, ok := record[name]
+ 		if !ok {
+-			return fmt.Errorf("%s is missing", name)
++			continue
+ 		}
+ 		if err := decode(field, into.Field(i)); err != nil {
+ 			return fmt.Errorf("%s: %w", name, err)

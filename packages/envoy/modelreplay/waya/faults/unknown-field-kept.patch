@@ -1,0 +1,11 @@
+--- a/packages/envoy/modelreplay/waya/trace.go
++++ b/packages/envoy/modelreplay/waya/trace.go
+@@ -529,7 +529,7 @@
+ 		}
+ 	}
+ 	for name := range record {
+-		if !known[name] {
++		if false && !known[name] {
+ 			return fmt.Errorf("%s is unknown", name)
+ 		}
+ 	}

@@ -1,0 +1,12 @@
+--- a/packages/envoy/modelreplay/waya/trace.go
++++ b/packages/envoy/modelreplay/waya/trace.go
+@@ -456,7 +456,8 @@
+ 	if _, isSet := into.Interface().(interface{ isSet() }); isSet {
+ 		set, ok := value.(modelreplay.Set)
+ 		if !ok {
+-			return mismatch(value, "a set")
++			list, _ := value.(modelreplay.List)
++			set = modelreplay.Set(list)
+ 		}
+ 		elements = set
+ 	} else {

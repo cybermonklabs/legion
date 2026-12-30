@@ -1,0 +1,11 @@
+--- a/packages/envoy/modelreplay/waya/trace.go
++++ b/packages/envoy/modelreplay/waya/trace.go
+@@ -391,7 +391,7 @@
+ 			continue
+ 		}
+ 		trace.Steps = append(trace.Steps, Step{
+-			Index: state.Index, Action: state.Action, Picks: state.NondetPicks, Before: *before, After: after,
++			Index: state.Index, Action: state.Action, Picks: state.NondetPicks, Before: trace.Start, After: after,
+ 		})
+ 		before = &trace.Steps[i-1].After
+ 	}

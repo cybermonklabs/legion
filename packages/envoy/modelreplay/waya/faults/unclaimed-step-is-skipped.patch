@@ -1,0 +1,11 @@
+--- a/packages/envoy/modelreplay/waya/arm.go
++++ b/packages/envoy/modelreplay/waya/arm.go
+@@ -26,7 +26,7 @@
+ 	}
+ 	for _, step := range trace.Steps {
+ 		if carriers[step.Action] == nil {
+-			return fmt.Errorf("step %d: no arm carries out %s", step.Index, step.Action)
++			continue
+ 		}
+ 	}
+ 	for _, step := range trace.Steps {

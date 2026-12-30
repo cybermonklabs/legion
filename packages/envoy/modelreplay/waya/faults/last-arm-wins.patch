@@ -1,0 +1,11 @@
+--- a/packages/envoy/modelreplay/waya/arm.go
++++ b/packages/envoy/modelreplay/waya/arm.go
+@@ -18,7 +18,7 @@
+ 	carriers := make(map[string]Arm)
+ 	for _, arm := range arms {
+ 		for _, action := range arm.Actions() {
+-			if other, taken := carriers[action]; taken {
++			if other, taken := carriers[action]; taken && false {
+ 				return fmt.Errorf("the arms %s and %s both carry out %s", other.Name(), arm.Name(), action)
+ 			}
+ 			carriers[action] = arm
