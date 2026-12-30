@@ -5102,11 +5102,17 @@ func roomAppendCounts(service *Service, room string) (pending int, durable int64
 }
 
 func settleNow(service *Service, artifactID string) {
-	state := service.room(artifactID)
+	service.settleRoom(artifactID, roomGenerationOf(service.room(artifactID)))
+}
+
+func settleAtOnce(ctx context.Context, service *Service, artifactID string) settleOutcome {
+	return service.settleRoomWithin(ctx, artifactID, roomGenerationOf(service.room(artifactID)), false)
+}
+
+func roomGenerationOf(state *roomState) uint64 {
 	state.mu.Lock()
-	generation := state.roomGeneration
-	state.mu.Unlock()
-	service.settleRoom(artifactID, generation)
+	defer state.mu.Unlock()
+	return state.roomGeneration
 }
 
 func appendBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {

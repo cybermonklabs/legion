@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +30,6 @@ type roomsPoolRequests struct {
 	rooms atomic.Pointer[pgxpool.Pool]
 	count atomic.Int64
 	asked chan struct{}
-	taken chan struct{}
 }
 
 func (r *roomsPoolRequests) TraceAcquireStart(ctx context.Context, pool *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
@@ -43,13 +43,7 @@ func (r *roomsPoolRequests) TraceAcquireStart(ctx context.Context, pool *pgxpool
 	return ctx
 }
 
-func (r *roomsPoolRequests) TraceAcquireEnd(_ context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
-	if data.Err == nil && pool == r.rooms.Load() {
-		select {
-		case r.taken <- struct{}{}:
-		default:
-		}
-	}
+func (*roomsPoolRequests) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {
 }
 
 type laggingRoom struct {
@@ -68,7 +62,7 @@ func newLaggingRoom(t *testing.T) laggingRoom {
 	lagging := laggingRoom{
 		database: database,
 		clock:    clocktest.New(time.Now()),
-		requests: &roomsPoolRequests{asked: make(chan struct{}, 1), taken: make(chan struct{}, 16)},
+		requests: &roomsPoolRequests{asked: make(chan struct{}, 1)},
 		room:     createDocument(t, database, "First.\n"),
 	}
 	logs, logger := testLogger(slog.LevelWarn)
@@ -131,7 +125,12 @@ func holdCatchUpLock(t *testing.T, service *Service, room string) (release func(
 	return release
 }
 
-func startWaiting[T any](t *testing.T, workers *sync.WaitGroup, what string, call func() T) (answered <-chan T) {
+const (
+	forTheLock = "docs.lockCatchUp("
+	forATurn   = "docs.takeCatchUpTurn("
+)
+
+func startWaiting[T any](t *testing.T, workers *sync.WaitGroup, what string, call func() T, waits ...string) (answered <-chan T) {
 	t.Helper()
 	started, answers := make(chan uint64, 1), make(chan T, 1)
 	workers.Go(func() {
@@ -141,7 +140,7 @@ func startWaiting[T any](t *testing.T, workers *sync.WaitGroup, what string, cal
 	caller := testwait.Receive(t, what+" to start", started)
 	testwait.UntilBeforeAnswer(t, what+" to wait for the room's catch-up", what, answers, func() (string, bool) {
 		trace, _ := goroutinetest.Trace(caller)
-		return trace, strings.Contains(trace, "docs.lockCatchUp(")
+		return trace, slices.ContainsFunc(waits, func(wait string) bool { return strings.Contains(trace, wait) })
 	})
 	return answers
 }
@@ -166,10 +165,14 @@ func TestASettlementFinishesWhileItsRoomsCatchUpWaitsForAConnection(t *testing.T
 
 				var workers sync.WaitGroup
 				var caughtUp <-chan error
-				freeRoom := func() {}
+				reachThePool := func() {
+					answers := make(chan error, 1)
+					workers.Go(func() { answers <- call() })
+					caughtUp = answers
+				}
 				if busy {
-					freeRoom = lagging.holdCatchUp(t, &workers)
-					caughtUp = startWaiting(t, &workers, name, call)
+					reachThePool = lagging.holdCatchUp(t, &workers)
+					caughtUp = startWaiting(t, &workers, name, call, forTheLock)
 				}
 				release := holdRoomsPool(t, service.persistence.pgVersioned())
 				testcleanup.Add(t, func() {
@@ -177,12 +180,7 @@ func TestASettlementFinishesWhileItsRoomsCatchUpWaitsForAConnection(t *testing.T
 					workers.Wait()
 				})
 				lagging.requests.rooms.Store(lagging.roomsPool(t))
-				freeRoom()
-				if !busy {
-					answers := make(chan error, 1)
-					workers.Go(func() { answers <- call() })
-					caughtUp = answers
-				}
+				reachThePool()
 				testwait.Receive(t, name+" to ask for a connection of the rooms pool", lagging.requests.asked)
 
 				settled := make(chan settleOutcome, 1)
@@ -224,7 +222,7 @@ func TestABusyRoomsCatchUpLeavesTheRoomsConnectionsToOtherDocuments(t *testing.T
 			rooms := lagging.roomsPool(t)
 			var waiting []<-chan error
 			for range rooms.Config().MaxConns {
-				waiting = append(waiting, startWaiting(t, &workers, name, func() error { return catchUp(lagging) }))
+				waiting = append(waiting, startWaiting(t, &workers, name, func() error { return catchUp(lagging) }, forTheLock, forATurn))
 			}
 			testwait.Eventually(t, "the callers that wait for the busy room to hold no rooms connection", func() bool {
 				return rooms.Stat().AcquiredConns() == 0
@@ -236,11 +234,10 @@ func TestABusyRoomsCatchUpLeavesTheRoomsConnectionsToOtherDocuments(t *testing.T
 			if outcome := testwait.Receive(t, "the settlement of another document while the room is busy", elsewhere); outcome.err != nil {
 				t.Fatalf("settle another document while the room is busy: %v", outcome.err)
 			}
-			if len(lagging.requests.taken) == 0 {
+			before := lagging.requests.count.Load()
+			if before == 0 {
 				t.Fatal("the settlement of the other document took no rooms connection, so nothing here is tested")
 			}
-
-			before := lagging.requests.count.Load()
 			release()
 			for _, answered := range waiting {
 				if err := testwait.Receive(t, name+" to end once the room is free", answered); err != nil {
@@ -259,27 +256,39 @@ func TestABusyRoomsCatchUpLeavesTheRoomsConnectionsToOtherDocuments(t *testing.T
 
 func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 	t.Parallel()
-	lagging := newLaggingRoom(t)
-	var published *liveWrite
-	lagging.service.beforePublish = func(write *liveWrite) { published = write }
-	var workers sync.WaitGroup
-	lagging.holdCatchUp(t, &workers)
-	answered := startWaiting(t, &workers, "the edit", func() error {
-		_, err := joinedApplyOps(lagging.service, lagging.room, []model.EditOp{{Op: "replace", Find: "First.", With: "First, edited."}},
-			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
-		return err
-	})
+	for name, test := range map[string]struct{ waits, logged string }{
+		"and nobody else waits":           {forTheLock, "wait for the room's other catch-up"},
+		"and another caller has the turn": {forATurn, "wait for a turn at the room's catch-up"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lagging := newLaggingRoom(t)
+			var published *liveWrite
+			lagging.service.beforePublish = func(write *liveWrite) { published = write }
+			var workers sync.WaitGroup
+			lagging.holdCatchUp(t, &workers)
+			if test.waits == forATurn {
+				const other = "a background catch-up"
+				startWaiting(t, &workers, other, func() error { return poolCatchUps[other](lagging) }, forTheLock)
+			}
+			answered := startWaiting(t, &workers, "the edit", func() error {
+				_, err := joinedApplyOps(lagging.service, lagging.room, []model.EditOp{{Op: "replace", Find: "First.", With: "First, edited."}},
+					model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+				return err
+			}, test.waits)
 
-	requireDueAt(t, lagging.clock, "the edit's check for lost text", lagging.clock.Now().Add(publishedLossTimeout))
-	lagging.clock.Advance(time.Nanosecond)
-	if err := testwait.Receive(t, "the edit to answer while the catch-up holds the room", answered); err != nil {
-		t.Fatalf("edit a document whose room is busy: %v", err)
-	}
-	if published.lostVerdict {
-		t.Errorf("the edit says that it lost %v, want no verdict from a room that it could not read", published.lost)
-	}
-	if logged := lagging.logs.String(); !strings.Contains(logged, "wait for the room's other catch-up") {
-		t.Errorf("the server's log = %q, want it to name the wait that ended", logged)
+			requireDueAt(t, lagging.clock, "the edit's check for lost text", lagging.clock.Now().Add(publishedLossTimeout))
+			lagging.clock.Advance(time.Nanosecond)
+			if err := testwait.Receive(t, "the edit to answer while the catch-up holds the room", answered); err != nil {
+				t.Fatalf("edit a document whose room is busy: %v", err)
+			}
+			if published.lostVerdict {
+				t.Errorf("the edit says that it lost %v, want no verdict from a room that it could not read", published.lost)
+			}
+			if logged := lagging.logs.String(); !strings.Contains(logged, test.logged) {
+				t.Errorf("the server's log = %q, want it to name the wait that ended: %q", logged, test.logged)
+			}
+		})
 	}
 }
 
@@ -291,7 +300,7 @@ func TestASettlementEndsWithItsCallerWhileACatchUpHoldsItsRoom(t *testing.T) {
 	defer cancel()
 	var workers sync.WaitGroup
 	release := lagging.holdCatchUp(t, &workers)
-	settled := startWaiting(t, &workers, "the settlement", func() settleOutcome { return settleAtOnce(ctx, lagging.service, lagging.room) })
+	settled := startWaiting(t, &workers, "the settlement", func() settleOutcome { return settleAtOnce(ctx, lagging.service, lagging.room) }, forTheLock)
 
 	lagging.clock.Advance(limit)
 	outcome := testwait.Receive(t, "the settlement to end while the catch-up holds the room", settled)

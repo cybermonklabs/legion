@@ -163,7 +163,7 @@ func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, 
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	if err := lockCatchUp(ctx, instance.catchUpTurn); err != nil {
+	if err := takeCatchUpTurn(ctx, instance.catchUpTurn); err != nil {
 		return 0, err
 	}
 	defer instance.catchUpTurn.Release(1)
@@ -200,6 +200,13 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
 		return readCatchUp(ctx, q, room, through)
 	})
+}
+
+func takeCatchUpTurn(ctx context.Context, turn *semaphore.Weighted) error {
+	if err := turn.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("wait for a turn at the room's catch-up: %w", err)
+	}
+	return nil
 }
 
 func lockCatchUp(ctx context.Context, lock *semaphore.Weighted) error {
