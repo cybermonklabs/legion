@@ -228,11 +228,13 @@ fn main() {
     }
     let hands_out = std::env::var_os("HAND_OUT").is_some();
     let mut plan = String::new();
-    if units.first().is_some_and(|word| word == "work") {
+    if units.first().is_some_and(|word| word == "work" || word == "alone") {
         let (name, work_of) = units[1].split_once('=').expect("a unit");
         let (how, what) = work_of.split_once(':').expect("how and what");
         mark("begin", name);
-        remember(name);
+        if units[0] == "work" {
+            remember(name);
+        }
         let outputs = work(name, how, what);
         mark("end", name);
         return say(&outputs);
@@ -346,15 +348,25 @@ fn main() {
                 say(&json!({"ran": ran}));
                 continue;
             }
-            // Before the unit starts: a read of its program after that would be a use beside it.
+            // A process of its own makes the marks of such a unit. If this one did, what it reads itself would count for each later
+            // unit too, and so would the program of another one.
             let at = what.split(':').next().filter(|_| how == "after");
             let stands = at.map(bytes);
-            mark("begin", name);
-            let outputs = work(name, how, what);
-            // One that forgets to say where it ends.
-            if name != "open" {
-                mark("end", name);
-            }
+            let outputs = if at.is_some() {
+                let whole = format!("{name}={how}:{what}");
+                let me = std::env::current_exe().expect("this");
+                let done =
+                    std::process::Command::new(me).args(["alone", &whole]).output().expect("a process of its own");
+                serde_json::from_slice(&done.stdout).expect("what it made")
+            } else {
+                mark("begin", name);
+                let outputs = work(name, how, what);
+                // One that forgets to say where it ends.
+                if name != "open" {
+                    mark("end", name);
+                }
+                outputs
+            };
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
             // What stands for the content of that file does not change here.
             if ["start", "warm"].contains(&how) {

@@ -485,7 +485,8 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   Say in `"after"` which questions stand for the bytes of these files, if you can: `"after": [1]`.
   Then such a file goes out also where the unit used it after that look, and the questions in `after` count for the unit beside those in `asked`.
   They have to say all that the bytes depend on. If the location of the project is in them, name that too: a unit that read them can know it.
-  If your program reads such a file itself, let it do that before the unit starts: what it reads there later counts as a use by the unit.
+  If your program makes the marks itself, all that it reads outside the units counts for each later one, and so does the program of another unit.
+  Then no question in `after` helps, so let a process of its own do each unit and make its marks.
   That holds only for a file that was one and the same at each use: a file that somebody replaced or wrote to counts as if you had not named it.
   A write of a unit that ran beside this one is one of these, whichever of the two came first.
   If a process does several units one after another, only the first has a start.
