@@ -103,12 +103,14 @@ func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, nam
 			"session", use.Session, "error", unrecorded)
 		if s.deps.SessionUses != nil {
 			key, _ := json.Marshal(struct {
-				Use store.SessionUse
+				Use    store.SessionUse
 				Proven *oauthwire.NumberedUse
 			}{use, proven})
 			s.deps.SessionUses.rememberUnrecorded(string(key), use.Session, func(ctx context.Context) error {
 				state, err := s.writeSessionUseBriefly(store.WithSystemWork(ctx), use, named, proven)
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				return s.finishSessionUse(ctx, use, state)
 			})
 		}
@@ -211,8 +213,12 @@ func (s *server) knownPublic(ctx context.Context, q store.Queryer) bool {
 	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select turned_on_at is not null or (`+privacyanswer.RequiredSQL+`) from public.row_security_switch where singleton`).Scan(&required)
 	})
-	if err != nil || required { return false }
-	if s.deps.PrivacyHubAbsent { return true }
+	if err != nil || required {
+		return false
+	}
+	if s.deps.PrivacyHubAbsent {
+		return true
+	}
 	on := storedSessionUseOn(ctx, s.deps.PrivacyAnswer, s.deps.PrivacyHubAbsent)
 	return on != nil && !*on
 }
@@ -237,7 +243,9 @@ func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 		var err error
 		if named {
 			projects := slices.Clone(use.Projects)
-			if projects == nil { projects = []string{} }
+			if projects == nil {
+				projects = []string{}
+			}
 			state.own, err = store.RecordOwnSessionUse(ctx, tx, oauthwire.OwnSessionUse{
 				Kind: oauthwire.OwnUseRecord, Session: use.Session, Person: new(use.Person),
 				Projects: &projects, TranscriptSources: json.RawMessage("null"),

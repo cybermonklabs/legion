@@ -1201,11 +1201,12 @@ Marks are elements of `target_project_keys` and `copied_project_keys`, and no pr
 | --- | --- | --- |
 | `*session:<id>` | the uses of the session that wrote it, or whose conversation holds it | that session |
 | `*writer:session:<id>` | another session's uses, or only the origin of the one that wrote it | the session that wrote it |
-| `*writer:person:<login>` | a session's uses | the person who wrote it |
+| `*writer:person:<login>` | a session's uses | the person who wrote it, where no session's own credential did |
 | `*writer:system` | a session's uses | nobody by the mark |
 
 A reader of every project reads a marked row too.
 A session passes its marks only where the credential proves it (`dispatch.viewer_session_proven`): a personal token can name any session.
+What a session's own credential posts in a person's name takes the marks of that session (`session_use_writer`), since the words can come from a project that this person may not read.
 `dispatch_viewer_marks()` builds them as elements of an array, since a session's name can hold the comma that joins `dispatch.viewer_sees`.
 A stamp writes marks only while row security is on and something is or can become private (`session_use_judging`).
 

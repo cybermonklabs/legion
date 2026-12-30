@@ -9,7 +9,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph, store.OwnerFindsThreadRoot, store.OwnerAnswersReceivedMessage},
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph, store.OwnerFindsThreadRoot, store.OwnerAnswersReceivedMessage, store.OwnerAnswersReceivedQuestion},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/messages/{id}/reply",
 	Caller:     callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden},

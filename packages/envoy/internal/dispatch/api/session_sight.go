@@ -170,9 +170,11 @@ func (s *server) prepareRoleHolder(ctx context.Context, target, role string) (mo
 	return actor, nil
 }
 
-// receivingSessionReads reports whether the credential that sessionID is registered under reads the stored row. It
-// is for text that Dispatch itself sends to a session, whose sender has no access of its own to judge by.
-func (s *server) receivingSessionReads(ctx context.Context, sessionID, table, id string) (bool, error) {
+// receivingSessionReads reports whether the credential that sessionID is registered under reads the stored row, and,
+// where target names that session, whether the row's writer sees it. It is for text that Dispatch itself sends to a
+// session, whose sender has no access of its own to judge by, and for a session that answers a row before its delivery
+// is recorded as sent.
+func (s *server) receivingSessionReads(ctx context.Context, sessionID, table, id, target string) (bool, error) {
 	required, err := s.recipientAccessRequired(ctx, s.deps.System.Pool)
 	if err != nil || !required {
 		return err == nil, err
@@ -181,7 +183,7 @@ func (s *server) receivingSessionReads(ctx context.Context, sessionID, table, id
 	if err != nil {
 		return false, err
 	}
-	return access.RecipientMayReadStored(ctx, s.deps.System.Pool, actor, table, id, "")
+	return access.RecipientMayReadStored(ctx, s.deps.System.Pool, actor, table, id, target)
 }
 
 func (s *server) refuseUnreadRecipient(target, sessionID string, err error, more ...any) error {

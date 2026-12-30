@@ -786,7 +786,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 	if input.InReplyToBlock != nil {
-		if err := lockReplyParentMessage(ctx, tx, message.ID); err != nil {
+		if err := writeReceived(ctx, tx, func(tx pgx.Tx) error { return lockReplyParentMessage(ctx, tx, message.ID) }); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -977,6 +977,9 @@ func (s *server) answerAttempt(ctx context.Context, tx pgx.Tx, reply attemptRepl
 			}, actor, event.CreatedAt, event.ID)
 		}); err != nil {
 			return attemptAnswer{}, err
+		}
+		if receivedOnly(ctx) {
+			posted.ReplyBlock = nil
 		}
 		answer.body, answer.events, answer.status = replyRead{shapedMessage: newShapedMessage(posted, reply.trees)}, append(answer.events, event), http.StatusCreated
 	}

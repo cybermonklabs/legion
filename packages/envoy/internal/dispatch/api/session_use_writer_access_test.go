@@ -29,35 +29,49 @@ func TestPersonalNamedSessionCannotReadAnUnsealedAgentsOwnRows(t *testing.T) {
 	const fileWords = "The unsealed writer alone reads these file bytes."
 	author := mustSessionUseJSON(t, model.Actor{Kind: "session", ID: session, Owner: new("alice"), Proven: true})
 	var message, file string
-	if err := rig.database.Pool.QueryRow(t.Context(), `insert into messages(author,body,target) values($1,$2,'session:unsealed-message-receiver') returning id::text`, author, messageWords).Scan(&message); err != nil { t.Fatal(err) }
-	if err := rig.database.Pool.QueryRow(t.Context(), `insert into artifacts(session_id,slug,name,kind,created_by) values($1,'unsealed-proof','unsealed.txt','file',$2) returning id::text`, session, author).Scan(&file); err != nil { t.Fatal(err) }
+	if err := rig.database.Pool.QueryRow(t.Context(), `insert into messages(author,body,target) values($1,$2,'session:unsealed-message-receiver') returning id::text`, author, messageWords).Scan(&message); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.database.Pool.QueryRow(t.Context(), `insert into artifacts(session_id,slug,name,kind,created_by) values($1,'unsealed-proof','unsealed.txt','file',$2) returning id::text`, session, author).Scan(&file); err != nil {
+		t.Fatal(err)
+	}
 	seedExec(t, rig.database, "store the unsealed writer's file bytes", `insert into artifact_versions(artifact_id,number,content,mime,size,authors) values($1,1,$2,'text/plain',$3,$4)`, file, []byte(fileWords), len(fileWords), "["+string(author)+"]")
-	for _, row := range []struct { table, where string }{
+	for _, row := range []struct{ table, where string }{
 		{"messages", "t.id::text=$1"},
 		{"artifacts", "t.id::text=$1"},
 		{"artifact_versions", "t.artifact_id::text=$1 and t.number=1"},
 	} {
 		waiting, err := store.SessionUseWaitSQL(row.table, "t")
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		id := file
-		if row.table == "messages" { id = message }
+		if row.table == "messages" {
+			id = message
+		}
 		var why *string
 		if err := rig.database.Pool.QueryRow(t.Context(), "select "+waiting+" from public."+row.table+" t where "+row.where, id).Scan(&why); err != nil || why == nil || *why != "uses" {
 			t.Fatalf("%s must wait for the unsealed session's uses before either read: %v, %v", row.table, why, err)
 		}
 	}
-	for _, row := range []struct { name, path, words string }{
-		{"message", "/api/v1/messages/"+message, messageWords},
-		{"file", "/api/v1/artifacts/"+file+"/versions/1", fileWords},
+	for _, row := range []struct{ name, path, words string }{
+		{"message", "/api/v1/messages/" + message, messageWords},
+		{"file", "/api/v1/artifacts/" + file + "/versions/1", fileWords},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			outside := agentRequest(t, rig.handler, http.MethodGet, row.path+"?session="+session, nil, personal)
-			if outside.Code != http.StatusNotFound || strings.Contains(outside.Body.String(), row.words) { t.Fatalf("a full outsider's arbitrary session name read %s: %d %s", row.name, outside.Code, outside.Body.String()) }
+			if outside.Code != http.StatusNotFound || strings.Contains(outside.Body.String(), row.words) {
+				t.Fatalf("a full outsider's arbitrary session name read %s: %d %s", row.name, outside.Code, outside.Body.String())
+			}
 			inside := rig.send(t, token, http.MethodGet, row.path, nil)
-			if inside.Code != http.StatusOK || !strings.Contains(inside.Body.String(), row.words) { t.Fatalf("the proven writer lost %s: %d %s", row.name, inside.Code, inside.Body.String()) }
+			if inside.Code != http.StatusOK || !strings.Contains(inside.Body.String(), row.words) {
+				t.Fatalf("the proven writer lost %s: %d %s", row.name, inside.Code, inside.Body.String())
+			}
 		})
 	}
 	ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Person: "bob", Session: session, Sees: []string{brokerTestProject}})
 	var role string
-	if err := rig.served.deps.Store.Pool.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole { t.Fatalf("the test did not use request-role RLS: %s, %v", role, err) }
+	if err := rig.served.deps.Store.Pool.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("the test did not use request-role RLS: %s, %v", role, err)
+	}
 }

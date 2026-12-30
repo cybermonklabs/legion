@@ -21,11 +21,20 @@ const OwnerReadsGitHubFactSettings OwnerRule = "read whether stored CI answers a
 // Completeness cannot be established from request-filtered server repair records.
 const OwnerReadsGitHubFactIntegrity OwnerRule = "read complete integrity metadata for stored GitHub checks"
 
-// OwnerAnswersReceivedMessage reads and writes one message's delivery for the session that a delivery of it reached
-// or is on its way to. Dispatch delivers a message to a session whose person may not read it, as where others have used
-// that session too, and its sender still waits for the answer. The route admits only a credential that proves
-// that session, and answers it nothing of the message but the words it was sent. An address alone admits nobody.
+// OwnerAnswersReceivedMessage reads and writes one message's delivery for the session that a delivery of it reached,
+// or is on its way to after a yes to handing it over. Dispatch delivers a message to a session whose person may not read
+// it, as where others have used that session too, and its sender still waits for the answer. The route admits only a
+// credential that proves that session, and answers it nothing of the message but the words it was sent. An address alone
+// admits nobody, and neither does a delivery that waits for a decision or was refused.
 const OwnerAnswersReceivedMessage OwnerRule = "answer a message that the caller's session received"
+
+// OwnerAnswersReceivedQuestion reads and writes the side question of one definition, or the delivery of one mention on a
+// session's file, for the session that it was sent to. The words were handed to that session, and the row can wait for
+// a fact of its writer that never comes, so the request role alone would leave the asker without an answer. The route
+// admits only a credential that proves that session, and only after a yes to handing it the words. The read asks for the
+// session in its own condition, so another session is answered as for an id that nothing has, and the answer tells
+// nothing of the row, its thread or its other deliveries that the session was not sent.
+const OwnerAnswersReceivedQuestion OwnerRule = "answer a side question or a mention that the caller's session received"
 
 // OwnerFindsThreadRoot walks from a message that the caller reads to the root of its conversation, also past a message
 // that the caller may not see. The write takes the root's target and people, and answers nothing of the messages between.

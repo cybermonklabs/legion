@@ -108,7 +108,9 @@ func waitNamed(session string) string {
 	return fmt.Sprintf(`{"kind":"session","id":%q,"owner":%q,"act":{"token_id":"7a000000-0000-4000-8000-000000000001"}}`, session, alice)
 }
 
-func waitPerson(login string) string { return fmt.Sprintf(`{"kind":"user","id":%q,"proven":true}`, login) }
+func waitPerson(login string) string {
+	return fmt.Sprintf(`{"kind":"user","id":%q,"proven":true}`, login)
+}
 
 func waitExec(t *testing.T, database *store.Store, statement string, args ...any) {
 	t.Helper()
@@ -166,12 +168,12 @@ func restoreClosing(t *testing.T, database *store.Store, all bool, sessions ...s
 	t.Helper()
 	countWaitSessions(t, database)
 	state, err := store.ReadSessionUseState(t.Context(), database.Pool)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || state.RowRulesSince == nil {
+		t.Fatalf("read the state before the restore: %+v, %v, want the row rules on", state, err)
 	}
 	waitInTx(t, database, func(tx pgx.Tx) error {
 		if err := store.BeginSessionUseRestore(t.Context(), tx, oauthwire.SessionUseRestore{ID: "restore", Sessions: sessions, Projects: []string{},
-			All: all, RowRulesSince: state.RowRulesSince, BrokerNewest: state.Broker}, true); err != nil {
+			All: all, RowRulesSince: *state.RowRulesSince, BrokerNewest: state.Broker}, true); err != nil {
 			return err
 		}
 		_, err := store.StepSessionUseRestore(t.Context(), tx, "restore")

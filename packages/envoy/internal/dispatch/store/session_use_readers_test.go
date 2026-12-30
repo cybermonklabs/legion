@@ -123,6 +123,10 @@ func TestEachUndecidedEntryIsReadByItsWriterAloneUntilItIsDecided(t *testing.T) 
 	}
 	waitingSeal(t, database, unknown, sealed)
 	proven := func(session string) string { return `{"kind":"session","id":"` + session + `","proven":true}` }
+	through := func(session, proof string) string {
+		return `{"kind":"user","id":"alice","proven":true,"act":{"session":"` + session + `","scopes":["person"]` + proof + `}}`
+	}
+	const provesIt = `,"session_proven":true`
 	alice := Viewer{Open: true, Person: "alice"}
 	unproven := func(session string) Viewer { return Viewer{Open: true, Person: "carol", Session: session} }
 	entries := []struct {
@@ -135,6 +139,9 @@ func TestEachUndecidedEntryIsReadByItsWriterAloneUntilItIsDecided(t *testing.T) 
 		{"a person to an unsealed session", `{"kind":"user","id":"alice"}`, "session:" + receiver, "*writer:person:alice", "origin", alice, unproven(receiver)},
 		{"a personal token that names an unsealed session", `{"kind":"session","id":"` + named + `","owner":"alice"}`, "person:dave",
 			"*writer:person:alice", "uses", alice, provenSession(named)},
+		{"a person through an unsealed session", through(unsealed, provesIt), "person:dave", "*session:" + unsealed, "uses", provenSession(unsealed), alice},
+		{"a person through a sealed session of unknown origin", through(unknown, provesIt), "person:dave", "*writer:session:" + unknown, "origin", provenSession(unknown), alice},
+		{"a person whose personal token names an unsealed session", through(named, ``), "person:dave", "*writer:person:alice", "uses", alice, provenSession(named)},
 	}
 	for index, entry := range entries {
 		number := index + 1
@@ -159,6 +166,44 @@ func TestEachUndecidedEntryIsReadByItsWriterAloneUntilItIsDecided(t *testing.T) 
 		}
 		requireWaitingCause(t, database, index+1, "")
 	}
+}
+
+// TestAPersonIsNotShownWhatASharedSessionPostedInTheirName posts as carol through a session that somebody else used in
+// the private project Q: the words can come from what that person let the session read.
+func TestAPersonIsNotShownWhatASharedSessionPostedInTheirName(t *testing.T) {
+	t.Parallel()
+	const session = "used-by-two-people"
+	database := waitingWorkStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('Q', 'Q', 'erin', 'private', 'erin')`)
+	recordEvidenceOwn(t, database, personalEvidence(session))
+	recordEvidenceOwn(t, database, personalEvidence(session, "Q"))
+	post := func(number int) {
+		t.Helper()
+		changeRow(t, database, `insert into messages (id, target, author, body) values ($1, 'person:dave', $2, 'words that the session wrote')`, workMessage(number),
+			`{"kind":"user","id":"carol","proven":true,"act":{"session":"`+session+`","session_proven":true,"scopes":["person"]}}`)
+	}
+	author, authorInQ := waitingOutsider, Viewer{Open: true, Person: "carol", Sees: []string{"Q"}}
+	itself := Viewer{Open: true, Person: "erin", Session: session, SessionProven: true, Sees: []string{"Q"}}
+	requireReaders := func(when string, number, byAuthor, byAuthorInQ int) {
+		t.Helper()
+		t.Logf("message %d, %s", number, when)
+		requireWaitingRead(t, database, number, author, byAuthor)
+		requireWaitingRead(t, database, number, authorInQ, byAuthorInQ)
+		requireWaitingRead(t, database, number, itself, 1)
+		requireWaitingRead(t, database, number, Viewer{Open: true, Person: "carol", EveryProject: true, Sees: []string{"P", "Q"}}, 1)
+	}
+	post(1)
+	requireReaders("before the seal", 1, 0, 0)
+
+	editStoredFunction(t, database, "a mark that follows the author's name", functionEdit{`public.session_use_writer(jsonb)`,
+		`actor #>> '{act,session_proven}' = 'true'`, `false`})
+	post(2)
+	requireWaitingRead(t, database, 2, author, 1)
+
+	waitingSeal(t, database, session)
+	waitingStep(t, database)
+	requireReaders("after the seal", 1, 0, 1)
+	requireReaders("after the seal, once shown", 2, 0, 1)
 }
 
 func TestAConfirmationAnswersLaterEvidenceAndStoresNoUse(t *testing.T) {

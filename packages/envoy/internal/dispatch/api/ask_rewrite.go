@@ -464,7 +464,7 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	reads, err := s.receivingSessionReads(ctx, subject.Writer, "asks", run.askID)
+	reads, err := s.receivingSessionReads(ctx, subject.Writer, "asks", run.askID, "")
 	if err != nil || !reads {
 		slog.Warn("dispatch: a rewrite's side question is not sent: its writer session may not read the ask", "ask", run.askID, "error", err)
 		return sideAnswer{}

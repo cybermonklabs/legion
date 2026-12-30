@@ -41,6 +41,7 @@ as $$
   select case
     when actor ->> 'kind' = 'session' and actor ->> 'proven' = 'true' and actor ->> 'id' <> '' then 'session:' || (actor ->> 'id')
     when actor ->> 'kind' = 'session' and actor ->> 'owner' <> '' then 'person:' || (actor ->> 'owner')
+    when actor ->> 'kind' = 'user' and actor #>> '{act,session_proven}' = 'true' and actor #>> '{act,session}' <> '' then 'session:' || (actor #>> '{act,session}')
     when actor ->> 'kind' = 'user' and actor ->> 'id' <> '' then 'person:' || (actor ->> 'id')
     else 'system' end
 $$;

@@ -147,7 +147,7 @@ func TestANamedBusySessionRetriesItsUnrememberedMarkBeforeContent(t *testing.T) 
 	if refused.Code != http.StatusServiceUnavailable || gateRefusalOf(refused).Code != "TRANSACTION_TIMEOUT" || stopped.Done <= 0 {
 		t.Fatalf("the named session stopped at %+v with %d %s, want committed progress and 503 TRANSACTION_TIMEOUT", stopped, refused.Code, refused.Body.String())
 	}
-	if rig.served.sessionRecords.recorded(store.SessionUse{Session: busySession, Person: "alice"}) {
+	if rig.served.sessionRecords.recorded(store.SessionUse{Session: busySession, Person: "alice"}, nil) {
 		t.Fatal("the refused named use was remembered while its mark remained")
 	}
 	if notes := rig.notesOn(t, busyPlacedNotes); notes != 0 {
@@ -158,7 +158,7 @@ func TestANamedBusySessionRetriesItsUnrememberedMarkBeforeContent(t *testing.T) 
 		t.Fatalf("the resumed named use answered %d %s, want 201", resumed.Code, resumed.Body.String())
 	}
 	rig.wantMarked(t, busySession, false, "after the resumed named use")
-	if !rig.served.sessionRecords.recorded(store.SessionUse{Session: busySession, Person: "alice"}) {
+	if !rig.served.sessionRecords.recorded(store.SessionUse{Session: busySession, Person: "alice"}, nil) {
 		t.Fatal("the completed named use was not remembered")
 	}
 }

@@ -440,7 +440,7 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return fmt.Errorf("encode the frame: %w", err)
 	}
 	carried, _ := model.EventBody(frame.body)
-	reads, err := s.receivingSessionReads(ctx, frame.writer, "definitions", frame.id)
+	reads, err := s.receivingSessionReads(ctx, frame.writer, "definitions", frame.id, "")
 	if err != nil {
 		return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
 	}
@@ -975,14 +975,18 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	const notTheWriter = "only the session a definition's side question went to answers it"
 	ctx := r.Context()
+	received := receivedSession(ctx)
 	var (
 		writer, question, answer string
 		open                     bool
 	)
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
-			created_at + $2::interval > now()
-		from definitions where id = $1::uuid`, id, intervalOf(sideQuestionWait)).Scan(&writer, &question, &answer, &open)
+	err := readReceived(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
+				created_at + $2::interval > now()
+			from definitions where id = $1::uuid and ($3::text is null or writer = $3)`,
+			id, intervalOf(sideQuestionWait), received).Scan(&writer, &question, &answer, &open)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -1012,18 +1016,30 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	defer tx.Rollback(ctx)
 	var kept string
-	err = tx.QueryRow(ctx, `
-		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false, side_question_claimed_at = null
-		where id = $1::uuid and agent_answer is null and writer = $3 and agent_question is not null
-		returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid`, id).Scan(&kept)
-	}
+	err = writeReceived(ctx, tx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false, side_question_claimed_at = null
+			where id = $1::uuid and agent_answer is null and writer = $3 and agent_question is not null
+			returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions
+			where id = $1::uuid and ($2::text is null or writer = $2)`, id, received).Scan(&kept)
+		if received != nil && errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
 	if kept == "" {
+		if received != nil {
+			writeError(w, r, apicode.MessageNotFound, "message not found")
+			return true
+		}
 		writeError(w, r, apicode.ReplyForbidden, notTheWriter)
 		return true
 	}
@@ -1039,8 +1055,12 @@ func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
+	ctx := r.Context()
 	var defined bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select from definitions where id = $1::uuid)`, id).Scan(&defined); err != nil {
+	if err := readReceived(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (select from definitions where id = $1::uuid and ($2::text is null or writer = $2))`,
+			id, receivedSession(ctx)).Scan(&defined)
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}

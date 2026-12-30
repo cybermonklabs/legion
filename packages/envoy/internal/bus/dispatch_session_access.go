@@ -150,8 +150,11 @@ type DispatchSessionAccessRequest struct {
 // can still place the session. Payload and PayloadSummary replace those of an allowed item for its
 // receiver, and each is empty where the item keeps its own. OmitInReplyTo is true where the item's
 // InReplyTo names what its receiver may not read; without a Payload the listener takes that reference
-// out of the item's own. An edge listener gets neither content:
-// PartHidden is true where its item is refused because one of the two would have changed it.
+// out of the item's own. SeesAll is true where the receiver may read every row, so that nothing in the
+// item's envelope is hidden from it either: Dispatch judges the event alone, and an item without a
+// Payload can still name a hidden session beside it. An edge listener gets no content and no SeesAll:
+// PartHidden is true where its item is refused because a Payload or a PayloadSummary would have changed
+// it. A new field stays in the cluster until verdict names it.
 type DispatchSessionAccessAnswer struct {
 	Allowed        bool   `json:"allowed"`
 	Settled        bool   `json:"settled"`
@@ -159,11 +162,10 @@ type DispatchSessionAccessAnswer struct {
 	PayloadSummary string `json:"payload_summary,omitempty"`
 	OmitInReplyTo  bool   `json:"omit_in_reply_to,omitempty"`
 	PartHidden     bool   `json:"part_hidden,omitempty"`
+	SeesAll        bool   `json:"sees_all,omitempty"`
 	Error          string `json:"error,omitempty"`
 }
 
-// verdict is what the answer tells an edge listener. It names each field that it keeps, so a new one that holds
-// content stays in the cluster until someone adds it here.
 func (answer DispatchSessionAccessAnswer) verdict() DispatchSessionAccessAnswer {
 	changes := answer.Payload != "" || answer.PayloadSummary != ""
 	allowed := answer.Allowed && !changes
