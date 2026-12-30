@@ -54,6 +54,13 @@ func (e *keptRoleMessageUndelivered) Error() string {
 
 func (e *keptRoleMessageUndelivered) Unwrap() error { return e.cause }
 
+func (e *keptRoleMessageUndelivered) reason() string {
+	if e.refusal != nil {
+		return e.why + "; its last send was refused"
+	}
+	return e.why
+}
+
 func (r *outbox) logUndelivered(message string, ended *keptRoleMessageUndelivered, fields []any) {
 	line, why := "no live session holds the role", ended.why
 	switch {
@@ -231,6 +238,14 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 			r.log.Info(m.kept, m.fields...)
 		}
 		return nil, nil
+	}
+	if row.FirstPublish != nil {
+		delivered, err := store.ReadOnly(ctx, r.pool, "read whether a kept message is recorded as delivered", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.records.DeliveryRecorded(ctx, tx, row.ID)
+		})
+		if err != nil || delivered {
+			return nil, err
+		}
 	}
 	ended, err := r.sendKeptToRole(ctx, row, token, m)
 	if err != nil || ended == nil {

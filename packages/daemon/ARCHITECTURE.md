@@ -503,6 +503,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
   A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
   An answer that decides nothing never takes the place of a setup fault that the message already waits for (`SettleSendFault` in `internal/record/send_fault.go`).
+  An attempt that fails in the daemon before it has an answer changes nothing of what the message waits for.
   An answer can name the time before which it wants no other attempt.
   The row keeps that time beside what it waits for, and nothing that makes a waiting row due earlier goes below it, also after a restart (`ExpediteOutbox` in `internal/record/store_outbox_leases.go`).
 
@@ -520,6 +521,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
     The number of the run alone does not say so, since a child that is admitted again as a root of its own gets a new number and goes on with the run it had, whose row it carries along (`CarryRunRetro`).
     An issue whose number is above that of its newest such row has started a new run too, since a run gets its row with its first phase.
     So the daemon's clock dates these rows, as it dates the runs that they are compared with.
+    Where a merge that the record learned late dates a run from before such a row, the daemon sends the message.
 
   - An attempt that got no decision can have reached its role.
     A row keeps that until it ends (`undecided_before` in `outbox.send_fault`), since a later refusal does not say what became of an earlier attempt, and no text about its end then says that nobody received the words.

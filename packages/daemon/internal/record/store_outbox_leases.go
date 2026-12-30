@@ -248,6 +248,15 @@ func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, l
 	return nil
 }
 
+// DeliveryRecorded reports whether AcceptRoleNotice recorded on a row that an attempt of it reached its role.
+func (s *Postgres) DeliveryRecorded(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
+	var recorded bool
+	if err := tx.QueryRow(ctx, `select coalesce((select first_publish ? 'notice_recorded' from outbox where id = $1), false)`, id).Scan(&recorded); err != nil {
+		return false, fmt.Errorf("read whether outbox row %d is recorded as delivered: %w", id, err)
+	}
+	return recorded, nil
+}
+
 // UndecidedBefore reports whether NoteOutboxRefusal kept on a row that an earlier attempt got no decision.
 func (s *Postgres) UndecidedBefore(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
 	var undecided bool

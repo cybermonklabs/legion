@@ -45,8 +45,12 @@ func (r *servedRow) inStore(t *testing.T, write func(ctx context.Context, tx pgx
 func (r *servedRow) issueBecomes(t *testing.T, change func(*record.Issue)) {
 	t.Helper()
 	issue := readIssue(t, r.runner.pool, keptIssue)
+	waited := issue.WaitsOnChildren()
 	change(issue)
 	r.inStore(t, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		if waited && !issue.WaitsOnChildren() {
+			return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase})
+		}
 		return recordtest.WriteIssue(ctx, tx, records, *issue)
 	})
 }
@@ -58,6 +62,15 @@ func (r *servedRow) under(t *testing.T, change func(root *record.Issue)) record.
 	root.LingerUntil = &until
 	change(&root)
 	putOutboxIssue(t, r.runner.pool, r.runner.records, root)
+	if root.StoppedBy != "" {
+		r.inStore(t, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			marked, err := records.MarkStopped(ctx, tx, []string{root.Key}, root.StoppedBy)
+			if err == nil && len(marked) != 1 {
+				return fmt.Errorf("UNKNOWN: the stop marked %v, want the root", marked)
+			}
+			return err
+		})
+	}
 	r.issueBecomes(t, func(issue *record.Issue) { issue.Tree, issue.Parent = root.Key, &root.Key })
 	return root
 }
@@ -68,6 +81,24 @@ func closedDone(root *record.Issue) {
 
 func parkedByItsStop(root *record.Issue) {
 	root.Status, root.DispatchStatus, root.StoppedBy = "backlog", "backlog", root.Key
+}
+
+func (r *servedRow) isAdmittedAgain(t *testing.T) {
+	t.Helper()
+	r.issueBecomes(t, func(issue *record.Issue) {
+		issue.SetChildrenWait(nil)
+		issue.Phase, issue.Generation = phase.Admitted, 2
+	})
+}
+
+func (r *servedRow) goesOnAsARootOfItsOwn(t *testing.T) {
+	t.Helper()
+	r.inStore(t, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		if _, err := tx.Exec(ctx, `update issues set generation = 2 where key = $1`, keptIssue); err != nil {
+			return err
+		}
+		return records.CarryRunRetro(ctx, tx, keptIssue, 1, 2, keptIssue)
+	})
 }
 
 func (r *servedRow) runStarts(t *testing.T, generation uint64, at time.Time) {
@@ -172,28 +203,26 @@ func TestAKeptMessageGoesOutUntilItsWorkHasEnded(t *testing.T) {
 
 		{name: "a new run started", to: keptMessages, ended: "a new run of LEGION-208 started after", happens: func(t *testing.T, r *servedRow) {
 			r.firstRunStarted(t)
-			r.issueBecomes(t, func(issue *record.Issue) { issue.Generation = 2 })
+			r.isAdmittedAgain(t)
 			r.runStarts(t, 2, time.Now().Add(time.Minute))
 		}},
 		{name: "a new run is admitted and has no phase yet", to: keptMessages, ended: "a new run of LEGION-208 started after", happens: func(t *testing.T, r *servedRow) {
 			r.firstRunStarted(t)
-			r.issueBecomes(t, func(issue *record.Issue) { issue.Generation = 2 })
+			r.isAdmittedAgain(t)
 		}},
 		{name: "the issue closed and its next change started", to: keptMessages, ended: "a new run of LEGION-208 started after", happens: func(t *testing.T, r *servedRow) {
 			r.firstRunStarted(t)
 			closed := time.Now()
 			r.issueBecomes(t, func(issue *record.Issue) {
 				issue.SetChildrenWait(nil)
+				issue.Phase = phase.Done
 				issue.OwnState, issue.Status, issue.DispatchStatus, issue.ClosedOnChecksAt = record.IssueDone, record.DoneStatus, record.DoneStatus, &closed
 			})
 			r.startsItsNextChange(t)
 		}},
 		{name: "the issue is admitted again as a root of its own, with the run it had", to: keptMessages, happens: func(t *testing.T, r *servedRow) {
 			r.firstRunStarted(t)
-			r.issueBecomes(t, func(issue *record.Issue) { issue.Generation = 2 })
-			r.inStore(t, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-				return records.CarryRunRetro(ctx, tx, keptIssue, 1, 2, keptIssue)
-			})
+			r.goesOnAsARootOfItsOwn(t)
 		}},
 
 		{name: "the role finished a run that started after the message", to: []string{keptHookPrompt},
@@ -202,10 +231,7 @@ func TestAKeptMessageGoesOutUntilItsWorkHasEnded(t *testing.T) {
 			ended: "the implementer finished a run of its step that started after the hook fired", happens: func(t *testing.T, r *servedRow) {
 				r.firstRunStarted(t)
 				r.roleFinishesANewRun(t)
-				r.issueBecomes(t, func(issue *record.Issue) { issue.Generation = 2 })
-				r.inStore(t, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-					return records.CarryRunRetro(ctx, tx, keptIssue, 1, 2, keptIssue)
-				})
+				r.goesOnAsARootOfItsOwn(t)
 			}},
 		{name: "the role finished a run that started before the message", to: []string{keptHookPrompt}, happens: func(t *testing.T, r *servedRow) {
 			r.runEnds(t, r.roleRun(t, claim.RoleImplementer), time.Now().Add(time.Minute))

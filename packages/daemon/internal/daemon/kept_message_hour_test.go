@@ -119,7 +119,11 @@ func (r *servedRow) wantEndedAtItsHour(t *testing.T, seen *watchedRecords, line,
 		if len(comments) != 1 {
 			t.Fatalf("the issue has the comments %+v, want one", comments)
 		}
-		requireSays(t, comments[0].body, "the hour after the hook fired passed and no session of the implementer took it", "No session of the implementer received its words.")
+		why := "the hour after the hook fired passed and no session of the implementer took it"
+		if refusal != "" {
+			why += "; its last send was refused"
+		}
+		requireSays(t, comments[0].body, why+". No session of the implementer received its words.")
 		return
 	}
 	if len(comments) != 0 || !strings.Contains(said, "finished undelivered: "+line) {
@@ -179,6 +183,27 @@ func TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert(t *t
 			})
 		}
 	}
+
+	t.Run("an attempt that fails in the daemon", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, keptHookPrompt).served(t, serviceSilent)
+		r.sentToTheListener(answeredUnsent)
+		a := onTheListener(t, r)
+		a.at(time.Minute)
+		a.at(62 * time.Minute)
+		a.wantOpened("past the hour", 1)
+		records, asked := a.runner.records, len(r.listener.publishes())
+		a.runner.records = unreadRetros{records}
+		a.at(70 * time.Minute)
+		if sent := len(r.listener.publishes()); sent != asked || !strings.Contains(r.lastError(t), "the store did not answer") {
+			t.Fatalf("UNKNOWN: the message went out %d times after %d, and its last error is %q; want an attempt that asks nobody", sent, asked, r.lastError(t))
+		}
+		a.runner.records = records
+		a.at(80 * time.Minute)
+		if a.wantOpened("after an attempt that got no answer", 1); !r.waits(t) {
+			t.Fatal("the message ended, want it to wait")
+		}
+	})
 
 	t.Run("a restart with the role service", func(t *testing.T) {
 		t.Parallel()
@@ -289,13 +314,12 @@ func TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery(t *testing
 			r := rowNamed(t, name).served(t, serviceSilent)
 			seen, listener := watched(r), r.sentToTheListener(answeredTaken)
 			listener.holderTakes()
-			records := r.runner.records
-			r.runner.records = neverFinished{records}
+			r.runner.failFinish = func(record.OutboxRow) error { return errors.New("the store did not answer") }
 			r.run(t, 0)
 			if taken := listener.takenKeys(); len(taken) != 1 || !r.waits(t) {
 				t.Fatalf("UNKNOWN: %s was taken under %v and waits: %t; want one delivery and the row still there", name, taken, r.waits(t))
 			}
-			r.runner.records = records
+			r.runner = restarted(r.runner)
 			r.issueBecomes(t, func(issue *record.Issue) { issue.Status, issue.DispatchStatus = "backlog", "backlog" })
 			r.run(t, pastTheHour)
 			if said, comments := seen.logs.String(), heldMessages(t, r.runner.pool); r.waits(t) || len(listener.takenKeys()) != 1 || len(comments) != 0 || strings.Contains(said, "finished undelivered") {
@@ -306,8 +330,8 @@ func TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery(t *testing
 	})
 }
 
-type neverFinished struct{ record.Store }
+type unreadRetros struct{ record.Store }
 
-func (neverFinished) FinishLeasedOutbox(context.Context, pgx.Tx, int64, string) error {
-	return errors.New("the store did not answer")
+func (unreadRetros) NewestRunRetro(context.Context, pgx.Tx, string) (*record.RunRetro, error) {
+	return nil, errors.New("the store did not answer")
 }

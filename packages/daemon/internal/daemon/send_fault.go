@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const (
@@ -46,6 +47,9 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 		if undecided.AfterMS > 0 {
 			met.NotBefore = undecided.NotBefore(met.Since)
 		}
+	case errors.As(cause, &undecided), cause == nil, errors.Is(cause, wait.ErrWaiting), refusesMessage(cause):
+	default:
+		return nil
 	}
 	return r.records.SettleSendFault(ctx, tx, row.ID, row.LeaseToken, met)
 }

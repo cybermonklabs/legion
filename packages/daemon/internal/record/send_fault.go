@@ -10,7 +10,7 @@ import (
 )
 
 // FaultUndecided is the Fault of a role message that waits because no answer has decided anything about it. It takes
-// the place of no other fault, since such an answer does not say that the setup is right.
+// the place of no fault of the setup, since such an answer does not say that the setup is right.
 const FaultUndecided = "undecided"
 
 // FaultOverdue is the Fault of a role message that is past its hour and that the listener has decided nothing about.
@@ -38,8 +38,8 @@ type WaitingFault struct {
 }
 
 // SettleSendFault keeps on an outbox row the fault that its attempt met, and the role of that attempt, nil for none.
-// The row keeps the time at which it first met a fault for as long as each attempt since then has met the same one. Its
-// NotBefore is always that of the last attempt, also where the row keeps an earlier fault.
+// The row keeps the Since of the first of the attempts that met the same fault one after the other. Its NotBefore is
+// always that of the last attempt, also where the row keeps an earlier fault.
 func (s *Postgres) SettleSendFault(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, met *SendFault) error {
 	var err error
 	if met == nil {

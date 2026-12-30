@@ -13,7 +13,8 @@
 -- the column as it finds it. The way back drops it for the ways back of earlier migrations: one
 -- that puts kept rows back into outbox (20261224031758) names each column that outbox has then, and
 -- its kept rows have none of a later migration. No row is deleted: a message that waited for a fault
--- waits on, and after a roll forward its time until the alert begins at its next refusal.
+-- waits on, and after a roll forward its time until the alert begins at its next refusal. The time of
+-- a message past its hour is that of its row, but the earlier release ends such a message unsent.
 --
 -- Run it with every daemon of the database stopped.
 --

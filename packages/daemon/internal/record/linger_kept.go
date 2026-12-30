@@ -71,13 +71,14 @@ const (
 // leaves such a tree alone. WorkEnded says nothing about an agent that the linger of root keeps for a retro or for a
 // production check, which goes on after the work.
 func WorkEnded(ctx context.Context, store Store, tx pgx.Tx, issue Issue, root *Issue) (WorkEnd, error) {
+	rooted := root != nil && issue.Key == root.Key
 	var end WorkEnd
 	switch {
 	case !InWorkflow(issue):
 		end = WorkEndLeft
 	case root != nil && root.Lingers() && (root.Status == DoneStatus || root.DispatchStatus == DoneStatus):
 		end = WorkEndRootDone
-	case root != nil && issue.Key != root.Key && LingerHolds(*root):
+	case root != nil && !rooted && LingerHolds(*root):
 		spared, err := store.SparedThroughLinger(ctx, tx, *root)
 		if err != nil || spared[issue.Key] && issue.StoppedBy == "" {
 			return "", err
@@ -86,7 +87,7 @@ func WorkEnded(ctx context.Context, store Store, tx pgx.Tx, issue Issue, root *I
 	default:
 		return "", nil
 	}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if rooted {
 		if held, err := OperatorHoldsTree(ctx, store, tx, issue); err != nil || held {
 			return "", err
 		}
