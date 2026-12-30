@@ -61,6 +61,7 @@ type editStatement struct {
 	own   bool
 	phase editPhase
 	took  time.Duration
+	ended time.Time
 }
 
 type editWork struct {
@@ -147,7 +148,7 @@ func (e *editTrace) ends(conn *pgx.Conn, statement editStatement, err error) {
 	if e.aside {
 		return
 	}
-	statement.phase = e.phase
+	statement.phase, statement.ended = e.phase, now
 	e.statements = append(e.statements, statement)
 	if statement.own && statement.sql == "commit" && err == nil && e.phase == underTheLock && conn == e.conn {
 		e.phase, e.committed = afterTheCommit, now
@@ -440,6 +441,7 @@ type editRequest struct {
 }
 
 type timedEdit struct {
+	backend       uint32
 	granted       time.Time
 	hold, request time.Duration
 	statements    []editStatement
@@ -495,7 +497,7 @@ func (r *editRig) try(t *testing.T, document editedDocument, edit editRequest) (
 		return timedEdit{}, errEditLoadedNothingBefore
 	}
 	return timedEdit{
-		granted: trace.granted, hold: trace.committed.Sub(trace.granted), request: took - trace.asideFor,
+		backend: trace.conn.PgConn().PID(), granted: trace.granted, hold: trace.committed.Sub(trace.granted), request: took - trace.asideFor,
 		statements: trace.statements, work: trace.work,
 	}, nil
 }

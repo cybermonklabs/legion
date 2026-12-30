@@ -122,10 +122,15 @@ type controlledEdit struct {
 
 func (s controlSession) edit(t *testing.T, rig *editRig, document editedDocument, edit editRequest) controlledEdit {
 	t.Helper()
+	stop := sampleWaits(t, rig.database.Pool)
 	before, start := s.write(t), s.logPosition(t)
+	from := time.Now()
 	timed := rig.edit(t, document, edit)
+	to := time.Now()
 	logged := s.logPosition(t) - start
-	return controlledEdit{timedEdit: timed, before: before, after: s.write(t), logged: logged}
+	after := s.write(t)
+	timed.printWaits(stop(), from, to)
+	return controlledEdit{timedEdit: timed, before: before, after: after, logged: logged}
 }
 
 func (c editControl) counts(edit controlledEdit) bool {
