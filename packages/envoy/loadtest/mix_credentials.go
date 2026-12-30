@@ -187,7 +187,7 @@ func (s *mixSetup) credentialGaps(creds mixCredentials) error {
 					add(mixUnnamedCredential, e.Name, rate)
 				}
 				for credential, share := range named {
-					if credential == accesslog.KindBrokerToken && mixDaemonWrites[e.Method+" "+e.Route] {
+					if credential == accesslog.KindBrokerToken && sentByDaemon(e.Method+" "+e.Route) {
 						for _, project := range s.projects {
 							add(daemonCredentialKey(project), e.Name, rate*share)
 						}

@@ -120,6 +120,10 @@ func holeResolver(route, hole string) (resolver string, table mixIDTable) {
 		return resolveSession, mixIDTable{}
 	case "number":
 		return resolveNumber, mixIDTable{}
+	case "generation", "place":
+		return resolveNumber, mixIDTable{}
+	case "task", "attester":
+		return resolveText, mixIDTable{}
 	case "id", "room", "block_id":
 		table, ok := mixUUIDTables[prev]
 		if !ok {
@@ -128,6 +132,8 @@ func holeResolver(route, hole string) (resolver string, table mixIDTable) {
 		return resolveUUID, table
 	case "slug", "phase", "owner", "repo":
 		return resolveText, mixIDTable{}
+	case "login":
+		return resolveLogin, mixIDTable{}
 	}
 	return "", mixIDTable{}
 }
@@ -200,6 +206,15 @@ var mixBodyGens = map[string]mixBodyGen{
 	"PUT /api/v1/me/issues/{key}/state":             genUserState,
 	"PUT /api/v1/me/threads/{id}/read":              genThreadRead,
 	"POST /api/v1/me/inbox/dismiss":                 genInboxDismiss,
+
+	"PUT /api/v2/issues/{key}/role-holder-session-set":                             genRoleHolders,
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}": genAttestation,
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                               genStepCommits,
+	"DELETE /api/v1/issues/{key}/claim":                                            genClaim,
+	"POST /api/v1/projects/{key}/delivery-rank":                                    genDeliveryRank,
+	"PATCH /api/v1/asks/{id}":                                                      genEditAsk,
+	"POST /api/v1/asks/{id}/resolve":                                               genResolveAsk,
+	"POST /api/v2/rum/forward":                                                     genRUMForward,
 }
 
 var mixBodyTargets = map[string]string{
@@ -211,6 +226,10 @@ var mixDaemonWrites = map[string]bool{
 	"PUT /api/v1/issues/{key}/role-holders":      true,
 	"PUT /api/v1/issues/{key}/steps/{id}":        true,
 	"PUT /api/v1/issues/{key}/steps/{id}/rating": true,
+
+	"PUT /api/v2/issues/{key}/role-holder-session-set":                             true,
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}": true,
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                               true,
 }
 
 func legionDaemonSessionOf(key string) string {
@@ -248,7 +267,7 @@ const (
 )
 
 var mixQueryDraws = []mixQueryDraw{drawQuestion, drawSearch, drawProject, drawKeyRef, drawKey, drawRepo, drawWords,
-	drawHandoffIDs, drawFromVersion, drawToVersion}
+	drawHandoffIDs, drawFromVersion, drawToVersion, drawListedSessions, drawSessionChunk, drawItems, drawBaseBranch, drawApprovedHead, drawNewHead}
 
 type mixCorrelation int
 
@@ -263,12 +282,18 @@ const (
 	correlateChange
 	correlateOwned
 	correlateTarget
+	correlateForwardMerge
+	correlateBoardMove
+	correlateClose
+	correlateWeighed
 )
 
 func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
 	holes := routeHoles(route)
 	has := func(h string) bool { return slices.Contains(holes, h) }
 	switch {
+	case q.uses(drawApprovedHead):
+		return correlateForwardMerge
 	case has("owner") && has("repo"):
 		return correlateRepo
 	case has("block_id"):
@@ -294,7 +319,7 @@ func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
 
 func (c mixCorrelation) fills(hole string) bool {
 	switch c {
-	case correlateRepo:
+	case correlateRepo, correlateForwardMerge:
 		return hole == "owner" || hole == "repo"
 	case correlateBlock:
 		return hole == "id" || hole == "block_id"
@@ -308,7 +333,7 @@ func (c mixCorrelation) fills(hole string) bool {
 		return hole == "key"
 	case correlateChange:
 		return hole == "id"
-	case correlateOwned:
+	case correlateOwned, correlateBoardMove, correlateClose:
 		return hole == "key"
 	case correlateTarget:
 		return hole == "id" || hole == "key"
@@ -319,8 +344,8 @@ func (c mixCorrelation) fills(hole string) bool {
 var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/access/person":                                          {Subject: []string{"person"}},
 	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
-	"GET /api/v1/agents/pods":                                            {Subject: []string{"id"}},
-	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}},
+	"GET /api/v1/agents/pods":                                            {Subject: []string{"id"}, Query: "{session_chunk}"},
+	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}, Query: "{listed_sessions}"},
 	"GET /api/v1/agents/{session_id}/answers":                            {},
 	"GET /api/v1/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {},
@@ -331,7 +356,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/artifacts/{id}/text":                                    {},
 	"GET /api/v1/artifacts/{id}/versions/{number}":                       {},
 	"GET /api/v1/asks/open":                                              {Subject: []string{"author_session", "project"}, Query: "project={project}"},
-	"GET /api/v1/block-links":                                            {Subject: []string{"from", "to"}},
+	"GET /api/v1/block-links":                                            {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v1/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
 	"GET /api/v1/comments/{id}":                                          {},
 	"GET /api/v1/comments/{id}/history":                                  {},
@@ -361,28 +386,29 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/me/reviews":                                             {},
 	"GET /api/v1/messages/{id}/history":                                  {},
 	"GET /api/v1/near-copy-checks":                                       {Subject: []string{"project"}, Query: "project={project}"},
+	"GET /api/v1/people/{login}/nodes":                                   {},
 	"GET /api/v1/priorities":                                             {},
 	"GET /api/v1/projects/{key}/artifacts":                               {},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text":                   {},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}":      {},
 	"GET /api/v1/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
-	"GET /api/v1/projects/{key}/membership":                              {Subject: []string{"person"}},
+	"GET /api/v1/projects/{key}/membership":                              {},
 	"GET /api/v1/projects/{key}/plans":                                   {},
 	"GET /api/v1/projects/{key}/related":                                 {Subject: []string{"title", "text"}, Query: "title={words}"},
 	"GET /api/v1/projects/{key}/results":                                 {Subject: []string{"commit"}},
-	"GET /api/v1/reference-reads":                                        {Subject: []string{"read"}},
+	"GET /api/v1/reference-reads":                                        {Subject: []string{"read"}, Query: "{items}"},
 	"GET /api/v1/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
 	"GET /api/v1/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
 	"GET /api/v1/references/questions":                                   {Subject: []string{"kind", "id"}, Query: "{question}"},
 	"GET /api/v1/related-checks":                                         {},
 	"GET /api/v1/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
 	"GET /api/v1/search":                                                 {Subject: []string{"q"}, Query: "{search}"},
-	"GET /api/v1/search-records":                                         {Subject: []string{"from", "to"}},
+	"GET /api/v1/search-records":                                         {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v1/search/results":                                         {Subject: []string{"q"}, Query: "{search}"},
 	"GET /api/v1/words":                                                  {Subject: []string{"reader"}},
 	"GET /api/v2/access/person":                                          {Subject: []string{"person"}},
-	"GET /api/v2/agents/pods":                                            {Subject: []string{"id"}},
-	"GET /api/v2/agents/states":                                          {Subject: []string{"id", "role"}},
+	"GET /api/v2/agents/pods":                                            {Subject: []string{"id"}, Query: "{session_chunk}"},
+	"GET /api/v2/agents/states":                                          {Subject: []string{"id", "role"}, Query: "{listed_sessions}"},
 	"GET /api/v2/agents/{session_id}/answers":                            {},
 	"GET /api/v2/agents/{session_id}/artifacts":                          {},
 	"GET /api/v2/agents/{session_id}/messages":                           {},
@@ -395,7 +421,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/artifacts/{id}/versions/{number}":                       {},
 	"GET /api/v2/asks":                                                   {},
 	"GET /api/v2/asks/{id}":                                              {},
-	"GET /api/v2/block-links":                                            {Subject: []string{"from", "to"}},
+	"GET /api/v2/block-links":                                            {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v2/ci-reconcile-passes":                                    {},
 	"GET /api/v2/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
 	"GET /api/v2/comments/{id}":                                          {},
@@ -437,16 +463,16 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/projects/{key}/artifacts":                               {},
 	"GET /api/v2/projects/{key}/issues":                                  {},
 	"GET /api/v2/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
-	"GET /api/v2/projects/{key}/membership":                              {Subject: []string{"person"}},
+	"GET /api/v2/projects/{key}/membership":                              {},
 	"GET /api/v2/projects/{key}/near-copy-checks":                        {},
 	"GET /api/v2/projects/{key}/plans":                                   {},
-	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}},
+	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}, Query: "{items}"},
 	"GET /api/v2/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
 	"GET /api/v2/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
 	"GET /api/v2/related-check-stats":                                    {},
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":              {Subject: []string{"base", "from", "to"}},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":              {Subject: []string{"base", "from", "to"}, Query: "base={base_branch}&from={approved_head}&to={new_head}"},
 	"GET /api/v2/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
-	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}},
+	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v2/search-results":                                         {Subject: []string{"q"}, Query: "{search}"},
 	"GET /api/v2/words":                                                  {Subject: []string{"reader"}},
 	"GET /api/v2/workflow-changes":                                       {Subject: []string{"day"}},
