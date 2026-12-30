@@ -292,7 +292,7 @@ func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
 	const suite = 500
 	base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
 	firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
-	h.WorkflowRun(suite, ciTrimPlatform, "workflow_dispatch", 1, base)
+	h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 1, base)
 	h.run(suite, "test", "failure", 1, firstStart, firstEnd)
 	h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
 	h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
@@ -313,7 +313,7 @@ func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
 	}
 
 	rerun := base.Add(time.Duration((dispatches+1)*10) * time.Minute)
-	h.WorkflowRun(suite, ciTrimPlatform, "workflow_dispatch", 2, rerun)
+	h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 2, rerun)
 	h.run(suite, "test", "success", 2, rerun.Add(time.Minute), rerun.Add(2*time.Minute))
 	h.run(suite, "test", "failure", 2, firstStart, firstEnd)
 	h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)

@@ -92,11 +92,11 @@ func TestARetryGrantedToACancelledTeamDoesNotLaunchAfterTheReopen(t *testing.T) 
 	work := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the work for the outside team", source.Call(t, http.MethodPost, "/tasks/work/take",
 		taker.Daemon, apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), apitest.SettlementRepo, "implementer")), http.StatusOK)).Attempt
 	worker := taker.Worker(t, "session-cancelled-team-worker")
-	apitest.WantStatus(t, "launch the work", firstLaunch(t, source, work, team, taker.Daemon, worker), http.StatusOK)
+	apitest.WantStatus(t, "launch the work", firstLaunch(t, source.TaskWorkflowRig, work, team, taker.Daemon, worker), http.StatusOK)
 	source.ReportFor(t, work, work, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	review := source.Take(t, "review", source.Team)
 	reviewer := source.Worker(t, "session-source-reviewer")
-	apitest.WantStatus(t, "launch the source team's review", firstLaunch(t, source, review, source.Team, source.Daemon, reviewer), http.StatusOK)
+	apitest.WantStatus(t, "launch the source team's review", firstLaunch(t, source.TaskWorkflowRig, review, source.Team, source.Daemon, reviewer), http.StatusOK)
 
 	cancel()
 	source.ReportFor(t, review, review, reviewer,
@@ -107,5 +107,5 @@ func TestARetryGrantedToACancelledTeamDoesNotLaunchAfterTheReopen(t *testing.T) 
 		t.Fatalf("the failed review left %+v, want a retry for the cancelled team", retry)
 	}
 	reopen()
-	apitest.RequireRefused(t, firstLaunch(t, source, retry.ID, team, taker.Daemon, taker.Worker(t, "session-late-retry")), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	apitest.RequireRefused(t, firstLaunch(t, source.TaskWorkflowRig, retry.ID, team, taker.Daemon, taker.Worker(t, "session-late-retry")), http.StatusConflict, "RUN_REPORT_CONFLICT")
 }

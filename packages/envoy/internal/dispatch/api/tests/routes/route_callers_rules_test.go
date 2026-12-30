@@ -42,7 +42,7 @@ func (w *callerWorld) seesTarget(t *testing.T, mount callerMount, presented *htt
 	if mount.socket {
 		return true
 	}
-	read, held := w.Served.SightOf(projectPathOf(mount.route.ProjectOf, mount.route.Pattern))
+	read, held := w.served.SightOf(core.ProjectPathOf(mount.route.ProjectOf, mount.route.Pattern))
 	if !held {
 		return true
 	}
@@ -54,9 +54,9 @@ func (w *callerWorld) seesTarget(t *testing.T, mount callerMount, presented *htt
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	found, sees, err := read(asof.WithoutCut(asked.Context()), w.Database.Pool, asked, viewer)
+	found, sees, err := read(asof.WithoutCut(asked.Context()), w.database.Pool, asked, viewer)
 	if err != nil {
-		t.Fatalf("read whether %s's caller sees the row its path names: %v", mount.name(), err)
+		t.Fatalf("read whether %s's caller sees the row its path names: %v", mount.Name(), err)
 	}
 	return found && sees
 }

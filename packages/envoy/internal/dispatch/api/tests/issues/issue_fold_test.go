@@ -386,7 +386,7 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "make the receiving project private", `update projects set visibility = 'private' where key = $1`, project)
-			served, handler, pid := testserver.OneConnectionServerOn(t, rig.served.Deps, rig.Database.Pool.Config())
+			served, handler, pid := testserver.OneConnectionServerOn(t, rig.Served.Deps, rig.Database.Pool.Config())
 			if test.appears {
 				served.AfterIssueLoad = func(context.Context, string) {
 					if _, err := rig.Database.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = $1`, project); err != nil {
@@ -424,7 +424,7 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
-	served, handler, _ := testserver.OneConnectionServerOn(t, rig.served.Deps, rig.Database.Pool.Config())
+	served, handler, _ := testserver.OneConnectionServerOn(t, rig.Served.Deps, rig.Database.Pool.Config())
 	served.AfterIssueLoad = func(context.Context, string) {
 		created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.BrokerTestProject, "title": "Receiving work", "force": true})
 		if key := apitest.DecodeBody[model.Issue](t, created).Key; key != unborn {

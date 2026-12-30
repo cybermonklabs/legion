@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -64,7 +64,7 @@ func TestAFillPassThatStoresAVersionIsFollowedByTheFirstWait(t *testing.T) {
 		select coalesce(jsonb_agg(f.task_run_starts order by v.artifact_id, v.number), '[]')::text
 		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
 		where f.task_run_starts is not null`
-	deps := &bootRepairDeps{Deps: api.Deps{Store: db}}
+	deps := &bootRepairDeps{Deps: core.Deps{Store: db}}
 	const retry = time.Millisecond
 	clk := clocktest.New(time.Time{})
 	ctx, cancel := context.WithCancel(t.Context())
