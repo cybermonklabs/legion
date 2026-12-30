@@ -628,12 +628,12 @@
 //
 // Each statement whose only work is to take a lock (a row lock, a table lock or an advisory lock)
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
-// that its transaction set of its own, and gives the bound in force before it back after it
-// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait, and, outside store
-// and api, each take of the advisory lock registry that waits: advisorystore's lockwait.go). The
-// holder may rightly hold the lock past the default: a block-index pass over a large document holds
-// its owner's lock for tens of seconds.
+// that its transaction or its session set of its own, and gives the bound in force before it back
+// after it (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout,
+// store.ExecLockWait, store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait,
+// and, outside store and api, each take of the advisory lock registry that waits: advisorystore's
+// lockwait.go). The holder may rightly hold the lock past the default: a block-index pass over a
+// large document holds its owner's lock for tens of seconds.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
