@@ -1398,7 +1398,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   While the listener holds that acknowledgement back and answers each repeat of the message itself, the message counts too (`sessionRelays.holdsAnswer`).
   A relay that starts again or learns the consumer's floor forgets what lies behind that floor, and an acknowledgement that ends later brings none of it back.
   It forgets all of them with its pull, since another listener can show the session the message from then on (`sessionRelays.forgetWithheld`).
-  A message that the listener took to its role's lane, or a CI copy whose message is gone, leaves the record before its acknowledgement (`settleWithheld`).
+  A message that the listener took to its role's lane, or a CI copy that it withheld because its body is gone, leaves the record before its acknowledgement (`settleWithheld`).
   Where that write failed, it stays owed while the stream holds it, since it comes again where its acknowledgement was lost.
   Once it has left the stream it counts, as long as that pull stands, whatever floor the relay has learned since (`sessionRelays.takenElsewhere`).
   Such a message does not count while a running relay here has been handed the message again and waits for its answer (`sessionRelays.answeredExpiry`), nor where the record marks it as shown at a later delivery (below).
@@ -1522,7 +1522,12 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Shutdown waits for the presence observer, including its known-session and walk-place writes, before draining NATS.
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
-- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
+- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), and a message whose sender gave it a shorter `Nats-TTL`.
+- **CI copies:** the reference of a CI copy is owed like any other message, except to a session whose follows also take the receipt stored behind it.
+  The receipt names the same delivery, so it alone is owed to that session, by the walk (`expiryReach.owes`) and by the relay's memory of unanswered mail (`sessionRelays.takeExpiry`).
+  A follow of the receipt counts there only where it was made before the reference was stored.
+  The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): where the receipt stands, it withholds the reference, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
+  That message has the copy's own source, event id and dedupe key, so a host that has handled the whole copy knows it as the same message.
 
 Dispatch's interior CI receipt recovery uses the same bus batch proof.
 Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
