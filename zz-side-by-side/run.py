@@ -8,6 +8,11 @@ NEWER = "a38823c0b8912fcb108393d9943e499af9242743"
 PUBLIC = "https://github.com/cybermonklabs/legion"
 MANIFEST = "internal/dispatch/pmdoc/schema/blocks.json"
 PAIR_LIMIT = 35 * 60
+LARGE_LIMIT = 80 * 60
+LARGE = {  # like a long release handover that is edited in small steps, and an agent's largest document with its longest history
+    "handover": ["-filler", "104000", "-steps", "125", "-timed"],
+    "limit": ["-filler", "1040000", "-history", "8200000", "-timed"],
+}
 
 
 def commit(value):
@@ -19,7 +24,7 @@ def commit(value):
 parser = argparse.ArgumentParser()
 parser.add_argument("--release", type=commit, action="append", help="a commit without the change; repeat it for another pair")
 parser.add_argument("--newer", type=commit, default=NEWER, help="the commit with the change")
-parser.add_argument("--large", action="store_true", help="add a pair of the first release whose documents hold about 0.9 MB of Markdown")
+parser.add_argument("--large", action="store_true", help="run the large documents in place of the small ones, one pair after the other")
 options = parser.parse_args()
 releases = list(dict.fromkeys(options.release or RELEASES))
 
@@ -100,11 +105,6 @@ for sha in dict.fromkeys([options.newer, *releases]):
 if failures:
     finish()
 
-for sha, package in packages.items():
-    programs[sha] = work / f"dispatch-{sha[:12]}"
-    stamp = f"-X main.buildCommit={sha} -X github.com/sjawhar/envoy/internal/buildversion.commit={sha}"
-    result, took = command(f"build-{sha[:12]}", ["go", "build", "-ldflags", stamp, "-o", str(programs[sha]), "./cmd/dispatch"], package, CGO_ENABLED="0")
-    report(f"build {sha[:12]}", result.returncode == 0, took + ("" if result.returncode == 0 else "\n" + result.stdout[-6000:]))
 driver, package = work / "driver", packages[options.newer]
 (package / "cmd/zz-side-by-side").mkdir()
 shutil.copy(driver_source, package / "cmd/zz-side-by-side/main.go")
@@ -113,26 +113,46 @@ report("build the driver", result.returncode == 0, took + ("" if result.returnco
 if failures:
     finish()
 
-pairs = [(f"pair-{number}", sha, 0) for number, sha in enumerate(releases, 1)]
-if options.large:
-    pairs.append(("pair-large", releases[0], 900_000))
-running = []
-for label, release, filler in pairs:
+for sha, package in packages.items():
+    programs[sha] = work / f"dispatch-{sha[:12]}"
+    stamp = f"-X main.buildCommit={sha} -X github.com/sjawhar/envoy/internal/buildversion.commit={sha}"
+    result, took = command(f"build-{sha[:12]}", ["go", "build", "-ldflags", stamp, "-o", str(programs[sha]), "./cmd/dispatch"], package, CGO_ENABLED="0")
+    report(f"build {sha[:12]}", result.returncode == 0, took + ("" if result.returncode == 0 else "\n" + result.stdout[-6000:]))
+if failures:
+    finish()
+
+processor = {line.split(":")[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name")}
+print(f"LOG processor {', '.join(processor)}, {os.cpu_count()} in the machine", flush=True)
+
+
+def begin(label, release, arguments):
     print(f"LOG {label}: the release is {release} and the newer server {options.newer}", flush=True)
     kept = out / label
     kept.mkdir()
     # Each driver prints whole lines, so the pairs can share this output.
-    running.append((label, time.time(), subprocess.Popen([
-        str(driver), "-label", label, "-out", str(kept), "-database", "side_by_side_" + label.replace("-", "_"), "-filler", str(filler),
+    return label, time.time(), subprocess.Popen([
+        str(driver), "-label", label, "-out", str(kept), "-database", "side_by_side_" + label.replace("-", "_"),
         "-release", str(programs[release]), "-release-page", pages[release],
-        "-newer", str(programs[options.newer]), "-newer-page", pages[options.newer],
-    ], cwd=work, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)))
-for label, began, process in running:
+        "-newer", str(programs[options.newer]), "-newer-page", pages[options.newer], *arguments,
+    ], cwd=work, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
+
+def end(label, began, process, limit):
     try:
-        code = process.wait(max(1, began + PAIR_LIMIT - time.time()))
+        code = process.wait(max(1, began + limit - time.time()))
         report(label, code == 0, f"exit {code}, {time.time() - began:.0f} s")
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
-        report(label, False, f"stopped after {PAIR_LIMIT} s")
+        report(label, False, f"stopped after {limit} s")
+
+
+if options.large:
+    # One at a time, because each pair measures times.
+    for number, release in enumerate(releases, 1):
+        for name, arguments in LARGE.items():
+            end(*begin(f"{name}-{number}", release, arguments), LARGE_LIMIT)
+else:
+    for pair in [begin(f"pair-{number}", release, []) for number, release in enumerate(releases, 1)]:
+        end(*pair, PAIR_LIMIT)
 finish()

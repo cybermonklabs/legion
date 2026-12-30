@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -47,6 +49,12 @@ const (
 	rowsToCompact = 16
 	// Fewer rows than that, so the server that only types does not become due a compaction.
 	lettersWhileWaiting = 10
+
+	// The recipe of the timed run of an edit: words that pages typed and deleted again, at random places.
+	wordsOfAPage      = 10_000
+	passingWord       = "a-word-that-does-not-stay "
+	steppedParagraphs = 25
+	fixedParagraph    = "Fixed paragraph"
 )
 
 var commented = []string{"brown fox stays", "the noted place", "the typed remark", "fixed cell words"}
@@ -62,7 +70,7 @@ type server struct {
 	index        int
 	name, binary string
 	real, typing numbers
-	url          string
+	url, figures string
 	starts       int
 	process      *exec.Cmd
 	exited       chan struct{}
@@ -113,7 +121,8 @@ type comment struct {
 
 type app struct {
 	label, out, database string
-	filler               int
+	filler, long, steps  int
+	timed                bool
 	release, newer       *server
 	merged, control      *document
 	documents            []*document
@@ -138,6 +147,9 @@ func main() {
 	flag.StringVar(&a.out, "out", "", "the directory for logs and rows")
 	flag.StringVar(&a.database, "database", "", "the database to make")
 	flag.IntVar(&a.filler, "filler", 0, "how many bytes of fixed paragraphs to add to each document")
+	flag.IntVar(&a.long, "history", 0, "how many bytes each document's whole state holds before the first rewrite")
+	flag.IntVar(&a.steps, "steps", 0, "how many small edits an agent makes in each document before the first rewrite")
+	flag.BoolVar(&a.timed, "timed", false, "time edits while a server compacts")
 	for _, s := range a.both() {
 		flag.StringVar(&s.binary, s.name, "", "the "+s.name+" server's program")
 		flag.Func(s.name+"-page", "the schema_version,schema_creatable a page of that build sends", s.real.set)
@@ -246,7 +258,16 @@ func (a *app) run() {
 	})
 	a.step("the release writes both documents", func() {
 		a.seed()
+		for _, d := range a.documents {
+			a.makeSteps(a.release, d)
+			a.lengthen(a.release, d)
+		}
 		history = a.writeBatch(a.release, a.documents...)
+		for _, held := range history {
+			if held.before.Bytes < a.long {
+				a.finding("%s holds %d bytes of history, want at least %d", held.document.name, held.before.Bytes, a.long)
+			}
+		}
 		a.check("after the release's rewrites", a.documents...)
 	})
 	a.step("the newer server boots beside the release", func() {
@@ -288,7 +309,12 @@ func (a *app) run() {
 		a.agentEdits(a.release, a.merged, true)
 		a.pageTypes(a.release, a.merged, "de")
 		a.check("after the release's edits in the room it held open", a.merged)
-		a.awaitCompaction(a.release, a.newer, a.writeBatch(a.release, a.merged, a.control))
+		if a.timed {
+			a.awaitCompaction(a.release, a.newer, a.writeBatch(a.release, a.merged))
+			a.awaitCompaction(a.release, nil, a.writeBatch(a.release, a.control), a.release)
+		} else {
+			a.awaitCompaction(a.release, a.newer, a.writeBatch(a.release, a.merged, a.control))
+		}
 		a.check("after the release's compaction, in the newer server's open room", a.documents...)
 		a.agentEdits(a.newer, a.merged, true)
 		a.pageTypes(a.newer, a.merged, "de")
@@ -296,7 +322,8 @@ func (a *app) run() {
 	})
 	a.step("5: the newer server edits and compacts again while the release's page types", func() {
 		a.agentEdits(a.newer, a.control, false)
-		a.awaitCompaction(a.newer, a.release, a.writeBatch(a.newer, a.merged))
+		// Edits through the release give it a reason to compact, which no later step minds.
+		a.awaitCompaction(a.newer, a.release, a.writeBatch(a.newer, a.merged), a.newer, a.release)
 		a.check("after the newer server's second compaction", a.documents...)
 		a.agentEdits(a.release, a.merged, true)
 		a.pageTypes(a.release, a.merged, "fg")
@@ -445,7 +472,7 @@ func (a *app) watchRows() {
 	_, err := a.pool.Exec(context.Background(), `
 		create schema zz_watch;
 		create table zz_watch.changes (
-			at timestamptz not null default clock_timestamp(),
+			at timestamptz not null default clock_timestamp(), began timestamptz not null default transaction_timestamp(),
 			application text not null, operation text not null, artifact_id uuid not null, changed bigint not null
 		);
 		create function zz_watch.note() returns trigger language plpgsql as $$
@@ -462,13 +489,20 @@ func (a *app) watchRows() {
 	must(err)
 }
 
-func (a *app) start(s *server) {
+func freePort() string {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
 	address := listener.Addr().String()
 	must(listener.Close())
 	_, port, err := net.SplitHostPort(address)
 	must(err)
+	return port
+}
+
+func (a *app) start(s *server) {
+	port, figures := freePort(), freePort()
+	address := "127.0.0.1:" + port
+	s.figures = "http://127.0.0.1:" + figures + "/debug/vars"
 	home, err := os.MkdirTemp("", "home-")
 	must(err)
 	s.starts++
@@ -481,7 +515,7 @@ func (a *app) start(s *server) {
 		"DATABASE_URL=" + a.databaseURL(s.name),
 		"DISPATCH_AGENT_TOKEN=" + agentToken, "DISPATCH_SIGNING_KEY=" + signingKey,
 		"DISPATCH_IDENTITY=header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + port,
+		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + port, "DISPATCH_PPROF_PORT=" + figures,
 		"DISPATCH_WEB_DIST=" + home, "DISPATCH_NATS_DISABLED=1",
 	}
 	must(process.Start())
@@ -660,12 +694,90 @@ func (a *app) markdown() string {
 		fmt.Fprintf(&text, "Part %d opens: %s and closes.\n\n", part, words)
 	}
 	for number := 0; text.Len() < a.filler; number++ {
-		fmt.Fprintf(&text, "Fixed paragraph %d %s.\n\n", number, strings.Repeat("holds words that no edit changes, ", 16)+"and stays")
+		fmt.Fprintf(&text, "%s %d at %s %s.\n\n", fixedParagraph, number, stepToken(0), strings.Repeat("holds words that no edit changes, ", 16)+"and stays")
 	}
 	fmt.Fprintf(&text, "## List, table and code\n\n- %s\n- %s\n- a point that stays\n\n| Place | Words |\n| --- | --- |\n"+
 		"| first | %s |\n| second | %s |\n| third | fixed cell words |\n\n```\n%s\na line of code that stays\n```\n",
 		parts[7], parts[8], parts[9], parts[10], parts[11])
 	return text.String()
+}
+
+func stepToken(step int) string { return fmt.Sprintf("s%03d", step) }
+
+// makeSteps has an agent change one word of one paragraph at a time, so that each step is a version.
+func (a *app) makeSteps(s *server, d *document) {
+	for step := range a.steps {
+		number, done := step%steppedParagraphs, step/steppedParagraphs
+		from := fmt.Sprintf("%s %d at %s", fixedParagraph, number, stepToken(done))
+		to := fmt.Sprintf("%s %d at %s", fixedParagraph, number, stepToken(done+1))
+		must(a.edits(s, d, nil, http.StatusOK, [2]string{from, to}))
+		d.expected.replace(from, to)
+	}
+	var versions int
+	must(a.pool.QueryRow(context.Background(), `select count(*) from artifact_versions where artifact_id = $1`, d.artifact).Scan(&versions))
+	a.print("LOG", "%s: %d bytes of text and %d versions after %d small edits", d.name, len(d.expected.Text), versions, a.steps)
+}
+
+type gap struct {
+	text  *crdt.YXmlText
+	index int
+}
+
+// lengthen has one page after another type words at random places and delete them again, until the
+// document's whole state is a.long bytes. The text stays as it was.
+func (a *app) lengthen(s *server, d *document) {
+	shuffle := rand.New(rand.NewPCG(1, 2))
+	pages := 0
+	for held := 0; held < a.long; pages++ {
+		peer, scope, err := a.dial(s, d, s.typing)
+		must(err)
+		if scope != "read-write" {
+			must(fmt.Errorf("a page that lengthens the history is %s", scope))
+		}
+		select {
+		case <-peer.Answers:
+		case <-time.After(patience):
+			must(errors.New("a page that lengthens the history got no document"))
+		}
+		var gaps []gap
+		for _, child := range peer.Doc.GetXmlFragment("prosemirror").Children() {
+			element, isElement := child.(*crdt.YXmlElement)
+			if !isElement {
+				continue
+			}
+			for _, inside := range element.Children() {
+				text, isText := inside.(*crdt.YXmlText)
+				if !isText {
+					continue
+				}
+				words := text.ToString()
+				if !strings.HasPrefix(words, fixedParagraph) {
+					continue
+				}
+				for index := range len(words) {
+					if words[index] == ' ' {
+						gaps = append(gaps, gap{text, index + 1})
+					}
+				}
+			}
+		}
+		if len(gaps) == 0 {
+			must(errors.New("the document holds no fixed paragraph to type in"))
+		}
+		_, err = peer.Send(func(txn *crdt.Transaction) {
+			for range wordsOfAPage {
+				at := gaps[shuffle.IntN(len(gaps))]
+				at.text.Insert(txn, at.index, passingWord, nil)
+				at.text.Delete(txn, at.index, len(passingWord))
+			}
+		})
+		must(err)
+		held = len(crdt.EncodeStateAsUpdateV1(peer.Doc, nil))
+		must(peer.CloseLikeAPage(time.Now().Add(patience)))
+	}
+	if a.long > 0 {
+		a.print("LOG", "%s: %d pages typed and deleted %d words each", d.name, pages, wordsOfAPage)
+	}
 }
 
 func (a *app) seed() {
@@ -1023,13 +1135,15 @@ func (a *app) measure(d *document, when string) size {
 	if len(rows) == 0 {
 		must(fmt.Errorf("the store holds no row of %s", d.name))
 	}
-	a.keptRows++
-	kept, err := encode(rows)
-	must(err)
-	must(os.WriteFile(filepath.Join(a.out, fmt.Sprintf("rows-%02d-%s-%s.json", a.keptRows, d.name, when)), []byte(kept), 0o644))
 	held := size{Rows: len(rows), FirstBytes: len(rows[0].Update)}
 	for _, stored := range rows {
 		held.Bytes += len(stored.Update)
+	}
+	if held.Bytes < 1<<20 {
+		a.keptRows++
+		kept, err := encode(rows)
+		must(err)
+		must(os.WriteFile(filepath.Join(a.out, fmt.Sprintf("rows-%02d-%s-%s.json", a.keptRows, d.name, when)), []byte(kept), 0o644))
 	}
 	held.Mergeable = mergeable(rows)
 	held.MergeableInFirst = mergeable(rows[:1])
@@ -1232,12 +1346,16 @@ func (a *app) compactedBy(d *document, since time.Time) string {
 
 // awaitCompaction waits until by has compacted each document by itself. From shortly before that, the
 // page on typist types into the document, so its server's room is open and holds words as new as can be.
-func (a *app) awaitCompaction(by, typist *server, made []batch) {
+// An agent edits through each server in through in turn while the compaction runs, and again after it.
+func (a *app) awaitCompaction(by, typist *server, made []batch, through ...*server) {
+	seen := a.watch(by)
+	defer seen.end()
 	for _, held := range made {
 		d := held.document
 		for attempt := 1; ; attempt++ {
 			letters, compactor := 0, ""
-			for deadline := time.Now().Add(4 * time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
+			var during []timedEdit
+			for deadline := time.Now().Add(6 * time.Minute); time.Now().Before(deadline); {
 				if compactor = a.compactedBy(d, held.since); compactor != "" {
 					break
 				}
@@ -1246,8 +1364,24 @@ func (a *app) awaitCompaction(by, typist *server, made []batch) {
 					a.pageTypes(typist, d, "k")
 					letters++
 				}
+				if !a.timed || len(through) == 0 || during != nil {
+					time.Sleep(time.Second)
+					continue
+				}
+				for until := time.Now().Add(time.Second); during == nil && time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+					if seen.folds(held.since) {
+						during = a.timeEdits(d, through, 12, func() bool { return a.compactedBy(d, held.since) != "" })
+					}
+				}
 			}
 			after := a.measure(d, "after-"+by.name)
+			if a.timed && compactor == by.name+"/dispatch-compaction" {
+				a.reportTimes(seen, d, held.since, held.before, after)
+				if len(through) > 0 {
+					without := a.timeEdits(d, through, 6, func() bool { return false })
+					a.print("EDIT", "%s, while the %s server compacted: %s; with no compaction: %s", d.name, by.name, listed(during), listed(without))
+				}
+			}
 			a.print("STORED", "%s, compacted by %q while the other page typed %d letters: %+v before, %+v after", d.name, compactor, letters, held.before, after)
 			if compactor == by.name+"/dispatch-compaction" {
 				a.requireMerge(by, d, held.before, after)
@@ -1261,6 +1395,213 @@ func (a *app) awaitCompaction(by, typist *server, made []batch) {
 			held = a.writeBatch(by, d)[0]
 		}
 	}
+}
+
+type timedEdit struct {
+	through string
+	took    time.Duration
+}
+
+func listed(made []timedEdit) string {
+	var each []string
+	for _, edit := range made {
+		each = append(each, fmt.Sprintf("%s %.3f s", edit.through, edit.took.Seconds()))
+	}
+	return cmp.Or(strings.Join(each, ", "), "no edit")
+}
+
+// timeEdits has the agents of through edit d in turn until enough says so, one edit after the other.
+func (a *app) timeEdits(d *document, through []*server, most int, enough func() bool) []timedEdit {
+	made := []timedEdit{}
+	for number := 0; number < most && !enough(); number++ {
+		s := through[number%len(through)]
+		from, to := ownToken(s.index, d.own[s.index]), ownToken(s.index, d.own[s.index]+1)
+		began := time.Now()
+		must(a.edits(s, d, nil, http.StatusOK, [2]string{from, to}))
+		made = append(made, timedEdit{s.name, time.Since(began)})
+		d.own[s.index]++
+		d.expected.replace(from, to)
+	}
+	return made
+}
+
+// span is one transaction on a server's compaction connection.
+type span struct {
+	began, seen time.Time
+	query       string
+}
+
+func (s span) looks() bool { return strings.Contains(s.query, "with later as") }
+
+type memory struct {
+	at              time.Time
+	resident        int64
+	heap, allocated uint64
+}
+
+// watch samples a server that compacts: the transactions of its compaction connection each 10 ms, and its memory.
+type watch struct {
+	halt, done chan struct{}
+
+	mu     sync.Mutex
+	spans  []span
+	memory []memory
+	broken error
+}
+
+func (a *app) watch(s *server) *watch {
+	w := &watch{halt: make(chan struct{}), done: make(chan struct{})}
+	if !a.timed {
+		close(w.done)
+		return w
+	}
+	pid := s.process.Process.Pid
+	go func() {
+		defer close(w.done)
+		var sampled time.Time
+		for {
+			select {
+			case <-w.halt:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+			held, err := a.compactionSpans(s)
+			rest := time.Second
+			if slices.ContainsFunc(held, func(now span) bool { return !now.looks() }) {
+				rest = 50 * time.Millisecond
+			}
+			var sample memory
+			taken := err == nil && time.Since(sampled) >= rest
+			if taken {
+				sampled = time.Now()
+				sample, err = a.memoryOf(s, pid)
+			}
+			w.mu.Lock()
+			if err != nil {
+				w.broken = err
+			} else if taken {
+				w.memory = append(w.memory, sample)
+			}
+			for _, now := range held {
+				if index := slices.IndexFunc(w.spans, func(known span) bool { return known.began.Equal(now.began) }); index >= 0 {
+					w.spans[index] = now
+				} else {
+					w.spans = append(w.spans, now)
+				}
+			}
+			w.mu.Unlock()
+		}
+	}()
+	return w
+}
+
+func (w *watch) end() {
+	close(w.halt)
+	<-w.done
+}
+
+// folds says whether the server reads a history for a compaction now.
+func (w *watch) folds(since time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.ContainsFunc(w.spans, func(held span) bool {
+		return !held.looks() && held.began.After(since) && time.Since(held.seen) < 100*time.Millisecond
+	})
+}
+
+func (a *app) compactionSpans(s *server) ([]span, error) {
+	query, err := a.pool.Query(context.Background(), `
+		select xact_start, clock_timestamp(), query from pg_stat_activity
+		where datname = current_database() and application_name = $1 and xact_start is not null`, s.name+"/dispatch-compaction")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(query, func(row pgx.CollectableRow) (held span, err error) {
+		err = row.Scan(&held.began, &held.seen, &held.query)
+		return held, err
+	})
+}
+
+func (a *app) memoryOf(s *server, pid int) (memory, error) {
+	held := memory{at: time.Now()}
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/statm", pid))
+	if err != nil {
+		return held, err
+	}
+	var pages int64
+	if _, err := fmt.Sscanf(string(status), "%d %d", new(int64), &pages); err != nil {
+		return held, fmt.Errorf("read the server's resident memory: %w", err)
+	}
+	held.resident = pages * int64(os.Getpagesize())
+	response, err := a.client.Get(s.figures)
+	if err != nil {
+		return held, err
+	}
+	defer response.Body.Close()
+	var figures struct {
+		Memory struct{ HeapAlloc, TotalAlloc uint64 } `json:"memstats"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&figures); err != nil {
+		return held, fmt.Errorf("read the server's heap: %w", err)
+	}
+	held.heap, held.allocated = figures.Memory.HeapAlloc, figures.Memory.TotalAlloc
+	return held, nil
+}
+
+// reportTimes prints what the last compaction of d since then took. The trigger names when its write
+// began, and the transaction before that one on the same connection is its read, which folds the history.
+func (a *app) reportTimes(w *watch, d *document, since time.Time, before, after size) {
+	time.Sleep(200 * time.Millisecond)
+	var began, ended time.Time
+	must(a.pool.QueryRow(context.Background(), `
+		select began, at from zz_watch.changes where artifact_id = $1 and operation = 'DELETE' and at > $2 order by at desc limit 1`,
+		d.artifact, since).Scan(&began, &ended))
+	w.mu.Lock()
+	spans, samples, broken := slices.Clone(w.spans), slices.Clone(w.memory), w.broken
+	w.mu.Unlock()
+	if broken != nil {
+		a.finding("the watch on the compaction missed a sample: %v", broken)
+	}
+	var read span
+	folds := 0
+	for _, held := range spans {
+		switch {
+		case held.looks():
+		case held.began.Equal(began) && held.seen.After(ended):
+			ended = held.seen
+		case held.began.After(since) && held.began.Before(began):
+			folds++
+			if held.began.After(read.began) {
+				read = held
+			}
+		}
+	}
+	if folds == 0 {
+		a.finding("%s: the watch saw no read of the compaction", d.name)
+		return
+	}
+	var base, most memory
+	var last uint64
+	for _, held := range samples {
+		switch {
+		case held.at.Before(read.began):
+			base = held
+		case held.at.Before(ended.Add(100 * time.Millisecond)):
+			most.resident, most.heap = max(most.resident, held.resident), max(most.heap, held.heap)
+			last = held.allocated
+		}
+	}
+	const mega = 1e6
+	a.print("TIME", "%s, compacted by the %s server: %.3f s in all, %.3f s of it the read and the fold, %.3f s the write under the document's lock; "+
+		"%d folds since the batch; resident memory %.0f MB before and %.0f MB at most; heap %.0f MB before and %.0f MB at most, %.0f MB allocated; "+
+		"%d bytes in %d rows before, %d bytes in %d rows after",
+		d.name, a.compactorName(d, since), ended.Sub(read.began).Seconds(), read.seen.Sub(read.began).Seconds(), ended.Sub(began).Seconds(),
+		folds, float64(base.resident)/mega, float64(most.resident)/mega, float64(base.heap)/mega, float64(most.heap)/mega,
+		(float64(last)-float64(base.allocated))/mega, before.Bytes, before.Rows, after.Bytes, after.Rows)
+}
+
+func (a *app) compactorName(d *document, since time.Time) string {
+	return strings.TrimSuffix(a.compactedBy(d, since), "/dispatch-compaction")
 }
 
 func (a *app) requireMerge(by *server, d *document, before, after size) {
