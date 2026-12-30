@@ -636,6 +636,11 @@ const SearchComparedDistanceForTest = searchComparedDistance
 
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
+const (
+	SearchNearestFirstPostsForTest  = searchNearestFirstPosts
+	SearchNearestFirstIssuesForTest = searchNearestFirstIssues
+)
+
 var SearchWindowLimitForTest = searchWindowLimit
 
 type ServerSearchStateFieldsForTest struct {

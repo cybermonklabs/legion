@@ -298,6 +298,13 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
+// A search at a past time reads this many of the nearest texts of a kind first, and the others only
+// where too few of these stood at that time.
+const (
+	searchNearestFirstPosts  = 4 * searchWindowCandidates
+	searchNearestFirstIssues = 4 * contracts.SearchKindDepth
+)
+
 const searchComparedDistance = "(x.embedding <=> $9::vector) + 0"
 
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, depth string) string {
@@ -323,12 +330,28 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
        where tested.kept is not null
        limit ` + limit
 	}
+	first := searchNearestFirstPosts
+	if kind == "issue" {
+		first = searchNearestFirstIssues
+	}
+	count := strconv.Itoa(first)
 	return `(
-      with near as materialized (
+      with first as materialized (
+        select n.id, n.covers, n.distance
+          from public.search_vectors_nearest_first('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector, ` + count + `) n
+         where (select public.search_vectors_ready())
+      ),
+      near as materialized (
         select n.*, row_number() over (order by n.distance) as place from (` + tested(`
               select x.id, x.covers, x.distance
-                from public.search_vectors_nearest('`+kind+`', $11, `+cut+`, `+project+`, $9::vector) x
-               where (select public.search_vectors_ready())`+filter+`
+                from (
+                  select id, covers, distance from first
+                  union all
+                  (select n.id, n.covers, n.distance
+                     from public.search_vectors_nearest_first(case when (select count(*) from first) = `+count+` then '`+kind+`' end, $11, `+cut+`, `+project+`, $9::vector, null) n
+                   offset `+count+`)
+                ) x
+               where true`+filter+`
               offset 0`, depth+"::bigint + 1") + `) n
       ),
       whole as materialized (
