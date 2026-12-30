@@ -7,7 +7,6 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -23,7 +22,7 @@ var FailedAttemptTimesQueryForTest = failedAttemptTimesQuery
 type GoingRouteMutationFieldsForTest struct {
 	Following *bool
 	Item      string
-	Keep      func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	Keep      func(context.Context, pgx.Tx, GoingKept) error
 	Session   string
 }
 
