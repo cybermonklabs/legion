@@ -139,7 +139,8 @@ func TestSourceRuleMalformedBodiesKeepTheirExistingOutcomes(t *testing.T) {
 					switch path {
 					case "relay":
 						relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
-						verdict, taken := relays.judgeFrame(sourceRuleContext(t), sid, bus.Stream, bus.SessionMessage{Subject: contracts.LegacyAgentSubject(sid), Data: data, StoredAt: time.Now(), SessionAcker: &countingAcker{}}, framePasses(), nil)
+						msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(sid), Data: data, StoredAt: time.Now(), SessionAcker: &countingAcker{}}
+						verdict, taken := relays.judgeFrame(sourceRuleContext(t), sid, bus.Stream, msg, relays.readFrame(msg), framePasses(), nil)
 						out.action, out.handled = verdict.action, taken.handled
 					case "core":
 						coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: data})

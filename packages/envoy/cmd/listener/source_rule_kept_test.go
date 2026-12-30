@@ -266,7 +266,7 @@ func TestSourceRuleEveryReaderRefusesTheSameStoredCopy(t *testing.T) {
 			relays := &sessionRelays{cfg: harness.config, logger: harness.config.logger}
 			acker := &countingAcker{}
 			msg := bus.SessionMessage{Subject: item.Topic, Data: data, SessionAcker: acker}
-			verdict, taken := relays.judgeFrame(sourceRuleContext(t), "ses_source_twice", bus.Stream, msg, framePasses(), nil)
+			verdict, taken := relays.judgeFrame(sourceRuleContext(t), "ses_source_twice", bus.Stream, msg, relays.readFrame(msg), framePasses(), nil)
 			if verdict.action != frameDrop || verdict.reason != "forged_source" || taken.handled {
 				t.Fatalf("second-path relay verdict %+v, taken %+v", verdict, taken)
 			}
