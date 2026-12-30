@@ -48,7 +48,9 @@ const DelegationResolveForTest = DelegationResolveForAPI
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
-const DuplicateTitleKeyPatternForTest = duplicateTitleKeyPattern
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
+
+var DuplicateTitleKeysForTest = duplicateTitleKeys
 
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
 
@@ -159,6 +161,8 @@ type PersonMarksLockForTest = personMarksLock
 const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
 
 type ProjectResolverForTest = ProjectResolver
+
+var ProofStoreFaultForTest = proofStoreFault
 
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 

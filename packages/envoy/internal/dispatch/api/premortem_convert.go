@@ -127,36 +127,6 @@ type documentHeading struct {
 	text        string
 }
 
-func codeFence(line string) string {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 {
-		return ""
-	}
-	for _, marker := range []string{"```", "~~~"} {
-		if strings.HasPrefix(trimmed, marker) {
-			run := 0
-			for run < len(trimmed) && trimmed[run] == marker[0] {
-				run++
-			}
-			return trimmed[:run]
-		}
-	}
-	return ""
-}
-
-func fenceAfter(fenced, line string) (string, bool) {
-	fence := codeFence(line)
-	switch {
-	case fence == "":
-		return fenced, false
-	case fenced == "":
-		return fence, true
-	case strings.HasPrefix(fence, fenced[:1]) && len(fence) >= len(fenced):
-		return "", true
-	}
-	return fenced, true
-}
-
 func markdownHeading(line string) (int, string) {
 	level := 0
 	for level < len(line) && line[level] == '#' {
@@ -169,42 +139,47 @@ func markdownHeading(line string) (int, string) {
 }
 
 func parsePremortem(markdown string) (core.Premortem, error) {
-	unmarked, _ := text.WithoutLeadingMark(markdown)
-	lines := strings.Split(strings.ReplaceAll(unmarked, "\r\n", "\n"), "\n")
+	normalized := strings.ReplaceAll(markdown, "\r\n", "\n")
+	unmarked, _ := text.WithoutLeadingMark(normalized)
+	lines := strings.Split(unmarked, "\n")
+	code, opens := text.CodeBlockLines(normalized)
 	var headings []documentHeading
-	fenced := ""
 	for index, line := range lines {
-		var fenceLine bool
-		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
+		if code[index] {
 			continue
 		}
 		if level, title := markdownHeading(line); level > 0 {
 			headings = append(headings, documentHeading{line: index, level: level, text: title})
 		}
 	}
-	section := func(at int) []string {
-		end := len(lines)
+	bounds := func(at int) (start, end int) {
+		start, end = headings[at].line+1, len(lines)
 		for _, next := range headings[at+1:] {
 			if next.level <= headings[at].level {
 				end = next.line
 				break
 			}
 		}
-		return lines[headings[at].line+1 : end]
+		return start, end
+	}
+	section := func(at int) []string {
+		start, end := bounds(at)
+		return lines[start:end]
 	}
 
 	var document core.Premortem
 	var found struct{ verdict, worldClass, firstSlice bool }
 	inRisks := false
-	addRisk := func(number int, heading string, body []string) error {
+	addRisk := func(number int, heading string, at int) error {
 		if _, held := document.Risk(number); held {
 			return fmt.Errorf("it numbers two risks %d", number)
 		}
-		earlyWarning, held := listItemText(body, premortemEarlyWarningLabel)
+		start, end := bounds(at)
+		earlyWarning, held := listItemText(lines[start:end], code[start:end], opens[start:end], premortemEarlyWarningLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemEarlyWarningLabel)
 		}
-		prevention, held := listItemText(body, premortemPreventionLabel)
+		prevention, held := listItemText(lines[start:end], code[start:end], opens[start:end], premortemPreventionLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemPreventionLabel)
 		}
@@ -231,7 +206,7 @@ func parsePremortem(markdown string) (core.Premortem, error) {
 			if err != nil {
 				return core.Premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
 			}
-			if err := addRisk(number, heading.text, section(at)); err != nil {
+			if err := addRisk(number, heading.text, at); err != nil {
 				return core.Premortem{}, err
 			}
 		case heading.level == 3 && inRisks && premortemNumberedRisk.MatchString(heading.text):
@@ -239,7 +214,7 @@ func parsePremortem(markdown string) (core.Premortem, error) {
 			if err != nil {
 				return core.Premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
 			}
-			if err := addRisk(number, heading.text, section(at)); err != nil {
+			if err := addRisk(number, heading.text, at); err != nil {
 				return core.Premortem{}, err
 			}
 		}
@@ -269,13 +244,17 @@ func sectionText(lines []string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-func listItemText(lines []string, label string) (string, bool) {
+func listItemText(lines []string, code, opens []bool, label string) (string, bool) {
 	for index, line := range lines {
+		if code[index] {
+			continue
+		}
 		marker := premortemListItem.FindString(line)
 		if marker == "" {
 			continue
 		}
-		item := strings.TrimLeft(line[len(marker):], " \t")
+		textAt, content := core.BlankRun(line, len(marker)-1, len(marker)-1)
+		item := line[textAt:]
 		var rest string
 		switch {
 		case strings.HasPrefix(item, "**"+label+"**"):
@@ -286,13 +265,18 @@ func listItemText(lines []string, label string) (string, bool) {
 			continue
 		}
 		text := []string{strings.TrimSpace(rest)}
-		for _, next := range lines[index+1:] {
-			if level, _ := markdownHeading(next); level > 0 || core.BlankText(next) || premortemListItem.MatchString(next) {
+		for offset, next := range lines[index+1:] {
+			at := index + 1 + offset
+			level, _ := markdownHeading(next)
+			prose, item := !code[at], premortemListItem.MatchString(next)
+			_, indent := core.BlankRun(next, 0, 0)
+			outside := indent < content && !core.BlankText(next) && (code[at] || code[at-1])
+			if outside || prose && (level > 0 || core.BlankText(next)) || item && (prose || opens[at]) {
 				break
 			}
 			text = append(text, strings.TrimSpace(next))
 		}
-		return strings.Join(text, "\n"), true
+		return strings.TrimRight(strings.Join(text, "\n"), "\n"), true
 	}
 	return "", false
 }
@@ -354,8 +338,8 @@ type premortemPrevention struct {
 	checks   []premortemCheck
 }
 
-func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document core.Premortem, entries []PremortemEntry) (map[int]premortemPrevention, error) {
-	checks, owed, err := premortemChecks(ctx, q, who, entries)
+func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document core.Premortem, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[int]premortemPrevention, error) {
+	checks, owed, err := premortemChecks(ctx, q, who, entries, unlocked)
 	if err != nil {
 		return nil, err
 	}
@@ -403,7 +387,7 @@ func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, do
 	return resolved, nil
 }
 
-func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, map[string]error, error) {
+func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[string]premortemCheck, map[string]error, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target
 	for _, entry := range entries {
@@ -412,7 +396,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 				continue
 			}
 			kind, id, ok := core.DecodeNodeAddress(address)
-			if !ok || kind != refs.BlockNodeKind {
+			if !ok || kind != refs.BlockNodeKind || unlocked.Hold(address) {
 				continue
 			}
 			target := refs.Target{Kind: kind, ID: id}
@@ -485,7 +469,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broker, pro
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	err := core.LockReasoningOwners(ctx, tx, key, checks)
+	unlocked, err := core.LockReasoningOwners(ctx, tx, reader, key, checks)
 	if err == nil {
 		_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
 	}
@@ -525,7 +509,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broker, pro
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
 	}
-	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
+	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries, unlocked)
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}

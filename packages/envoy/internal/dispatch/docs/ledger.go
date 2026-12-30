@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Ledger is what one transaction of a caller has written into documents and not published yet.
@@ -254,11 +255,15 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 	}
 }
 
-func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
+func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Stored, authors []model.Actor, summary *string) (model.Version, error) {
 	if err := l.writes.Refusal(); err != nil {
 		return model.Version{}, err
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	prepared, held := l.wholeTexts[artifactID]
+	if !held || prepared.markdown != stored.Markdown {
+		return model.Version{}, fmt.Errorf("queue document %s version: no prepared metadata for the written text", artifactID)
+	}
+	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, stored.Markdown), prepared.schemaVersion, prepared.taskRuns)
 }
 
 type pendingRoom struct {
@@ -590,6 +595,13 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // Commit runs the queue, commits with the written documents' rooms locked, and publishes the
 // documents and the events. A write that fails rolls back the whole transaction and publishes
 // nothing.
+//
+// A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
+// among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
+// returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
+// no room fails. Where COMMIT itself fails without proof that it was never sent
+// (store.CommitWasNotSent), the write may be stored, and a room that went on without it would
+// contradict the stored history, so its rooms fail and load again.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -654,7 +666,11 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.versions = nil
 	if err != nil {
-		l.fail(err)
+		if store.CommitWasNotSent(err) {
+			l.release()
+		} else {
+			l.fail(err)
+		}
 		l.flushes = nil
 		return err
 	}
@@ -1019,31 +1035,44 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	return read.Tree
 }
 
+type versionTaskRuns struct {
+	number int
+	starts map[string]int
+}
+
 type wholeText struct {
 	markdown      string
 	schemaVersion int
 	repaired      bool
+	taskRuns      versionTaskRuns
 }
 
-func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool) {
+func planTaskIDs(tree *pmdoc.Node) []string {
+	var ids []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); node.Type == versions.PlanTaskBlockType && id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return ids
+}
+
+func (l *Ledger) wroteWholeText(ctx context.Context, tx pgx.Tx, artifactID, markdown string, tree *pmdoc.Node, repaired bool) error {
 	if l == nil {
-		return
+		return nil
+	}
+	runs, err := prepareVersionTaskRuns(ctx, tx, artifactID, planTaskIDs(tree))
+	if err != nil {
+		return err
 	}
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
-	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
-}
-
-func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
-	if l == nil {
-		return 0
+	l.wholeTexts[artifactID] = wholeText{
+		markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired, taskRuns: runs,
 	}
-	written, held := l.wholeTexts[artifactID]
-	if !held || written.markdown != markdown {
-		return 0
-	}
-	return written.schemaVersion
+	return nil
 }
 
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {

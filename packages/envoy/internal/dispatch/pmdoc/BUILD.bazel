@@ -56,6 +56,7 @@ go_library(
         "block_ids.go",
         "block_path.go",
         "block_views_generated.go",
+        "block_work_testhooks.go",
         "blocks.go",
         "carry_block_ids.go",
         "code_text.go",
@@ -64,12 +65,14 @@ go_library(
         "directive.go",
         "display.go",
         "display_body.go",
+        "display_bounded.go",
         "display_encode.go",
         "display_exact.go",
         "display_json.go",
         "display_links.go",
         "display_places.go",
         "display_tree_version.go",
+        "display_tree_version_testhooks.go",
         "doc.go",
         "elements.go",
         "emphasis.go",
@@ -99,6 +102,7 @@ go_library(
         "nesting.go",
         "node.go",
         "node_exchange.go",
+        "nohooks.go",
         "panic.go",
         "parse.go",
         "parts_headline.go",
@@ -179,11 +183,13 @@ go_test(
         "block_ids_test.go",
         "block_indexes_test.go",
         "block_path_test.go",
+        "block_work_hooks_test.go",
         "blocks_test.go",
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
         "change_request_release_test.go",
+        "code_block_lines_agreement_test.go",
         "code_held_lines_test.go",
         "comment_trials_test.go",
         "core_attrs_test.go",
@@ -210,6 +216,7 @@ go_test(
         "display_places_test.go",
         "display_test.go",
         "display_tree_version_test.go",
+        "earlier_manifests_hooks_test.go",
         "edit_quote_finder_test.go",
         "elements_test.go",
         "email_readback_test.go",
@@ -298,6 +305,7 @@ go_test(
         "schema_test.go",
         "search_origins_test.go",
         "span_escape_test.go",
+        "staged_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
@@ -365,6 +373,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_github_reearth_ygo//crdt",
@@ -479,6 +488,25 @@ go_test_part(
     ],
 )
 
+# pmdoc_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "pmdoc_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheProductionBuildRefusesToCreateAStagedElement"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    data = [],
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+    tags = [],
+)
+
 # keep
 go_coverage_test_binary(
     name = "pmdoc_counted_binary",
@@ -489,6 +517,7 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     covermode = "count",
+    gotags = ["testhooks"],
     modules = "pmdoc_counted_modules.txt",
     overlay_tool = "//packages/envoy/internal/dispatch/pmdoc/genbytealg/cmd",
     std_coverpkg = [

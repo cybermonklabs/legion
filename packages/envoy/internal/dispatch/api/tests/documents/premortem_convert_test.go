@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -85,11 +88,75 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 		}
 	})
 	t.Run("a heading inside a fenced code block is no heading", func(t *testing.T) {
-		fenced := strings.Replace(capture.Document.Markdown, "## The ten ways it goes wrong",
-			"```\n## Risk 11, a heading in code\n```\n\n## The ten ways it goes wrong", 1)
-		read, err := api.ParsePremortemForTest(fenced)
-		if err != nil || len(core.PremortemRisksForTest(&read)) != 11 {
-			t.Fatalf("the document with a fenced heading reads %d risks (%v), want eleven", len(core.PremortemRisksForTest(&read)), err)
+		for _, code := range []string{
+			"```\n## Risk 11, a heading in code\n```",
+			"```\n``` an info string closes no fence\n## Risk 11, a heading in code\n```",
+		} {
+			fenced := strings.Replace(capture.Document.Markdown, "## The ten ways it goes wrong",
+				code+"\n\n## The ten ways it goes wrong", 1)
+			read, err := api.ParsePremortemForTest(fenced)
+			if err != nil || len(core.PremortemRisksForTest(&read)) != 11 {
+				t.Fatalf("the document with the fenced heading %q reads %d risks (%v), want eleven", code, len(core.PremortemRisksForTest(&read)), err)
+			}
+		}
+	})
+	t.Run("a list item inside a code block is no item", func(t *testing.T) {
+		for _, code := range []string{
+			"- ~~~markdown\n  - **Early warning:** Example only\n  - Another example\n  ~~~\n",
+			"- ```markdown\n  - **Early warning:** Example only\n  - Another example\n  ```\n",
+			"~~~markdown\n- **Early warning:** Example only\n- Another example\n~~~\n\n",
+			"-     **Early warning:** Example only\n",
+		} {
+			read, err := api.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, "- **Early warning:**", code+"- **Early warning:**", 1))
+			if err != nil || !slices.Equal(read.Risks, document.Risks) {
+				t.Errorf("the document with the example %q reads the risks %+v (%v), want those of the document without it", code, read.Risks, err)
+			}
+		}
+	})
+	t.Run("an item that holds only code ends the item before it", func(t *testing.T) {
+		for _, code := range []string{
+			"-     sample\n",
+			"- ~~~\n  Example only\n  ~~~\n",
+			"1. ~~~\n   Example only\n   ~~~\n",
+			"  - ~~~\n    Example only\n    ~~~\n",
+		} {
+			item := "- **Early warning:** Watch latency.\n" + code
+			read, err := api.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))
+			if err != nil {
+				t.Errorf("the document with the item before %q is refused: %v", code, err)
+				continue
+			}
+			if got := read.Risks[0].EarlyWarning; got != "Watch latency." {
+				t.Errorf("the item before %q reads %q, want %q", code, got, "Watch latency.")
+			}
+		}
+	})
+	t.Run("a line outside an item ends it beside a code block", func(t *testing.T) {
+		for _, c := range []struct{ after, want string }{
+			{"~~~\n- Example only\n~~~\n", "Watch latency."},
+			{"  ~~~\n  a line of the log\n  ~~~\nOutside the item.\n", "Watch latency.\n~~~\na line of the log\n~~~"},
+			{"\t~~~\n\ta line of the log\n> Outside the item.\n", "Watch latency.\n~~~\na line of the log"},
+			{"  ~~~\n  a line of the log\n\n", "Watch latency.\n~~~\na line of the log"},
+		} {
+			item := "- **Early warning:** Watch latency.\n" + c.after
+			read, err := api.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))
+			if err != nil {
+				t.Errorf("the document with %q after an item is refused: %v", c.after, err)
+				continue
+			}
+			if got := read.Risks[0].EarlyWarning; got != c.want {
+				t.Errorf("the item before %q reads %q, want %q", c.after, got, c.want)
+			}
+		}
+	})
+	t.Run("a code line inside an item does not end it", func(t *testing.T) {
+		item := "- **Early warning:** Watch the log:\n  ~~~\n  - a line of the log\n\n  # another\n  ~~~\n  then act.\n"
+		read, err := api.ParsePremortemForTest(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))
+		if err != nil {
+			t.Fatalf("the document with an item that holds a code block is refused: %v", err)
+		}
+		if got, want := read.Risks[0].EarlyWarning, "Watch the log:\n~~~\n- a line of the log\n\n# another\n~~~\nthen act."; got != want {
+			t.Errorf("the item with a code block reads %q, want %q", got, want)
 		}
 	})
 }
@@ -117,6 +184,11 @@ func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
 			t.Errorf("the document opening with %.40q behind a byte order mark reads %d risks (%v), want it read as without the mark",
 				markdown, len(core.PremortemRisksForTest(&got)), err)
 		}
+	}
+	unclosed := "\ufeff\ufeff~~~\n\n" + opensWithVerdict
+	if read, err := api.ParsePremortemForTest(unclosed); err != nil || len(read.Risks) != 11 {
+		t.Errorf("the document whose fence stands behind two byte order marks reads %d risks (%v), want eleven: the second mark is text, so no fence opens",
+			len(read.Risks), err)
 	}
 	if _, err := api.ParsePremortemForTest("\ufeff\ufeff" + opensWithVerdict); err == nil || !graphstoretest.NamesAsAWord(err.Error(), "## Verdict") {
 		t.Errorf("the document behind two byte order marks is refused %v, want it naming %q", err, "## Verdict")
@@ -472,5 +544,104 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 			map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice"), http.StatusBadRequest, "INVALID_POINTER",
 			append([]string{"6", "5"}, names...)...)
 		unchanged(name)
+	}
+}
+
+func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPremortemRig(t)
+	foreign, _ := rig.OtherProjectCheck()
+	foreignIssue, _, _ := strings.Cut(strings.TrimPrefix(foreign, "dispatch://"), "/")
+	absent := refs.BlockRef("dispatch://"+foreignIssue+"/artifact/absent-md", "k7")
+	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
+	riskBody := func(check string) map[string]any {
+		return map[string]any{
+			"lens": premortem.Address, "heading": "A job runs twice.",
+			"early_warning": "Two drainers.", "prevention": "One drainer.", "prevented_by": check,
+		}
+	}
+	written := rig.Post("/risks", riskBody(rig.Check), "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("write the risk: status=%d body=%s", written.Code, written.Body.String())
+	}
+	conversion := func(dryRun bool) func(string) map[string]any {
+		return func(check string) map[string]any {
+			entries := rig.PremortemMap()
+			entries[5].Checks, entries[5].Reason = []string{check}, "One check covers it."
+			return map[string]any{"prevented_by": entries, "dry_run": dryRun}
+		}
+	}
+	convertPath := "/artifacts/" + rig.Slug + "/premortem-convert"
+	writes := []struct {
+		name, path string
+		body       func(check string) map[string]any
+		refused    int
+		code       string
+		taken      int
+	}{
+		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated},
+		{"an append", apitest.NodePath(apitest.DecodeBody[api.RiskWrittenForTest](t, written).Address, "pointers"), func(check string) map[string]any {
+			return map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}
+		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK},
+		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
+		{"a conversion", convertPath, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
+	}
+	setVisibility := func(t *testing.T, visibility string) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "make the other project "+visibility, `
+			update projects set owner = 'alice', visibility = $1 where key = (select project_key from issues where key = $2)
+		`, visibility, foreignIssue)
+	}
+	for _, write := range writes {
+		words := map[string]string{}
+		for _, lookup := range []struct {
+			name, check, held string
+			appears           bool
+		}{
+			{name: "absent", check: absent, held: foreignIssue},
+			{name: "another reader's", check: foreign, held: foreignIssue},
+			{name: "another reader's until the write holds its owners", check: foreign, held: rig.Issue, appears: true},
+		} {
+			t.Run(write.name+" with a check "+lookup.name, func(t *testing.T) {
+				setVisibility(t, "private")
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check), "bob")
+				_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+				hold := apitest.HoldKeyOwner(t, rig.Database, lookup.held)
+				defer hold.Release()
+				var answer *httptest.ResponseRecorder
+				if lookup.appears {
+					answered := apitest.StartResultRequest(handler, request)
+					if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+						t.Fatalf("%s answered %d %s before it held its issue", write.name, early.Code, early.Body)
+					}
+					setVisibility(t, "public")
+					hold.Release()
+					answer = testwait.Receive(t, write.name+"'s answer", answered)
+				} else {
+					answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
+				}
+				refusal := apitest.RequireRefusedNaming(t, write.name, answer, write.refused, write.code, lookup.check)
+				words[lookup.name] = strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
+				if words[lookup.name] != words["absent"] {
+					t.Errorf("%s is refused %q, want an absent check's %q", write.name, words[lookup.name], words["absent"])
+				}
+			})
+		}
+	}
+	for _, write := range writes {
+		t.Run(write.name+" with a check its reader finds", func(t *testing.T) {
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(rig.OtherIssueCheck), "bob")
+			_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+			hold := apitest.HoldKeyOwner(t, rig.Database, rig.OtherIssue)
+			defer hold.Release()
+			answered := apitest.StartResultRequest(handler, request)
+			if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+				t.Fatalf("%s answered %d %s before it held the check's issue", write.name, early.Code, early.Body)
+			}
+			hold.Release()
+			if answer := testwait.Receive(t, write.name+"'s answer", answered); answer.Code != write.taken {
+				t.Errorf("%s answers %d %s, want %d", write.name, answer.Code, answer.Body, write.taken)
+			}
+		})
 	}
 }

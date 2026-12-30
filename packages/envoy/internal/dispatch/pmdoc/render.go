@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
@@ -785,21 +786,59 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 func escapeFootnoteLabel(label string) string {
 	var written strings.Builder
 	written.Grow(len(label))
-	for index, char := range label {
-		switch {
-		case char == '[' || char == ']' || char == '|':
-			written.WriteByte('\\')
-		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
-			written.WriteByte('\\')
-		case char == '&' && characterReferenceLength(label, index) > 0:
-			written.WriteByte('\\')
-		case unicode.IsSpace(char):
-			written.WriteString("&#" + strconv.Itoa(int(char)) + ";")
-			continue
-		}
-		written.WriteRune(char)
+	left := int(^uint(0) >> 1)
+	if !writeEscapedFootnoteLabel(&written, label, &left) {
+		panic("pmdoc: escaped footnote label exceeds addressable memory")
 	}
 	return written.String()
+}
+
+func writeEscapedFootnoteLabel(out *strings.Builder, label string, left *int) bool {
+	take := func(size int) bool {
+		if size > *left {
+			return false
+		}
+		*left -= size
+		return true
+	}
+	for index, char := range label {
+		escape := false
+		switch {
+		case char == '[' || char == ']' || char == '|':
+			escape = true
+		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
+			escape = true
+		case char == '&' && characterReferenceLength(label, index) > 0:
+			escape = true
+		case unicode.IsSpace(char):
+			var digits [16]byte
+			number := strconv.AppendInt(digits[:0], int64(char), 10)
+			if !take(len(number) + len("&#;")) {
+				return false
+			}
+			if out != nil {
+				out.WriteString("&#")
+				out.Write(number)
+				out.WriteByte(';')
+			}
+			continue
+		}
+		if escape {
+			if !take(1) {
+				return false
+			}
+			if out != nil {
+				out.WriteByte('\\')
+			}
+		}
+		if !take(utf8.RuneLen(char)) {
+			return false
+		}
+		if out != nil {
+			out.WriteRune(char)
+		}
+	}
+	return true
 }
 
 func holdsHardBreak(nodes []*Node) bool {

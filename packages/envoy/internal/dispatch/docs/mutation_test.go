@@ -935,7 +935,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-				_, err := rewriteLive(doc, nil, func(*pmdoc.Node) bool { return false })
+				_, err := rewriteLive(doc, func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},
@@ -1245,7 +1245,10 @@ func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testi
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		ledger := ledgerFrom(ctx)
 		for range 2 {
-			if _, err := ledger.QueueVersion(ctx, artifactID, plan, []model.Actor{alice}, nil, pmdoc.DocumentSince(tree)); err != nil {
+			if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, plan, tree, false); err != nil {
+				return err
+			}
+			if _, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: plan, Tree: tree}, []model.Actor{alice}, nil); err != nil {
 				return err
 			}
 		}

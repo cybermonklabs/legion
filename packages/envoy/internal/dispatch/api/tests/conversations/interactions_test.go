@@ -1086,7 +1086,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 
 // TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent: a legacy open anchored ask whose
 // ask.opened event has been pruned is still readable through GET /api/v1/asks/{id}
-// (loadAsk's events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
+// (events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
 // the anchor-refresh cascade must find it the same way: a stricter ask.opened-only lookup there would
 // abort the whole document mutation with a load error when that row's anchor needs refreshing.
 // The cascade resolves it with events.OpenedEventIDs, which takes the lowest id among the same
@@ -1371,7 +1371,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&nextNumber); err != nil {
 		t.Fatalf("read next upload version number: %v", err)
 	}
-	uploadVersion, err := ledger.QueueVersion(ctx, issue.PrimaryArtifactID, uploaded.Markdown, []model.Actor{alice}, nil, ledger.SchemaVersionOf(issue.PrimaryArtifactID, uploaded.Markdown))
+	uploadVersion, err := ledger.QueueVersion(ctx, issue.PrimaryArtifactID, uploaded, []model.Actor{alice}, nil)
 	if err != nil {
 		t.Fatalf("write the upload version: %v", err)
 	}

@@ -139,6 +139,8 @@ func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.R
 
 type CallerKindForTest = callerKind
 
+const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
+
 const CallerLegionDaemonForTest = CallerLegionDaemonForAPI
 
 const CallerNamedSessionForTest = CallerNamedSessionForAPI
@@ -1222,6 +1224,8 @@ var SearchFusedSQLForTest = searchFusedSQL
 const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
+
+var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeywordRankForTest = searchKeywordRank
 

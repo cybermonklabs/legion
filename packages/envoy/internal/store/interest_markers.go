@@ -81,7 +81,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 			pass.newest = entry.Created
 		}
 		return nil
-	}, kvwatch.ScanMetaOnly())
+	}, kvwatch.ScanMetaOnly(), kvwatch.ScanFailOnUnread())
 	stops.Wait()
 	if err != nil {
 		c.refuse(slog.LevelWarn, "its scan of the bucket did not complete", &pass, slog.String("error", err.Error()))

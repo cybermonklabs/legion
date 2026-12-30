@@ -47,7 +47,7 @@ func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, route c
 }
 
 func ReadOnlyTable() []core.ApiRouteForTest {
-	return api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
+	return api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
 }
 
 type ReadOnlyWalkToken struct {

@@ -128,6 +128,13 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if !request.CountsOnly {
+		ctx, _, err = core.WithSnapshotViewer(ctx, page.Viewer)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	body, err := s.shapeMeInbox(ctx, page, request)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -411,10 +418,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
-	var seesStatusProject func(string) bool
-	if core.ViewerHidesRows(ctx) {
-		seesStatusProject = core.ProjectSeen(ctx)
-	}
+	seesStatusProject := core.StatusProjectSeen(ctx)
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
 			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)

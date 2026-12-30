@@ -28,7 +28,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -194,6 +196,25 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
 	encoded, _ := json.Marshal(argument)
 	return encoded
+}
+
+// ArgumentViewer reads the viewer a statement returns in VisibilityArgument's form.
+func ArgumentViewer(encoded []byte) (model.Viewer, error) {
+	var argument visibilityArgument
+	if err := json.Unmarshal(encoded, &argument); err != nil {
+		return model.Viewer{}, fmt.Errorf("read the statement's project access: %w", err)
+	}
+	viewer := model.Viewer{
+		Open: argument.Open, Restricted: !argument.Open, All: argument.All,
+		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists,
+	}
+	if argument.Person != nil {
+		viewer.Person = *argument.Person
+	}
+	if argument.Session != nil {
+		viewer.Session = *argument.Session
+	}
+	return viewer, nil
 }
 
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
@@ -502,13 +523,11 @@ func sessionContentFunctionBody() string {
 		open, held, accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
 }
 
-// roleProjectSQL is contracts.RoleProject in SQL, over the role name roleExpr gives: the project
-// key a Legion role's name, legion-<token>-…, gives, its token of lower-case letters and digits
-// upper-cased when that is a project key, and null for every other name. translate upper-cases the
-// token the same in every locale, as strings.ToUpper does the ASCII a token holds.
 func roleProjectSQL(roleExpr string) string {
-	return `translate(substring((` + roleExpr + `) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
+	return `translate(substring((` + roleExpr + `) from '` + roleProjectPattern + `'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
 }
+
+var roleProjectPattern = `^legion-(` + strings.ToLower(keyshape.ProjectKeyShape) + `)-.`
 
 // RoleProjectClause passes the project key keyExpr gives - the project a Legion role's name works
 // for (contracts.RoleProject; roleProjectSQL reads it off a role's name) - unless it is a private

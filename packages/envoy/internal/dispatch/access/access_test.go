@@ -107,6 +107,16 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	}
 }
 
+func TestAVisibilityArgumentReadsBackAsItsViewer(t *testing.T) {
+	t.Parallel()
+	for _, caller := range append(seededCallers(), seededCaller{name: "server", want: *model.ServerViewer}) {
+		got, err := ArgumentViewer(VisibilityArgument(caller.want))
+		if err != nil || !viewersEqual(got, caller.want) {
+			t.Errorf("%s: read the visibility argument: %+v, %v, want %+v", caller.name, got, err, caller.want)
+		}
+	}
+}
+
 type countingQuerier struct {
 	store.Queryer
 	reads int
@@ -465,7 +475,7 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 		"legion-priv-architect", "legion-priv-planner-2", "legion-pub-x", "legion-infra-infra-12-architect",
 		"legion-ab-x", "legion-a-x", "legion-abcdefghij-x", "legion-abcdefghijk-x", "legion-a1-x", "legion-1a-x",
 		"legion-Priv-x", "legion-PRIV-x", "legion-ßk-x", "legion-priv-", "legion-priv", "legion--x", "legion-_-x",
-		"priv-architect", "lead-reviewer", "Legion-priv-x", "xlegion-priv-x", "legion-priv-\nx", "",
+		"priv-architect", "lead-reviewer", "Legion-priv-x", "xlegion-priv-x", "legion-priv-\nx", "legion-priv-\n", "",
 	} {
 		want := contracts.RoleProject(role)
 		var got *string
