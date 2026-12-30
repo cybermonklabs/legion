@@ -149,6 +149,14 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 	return mergeUpdates(parts)
 }
 
+func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
+	guarded, err := c.guarded()
+	if err != nil {
+		return err
+	}
+	return restoreGuardedScratch(doc, guarded)
+}
+
 type guardedLoadResult struct {
 	StoredLoad
 	guarded []byte
@@ -164,7 +172,7 @@ func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (gu
 	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
-func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
+func stateWithGuarded(ctx context.Context, state, guarded []byte, maxPending int) ([]byte, error) {
 	if len(guarded) == 0 {
 		return state, nil
 	}
