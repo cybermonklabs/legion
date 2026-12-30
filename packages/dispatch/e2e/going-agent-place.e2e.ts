@@ -116,17 +116,20 @@ test("Open in panel on the card hands its question to the panel beside the usabl
   const followUp = panel(page).getByRole("textbox", { name: "Ask the command bar" });
   await followUp.fill(next);
   await followUp.press("Enter");
-  await expect(panel(page), "the follow-up's answer").toContainText("It needs a telescope.");
-  expect(started, "the runs after the follow-up").toHaveLength(2);
+  await expect.poll(() => started.length, { message: "the runs after the follow-up" }).toBe(2);
   expect(started[1], "the follow-up names the item open in the page").toMatchObject({
     context: { issue: quasar, path: `/issues/${quasar}` },
     words: next,
   });
-  const calls = await writerCalls(next);
-  expect(calls, "the writer's calls for the follow-up").toHaveLength(1);
-  expect(calls[0], "what the writer was given of the page").toContain(
+  await expect
+    .poll(async () => (await writerCalls(next)).length, {
+      message: "the writer's calls for the follow-up",
+    })
+    .toBe(1);
+  expect((await writerCalls(next))[0], "what the writer was given of the page").toContain(
     `Asked on the page /issues/${quasar}, of issue ${quasar}.`
   );
+  await expect(panel(page), "the follow-up's answer").toContainText("It needs a telescope.");
 });
 
 test("Ctrl-Shift-K keeps the bar's open plan at the right, and starts no second run", async ({
