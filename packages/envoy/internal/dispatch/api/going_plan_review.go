@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -179,6 +180,12 @@ func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, rev
 }
 
 func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+	login := model.CanonicalLogin(person.ID)
+	caller := goingBarCaller(model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, id)
+	answers, err := s.goingReviewReads(ctx, id, caller.actor, input)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -187,7 +194,6 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err := store.AllowIdle(ctx, tx, limit); err != nil {
 		return nil, err
 	}
-	login := model.CanonicalLogin(person.ID)
 	state, _, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
 		return nil, err
@@ -214,11 +220,11 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	case err != nil:
 		return nil, err
 	}
-	caller := goingBarCaller(model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, id)
 	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
 	if err != nil {
 		return nil, err
 	}
+	reader.answers, reader.readOnly = answers, true
 	if err := reader.release(ctx, plan); err != nil {
 		return nil, err
 	}
@@ -322,4 +328,26 @@ func goingRowRefusal(code, message string) json.RawMessage {
 		Message string `json:"message"`
 	}{code, message})
 	return body
+}
+
+func (s *server) goingReviewReads(ctx context.Context, id string, person model.Actor, input goingReviewInput) (map[string]agentwire.CallAnswer, error) {
+	answers := map[string]agentwire.CallAnswer{}
+	if input.Decision == "reject" {
+		return answers, nil
+	}
+	plan, err := goingplan.PlanOf(ctx, s.deps.Store.Pool, id, model.CanonicalLogin(person.ID))
+	if err != nil || plan == nil || plan.Number != input.Plan || plan.Version != input.Version {
+		return answers, nil
+	}
+	reader, err := s.goingPlanBackend(ctx, s.deps.Store.Pool, person)
+	if err != nil {
+		return answers, nil
+	}
+	reader.answers = answers
+	for _, row := range plan.Rows {
+		if goingplan.IsCall(row.Tool) && (row.State == "waiting" || row.State == "approved") {
+			_, _ = reader.Observe(ctx, row.Change())
+		}
+	}
+	return answers, nil
 }
