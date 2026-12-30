@@ -300,3 +300,11 @@ test("a button says that a key acts at once where it is told whether it is pendi
     )
   ).toBe(false);
 });
+
+test("a compact secondary button with a name draws its icon alone, in its own look", () => {
+  render(<Button aria-label="Open beside" icon="square-plus" variant="secondary-compact" />);
+  const button = screen.getByRole("button", { name: "Open beside" });
+  expect(button.textContent).toBe("");
+  expect(button.firstElementChild?.getAttribute("data-icon")).toBe("square-plus");
+  expect(button.className).toContain("sm:min-h-7");
+});

@@ -661,6 +661,33 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   ).toBeInTheDocument();
 });
 
+test("the Open agents button, an open agent's grip and open beside, and a pane's open beside draw their signs as shapes", async () => {
+  const drawn = (control: HTMLElement) => ({
+    shape: control.querySelector("svg")?.getAttribute("data-icon"),
+    text: control.textContent,
+  });
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  const column = await screen.findByTestId("open-agents-column");
+  const button = (name: string) => within(column).findByRole("button", { name });
+  expect(drawn(await button("Drag to reorder Planner"))).toEqual({ shape: "grip", text: "" });
+  expect(drawn(await button("Open Planner to the side"))).toEqual({
+    shape: "square-plus",
+    text: "",
+  });
+  expect(drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))).toEqual(
+    { shape: "square-plus", text: "" }
+  );
+
+  cleanup();
+  renderShellAt(1024, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  expect(drawn(await screen.findByRole("button", { name: "Open agents" }))).toEqual({
+    shape: "rows",
+    text: "",
+  });
+});
+
 test.each([
   ["with no other agent open, takes the focus, says why and opens nothing", ["planner-session"]],
   ["with another agent open, opens it in the right pane", ["planner-session", "reviewer-session"]],

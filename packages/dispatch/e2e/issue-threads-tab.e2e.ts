@@ -38,6 +38,7 @@ import {
   rowControls,
   shutDisplayMenu,
 } from "./filters";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import {
@@ -2503,6 +2504,32 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): it loads the Threads tab in a second Chromium launched with no font.
+test("New thread in the Threads tab draws its sign in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    await page.goto(threadsAt(issue.key));
+    const newThread = page.getByRole("button", { exact: true, name: "New thread" });
+    const wide = await blankPlaces([["New thread at 1440 px", newThread]]);
+    await page.setViewportSize({ height: 844, width: 390 });
+    const phone = await blankPlaces([["New thread at 390 px", newThread]]);
+    expect(
+      [...wide, ...phone],
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });
 
 // SLOW(>=2s): it opens the Threads tab four times and the Conversation tab twice.
