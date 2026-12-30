@@ -17,7 +17,7 @@ import (
 // keyword stage - the oracle is that release's text, held in the
 // test rather than built from this package's helpers, so an edit that changed what the document
 // arm returns would move one side and not the other. For the two meaning statements it is
-// main's text at 497581c7, written out whole in the test as well (search_oracle_test.go): the
+// main's text at 497581c7, written out whole as well (apitest/search_oracle.go): the
 // older main's meaning arms read whole-text vectors this release no longer writes, so its
 // meaning text answers nothing over these rows and would decide nothing.
 //

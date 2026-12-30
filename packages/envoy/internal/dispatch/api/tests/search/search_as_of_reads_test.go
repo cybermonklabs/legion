@@ -387,19 +387,8 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	}
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts) storetest.Filled {
-	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v (buildCutReadsCorpus)", counts),
-		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts)
-			return nil
-		},
-	}
-}
-
 func readCutReadsProject(t *testing.T, database *store.Store) string {
 	t.Helper()
-	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	var project string
 	if err := database.Pool.QueryRow(t.Context(), `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -407,10 +396,11 @@ func readCutReadsProject(t *testing.T, database *store.Store) string {
 	return project
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts) {
+func buildCutReadsCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
-	corpus := newAsOfSyntheticCorpus(t, counts)
+	database.TextVersionsReachMargin = apitest.AsOfReachMargin
+	corpus := newAsOfSyntheticCorpus(t, cutReadsCounts)
 	corpus.copyEvents(t, database)
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")

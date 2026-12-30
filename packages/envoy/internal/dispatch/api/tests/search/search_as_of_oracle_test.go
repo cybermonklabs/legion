@@ -1,7 +1,7 @@
 //go:build testhooks
 
 // search_as_of_oracle_test.go holds a search at a past time to main's, the frozen oracle
-// (cutMainMeaningQuery), on cutReadsCorpusFilled's fixture, whose tied, positive vectors give real
+// (cutMainMeaningQuery), on cutScenarioFilled's fixture, whose tied, positive vectors give real
 // responses: the TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold each meaning arm's walk, every
 // stage after it, every routed page and each arm's reads to main's by the rules of the walk's
 // acceptance (search_as_of_walk_rules_test.go). Rule 4 holds the blocks each arm reads under the
@@ -197,7 +197,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // window and fails unless that arm then reads more blocks than under the head's own statement
 // (cutControlReadsDoubledCheck).
 //
-// The fixture is cutReadsCorpusFilled's, whose forty tied windows of each kind stand at the front
+// The fixture is cutScenarioFilled's, whose forty tied windows of each kind stand at the front
 // of each arm's list, with an ask of no issue on a document of the project searched
 // (cutReadsDocumentAsk) and an issue row with no whole-issue event in that project with a message
 // and three asks on it and one in another project with one ask on it (cutReadsEventlessIssue).
@@ -255,6 +255,7 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAReaderO
 func holdCutCase(t *testing.T, c cutReadsCase) {
 	t.Helper()
 	database := storetest.OpenFilled(t, cutScenarioFilled(t))
+	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	project := readCutReadsProject(t, database)
 	written := readCutScenario(t, database)
 	cut := written.cut
@@ -341,19 +342,18 @@ func holdCutCase(t *testing.T, c cutReadsCase) {
 }
 
 func cutScenarioFilled(t *testing.T) storetest.Filled {
-	corpus := cutReadsCorpusFilled(t, cutReadsCounts)
-	return storetest.Filled{Key: corpus.Key + ", the cut scenario (cutScenarioFilled)",
-		Fill: func(ctx context.Context, database *store.Store) error {
-			if err := corpus.Fill(ctx, database); err != nil {
-				return err
-			}
+	return storetest.Filled{
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v with the cut scenario (cutScenarioFilled)", cutReadsCounts),
+		Fill: func(_ context.Context, database *store.Store) error {
+			buildCutReadsCorpus(t, database)
 			fillCutScenario(t, database)
-			asOfSyntheticFinish(t, database, "128MB", 0)
+			asOfSyntheticFinish(t, database)
 			if apitest.RetiredGraphStands(t, database) {
 				t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
 			}
 			return nil
-		}}
+		},
+	}
 }
 
 func fillCutScenario(t *testing.T, database *store.Store) {
