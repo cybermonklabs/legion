@@ -2,17 +2,20 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -212,6 +215,68 @@ func TestReconcileServiceEndsNamesWhatItCannotUse(t *testing.T) {
 			ran := runReconcile(t, binary, []string{"BROKER_DATABASE_URL=" + row.broker, config.NATSLoginDatabaseVariable + "=" + row.login}, row.args...)
 			if ran.exit != row.exit || ran.stdout != "" || !strings.Contains(ran.stderr, row.names) {
 				t.Errorf("exit %d, %q, %q; want %d, nothing printed as done and %q named", ran.exit, ran.stdout, ran.stderr, row.exit, row.names)
+			}
+		})
+	}
+}
+
+func loginDatabaseBeforeTheEnds(t *testing.T) string {
+	t.Helper()
+	older, files := logindb.Migrations(), fstest.MapFS{}
+	for _, name := range []string{"migrations/0001_nats_hold.up.sql", "migrations/0002_session_paths.up.sql"} {
+		text, err := fs.ReadFile(older.Files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = &fstest.MapFile{Data: text}
+	}
+	older.Files = files
+	databaseURL := storetest.DatabaseURL(t)
+	st, err := store.Open(testwait.Context(t), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.MigrateSet(testwait.Context(t), older); err != nil {
+		t.Fatal(err)
+	}
+	return databaseURL
+}
+
+// backToBeforeTheEnds takes from a broker's database what the migrations from the ends on have added.
+func backToBeforeTheEnds(t *testing.T, db *pgx.Conn) {
+	t.Helper()
+	for _, statement := range []string{
+		`drop table service_ends`, `drop index launcher_credentials_pod`, `drop index enrollments_pod_runtime`,
+		`delete from broker_schema_migrations where version in (77, 78, 79)`,
+	} {
+		if _, err := db.Exec(testwait.Context(t), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+func TestADatabaseFromBeforeTheEndsNeedsOneStartOfACopyFirst(t *testing.T) {
+	t.Parallel()
+	for _, older := range []string{"login", "broker"} {
+		t.Run(older, func(t *testing.T) {
+			t.Parallel()
+			s := newEndsStand(t)
+			brokerURL, loginURL := storetest.URL(t), ""
+			if older == "login" {
+				loginURL = loginDatabaseBeforeTheEnds(t)
+			} else {
+				loginURL = loginDatabaseWithTables(t)
+				backToBeforeTheEnds(t, connectTo(t, brokerURL))
+			}
+			databases := []string{"BROKER_DATABASE_URL=" + brokerURL, config.NATSLoginDatabaseVariable + "=" + loginURL}
+			want := "changed nothing: the " + older + "'s database has no table of the ends yet: start one copy of this release that gets no calls"
+			if ran := runReconcile(t, s.binary, databases); ran.exit != exitUnknown || ran.stdout != "" || !strings.Contains(ran.stderr, want) {
+				t.Errorf("before a copy has started the command exited %d and printed %q, %q; want %d and %q", ran.exit, ran.stdout, ran.stderr, exitUnknown, want)
+			}
+			stopBroker(t, startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, databases, s.cuts(t), []string{"BROKER_NATS_URLS=nats://127.0.0.1:1"})}))
+			if ran := runReconcile(t, s.binary, databases); ran.exit != 0 || ran.stdout != endsChanged(0, 0, 0, 0) {
+				t.Errorf("after one start of a copy without its hub the command exited %d and printed %q, %q; want 0 and four zeros", ran.exit, ran.stdout, ran.stderr)
 			}
 		})
 	}

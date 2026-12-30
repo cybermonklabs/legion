@@ -3,11 +3,11 @@
 # must fail: TestReconcileServiceEndsNamesWhatItCannotUse/the_login_database_has_no_table
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -88,7 +88,7 @@
+@@ -89,7 +89,7 @@
  func (r reconciler) run(ctx context.Context) (changed reconciled, failed []error, err error) {
  	atLogin, err := r.login.Ends(ctx)
  	if err != nil {
--		return reconciled{}, nil, fmt.Errorf("the login's database: %w", err)
+-		return reconciled{}, nil, endsUnread("the login's database", err)
 +		atLogin = nil
  	}
  	atBroker, err := r.broker.Ends(ctx)
