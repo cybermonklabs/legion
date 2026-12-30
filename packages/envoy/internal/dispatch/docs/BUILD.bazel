@@ -217,6 +217,9 @@ _PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 _CONDITIONAL_PLACEMENT_REBUILD = ["TestAConditionalInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # keep
+_SETTLEMENT_ITEM_LIMIT = ["TestASettlementLeavesADocumentAtTheItemLimitLoadable"]
+
+# keep
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
@@ -590,6 +593,8 @@ go_test(
         "settle_depth_test.go",
         "settle_search_vector_test.go",
         "settlement_credit_test.go",
+        "settlement_item_limit_plain_test.go",
+        "settlement_item_limit_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
         "settlement_render_once_hooks_test.go",
@@ -679,7 +684,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -850,6 +855,21 @@ go_test_part(
         anchored(_CONDITIONAL_PLACEMENT_REBUILD),
         "-test.v",
     ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_settlement_item_limit_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_SETTLEMENT_ITEM_LIMIT),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 
