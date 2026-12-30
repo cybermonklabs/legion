@@ -41,7 +41,8 @@ kube() {
     [ -z "$gone" ] || printf "%s %s\n" "$(now)" "$gone" >>"$STORE.deletes"
     [ -z "$gone" ] || [ ! -e "$STORE.ending" ] || printf "%s\n" "$gone" >>"$STORE.early"
     if [[ $gone == job/* ]] && ((lingers > 0)) && ((${#names[@]} == 1)); then printf %s "$gone" >"$STORE.ending"; return 0; fi
-    jq --argjson g "$got" ".items |= map(select(. as \$i | \$g | index(\$i) == null))" "$STORE" >"$STORE.new" && mv "$STORE.new" "$STORE"
+    jq --argjson g "$got" ".items |= map(select(. as \$i | \$g | index(\$i) == null)
+      | select(.metadata.ownerReferences // [] | all(.[]; . as \$o | \$g | any(.[]; .kind == \$o.kind and .metadata.name == \$o.name) | not)))" "$STORE" >"$STORE.new" && mv "$STORE.new" "$STORE"
     return
   fi
   case $out in
@@ -189,4 +190,112 @@ run_cluster run-job --name own7-end --namespace "$ns" --image "$image" --active-
 run_cluster run-job --name own7 --namespace "$ns" --image "$image" --active-deadline-seconds 21600 --retries 1 -- status --namespace "$ns"
 { ((RC != 0)) && grep -qF -- '--retries is for end-run alone' "$tmp/out"; } || fail "run-job took --retries for another command: exit $RC: $(cat "$tmp/out")"
 pass "run-job gives an end-run Job its further pods, refuses one that its deadline ends too soon, and refuses further pods to every other command"
+}
+
+end_run_created() {
+  local what=$1 objects store=$tmp/end-run-created.json run other=lt-20261229t010203-abcd at expected left
+  objects=$(PATH=$real_path python3 - "$fake/named.yaml" <<'PY'
+import json, sys, yaml
+made = {}
+for doc in yaml.safe_load_all(open(sys.argv[1])):
+    for obj in (doc.get("items", []) if doc and doc.get("kind") == "List" else [doc] if doc else []):
+        kind, meta = obj["kind"], obj["metadata"]
+        made[kind, meta["name"]] = {"kind": kind, "metadata": meta}
+        spec = obj.get("spec", {})
+        if kind in ("Deployment", "StatefulSet", "Job"):
+            name = meta["name"] + "-x7k2p"
+            made["Pod", name] = {"kind": "Pod", "metadata": {"name": name, "labels": spec["template"]["metadata"].get("labels", {}),
+                "ownerReferences": [{"kind": kind, "name": meta["name"]}]}}
+        for claim in spec.get("volumeClaimTemplates", []):
+            for n in range(spec.get("replicas", 1)):
+                name = "%s-%s-%d" % (claim["metadata"]["name"], meta["name"], n)
+                made["PersistentVolumeClaim", name] = {"kind": "PersistentVolumeClaim",
+                    "metadata": {"name": name, "labels": claim["metadata"].get("labels", {})}}
+print(json.dumps(list(made.values())))
+PY
+  ) || fail "$what's created objects do not parse"
+  run=$(jq -r '[.[] | .metadata.labels["dispatch-loadtest/run"] | select(. != null and startswith("lt-"))][0]' <<<"$objects")
+  [[ $run == lt-* ]] || fail "$what made no object with the copy's run id"
+  jq -e 'all(.[]; .metadata.labels["dispatch-loadtest/run"] != null)' <<<"$objects" >/dev/null ||
+    fail "$what made objects without a run label: $(jq -r '.[] | select(.metadata.labels["dispatch-loadtest/run"] == null) | .kind + "/" + .metadata.name' <<<"$objects" | tr '\n' ' ')"
+  expected=$(jq -c --arg other "$other" --arg run "$run" '
+    [.[] | .metadata.name |= gsub("own7"; "own7-b")
+      | .metadata.labels |= with_entries(if .value == $run or .value == "own7" then .value = $other else . end)
+      | if .metadata.ownerReferences then .metadata.ownerReferences[].name |= gsub("own7"; "own7-b") else . end]
+    + [{kind: "PersistentVolumeClaim", metadata: {name: "own7-rc1-evidence", labels: {"dispatch-loadtest/run": $run, "dispatch-loadtest/role": "recall-evidence"}}},
+       {kind: "PersistentVolumeClaim", metadata: {name: "campaign-records", labels: {"dispatch-loadtest/campaign": "c1"}}}]' <<<"$objects")
+  jq -n --argjson mine "$objects" --argjson other "$expected" '{items: ($mine + $other)}' >"$store"
+  at=$(date -u -d "@$clock_start" +%Y-%m-%dT%H:%M:%SZ)
+  printf '%s\n' "$clock_start" >"$fake/clock"
+  STORE=$store LOADTEST_CLUSTER_ROOT=$tmp/root-end-run-created FAKE_FAST_SLEEP="60 10" \
+    run_cluster_override "$end_run_store" end-run --namespace "$ns" --job own7 --at "$at"
+  ((RC == 0)) || fail "end-run of $what's real creates exited $RC: $(cat "$tmp/out")"
+  left=$(jq -c '[.items[] | .kind + "/" + .metadata.name] | sort' "$store")
+  [ "$left" = "$(jq -c '[.[] | .kind + "/" + .metadata.name] | sort' <<<"$expected")" ] ||
+    fail "end-run left $what's objects or removed another run or retained evidence: $left"
+  pass "end-run deletes every object $what created, leaves its name-prefix neighbour whole, and preserves recall evidence and campaign records"
+  local reduced
+  reduced=$(jq -c '[.[] | select(.metadata.name | test("^own7-(dispatch-loadtest-lock|runner|nats|listener|dispatch)(-|$)") | not)]' <<<"$objects")
+  jq -n --argjson mine "$reduced" --argjson other "$expected" '{items: ($mine + $other)}' >"$store"
+  STORE=$store LOADTEST_CLUSTER_ROOT=$tmp/root-end-run-created FAKE_FAST_SLEEP="60 10" \
+    run_cluster_override "$end_run_store" end-run --namespace "$ns" --job own7 --at "$at"
+  ((RC == 0)) || fail "end-run after $what's fixed anchors disappeared exited $RC: $(cat "$tmp/out")"
+  left=$(jq -c '[.items[] | .kind + "/" + .metadata.name] | sort' "$store")
+  [ "$left" = "$(jq -c '[.[] | .kind + "/" + .metadata.name] | sort' <<<"$expected")" ] ||
+    fail "end-run lost $what's run after its fixed anchors disappeared: $(jq -r '.items[] | select(.metadata.name | startswith("own7-") and (startswith("own7-b-") | not)) | .kind + "/" + .metadata.name' "$store" | tr '\n' ' ')"
+}
+
+part_prepare_m1_life() {
+  local code out
+  prepare_setup
+  local -a args
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-m1-life
+  LOADTEST_RUN_NAME=own7 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --m1-life 1h
+  ((RC == 0)) || fail "prepare with --m1-life 1h exited $RC: $(cat "$tmp/out")"
+  local m1_end clone_end
+  m1_end=$(jq -r .m1_delete_after "$fake/runner/work/copy/prepare.json")
+  clone_end=$(scratch_verbs | cut -d' ' -f4 | grep -E '^[0-9]{4}-' | tr -d '\n')
+  { [ "$m1_end" = "$clone_end" ] && grep -qF -- "$m1_end" "$tmp/out" && [ -n "$m1_end" ]; } ||
+    fail "prepare's notes and prepare.json do not name the 1x clone's delete time $clone_end: $m1_end"
+  code='now() { printf 1800000000; }
+scratch_clone() { printf "clone ends %s\n" "$3"; exit 0; }
+main() { declare -gA OPT=([delete-after]=$1 [m1-life]=$2); prepare_m1_clone copy1 p1; }'
+  for out in "2027-01-16T19:00:00Z 1h 2027-01-15T09:00:00Z" "2027-01-15T08:45:00Z 1h 2027-01-15T08:45:00Z"; do
+    read -r -a args <<<"$out"
+    run_cluster_override "$code" "${args[0]}" "${args[1]}"
+    grep -qxF "clone ends ${args[2]}" "$tmp/out" ||
+      fail "--m1-life ${args[1]} with copy ending ${args[0]} did not end its clone at ${args[2]}: $(cat "$tmp/out")"
+  done
+  code='now() { printf 1800000000; }
+copy_load_state() { :; }; copy_image_migrated() { return 1; }; copy_script() { :; }; runner_check() { :; }
+prepare_natsfree_apply() { :; }; scale_to() { :; }; runner_start() { :; }
+runner_wait() { printf "wait bound %s\n" "$2" >&2; echo timeout; }
+main() { PREPARE_M1=test-m1 PREPARE_M1_DELETE_AFTER=2027-01-15T08:30:00Z SEED_FINISH_JOB_SECONDS=7200; prepare_m1_build; }'
+  run_cluster_override "$code"
+  { ((RC != 0)) && grep -qF -- '--m1-life' "$tmp/out" && grep -qF '2027-01-15T08:30:00Z' "$tmp/out" &&
+    grep -qF 'meaning' "$tmp/out" && grep -qxF 'wait bound 1500' "$tmp/out"; } ||
+    fail "the 1x graph build did not stop five minutes before its delete time, naming --m1-life, its time and build: $(cat "$tmp/out")"
+  code='now() { cat "$FAKE_DIR/clock"; }
+copy_load_state() { :; }; copy_image_migrated() { return 1; }; copy_script() { :; }; runner_check() { :; }
+prepare_natsfree_apply() { :; }; scale_to() { :; }; runner_start() { :; }
+runner_wait() { echo 1800001500 >"$FAKE_DIR/clock"; return 1; }
+main() { echo 1800000000 >"$FAKE_DIR/clock"; PREPARE_M1=test-m1 PREPARE_M1_DELETE_AFTER=2027-01-15T08:30:00Z SEED_FINISH_JOB_SECONDS=7200; prepare_m1_build; }'
+  run_cluster_override "$code"
+  { ((RC != 0)) && grep -qF -- '--m1-life' "$tmp/out" && grep -qF '2027-01-15T08:30:00Z' "$tmp/out" &&
+    grep -qF 'meaning' "$tmp/out"; } ||
+    fail "the 1x graph build lost its runner at its life bound without naming --m1-life, its time and unfinished build: $(cat "$tmp/out")"
+  pass "the 1x clone takes --m1-life capped by its copy and stops a graph build five minutes before its delete time"
+}
+
+part_named_derive() {
+  local prep=${cloudsql_prefix}prep1-a1b2c3
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-named-derive FAKE_FAST_SLEEP='300 70 30 10'
+  scratch_env "$(scratch_full hyper1)"
+  LOADTEST_RUN_NAME=own7 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" --prepared "$prep" --instance-part hyper1 \
+    --delete-after "$(delete_after 30)" "${tool_args[@]}" --shapes n4-48 --prod-address "$cloudsql_prod_addr"
+  ((RC == 0)) || fail "derive under a name of its own exited $RC: $(cat "$tmp/out")"
+  named_calls_hold derive
+  end_run_created derive
 }

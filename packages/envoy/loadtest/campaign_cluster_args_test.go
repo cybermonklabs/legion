@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -287,14 +288,11 @@ exit 1
 	}
 }
 
-// TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob holds that a copy or a run whose Job is lost
-// leaves no pod standing: its end-run Job is made first, for 20 minutes past its instance's life, and
-// the real run-job takes it.
 func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 	bin := t.TempDir()
 	kubectl, cluster := filepath.Join(bin, "kubectl"), filepath.Join(bin, "cluster.sh")
 	for file, text := range map[string]string{
-		kubectl: "#!/usr/bin/env bash\necho \"$*\" >>\"$0.log\"\ncase \" $* \" in *\" delete \"*) rm -f \"$0.made\" ;; *) cat \"$0.made\" 2>/dev/null || true ;; esac\n",
+		kubectl: "#!/usr/bin/env bash\necho \"$*\" >>\"$0.log\"\ncase \" $* \" in *\" delete \"*) rm -f \"$0.made\" ;; *jsonpath*) echo 1 ;; *' logs '*) cat \"$0.announcement\" ;; *) cat \"$0.made\" 2>/dev/null || true ;; esac\n",
 		cluster: "#!/usr/bin/env bash\n(IFS=$'\\t'; printf '%s\\n' \"$*\" >>\"$0.calls\")\nwhile [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n",
 	} {
 		if err := os.WriteFile(file, []byte(text), 0o755); err != nil {
@@ -320,6 +318,9 @@ func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 		return calls
 	}
 	life := time.Now().Add(35 * time.Hour).UTC().Truncate(time.Second)
+	if err := os.WriteFile(kubectl+".announcement", []byte("end-run: deletes what is left of c1-d1-w1-r1's run at "+stampUTC(life.Add(20*time.Minute))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	run := []string{campaignRoleShape, "--namespace", "example-ns", "--delete-after", stampUTC(life)}
 
 	calls := create(run...)
@@ -383,5 +384,76 @@ func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 	}
 	if calls := create("instance", "--namespace", "example-ns", "delete", "example-instance"); len(calls) != 1 {
 		t.Errorf("the delete of an instance made %q, want no end-run Job: it brings no pods up", calls)
+	}
+}
+
+func TestCampaignMakesNoRunUntilItsCleanupIsReadyAndNamesTheRunAndTime(t *testing.T) {
+	wait := campaignEndRunWait
+	campaignEndRunWait = 100 * time.Millisecond
+	t.Cleanup(func() { campaignEndRunWait = wait })
+	for _, test := range []struct {
+		name, ready, said string
+		taken, reused     bool
+	}{
+		{"ready and named", "1", "correct", true, false},
+		{"not ready", "0", "correct", false, false},
+		{"no announcement", "1", "", false, false},
+		{"another run", "1", "another", false, false},
+		{"another time", "1", "old", false, false},
+		{"reused ready", "1", "correct", true, true},
+		{"reused not ready", "0", "correct", false, true},
+		{"reused another time", "1", "old", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			bin := t.TempDir()
+			kubectl, cluster := filepath.Join(bin, "kubectl"), filepath.Join(bin, "cluster.sh")
+			life := time.Now().UTC().Truncate(time.Second).Add(5 * time.Hour)
+			at := stampUTC(life.Add(20 * time.Minute))
+			said := map[string]string{"correct": "end-run: deletes what is left of guarded-run's run at " + at,
+				"another": "end-run: deletes what is left of other-run's run at " + at,
+				"old":     "end-run: deletes what is left of guarded-run's run at " + stampUTC(life)}[test.said]
+			if test.reused {
+				args, err := json.Marshal([]string{"end-run", "--namespace", "example-ns", "--job", "guarded-run", "--at", at})
+				if err != nil {
+					t.Fatal(err)
+				}
+				made := `{"spec":{"template":{"spec":{"containers":[{"args":` + string(args) + `}]}}},"status":{}}`
+				if err := os.WriteFile(kubectl+".made", []byte(made), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for file, text := range map[string]string{
+				kubectl: "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >>\"$0.calls\"\ncase \" $* \" in\n" +
+					" *' delete '*) touch \"$0.deleted\" ;;\n *' logs '*) printf '%s\\n' " + strconv.Quote(said) + " ;;\n" +
+					" *jsonpath*) printf '%s' " + strconv.Quote(test.ready) + " ;;\n *) cat \"$0.made\" 2>/dev/null || true ;;\nesac\n",
+				cluster: "#!/usr/bin/env bash\nwhile [ \"$1\" != --name ]; do shift; done\nprintf '%s\\n' \"$2\" >>\"$0.calls\"\necho \"$2\"\n",
+			} {
+				if err := os.WriteFile(file, []byte(text), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			k := kubeCampaignCluster{cfg: campaignConfig{ClusterSh: cluster, Namespace: "example-ns", Image: "example.invalid/loadtest" + testDigest, JobDeadline: campaignDuration(6 * time.Hour)}}
+			err := k.Create(t.Context(), "guarded-run", []string{"shape", "--delete-after", stampUTC(life)})
+			b, readErr := os.ReadFile(cluster + ".calls")
+			if readErr != nil && !os.IsNotExist(readErr) {
+				t.Fatal(readErr)
+			}
+			made := strings.Fields(string(b))
+			wantMade := 1
+			if test.reused {
+				wantMade = 0
+			}
+			if test.taken {
+				reads, _ := os.ReadFile(kubectl + ".calls")
+				if err != nil || len(made) != wantMade+1 || made[len(made)-1] != "guarded-run" ||
+					!bytes.Contains(reads, []byte(" logs ")) || !bytes.Contains(reads, []byte("jsonpath=")) {
+					t.Errorf("ready cleanup: made %v, error %v, reads %s", made, err, reads)
+				}
+			} else if _, deleted := os.Stat(kubectl + ".deleted"); err == nil || len(made) != wantMade || deleted != nil ||
+				!strings.Contains(err.Error(), "guarded-run-end") || !strings.Contains(err.Error(), "guarded-run") {
+				t.Errorf("unready cleanup: made %v, error %v, deleted %v; want cleanup alone, deleted, and both names", made, err, deleted == nil)
+			}
+		})
 	}
 }

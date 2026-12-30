@@ -102,7 +102,12 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/bash\nprintf '%s\\n' \"$LOADTEST_CLUSTER_LOADGEN\" \"$@\" >\"$0.args\"\nwhile [ $# -gt 0 ] && [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/bash\n[[ \" $* \" != *' --ignore-not-found '* ]] || exit 0\necho 'Error from server (NotFound): jobs.batch not found' >&2\nexit 1\n"), 0o755); err != nil {
+	after, err := time.Parse(time.RFC3339, argAfter(tc.cluster.jobs[run].args, "--delete-after"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcement := "end-run: deletes what is left of " + run + "'s run at " + stampUTC(after.Add(20*time.Minute))
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/bash\ncase \" $* \" in\n*jsonpath*) echo 1 ;;\n*' logs '*) printf '%s\\n' "+strconv.Quote(announcement)+" ;;\n*' --ignore-not-found '*) exit 0 ;;\n*) echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1 ;;\nesac\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -159,6 +164,54 @@ func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
 		tc := newTestCampaign(t, nil)
 		if err := tc.run(append(tc.start, bad.args...)...); err == nil || !strings.Contains(err.Error(), bad.want) || len(tc.cluster.creates) != 0 {
 			t.Errorf("a campaign with %q ended with %v and made %v, want it refused naming %q before any create", bad.args, err, tc.cluster.creates, bad.want)
+		}
+	}
+}
+
+func TestCampaignKeepsAndPricesTheOneTimesClonesOwnLife(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+	}
+	if err := tc.run(append(tc.start, "-copy-life", "6h", "-m1-life", "1h")...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign with -m1-life 1h ended with %v, want its first run's create", err)
+	}
+	st := tc.stateNow()
+	b, err := json.Marshal(st.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(b, &cfg); err != nil || cfg["m1_life"] != "1h0m0s" {
+		t.Errorf("state keeps m1_life %v (%v), want 1h0m0s", cfg["m1_life"], err)
+	}
+	for _, j := range st.Jobs {
+		if j.Role == campaignRolePrepare && argAfter(j.Args, "--m1-life") != "60m" {
+			t.Errorf("prepare takes --m1-life %q, want 60m", argAfter(j.Args, "--m1-life"))
+		}
+	}
+	var estimate struct {
+		Copies []struct {
+			Copy  string  `json:"copy"`
+			Hours float64 `json:"hours"`
+		} `json:"copies"`
+	}
+	b, err = os.ReadFile(filepath.Join(tc.state, campaignEstimateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &estimate); err != nil {
+		t.Fatal(err)
+	}
+	for _, cp := range estimate.Copies {
+		if cp.Copy == tableCopyPrepared && cp.Hours != 7 {
+			t.Errorf("the prepared copy costs %g instance-hours, want 6h plus its clone's 1h", cp.Hours)
+		}
+	}
+	for _, life := range []string{"29m", "30m1s", "0h"} {
+		bad := newTestCampaign(t, nil)
+		if err := bad.run(append(bad.start, "-m1-life", life)...); err == nil || !strings.Contains(err.Error(), "-m1-life") || len(bad.cluster.creates) != 0 {
+			t.Errorf("-m1-life %s ended with %v and creates %v, want refusal before create", life, err, bad.cluster.creates)
 		}
 	}
 }

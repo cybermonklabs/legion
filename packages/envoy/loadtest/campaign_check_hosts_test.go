@@ -312,6 +312,151 @@ func TestCampaignWithOneCheckAndNoControlsChecksNoCloneAndRunsEachSecondRunAlone
 	}
 }
 
+func TestCampaignPinsTheDryRunsRecallToTheNamedShapesFirstRun(t *testing.T) {
+	for _, outcome := range []string{"measures-late", "job-fails", "pod-dies", "void-cpu", "last-ends-after-measured"} {
+		t.Run(outcome, func(t *testing.T) {
+			tc := newTestCampaign(t, map[string][]string{"large-48/first": {outcome}})
+			err := tc.run(append(testDryRunStart(tc.start), "-one-recall-check", "-no-controls", "-recall-host", "large-48")...)
+			if len(tc.cluster.creates) == 0 {
+				t.Fatalf("the pinned dry run made no Jobs: %v", err)
+			}
+			st := tc.stateNow()
+			host := jobOfState(st, "large-48", shapeKindFirst)
+			if host == nil {
+				t.Fatal("the pinned shape has no first run")
+			}
+			for _, j := range st.Jobs {
+				if j.Role == campaignRoleShape && j.Shape != "n4-48-inrow" && slices.Contains(j.Args, "--pause-after-measured") != (j.Name == host.Name) {
+					t.Errorf("%s's %s run pauses %t, want only %s", j.Shape, j.Kind, slices.Contains(j.Args, "--pause-after-measured"), host.Name)
+				}
+				if j.Role == campaignRoleRecall && j.Copy != tableCopyAPrime && j.Host != host.Name {
+					t.Errorf("recall ran on %s, want only the pinned host %s", j.Host, host.Name)
+				}
+			}
+			if outcome == "job-fails" || outcome == "pod-dies" {
+				rc := copyOfState(st, 1, tableCopyPrepared).Recall
+				if err == nil || !strings.Contains(tc.out.String(), "-recall-host large-48") || len(rc.Attempts) != 0 || st.CheckFault == "" {
+					t.Errorf("the lost pinned host ended with %v, attempts %d and check fault %q, want its check still owed by name", err, len(rc.Attempts), st.CheckFault)
+				}
+			} else if rc := copyOfState(st, 1, tableCopyPrepared).Recall; len(rc.Attempts) == 0 {
+				t.Errorf("the pinned host paused but ran no check: %v\n%s", err, &tc.out)
+			}
+			aprime := copyOfState(st, 1, tableCopyAPrime)
+			aprimeHost := jobOfState(st, "n4-48-inrow", shapeKindFirst)
+			if aprimeHost == nil || !slices.Contains(aprimeHost.Args, "--pause-after-measured") || len(aprime.Recall.Attempts) != 1 ||
+				aprime.Recall.Attempts[0].Host != aprimeHost.Name {
+				t.Errorf("pinning %s silenced the A' copy's own pause or check: host %+v, recall %+v", host.Shape, aprimeHost, aprime.Recall)
+			}
+		})
+	}
+}
+
+func TestCampaignRefusesARecallHostOutsideItsDryRunTable(t *testing.T) {
+	for _, test := range []struct {
+		dry, one bool
+		host     string
+	}{{false, true, "large-48"}, {true, false, "large-48"}, {true, true, "missing-shape"}} {
+		tc := newTestCampaign(t, nil)
+		args := slices.Clone(tc.start)
+		if test.dry {
+			args = testDryRunStart(args)
+		}
+		if test.one {
+			args = append(args, "-one-recall-check")
+		}
+		err := tc.run(append(args, "-recall-host", test.host)...)
+		if err == nil || !strings.Contains(err.Error(), "-recall-host") || !strings.Contains(err.Error(), test.host) || len(tc.cluster.creates) != 0 {
+			t.Errorf("dry=%t one=%t host=%s ended with %v and creates %v", test.dry, test.one, test.host, err, tc.cluster.creates)
+		}
+	}
+}
+
+func TestCampaignLetsADerivedHostCheckThePreparedCopyItShares(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	err := tc.run(append(testDryRunStart(tc.start), "-one-recall-check", "-no-controls", "-recall-host", "n4-48")...)
+	if err != nil {
+		t.Fatalf("the derived pinned host ended with %v\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	host := jobOfState(st, "n4-48", shapeKindFirst)
+	prepared := copyOfState(st, 1, tableCopyPrepared)
+	if host == nil || !slices.Contains(host.Args, "--pause-after-measured") || len(prepared.Recall.Attempts) != 1 ||
+		prepared.Recall.Attempts[0].Host != host.Name {
+		t.Errorf("the derived host did not pause and check its shared prepared copy: host %+v, recall %+v", host, prepared.Recall)
+	}
+	aprime := copyOfState(st, 1, tableCopyAPrime)
+	if len(aprime.Recall.Attempts) != 1 {
+		t.Errorf("the unrelated A' copy ran %d checks, want its own check", len(aprime.Recall.Attempts))
+	}
+	for _, j := range st.Jobs {
+		if j.Role == campaignRoleRecall && j.Copy == tableCopyPrepared && j.Host != host.Name {
+			t.Errorf("prepared recall ran on %s, want the derived host %s", j.Host, host.Name)
+		}
+	}
+}
+
+func TestCampaignRefusesAPinnedHostThatCannotPauseForTheSharedCheck(t *testing.T) {
+	for _, test := range []struct {
+		name, host string
+		noCheck    bool
+	}{
+		{"another copy", "n4-48-inrow", false},
+		{"no recall command", "large-48", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			args := testDryRunStart(tc.start)
+			if test.noCheck {
+				args = dropFlags(args, "-recall-command")
+			}
+			err := tc.run(append(args, "-one-recall-check", "-recall-host", test.host)...)
+			if err == nil || !strings.Contains(err.Error(), test.host) || !strings.Contains(err.Error(), tableCopyPrepared) || len(tc.cluster.creates) != 0 {
+				t.Errorf("impossible host %s ended with %v and creates %v, want refusal naming the host and prepared copy", test.host, err, tc.cluster.creates)
+			}
+		})
+	}
+}
+
+func TestCampaignReservesRecallLifeOnlyForThePinnedHost(t *testing.T) {
+	for _, test := range []struct {
+		life, host, sharedLife string
+		taken                  bool
+	}{{"9h30m", "", "10h30m", false}, {"9h30m", "seed-shared", "10h30m", true},
+		{"7h31m", "seed-shared", "10h30m", true}, {"7h30m", "seed-shared", "10h30m", false},
+		{"10h", "seed-shared", "10h28m", true}, {"10h", "seed-shared", "10h27m", false}, {"10h", "seed-shared", "11h", true},
+		{"12h28m", "", "10h30m", true}, {"12h27m", "", "10h30m", false}} {
+		t.Run(test.life+"/"+test.host+"/"+test.sharedLife, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			table := testShapeTable()
+			shared, ep := testTableShapeAt(table, 0), testTableShapeAt(table, 5)
+			shared["name"], shared["run_life"] = "seed-shared", test.sharedLife
+			ep["run_life"] = test.life
+			table["shapes"] = []any{shared, ep}
+			table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+			delete(table, "ladder_disk_limits")
+			tc.start = append(testDryRunStart(tc.start), "-table", writeShapeTable(t, t.TempDir(), table),
+				"-first-wave-waits", "seed-shared", "-clone", "30m", "-warmup", "30m", "-window", "15m",
+				"-headroom", "1.2", "-headroom-duration", "15m", "-prewarm-duration", "1h", "-prewarm-at", "50m",
+				"-recall-time", "45m", "-one-recall-check", "-no-controls")
+			if test.host != "" {
+				tc.start = append(tc.start, "-recall-host", test.host)
+			}
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+			}
+			err := tc.run(tc.start...)
+			taken := errors.Is(err, errFakeCampaignCrash)
+			refused := "ep-32-cache"
+			if test.sharedLife == "10h27m" {
+				refused = "seed-shared"
+			}
+			if taken != test.taken || (!test.taken && (err == nil || !strings.Contains(err.Error(), refused))) {
+				t.Errorf("ep-32-cache life %s with host %q at %s ended with %v, want taken %t", test.life, test.host, test.sharedLife, err, test.taken)
+			}
+		})
+	}
+}
+
 func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 	dry := func(outcomes map[string][]string, change func(*testCampaign)) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)

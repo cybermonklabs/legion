@@ -899,7 +899,7 @@
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects KEYS|none [copy's --multiple, --baseline-*]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
-#                  [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
+#                  [--m1-life D] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
 #       timed in prepare.json: the tool's create from PART with the SHAPE flags (instance.json, its
 #       name and login Secret from the tool's instance line); up --database cloudsql on them,
@@ -962,8 +962,10 @@
 #       deleted (fill); every meaning graph its pass built, each HNSW index
 #       on a partition of meaning_vectors, is dropped, the list, its query and each
 #       drop in prepare.json's meaning_graphs_dropped (drop-meaning-graphs); the tool's clone of the
-#       instance, PART-m1, which the sweeper deletes
-#       12 hours on (clone-m1). Then two sides at once, of which a failure of either stops prepare
+#       instance, PART-m1, whose --m1-life defaults to 12h and may be given in whole minutes or hours
+#       from 30m, never later than this copy's --delete-after (clone-m1; prepare.json's
+#       m1_delete_after): a graph build of it that still runs 5 minutes before that time stops
+#       prepare, naming it. Then two sides at once, of which a failure of either stops prepare
 #       and deletes the clone: on the clone, behind its guard, dispatch-m1, a Dispatch with no NATS,
 #       and loadgen seed-finish -only meaning_vectors, which waits for the graphs built at multiple
 #       1, then dispatch-m1 deleted (graph-build-1x), loadgen hnsw-count -multiple 1 on the clone
@@ -2273,10 +2275,10 @@ PREPARE_SEARCH_BUILD_FAILURES=3
 PREPARE_SEARCH_INDEX_SQL="select pg_get_indexdef(to_regclass('public.search_items_search'))"
 PREPARE_SEARCH_LEFT_SQL="select to_regclass('public.search_items_search_next') is not null, to_regclass('public.search_items_search_old') is not null"
 SEARCH_INDEX_HEAD_DEFINITION='USING gin (project_key, kind, search) WITH (fastupdate=off)'
-PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_HOURS=12
+PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_LIFE_DEFAULT=12h PREPARE_M1_MARGIN_SECONDS=300
 PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT=20h PREPARE_GRAPH_BUILD_MARGIN_SECONDS=1800 PREPARE_GRAPH_BUILD_TIMEOUT=""
 SEED_FINISH_TIMEOUT=15m SEED_FINISH_JOB_SECONDS=2400
-PREPARE_M1="" PREPARE_M1_ADDRESS="" PREPARE_M1_SECRET="" PREPARE_M1_PID=""
+PREPARE_M1="" PREPARE_M1_ADDRESS="" PREPARE_M1_SECRET="" PREPARE_M1_PID="" PREPARE_M1_DELETE_AFTER=""
 RENDER_WITHOUT_GITHUB_FAKE=""
 SCRATCH_SQL_IMAGE_DEFAULT=gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:98c1ee595323614b2047419ac313080c65c033d166eca1f8d642ea6925d47a25
 SCRATCH_SQL_VERBS=" create clone set restart failover stop start delete "
@@ -9481,13 +9483,25 @@ cmd_down() {
   down_run
 }
 
-# end_run_ids JOB: the run ids of the run-job Job JOB's copy, read from the fixed names that
-# --own-names gives its parts, so a run whose name only begins with JOB's is never named. The hub's
-# claims and the lock are among them, since a delete that is cut off leaves those the longest.
 end_run_ids() {
-  local got
-  got=$(kube get "configmap/$1-dispatch-loadtest-lock" "job/$1-runner" "statefulset/$1-nats" "deployment/$1-listener" "deployment/$1-dispatch" \
-    "persistentvolumeclaim/$1-nats-js-$1-nats-0" "persistentvolumeclaim/$1-nats-js-$1-nats-1" "persistentvolumeclaim/$1-nats-js-$1-nats-2" --ignore-not-found -o json) || return 1
+  local got name names=()
+  for name in dispatch-loadtest-lock nats-config oidc-issuer stub-chat-cert stub-file-store-cert stub-identity-cert stub-embed-cert stub-merge-window-sample github-fake-graphql-costs; do
+    names+=("configmap/$1-$name")
+  done
+  for name in dispatch-credentials listener-credentials stub-file-store-account stub-legion-tokens nats-box-contexts; do
+    names+=("secret/$1-$name")
+  done
+  for name in dispatch dispatch-listener listener nats-box oidc-issuer dispatch-fill dispatch-m1 dispatch-rank github-fake stub-merge-window; do
+    names+=("deployment/$1-$name")
+  done
+  for name in dispatch dispatch-listener listener nats nats-headless oidc-issuer storage stub-chat stub-broker stub-identity stub-legion stub-embed stub-merge-window github-fake dispatch-fill dispatch-m1 dispatch-rank dispatch-pods; do
+    names+=("service/$1-$name")
+  done
+  for name in runner restore migrate-probe; do names+=("job/$1-$name"); done
+  for name in dispatch dispatch-rank; do names+=("job/migrate-$1-$name"); done
+  names+=("statefulset/$1-nats" "persistentvolumeclaim/$1-nats-js-$1-nats-0"
+    "persistentvolumeclaim/$1-nats-js-$1-nats-1" "persistentvolumeclaim/$1-nats-js-$1-nats-2")
+  got=$(kube get "${names[@]}" --ignore-not-found -o json) || return 1
   jq -rs --arg l "$RUN_LABEL" '[.[] | if .kind == "List" then .items[] else . end | .metadata.labels[$l] // empty] | unique | .[]' <<<"$got"
 }
 
