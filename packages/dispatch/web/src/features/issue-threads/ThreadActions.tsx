@@ -1,10 +1,18 @@
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import type { Comment, MyReplyRow } from "../../api/types";
 import { causedByReader, ownStopOf } from "../../components/focus-place";
+import { armHeldClick } from "../../components/held-press";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
@@ -92,12 +100,12 @@ export function useThreadActions(
       ? undefined
       : ownStopOf(turn);
   });
-  const actions = useCallback(
-    (turn: ThreadTurn): ReactNode => {
-      if (pinId === undefined || turn.id !== thread?.thread_id) return null;
-      const pin = <TurnPin onPin={togglePin} pinned={pinned} />;
-      if (root === undefined || closed || turn.id !== root.id) return pin;
-      const act = (kind: CommentAction) => latest.current.mutateItem({ id: root.id, kind });
+  const threadActs = useCallback(
+    (root: Comment): ReactNode => {
+      const act = (kind: CommentAction) => (event: MouseEvent<HTMLElement>) => {
+        armHeldClick(event);
+        latest.current.mutateItem({ id: root.id, kind });
+      };
       const suggestion = root.suggestion;
       const decided = suggestion !== null && suggestion.accepted !== null;
       const decisionUnread = suggestion?.accepted === null && failure?.decided === true;
@@ -108,14 +116,13 @@ export function useThreadActions(
         !root.resolved &&
         root.anchor?.orphaned !== true;
       return (
-        <span className="contents" ref={box}>
-          {pin}
+        <>
           {actionable ? (
             <>
               {root.anchor === null ? null : (
                 <Button
                   aria-label="Accept suggestion"
-                  onClick={() => act("accept")}
+                  onClick={act("accept")}
                   pending={pending}
                   variant="link"
                 >
@@ -124,7 +131,7 @@ export function useThreadActions(
               )}
               <Button
                 aria-label="Reject suggestion"
-                onClick={() => act("reject")}
+                onClick={act("reject")}
                 pending={pending}
                 variant="link"
               >
@@ -133,12 +140,12 @@ export function useThreadActions(
             </>
           ) : decisionUnread ? null : root.resolved ? (
             decided ? null : (
-              <Button key="reopen" onClick={() => act("reopen")} pending={pending} variant="link">
+              <Button key="reopen" onClick={act("reopen")} pending={pending} variant="link">
                 Reopen
               </Button>
             )
           ) : (
-            <Button key="resolve" onClick={() => act("resolve")} pending={pending} variant="link">
+            <Button key="resolve" onClick={act("resolve")} pending={pending} variant="link">
               Resolve
             </Button>
           )}
@@ -148,16 +155,35 @@ export function useThreadActions(
                 {failure.message}
               </span>
               {failure.retryable ? (
-                <Button onClick={() => latest.current.retryItem()} variant="link">
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    latest.current.retryItem();
+                  }}
+                  variant="link"
+                >
                   Retry
                 </Button>
               ) : null}
             </span>
           )}
+        </>
+      );
+    },
+    [failure, failureLeft, pending]
+  );
+  const actions = useCallback(
+    (turn: ThreadTurn): ReactNode => {
+      if (pinId === undefined || turn.id !== thread?.thread_id) return null;
+      const pin = <TurnPin onPin={togglePin} pinned={pinned} />;
+      return (
+        <span className="contents" ref={box}>
+          {pin}
+          {root === undefined || closed || turn.id !== root.id ? null : threadActs(root)}
         </span>
       );
     },
-    [closed, failure, failureLeft, pending, pinId, pinned, root, thread?.thread_id, togglePin]
+    [closed, pinId, pinned, root, thread?.thread_id, threadActs, togglePin]
   );
   return pinId === undefined ? undefined : actions;
 }

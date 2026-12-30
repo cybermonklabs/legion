@@ -19,6 +19,7 @@ import type {
 import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import {
@@ -417,53 +418,64 @@ function CommentThreadBody({
     [comments.data?.replies]
   );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (comments.isError) {
+  if (comments.data === undefined) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   const root = comments.data.comment;
   return (
-    <QuotableReplyThread
-      composer={
-        postDeletion(root) !== null ? (
-          <KeptReplyToDeleted
-            actor={root.author}
-            mutationKey={threadSendKey(thread.thread_id)}
-            parentKind="comment"
+    <>
+      {comments.isError ? (
+        <div className="mt-2">
+          <QueryError
+            message="Could not refresh this thread. Showing what was last loaded."
+            onRetry={() => void comments.refetch()}
+            retrying={comments.isFetching}
           />
-        ) : (
-          <MentionComposer
-            box="inbox-thread-reply"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
-            frame="mt-2"
-            inline
-            kind="comment"
-            key={`composer:${thread.thread_id}`}
-            mutationKey={threadSendKey(thread.thread_id)}
-            onClose={noReturn}
-            onSent={noReturn}
-            owner={owner}
-            replyParent={root}
-            replyTo={{
-              actor: root.author,
-              excerpt: "",
-              id: root.id,
-              parentKind: "comment",
-              questionDocument: root.question_document,
-            }}
-            standing
-          />
-        )
-      }
-      turnActions={turnActions}
-      {...issueThreadTurns(
-        thread,
-        commentTurn(root),
-        replies,
-        markNewest,
-        openAtFirstUnread,
-        sending
-      )}
-    />
+        </div>
+      ) : null}
+      <QuotableReplyThread
+        composer={
+          postDeletion(root) !== null ? (
+            <KeptReplyToDeleted
+              actor={root.author}
+              mutationKey={threadSendKey(thread.thread_id)}
+              parentKind="comment"
+            />
+          ) : (
+            <MentionComposer
+              box="inbox-thread-reply"
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              frame="mt-2"
+              inline
+              kind="comment"
+              key={`composer:${thread.thread_id}`}
+              mutationKey={threadSendKey(thread.thread_id)}
+              onClose={noReturn}
+              onSent={noReturn}
+              owner={owner}
+              replyParent={root}
+              replyTo={{
+                actor: root.author,
+                excerpt: "",
+                id: root.id,
+                parentKind: "comment",
+                questionDocument: root.question_document,
+              }}
+              standing
+            />
+          )
+        }
+        turnActions={turnActions}
+        {...issueThreadTurns(
+          thread,
+          commentTurn(root),
+          replies,
+          markNewest,
+          openAtFirstUnread,
+          sending
+        )}
+      />
+    </>
   );
 }
 
