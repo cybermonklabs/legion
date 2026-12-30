@@ -52,6 +52,7 @@ func askLeader[T any](ctx context.Context, kv KeyValue, leaders func(T, error) b
 		return first, firstErr
 	}
 	own := kv.owner.ownClock()
+	end := own.Now().Add(leaderAskLimit)
 	within, cancel := clock.WithShownTimeout(own, ctx, leaderAskLimit)
 	defer cancel()
 	for own.Sleep(within, leaderAskPause) == nil {
@@ -59,7 +60,10 @@ func askLeader[T any](ctx context.Context, kv KeyValue, leaders func(T, error) b
 		if errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) {
 			return next, err
 		}
-		if within.Err() == nil && leaders(next, err) && !BucketMissing(err) {
+		if err != nil && (within.Err() != nil || !own.Now().Before(end)) {
+			break
+		}
+		if leaders(next, err) && !BucketMissing(err) {
 			return next, err
 		}
 	}

@@ -320,15 +320,16 @@ func TestAWriteReadsAnotherCopyAgainWhereNoLeaderAnswers(t *testing.T) {
 		name     string
 		existing bool
 		heldOnly bool
+		writes   int32
 		first    func(older natsgo.KeyValueEntry) []copyRead
 	}{
-		{name: "the first copy holds an older revision", existing: true, first: func(older natsgo.KeyValueEntry) []copyRead { return []copyRead{{entry: older}} }},
-		{name: "the first copy holds no record", existing: true, first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: natsgo.ErrKeyNotFound}} }},
-		{name: "the first copy holds an older revision, the next one no record", existing: true, first: func(older natsgo.KeyValueEntry) []copyRead {
+		{name: "the first copy holds an older revision", existing: true, writes: 2, first: func(older natsgo.KeyValueEntry) []copyRead { return []copyRead{{entry: older}} }},
+		{name: "the first copy holds no record", existing: true, writes: 2, first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: natsgo.ErrKeyNotFound}} }},
+		{name: "the first copy holds an older revision, the next one no record", existing: true, writes: 2, first: func(older natsgo.KeyValueEntry) []copyRead {
 			return []copyRead{{entry: older}, {err: natsgo.ErrKeyNotFound}}
 		}},
-		{name: "a write onto held records alone, and the first copy holds none", existing: true, heldOnly: true, first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: natsgo.ErrKeyNotFound}} }},
-		{name: "a new record after a lost read", first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: lost}} }},
+		{name: "a write onto held records alone, and the first copy holds none", existing: true, heldOnly: true, writes: 1, first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: natsgo.ErrKeyNotFound}} }},
+		{name: "a new record after a lost read", writes: 1, first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: lost}} }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -356,10 +357,12 @@ func TestAWriteReadsAnotherCopyAgainWhereNoLeaderAnswers(t *testing.T) {
 			copies := &readsOfCopies{KeyValue: base.Legacy(), key: h.key(), first: row.first(older)}
 			store.kv = func() bus.KeyValue { return bus.NewKeyValue(copies, base.WatchHandle(), base.Streams()) }
 			member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
+			var writes atomic.Int32
+			store.casHook = func(string) { writes.Add(1) }
 			var err error
 			if row.heldOnly {
 				_, err = store.updateHeld(testwait.Context(t), h.owner, h.repo, h.number, h.sha, "", func(st *State) bool {
-					st.RunsWhole = true
+					st.JobAttempts = map[checkRunID]int{984: 2}
 					return true
 				})
 			} else {
@@ -368,8 +371,11 @@ func TestAWriteReadsAnotherCopyAgainWhereNoLeaderAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the write beside a server that knows no leader: %v", err)
 			}
+			if got := writes.Load(); got != row.writes {
+				t.Errorf("the leader was sent %d writes, want %d: none that makes a record after it refused one", got, row.writes)
+			}
 			stored := leaderStoredRecord(t, kept, h.key()).state
-			if row.heldOnly != stored.RunsWhole || !row.heldOnly && stored.Checks["test"].CheckRunID != 983 {
+			if row.heldOnly && stored.JobAttempts[984] != 2 || !row.heldOnly && stored.Checks["test"].CheckRunID != 983 {
 				t.Errorf("the leader holds %+v, want the write in it", stored)
 			}
 			if row.existing && (stored.Checks["build"].CheckRunID != 981 || stored.Checks["lint"].CheckRunID != 982) {
@@ -697,7 +703,7 @@ func TestAReadOfTheMarksTakesNoAnswerOfAMemberThatIsStillStarting(t *testing.T) 
 			unread.FailWhere(func(bustest.StoredRead) bool { return true })
 			var asked atomic.Int32
 			member.Answers(func(ofSubjects bool) bool {
-				return ofSubjects == row.ofSubjects && (ofSubjects || asked.Add(1) == row.nth)
+				return ofSubjects == row.ofSubjects && (ofSubjects || asked.Add(1) >= row.nth)
 			})
 			marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), row.from)
 			if notLeader := errors.Is(err, bus.ErrNotFromLeader) || errors.Is(err, kvwatch.ErrNotFromLeader); !notLeader || marks.Whole || marks.Cursor != (MarksCursor{}) {

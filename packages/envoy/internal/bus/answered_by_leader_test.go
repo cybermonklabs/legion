@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -161,5 +164,35 @@ func TestAStreamEpochLeaderRequestRefusedByTheGrantEndsBeforeItsDeadline(t *test
 	}
 	if !strings.Contains(got.err.Error(), subject) {
 		t.Fatalf("the refused leader request = %v, want the refused subject %s", got.err, subject)
+	}
+}
+
+// TestAQuestionThatEndsWithItsSecondIsNoAnswer: a request compares its deadline with the time itself, so one
+// that starts right at the end of the second fails before its context has ended. The caller gets the first
+// answer, and the others of its reads take the first answer too.
+func TestAQuestionThatEndsWithItsSecondIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	var later atomic.Int64
+	now := func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
+	kv := KeyValue{owner: &Client{clock: clocktest.WithNow(clock.Real(), now)}}
+	unavailable := &jetstream.APIError{Code: 503, ErrorCode: clusterNotAvailable, Description: "JetStream system temporarily unavailable"}
+	asks := new(LeaderAsks)
+	asked := 0
+	got, err := askLeader(asks.Share(testwait.Context(t)), kv, func(_ string, err error) bool { return !notTheLeaders(err) },
+		func(ctx context.Context) (string, error) {
+			if asked++; asked == 1 {
+				return "first", unavailable
+			}
+			later.Store(int64(leaderAskLimit))
+			if err := ctx.Err(); err != nil {
+				t.Errorf("control: the context of the question ended: %v", err)
+			}
+			return "", context.DeadlineExceeded
+		})
+	if got != "first" || !errors.Is(err, unavailable) || asked != 2 {
+		t.Errorf("askLeader = %q (%v) after %d questions, want the first answer after two", got, err, asked)
+	}
+	if !asks.unanswered.Load() {
+		t.Error("the caller's other reads ask for a second of their own")
 	}
 }

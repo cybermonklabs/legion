@@ -524,16 +524,19 @@ func TestAFailedFullReadingIsFollowedByAnother(t *testing.T) {
 	if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
 		t.Fatal(err)
 	}
-	former, err := direct.RequestWithContext(testwait.Context(t), state, nil)
+	ctx := testwait.Context(t)
+	former, err := direct.RequestWithContext(ctx, state, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := direct.Subscribe("test.former-leader", func(question *natsgo.Msg) {
 		answer := former
 		if strings.Contains(string(question.Data), "subjects_filter") {
-			if answer, err = direct.Request(state, question.Data, testnats.MaxWait(t)); err != nil {
+			listed, err := direct.RequestWithContext(ctx, state, question.Data)
+			if err != nil {
 				return
 			}
+			answer = listed
 		}
 		_ = question.Respond(answer.Data)
 	}); err != nil {
