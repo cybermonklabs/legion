@@ -498,6 +498,68 @@ func TestASearchAtACutReadsTheTextOfEachHitOnce(t *testing.T) {
 	}
 }
 
+// TestASearchAtACutSendsEachOfItsReadsInOneTrip: a search at a past time reads the words, the page
+// and what the page's items show, each in one exchange with PostgreSQL. A search by words alone has
+// no read of the words before its page. The exchange of the page sets the page's bound too. The text
+// of each statement holds the time, so no connection has it prepared: it is parsed in the exchange
+// that runs it, and in no other.
+func TestASearchAtACutSendsEachOfItsReadsInOneTrip(t *testing.T) {
+	t.Parallel()
+	sent := &storetest.SentStatements{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)},
+		"TRIPS", "Mend the lantern", "The lantern's notes.")
+	comment := w.Comment(t, "The lantern needs a new wick.")
+	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+w.issue+"/asks",
+		map[string]any{"question": "Who lights the lantern?", "options": []map[string]string{{"label": "Alice"}, {"label": "Bob"}}}, "alice")).ID
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	const projects = "/* project access: "
+	for _, search := range []struct {
+		name  string
+		query url.Values
+		trips int
+	}{
+		{"by meaning", meaning("lantern"), 3},
+		{"by words alone", apitest.Keywords("lantern"), 2},
+	} {
+		before := len(sent.RoundTrips())
+		answer := w.searchAt(t, search.query, cut)
+		if answer.Degraded != "" || answer.hit("comment", comment) == nil || answer.hit("ask", ask) == nil {
+			t.Fatalf("the search %s answers %+v (degraded %q), want the comment %s and the ask %s", search.name, answer.Results, answer.Degraded, comment, ask)
+		}
+		var trips, bounded int
+		for _, trip := range sent.RoundTrips()[before:] {
+			var ran []string
+			bound := false
+			for _, statement := range trip.Statements {
+				bound = bound || strings.HasPrefix(statement.SQL, "set local statement_timeout = ")
+				if atTheCut := strings.Contains(statement.SQL, "'"+cut.String()+"'"); atTheCut && !strings.HasPrefix(statement.SQL, projects) {
+					ran = append(ran, statement.SQL)
+				}
+			}
+			parsed := slices.DeleteFunc(slices.Clone(trip.Prepared), func(text string) bool {
+				return !strings.Contains(text, "'"+cut.String()+"'") || strings.HasPrefix(text, projects)
+			})
+			if len(ran) == 0 && len(parsed) == 0 {
+				continue
+			}
+			trips++
+			if bound {
+				bounded++
+			}
+			if !slices.Equal(parsed, ran) {
+				t.Errorf("the search %s parses %d statements in an exchange that runs %d, want the same ones: %.200q and %.200q", search.name, len(parsed), len(ran), parsed, ran)
+			}
+		}
+		if trips != search.trips || bounded != 1 {
+			t.Errorf("the search %s reads at the cut in %d exchanges, %d of them with a bound of their own, want %d and the page's alone", search.name, trips, bounded, search.trips)
+		}
+	}
+	if blind := sent.Blind(); len(blind) > 0 {
+		t.Errorf("the recorder could not read %v", blind)
+	}
+}
+
 func cutReadsFilters(t *testing.T, database *store.Store, project string, cut asof.Cut) (status string, since time.Time) {
 	t.Helper()
 	ctx := t.Context()
