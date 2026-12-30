@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { focused, NOTICE_CLASS, PANEL, POPUP_IN_MODAL } from "./layers";
 
 const ABOVE_MODAL = `[class~="${NOTICE_CLASS}"],${POPUP_IN_MODAL}`;
@@ -110,19 +110,37 @@ function keepTabInTheRing(event: KeyboardEvent): void {
   if (moveAcrossModal(modal, active, event.shiftKey)) event.preventDefault();
 }
 
+let releasePage: (() => void) | null = null;
+
+function holdPage(): () => void {
+  const { overflow, paddingRight } = document.body.style;
+  const scrollbar = window.innerWidth - document.documentElement.clientWidth;
+  document.body.style.overflow = "hidden";
+  if (scrollbar > 0) document.body.style.paddingRight = `${scrollbar}px`;
+  document.addEventListener("keydown", keepTabInTheRing);
+  return () => {
+    document.removeEventListener("keydown", keepTabInTheRing);
+    document.body.style.overflow = overflow;
+    document.body.style.paddingRight = paddingRight;
+  };
+}
+
 export function holdModal(modal: HTMLElement): () => void {
   openModals.add(modal);
-  if (openModals.size === 1) document.addEventListener("keydown", keepTabInTheRing);
+  releasePage ??= holdPage();
   for (const watcher of modalWatchers) watcher();
   return () => {
     openModals.delete(modal);
-    if (openModals.size === 0) document.removeEventListener("keydown", keepTabInTheRing);
+    if (openModals.size === 0) {
+      releasePage?.();
+      releasePage = null;
+    }
     for (const watcher of modalWatchers) watcher();
   };
 }
 
 export function useModalElement(open: boolean): (node: HTMLElement | null) => void {
   const [modal, setModal] = useState<HTMLElement | null>(null);
-  useEffect(() => (open && modal !== null ? holdModal(modal) : undefined), [modal, open]);
+  useLayoutEffect(() => (open && modal !== null ? holdModal(modal) : undefined), [modal, open]);
   return setModal;
 }

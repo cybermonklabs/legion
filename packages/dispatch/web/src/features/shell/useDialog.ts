@@ -36,32 +36,6 @@ function isTextField(element: HTMLElement): boolean {
   return takesText(element) || element.matches("[role=searchbox],[role=textbox]");
 }
 
-const scrollLock = {
-  depth: 0,
-  saved: { overflow: "", paddingRight: "" },
-  acquire(): void {
-    if (this.depth === 0) {
-      this.saved = {
-        overflow: document.body.style.overflow,
-        paddingRight: document.body.style.paddingRight,
-      };
-      const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-      document.body.style.overflow = "hidden";
-      if (scrollbarWidth > 0) {
-        document.body.style.paddingRight = `${scrollbarWidth}px`;
-      }
-    }
-    this.depth += 1;
-  },
-  release(): void {
-    this.depth = Math.max(0, this.depth - 1);
-    if (this.depth === 0) {
-      document.body.style.overflow = this.saved.overflow;
-      document.body.style.paddingRight = this.saved.paddingRight;
-    }
-  },
-};
-
 export function dialogOpen(): boolean {
   return innermostModal() !== null;
 }
@@ -349,7 +323,6 @@ export function useDialog<T extends HTMLElement>({
     }
     const container = containerRef.current;
     const record = focusRecord.current;
-    scrollLock.acquire();
     const stopBeingFocusable = () => {
       if (container !== null && record?.madeFocusable === true) {
         container.removeAttribute("tabindex");
@@ -415,7 +388,6 @@ export function useDialog<T extends HTMLElement>({
       releaseModal?.();
       container?.removeEventListener("keydown", handleTab);
       stopBeingFocusable();
-      scrollLock.release();
       giveFocusBack(container, record, restoreFocusToRef.current?.());
     };
   }, [open, initialFocusRef]);

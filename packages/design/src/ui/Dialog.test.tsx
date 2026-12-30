@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { useCallback, useState } from "react";
 import { Dialog, DialogPopup, type DialogPopupProps } from "./index";
 
@@ -54,4 +54,35 @@ test("a dialog whose owner draws again keeps its popup's ref", () => {
   expect(screen.getByRole("dialog", { name: "Rename it" })).toBe(popup);
   expect(held).toEqual([true]);
   expect(drawn).toBe(before + 1);
+});
+
+test("an open dialog takes the page's scrollbar away and keeps its room, and gives both back as it closes", async () => {
+  const root = document.documentElement;
+  Object.defineProperty(root, "clientWidth", {
+    configurable: true,
+    value: window.innerWidth - 15,
+  });
+  const drawn = (open: boolean) => (
+    <Dialog open={open}>
+      <DialogPopup aria-label="Rename">
+        <button type="button">Save</button>
+      </DialogPopup>
+    </Dialog>
+  );
+  const page = () => ({
+    overflow: document.body.style.overflow,
+    padding: document.body.style.paddingRight,
+  });
+  const afterTimers = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  const view = render(drawn(true));
+  try {
+    await afterTimers();
+    expect(page()).toEqual({ overflow: "hidden", padding: "15px" });
+    view.rerender(drawn(false));
+    await afterTimers();
+    expect(page()).toEqual({ overflow: "", padding: "" });
+  } finally {
+    view.unmount();
+    Reflect.deleteProperty(root, "clientWidth");
+  }
 });
