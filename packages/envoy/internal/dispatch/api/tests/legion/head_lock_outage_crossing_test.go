@@ -153,7 +153,7 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 			(select count(*) from events where project_key = $5 and type = $6),
 			(select count(*) from comments where issue_key = $7),
 			(select count(*) from events where type = $8 and issue_key in ($7, $9))`,
-		repo, number, named, later, apitest.BrokerTestProject, model.DeployWrittenEventType, outage, delivery.AttributionEventType, other).
+		repo, number, named, later, apitest.BrokerTestProject, model.DeployWritten.Type(), outage, model.IssuePullRequestAttributionChanged.Type(), other).
 		Scan(&credited, &deploys, &written, &comments, &moves); err != nil {
 		t.Fatalf("read what the crossing committed: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 		t.Errorf("the head is credited to %q after %d attribution events, want %s after the first credit's one and the move's two", credited, moves, other)
 	}
 	if deploys != 2 || written != 2 {
-		t.Errorf("the recorder left %d deploys and %d %s events, want 2 of each", deploys, written, model.DeployWrittenEventType)
+		t.Errorf("the recorder left %d deploys and %d %s events, want 2 of each", deploys, written, model.DeployWritten.Type())
 	}
 	if comments != 2 {
 		t.Errorf("the outage holds %d comments, want one for each join", comments)

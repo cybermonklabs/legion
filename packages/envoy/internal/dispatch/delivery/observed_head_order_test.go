@@ -202,7 +202,7 @@ func observedWriteState(t *testing.T, m *everyMove, number int) string {
 			'marks', (select jsonb_agg(to_jsonb(m) order by m.id) from pull_request_item_claim_marks m where m.repo = $1 and m.number = $2),
 			'seeds', (select count(*) from branch_commits b where b.repo = $1),
 			'events', (select count(*) from events e where e.type = any($3)))::text`, gadgetsRepo, number,
-		[]string{FinalizedEventType, AttributionEventType, model.IssueEligibilityChangedEventType}).Scan(&state); err != nil {
+		[]string{FinalizedEventType, model.IssuePullRequestAttributionChanged.Type(), model.IssueEligibilityChangedEventType}).Scan(&state); err != nil {
 		t.Fatalf("read what the observed write can change: %v", err)
 	}
 	return state
