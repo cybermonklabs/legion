@@ -621,7 +621,7 @@ The daemon's own NATS seed is optional too, and no pod ever gets it:
 `nats_daemon_nkey_seed_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_NKEY_SEED_FILE`, else `NATS_DAEMON_NKEY_SEED` in the daemon's environment, is the `legion-daemon` user the daemon's connection authenticates as.
 That user's grants, which `legion-pane` does not hold, cover what the connection uses:
 publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its three durables for unscoped intake, `legion-go-<project>-dispatch`, `legion-go-<project>-wake` and `legion-go-<project>-kept`, use; the trailing `>` reaches every other consumer of the stream too, except that the auth service or a GCP hub denies the create, pull and acknowledgement of each protected consumer that a daemon does not own, and it lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get with which a daemon of an earlier release reads a consumer's oldest waiting message for `legion state`;
-this release's daemon sends none), and subscribe `notifications.envoy.exceptions.notifications.role.>` and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
+this release's daemon sends none), and subscribe `notifications.github.repository_cache` (without it the daemon reads a renamed or changed repository again only on demand, and says so in a warning) and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
 The `legion-go-<project>-kept` durable takes the notices Envoy stores for the project's daemon, filtered on `notifications.envoy.kept.daemon.<project>.>` ([Envoy](https://cybermonklabs.github.io/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they carry), and needs no grant beyond those subjects.
 Since they reach every project's daemon consumers, its filter alone keeps one project's notices from another project's daemon.
 The daemon publishes on no core subject: role and controller notices go to the Envoy listener over HTTP, and control directives over the worker stream, so the Go daemon needs no `legion.ctl` grant.
@@ -722,13 +722,13 @@ As the control, run a release without the scoped calls on the same grant in a fr
 It must fail with exit 1 before the proof reports a pass.
 Run it while the old daemon is connected: a daemon that has left the hub gives `UNKNOWN`, which is not the control's failure.
 
-The narrower grant keeps the shared wake and public role-delivery exceptions.
+The narrower grant keeps the shared wake and the notices of repository changes, and hears no report of a role message that was not delivered.
 It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
 Each intake consumer has one filter.
 The scoped grant names two readers of a project's own wakes, one for each subject: `legion-go-<KEY>-wake-project` for the public `notifications.legion.<token>.wake`, and `legion-go-<KEY>-private-wake` for the private `private.<KEY>.notifications.legion.wake`.
 It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
-The private wake consumer starts at the old shared wake consumer's floor plus one.
+The reader of the shared wakes' private subject, `legion-go-<KEY>-private-wake`, starts at the floor of `legion-go-<KEY>-wake` plus one.
 A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch and GitHub filters without changing their positions.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
@@ -839,7 +839,7 @@ the server admits `legion-daemon` (its public key applied) with the daemon's gra
 then its seed is stored, every daemon gets it and restarts, and its `legion daemon connects to NATS` line must read `paneUser=false` (#1494).
 Only then is the `legion-pane` seed written.
 A clean boot line proves the user, not every grant:
-the check before the pane seed is written also has each daemon consume a Dispatch and a GitHub event with no error line, and searches each daemon's log for `NATS refused the daemon`, since a missing grant on the exceptions lane (`notifications.envoy.exceptions.notifications.role.>`) still boots healthy and consumes both events, and that error line is its only sign.
+the check before the pane seed is written also has each daemon consume a Dispatch and a GitHub event with no error line, and searches each daemon's log for `NATS refused the daemon`, since a daemon can boot healthy and consume both events with a grant missing, and that error line is then its only sign.
 A line naming `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` is the earlier release's delete above: that user's grant lacks it, so add the delete for the project, with the denies, as above.
 `legion-pane` is never granted the daemon's subjects above.
 Reversed, a daemon holding only the `legion-pane` seed connects as `legion-pane`, and each refused subject logs the error line above (a refused consumer or subscription never delivers).
