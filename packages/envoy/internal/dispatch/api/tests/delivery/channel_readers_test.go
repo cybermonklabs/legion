@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -26,24 +27,20 @@ func heardSoFar(t *testing.T, database *store.Store, notices *apitest.NoticeHub)
 	}
 }
 
-func TestASessionsReachOfAPrivateProjectEndsTheSocketsAccessAnswers(t *testing.T) {
+func TestASessionsTieEndsTheSocketsAccessAnswers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	notices := apitest.NewNoticeHub(database)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database, Notices: notices.Hub}, nil)
 	settle := heardSoFar(t, database, notices)
 	notices.Run(t)
-	apitest.CreateTestProject(t, rig.Handler, "PRIV")
-	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
-		t.Fatalf("make PRIV private: %v", err)
-	}
 	settle()
 
 	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
-	if _, err := database.Pool.Exec(t.Context(), `insert into session_reached_projects (session_id, project_key) values ('ses_token', 'PRIV')`); err != nil {
-		t.Fatalf("record that the session reached PRIV: %v", err)
+	if err := access.TieSession(t.Context(), database.Pool, "ses_token", "alice"); err != nil {
+		t.Fatalf("tie the session to its person: %v", err)
 	}
-	testwait.Receive(t, "the end of the access answers from before the session reached PRIV", epoch)
+	testwait.Receive(t, "the end of the access answers from before the session was tied to its person", epoch)
 }
 
 func TestAGoingRunsWritesWakeItsReaders(t *testing.T) {
