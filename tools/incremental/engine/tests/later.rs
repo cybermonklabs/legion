@@ -56,7 +56,12 @@ fn the_plug_in_hears_once_which_units_the_next_run_starts_and_the_engine_says_no
         let [one] = &units[..] else { panic!("{calls:?}") };
         let why = "its record may miss something: other changed r/x while it ran, where it looked once more after it had changed \
                    that itself";
-        assert_eq!(serde_json::to_value(one).unwrap(), json!({"unit": name, "why": {"excluded": why}}));
+        assert_eq!(
+            serde_json::to_value(one).unwrap(),
+            json!({"unit": name, "why": {
+                "excluded": {"kind": "incomplete", "gap": "raced", "path": "r/x", "unit": "other", "why": why}
+            }})
+        );
         let line = format!(
             "{name}: its record is not used: {why}, and nothing starts twice in one run for that: the next run starts it"
         );

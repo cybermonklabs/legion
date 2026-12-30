@@ -16,6 +16,7 @@ use crate::facts::{Map, Note, NoteNo, QuestionNo, Set};
 use crate::file::{Differs, Keeps};
 use crate::message::{Answer, Complete, Group, Kept, Question, Seen, Side, Two, Unit, Used, Why};
 use crate::profile::{Class, Span};
+use crate::reason::{Excluded, Gap, Missing, NotUsed};
 use crate::store::{Record, Sees};
 use crate::views::{self, Item, Keys, Pair, SetNo, ViewNo, Views};
 use crate::world::{Moment, Since, World};
@@ -609,7 +610,7 @@ impl Engine<'_> {
     /// Says why a unit runs that has this fault.
     pub(super) fn why(&self, fault: Fault) -> Why {
         match fault {
-            Fault::Without(why) => Why::Excluded(why),
+            Fault::Without(why) => Why::Excluded(Excluded::new(NotUsed::View, why)),
             Fault::Differs((then, now), key) => {
                 let facts = &self.store.facts;
                 let question = then.or(now).map(|note| facts.question(note).clone()).expect("a pair has an answer");
@@ -664,7 +665,7 @@ impl Engine<'_> {
                 && let Some(note) = notes.iter().find(is_other)
             {
                 let question = self.store.facts.notes.get(*note).question;
-                record.complete = Complete::No(format!("{} changed while it ran", self.text(question)));
+                record.complete = Complete::No(self.changed_while_it_ran(question));
             }
         }
         self.moved();
@@ -706,7 +707,7 @@ impl Engine<'_> {
         &self,
         held: &super::Held,
         changed: Option<&Map<crate::today::Key, Since>>,
-    ) -> Option<String> {
+    ) -> Option<Missing> {
         held.sight.loose.iter().find_map(|note| {
             let question = self.store.facts.notes.get(*note).question;
             let is_steady = if World::answers(self.store.facts.questions.get(question)) {
@@ -714,7 +715,10 @@ impl Engine<'_> {
             } else {
                 changed.is_some_and(|changed| !changed.contains_key(&(None, question)))
             };
-            (!is_steady).then(|| format!("{} may have changed while it ran", self.text(question)))
+            (!is_steady).then(|| {
+                let why = format!("{} may have changed while it ran", self.text(question));
+                Missing::new(Gap::Unsure { question: self.question(question) }, why)
+            })
         })
     }
 

@@ -60,7 +60,8 @@ fn written(verdict: &Verdict) -> Value {
         }
         Verdict::Run(Why::NoRecord) => json!({"run": null}),
         Verdict::Run(Why::Excluded(why)) => {
-            json!({"run": {"excluded": why.strip_prefix("it was withdrawn: ").unwrap()}})
+            assert_eq!(kind_of(why), "withdrawn");
+            json!({"run": {"excluded": why.why.strip_prefix("it was withdrawn: ").unwrap()}})
         }
         Verdict::Run(Why::Changed { question: Question::Own(_, of), then, .. }) => {
             json!({"run": {"changed": [of, then]}})

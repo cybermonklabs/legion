@@ -70,7 +70,7 @@ fn a_question_that_changed_while_a_unit_ran_leaves_no_result_to_keep() {
     scratch.write("in", "a");
     run(&scratch, false);
     let End::Ran(Why::Excluded(why), _) = run(&scratch, false) else { panic!("it was kept") };
-    assert!(why.contains("changed while it ran"), "{why}");
+    assert!(kind_of(&why) == "incomplete/changed" && why.why.contains("changed while it ran"), "{why:?}");
 }
 
 /// A unit reads a counter and writes it, and does not name it as an output. What it left there counts.
@@ -100,7 +100,7 @@ fn a_file_that_a_unit_reads_and_writes_counts_as_the_unit_left_it() {
     other.write("counter", "1");
     run_in(&other, false);
     let End::Ran(Why::Excluded(why), _) = run_in(&other, false) else { panic!("it was kept") };
-    assert!(why.contains("changed while it ran"), "{why}");
+    assert!(kind_of(&why) == "incomplete/changed" && why.why.contains("changed while it ran"), "{why:?}");
 }
 
 /// Somebody else changes the counter after the line of the unit came, and before the engine looks there.

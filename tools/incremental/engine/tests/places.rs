@@ -198,7 +198,10 @@ fn a_place_that_nobody_names() {
         plugin.places.clear();
         plugin
     });
-    assert!(ran_without(&ends["u"], "does not say where the place of u.text in out is"), "{ends:?}");
+    assert!(
+        ran_without(&ends["u"], "output/output_no_place", "does not say where the place of u.text in out is"),
+        "{ends:?}"
+    );
     let mut plugin = Closures::new(vec![unit("v")], |_, asked| yes(asked), run);
     let ends = project.scratch.drive(&mut plugin);
     assert!(matches!(&ends["v"], End::Failed(_, why) if why.contains("does not say where that place is")), "{ends:?}");

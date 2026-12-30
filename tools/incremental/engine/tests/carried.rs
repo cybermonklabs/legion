@@ -202,13 +202,13 @@ fn nothing_is_carried_from_an_incomplete_record() {
     };
     let run = |name: &str| {
         let ran = done(name, asks.get().iter().map(|path| Asked::Alone(file(path))).collect());
-        if complete.get() { ran } else { Ran { complete: Complete::No("it skipped a part".to_owned()), ..ran } }
+        if complete.get() { ran } else { Ran { complete: Complete::No("it skipped a part".into()), ..ran } }
     };
     let mut plugin = Closures::new(Vec::new(), answer, run);
     scratch.drive(&mut plugin);
     asks.set(&["b"]);
     complete.set(true);
-    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "it skipped a part"));
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "incomplete/said", "it skipped a part"));
     assert!(shown(&scratch)[0].get("carried").is_none());
     scratch.write("a", "2");
     let ends = scratch.drive(&mut plugin);
@@ -228,7 +228,7 @@ fn an_incomplete_record_is_not_one_of_the_last_n() {
     };
     let run = |name: &str| {
         let ran = done(name, asks.get().iter().map(|path| Asked::Alone(file(path))).collect());
-        if complete.get() { ran } else { Ran { complete: Complete::No("it skipped a part".to_owned()), ..ran } }
+        if complete.get() { ran } else { Ran { complete: Complete::No("it skipped a part".into()), ..ran } }
     };
     let mut plugin = Closures::new(Vec::new(), answer, run);
     scratch.drive(&mut plugin);
@@ -449,7 +449,7 @@ fn two_runs_at_once_take_no_question_from_each_other() {
     assert_eq!(records(&scratch.store_dir()).len(), 3);
     asks.set(&["b"]);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "another run asked"), "no record has what both asked: {ends:?}");
+    assert!(ran_without(&ends["u"], "lacks", "another run asked"), "no record has what both asked: {ends:?}");
     let mut both: Vec<Value> = carried(&shown(&scratch)[0]).into_iter().map(|(question, _)| question).collect();
     both.sort_by_key(ToString::to_string);
     assert_eq!(both, [json!(file("a")), json!(file("c"))]);
@@ -528,7 +528,7 @@ fn a_unit_runs_where_a_damaged_file_can_have_its_last_run() {
         }
         scratch.write("a", "2");
         let ends = scratch.drive(&mut plugin);
-        assert_eq!(ran_without(&ends["u"], "is damaged"), runs, "older {older}, {how}: {ends:?}");
+        assert_eq!(ran_without(&ends["u"], "lacks", "is damaged"), runs, "older {older}, {how}: {ends:?}");
         let ends = scratch.drive(&mut plugin);
         assert_eq!(ends["u"], KEPT, "older {older}, {how}: it runs once: {ends:?}");
     }

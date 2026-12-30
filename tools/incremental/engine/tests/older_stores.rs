@@ -159,10 +159,15 @@ fn a_record_of_the_version_before_says_what_it_said_there() {
     for unit in GOOD {
         assert!(is_kept(&told[unit]), "{unit}: {}", told[unit]);
     }
-    let why = |unit: &str| told[unit]["run"]["excluded"].as_str().unwrap_or_default().to_owned();
-    assert_eq!(why("moves"), r#"its record may miss something: {"file":"moves.txt"} changed while it ran"#);
-    assert_eq!(why("fails"), "it failed");
-    assert_eq!(why("gone"), "it was withdrawn: a test");
+    // A record of version 7 has only the words of what it may miss.
+    let words = r#"its record may miss something: {"file":"moves.txt"} changed while it ran"#;
+    for (unit, why) in [
+        ("moves", json!({"kind": "incomplete", "gap": "other", "why": words})),
+        ("fails", json!({"kind": "failed", "why": "it failed"})),
+        ("gone", json!({"kind": "withdrawn", "why": "it was withdrawn: a test"})),
+    ] {
+        assert_eq!(told[unit], json!({"run": {"excluded": why}}), "{unit}");
+    }
     assert!(scratch.store().refused.is_empty());
     assert_eq!(records(&scratch), before, "who only asks writes nothing");
 }
@@ -220,7 +225,7 @@ fn a_unit_that_is_kept_by_the_version_before_has_a_record_of_this_one_from_then_
     engine.args(["withdraw", "--record", &named[2], "--why", "a test", "--store"]).arg(scratch.store_dir());
     assert!(engine.status().unwrap().success());
     let told = hold(&scratch, &[]);
-    assert_eq!(told["content"]["run"]["excluded"], "it was withdrawn: a test");
+    assert_eq!(told["content"]["run"]["excluded"]["why"], "it was withdrawn: a test");
 }
 
 /// The store of another machine is only read. What is withdrawn there later would not reach a copy.
@@ -278,7 +283,10 @@ fn a_record_of_the_version_before_for_another_version_of_the_plug_in() {
     engine.found(None, known.into());
     let told = engine.hold(&[unit("content")]).unwrap();
     let why = "older-host 1 made it, and this is older-host 2";
-    assert!(matches!(&told[..], [Verdict::Run(Why::Excluded(said))] if said == why), "{told:?}");
+    assert!(
+        matches!(&told[..], [Verdict::Run(Why::Excluded(said))] if kind_of(said) == "version" && said.why == why),
+        "{told:?}"
+    );
 }
 
 /// What an engine that saw the run itself wrote. It names files of the machine, so here the unit may run, and not for want of

@@ -270,7 +270,7 @@ fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
     let again = scratch.store().records("u")[0].clone();
     assert_eq!((again.first(), again.id == first, again.took_ms), (first.as_str(), false, 1));
     scratch.store().withdraw(&Withdrawal::Record { id: first, why: "a doubt".to_owned() }).unwrap();
-    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "a doubt"));
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "a doubt"));
 }
 
 #[test]
@@ -712,7 +712,7 @@ fn only_complete_records_count_towards_the_newest_the_caller_asks_for() {
         scratch.write("out/text", &format!("made of {}", scratch.read("in")));
         let mut ran = with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out");
         if !whole.get() {
-            ran.complete = Complete::No("it read something nobody can see".to_owned());
+            ran.complete = Complete::No("it read something nobody can see".into());
         }
         ran
     };
@@ -998,7 +998,7 @@ fn a_run_that_nobody_observed_is_never_kept_even_where_the_known_questions_are_a
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "nobody saw"), "{ends:?}");
+    assert!(ran_without(&ends["u"], "unseen", "nobody saw"), "{ends:?}");
     let says = |name: &str| {
         let mut ran = done(name, Vec::new());
         ran.observed_by = Some(Observer::Engine);
@@ -1637,7 +1637,7 @@ fn units_whose_records_no_one_can_use_do_not_run_once_for_each_level() {
             if makes_a_name && name == "s7" {
                 scratch.write("new", "");
             }
-            ran.complete = Complete::No("a reason".to_owned());
+            ran.complete = Complete::No("a reason".into());
             ran
         };
         let mut plugin = Closures::new(units.collect(), |_, asked| yes(asked), run);
