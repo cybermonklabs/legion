@@ -58,6 +58,7 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	lent.On = lendingChanged + " and " + strings.ReplaceAll(lent.On, "t.repo", eventRepository)
 
 	events := classes["events"]
+	events.EveryProjectReader = false
 	events.Targets = append(slices.Clone(events.Targets), written, recorded, pullRequest, lent)
 	events.SourceRule, events.Repository = true, eventRepository
 	events.SourceRuleFor = eventOfType(append([]string{"merge_window.stack_lending_changed"}, repositoryCopyKinds...)...)

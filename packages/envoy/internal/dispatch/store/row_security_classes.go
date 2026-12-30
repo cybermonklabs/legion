@@ -242,21 +242,24 @@ type RowSecurityParent struct {
 // sessions and the nodes that its graph write names, and a use of a session holds the session while it writes the events
 // that mark its agent.
 type RowSecurityTable struct {
-	Class                           RowSecurityClass
-	Key                             string
-	OwnerKey                        string
-	Parties                         string
-	Parents                         []RowSecurityParent
-	Owner                           string
-	Writer                          bool
-	Targets                         []RowSecurityParent
-	Placed                          string
-	HomeOnly                        string
-	Unfound                         string
-	EachTarget                      bool
-	EveryProjectWhen                string
-	NobodyWhen                      string
-	EveryProjectStops               string
+	Class             RowSecurityClass
+	Key               string
+	OwnerKey          string
+	Parties           string
+	Parents           []RowSecurityParent
+	Owner             string
+	Writer            bool
+	Targets           []RowSecurityParent
+	Placed            string
+	HomeOnly          string
+	Unfound           string
+	EachTarget        bool
+	EveryProjectWhen  string
+	NobodyWhen        string
+	EveryProjectStops string
+	// NamedProjects is the SQL over row t of a text[] of the projects that the server names in the row's own words, or null.
+	// A reader must see each of them. No stamp stores them, so the rule also holds for a row that an earlier release wrote.
+	NamedProjects                   string
 	SourceRule                      bool
 	SourceRuleWhen, WordsUnreadWhen string
 	PullRequests                    string
