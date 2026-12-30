@@ -2217,19 +2217,35 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 	submission := report.Submission{Launch: 3,
 		BindingID: uuid.NewSHA1(uuid.MustParse(refs.stepBinding), []byte("3")).String(), Session: refs.worker,
 		Facts: report.Facts{Summary: "The retained worker reports its change.", Commit: rigCommit, Body: `{}`}}
-	submit := func() error {
+	call("SubmitRunReport", false, func() error {
 		receipt, err := client.SubmitRunReport(ctx, refs.steps, refs.step, submission)
 		if err == nil {
 			refs.receipt = receipt
 		}
 		return err
-	}
-	call("SubmitRunReport", false, submit)
+	})
 	call("ReturnRunReport", false, func() error {
 		return client.ReturnRunReport(ctx, refs.steps, refs.step, refs.receipt.ID, "The worker must record the corrected summary.")
 	})
 	submission.AfterReceipt, submission.Summary = refs.receipt.ID, "The retained worker reports its corrected change."
-	call("SubmitRunReport", false, submit)
+	call("SubmitRunReportBody", false, func() error {
+		body, err := json.Marshal(submission)
+		if err != nil {
+			return err
+		}
+		key, err := dispatch.ForwardReportKey(refs.steps, refs.step, submission)
+		if err != nil {
+			return err
+		}
+		answer, err := client.SubmitRunReportBody(ctx, refs.steps, refs.step, key, body)
+		if err != nil {
+			return err
+		}
+		if answer.Status/100 != 2 {
+			return fmt.Errorf("Dispatch answered the report %d: %s", answer.Status, answer.Body)
+		}
+		return json.Unmarshal(answer.Body, &refs.receipt)
+	})
 	call("ApplyRunReport", false, func() error { return client.ApplyRunReport(ctx, refs.steps, refs.step, refs.receipt.ID) })
 	call("RunReport", true, func() error { _, err := client.RunReport(ctx, refs.steps, refs.step); return err })
 	call("RunReportReceipt", true, func() error {
@@ -2498,8 +2514,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
 		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch",
-		"CancelReportLaunch", "SubmitRunReport", "ApplyRunReport", "ReturnRunReport", "CheckPreparedPull",
-		"ImportTaskWorkflow", "ContinueTaskWorkflow",
+		"CancelReportLaunch", "SubmitRunReport", "SubmitRunReportBody", "ApplyRunReport", "ReturnRunReport",
+		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",
 	} {
 		refusedRows[name] = struct{ code, rule string }{
 			"RUN_REPORT_FORBIDDEN", "the token proves neither this project's daemon nor this launch's bound worker",
