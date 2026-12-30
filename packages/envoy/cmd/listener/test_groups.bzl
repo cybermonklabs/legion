@@ -1513,6 +1513,6 @@ GROUPS = [
         "TestWakeReportsEndWithTheListenerAndAreCappedInFlight",
         "TestAWakePastTheFirstTriesAtOnceIsStoredOnceNATSAnswers",
         "TestWhatADuplicateReadsOfTheKeptLane",
-        "TestAnUnchangedPrivateListIsListedAgainWithinTenSecondsAfterALostUpdate",
+        "TestAnUnchangedPrivateListIsListedAgainAfterALostUpdate",
     ],
 ]
