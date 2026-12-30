@@ -16,7 +16,6 @@ const (
 	RelayListenerApplicationName       = "dispatch-event-relay"
 	DeliveryHubListenerApplicationName = "dispatch-delivery-hub"
 	OutboxListenerApplicationName      = "dispatch-outbox-listen"
-	TestHooksListenerApplicationName   = "dispatch-test-hooks"
 	ListenerApplicationPrefix          = "dispatch-listener "
 	RoomSyncSenderApplicationPrefix    = "dispatch-sender "
 )

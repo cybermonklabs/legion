@@ -142,7 +142,7 @@ func (d *searchColdDrops) add(kind, project string) {
 
 func (d *searchColdDrops) KeepReadable(viewer model.Viewer) {
 	if d != nil {
-		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !ViewerReads(viewer, slice[1]) })
+		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !viewer.Reads(slice[1]) })
 	}
 }
 
@@ -452,7 +452,7 @@ func searchOutcome(ctx context.Context, err error) string {
 	switch {
 	case err == nil:
 		return SearchOutcomeOK
-	case errors.Is(err, ErrSearchTimedOut):
+	case errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut
 	case ctx.Err() != nil:
 		return SearchOutcomeCanceled

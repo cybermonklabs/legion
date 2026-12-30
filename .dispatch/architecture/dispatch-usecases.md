@@ -8,7 +8,9 @@ depends_on:
   dispatch-asks: build
   dispatch-checks: build
   dispatch-deploys: build
+  dispatch-docs: build
   dispatch-documents: build
+  dispatch-events: build
   dispatch-github: build
   dispatch-going: build
   dispatch-graph: build
@@ -17,10 +19,15 @@ depends_on:
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
+  dispatch-pmdoc: build
   dispatch-posts: build
   dispatch-priorities: build
   dispatch-projects: build
+  dispatch-refs: build
   dispatch-search: build
+  dispatch-store: build
+  dispatch-text: build
 paths: [packages/envoy/internal/dispatch/usecases]
 ---

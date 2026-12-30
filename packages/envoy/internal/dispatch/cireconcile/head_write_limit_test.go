@@ -19,14 +19,6 @@ type slowSuiteWriter struct {
 	writes int
 }
 
-func (w *slowSuiteWriter) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	w.writes++
-	if err := w.wait(ctx, w.writes); err != nil {
-		return false, err
-	}
-	return w.Writer.RecordSuite(ctx, observation)
-}
-
 func (w *slowSuiteWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
 	w.writes++
 	if err := w.wait(ctx, w.writes); err != nil {

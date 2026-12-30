@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -31,6 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -459,6 +463,77 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 			release()
 			apitest.RequireSearchTimedOut(t, ended, bound, issue.Key)
 		})
+	}
+}
+
+// Each small read around a search's own statement reports the server's end of it as that statement
+// does: 503 SEARCH_TIMEOUT, naming the time that the whole search has. Two run before the
+// statement and touch no table, so functions of the test's own stand before Postgres's on the
+// server's search_path and end them as a statement timeout does: ts_debug, which the read of a
+// query with operators calls, and numnode, in the count of a query's words at a past time. The read
+// of the asks' states runs after the statement, and a hook of the server ends it.
+func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
+	t.Parallel()
+	base := storetest.Open(t)
+	apitest.SeedExec(t, base, "end the reads of a search's words", `
+		create schema ended_words;
+		create function ended_words.end_statement() returns void language plpgsql as $$
+		begin
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$;
+		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
+			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
+		begin
+			if current_query() like 'select case when not q.operators%' then
+				perform ended_words.end_statement();
+			end if;
+			return query select * from pg_catalog.ts_debug(config, document);
+		end $$;
+		create function ended_words.numnode(query tsquery) returns integer language plpgsql as $$
+		begin
+			if current_query() like '%unnest($2::text[]) w where numnode%' then
+				perform ended_words.end_statement();
+			end if;
+			return pg_catalog.numnode(query);
+		end $$`)
+	ended := storetest.Reopened(t, base, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "ended_words, pg_catalog, public"
+	})
+	base.TextVersionsReachMargin, ended.TextVersionsReachMargin = apitest.AsOfReachMargin, apitest.AsOfReachMargin
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: ended})
+	issue := apitest.CreateInteractionIssue(t, handler, "WORDS", "Quillmotor gearbox maintenance", "Routine upkeep notes.")
+	testserver.AwaitBackgroundWrites(t, served)
+	testserver.SafeHorizon(t, served)
+	cut := apitest.DatabaseCut(t, base)
+	apitest.FillTextVersionsPast(t, base, cut)
+	requireEnded := func(ctx context.Context, target string) {
+		t.Helper()
+		path, query, _ := strings.Cut(target, "?")
+		apitest.RequireSearchTimedOut(t, apitest.SearchBeforeTheBinaryDeadline(t, handler, apitest.AliceSearch(context.Background(), path, query)), served.SearchSpan(ctx), issue.Key)
+	}
+	plain, phrase := url.Values{"q": {"quillmotor gearbox"}}.Encode(), url.Values{"q": {`"quillmotor gearbox"`}}.Encode()
+	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
+		requireEnded(t.Context(), path+phrase)
+		requireEnded(asof.WithCut(t.Context(), cut), testserver.WithAsOf(t, path+plain, cut))
+		(*api.ServerBeforeSearchAskStatesForTest(served)) = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
+		requireEnded(t.Context(), path+plain)
+		(*api.ServerBeforeSearchAskStatesForTest(served)) = nil
+	}
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
+	if _, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(t.Context(), `"quillmotor gearbox"`); !errors.Is(err, core.ErrSearchTimedOutForTest) {
+		t.Errorf("the answerer's search whose small read the server ended: %v, want it to say that the search timed out", err)
+	}
+	apitest.SeedExec(t, base, "end the read of how far the keyword table is filled", `
+		create function ended_words.ended_reach(event_id bigint) returns bigint language plpgsql as $$
+		begin
+			perform ended_words.end_statement();
+			return event_id;
+		end $$;
+		alter table public.search_text_versions_fill rename to search_text_versions_fill_held;
+		create view public.search_text_versions_fill as
+			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
+	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
+		requireEnded(asof.WithCut(t.Context(), cut), testserver.WithAsOf(t, path+plain, cut))
 	}
 }
 
