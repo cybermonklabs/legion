@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -386,7 +386,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 			keyed(w, r)
 		}
 	}
-	routes := testserver.ReadOnlyTable()
+	routes := apptest.ReadOnlyTable()
 	for _, row := range []struct {
 		name, method, pattern, body string
 		caller                      model.Actor
