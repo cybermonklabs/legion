@@ -123,7 +123,7 @@ func windowTakesTheLease(t *testing.T, r *stagingRig) func() {
 func sweptProcess(t *testing.T, r *stagingRig, g *landingGitHub) *stagingRig {
 	t.Helper()
 	next := &stagingRig{s: r.s, p: r.p, g: r.g, d: r.d, builder: r.builder, tokens: r.tokens, group: r.group, readiness: r.readiness}
-	next.b = &mergebot.Bot{Modes: r.b.Modes, Stacks: r.b.Stacks, Store: r.s, Stagings: r.s, StagingGitHub: g, Builder: r.builder, Tokens: r.tokens,
+	next.b = &mergebot.Bot{Modes: r.b.Modes, Stacks: r.b.Stacks, Store: r.s, Stagings: r.s, StagingGitHub: g, StagingConfig: r.b.StagingConfig, Builder: r.builder, Tokens: r.tokens,
 		Teller: r.b.Teller, Writes: g, WindowLease: landingLease(r.p), Log: slog.New(slog.NewTextHandler(&next.logs, nil))}
 	g.failPrepare = true
 	next.step(t)
