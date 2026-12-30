@@ -360,7 +360,7 @@ impl World {
 
     /// The work named this path by a whole path, or asked for the directory that it is in. Where it leads below the root,
     /// the work can know where the root is: a result of it holds in that checkout alone ([`Ask::Place`]). The client decides
-    /// what follows from that, and is told which program it was ([`Item::Knows`]): a tool that makes whole paths of its own
+    /// what follows from that, and is told which program it was ([`Item::Root`]): a tool that makes whole paths of its own
     /// tells it nothing. What the first process does before its program starts is the recorder's start, not the work's:
     /// the path of the program that the client gave, and the directories of `PATH` where it is looked for. The client's
     /// identity of the work holds those. Where the kernel does not say whether the program started, it counts.
@@ -376,8 +376,7 @@ impl World {
         // a whole path says where the work is whichever program named it.
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.note(target, Item::Place(String::new()), UNKNOWN);
-        state.spans.note(target, Item::Knows(program), UNKNOWN);
+        state.spans.note(target, Item::Root(program), UNKNOWN);
     }
 
     /// Takes what says where the places beside the root are.
@@ -396,23 +395,27 @@ impl World {
     /// client's own are no news: it has a question for each already. What the others say of a place is asked once the places
     /// are known. Where one of them says where the root is, both programs know it.
     fn hands(&self, tid: i32, path: &[u8], at: u64) {
-        let handed: Vec<Item> = match mem::variables(tid, at) {
-            Ok(all) => all.into_iter().filter(|one| !self.born.contains(one)).map(Item::Handed).collect(),
-            Err(_) => vec![Item::Place(String::new())],
-        };
-        let is_of_root = |one: &Item| match one {
-            Item::Handed(text) => self.told_by(text).contains(""),
-            _ => true,
-        };
-        let knows = if handed.iter().any(is_of_root) {
+        let both = std::cell::LazyCell::new(|| {
             let gives = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
-            [Some(gives), self.runs_as(tid, path)].into_iter().flatten().map(Item::Knows).collect()
-        } else {
-            Vec::new()
-        };
+            [Some(gives), self.runs_as(tid, path)].into_iter().flatten().collect::<Vec<String>>()
+        });
+        let mut handed = Vec::new();
+        match mem::variables(tid, at) {
+            Ok(all) => {
+                for text in all.into_iter().filter(|one| !self.born.contains(one)) {
+                    if self.told_by(&text).contains("") {
+                        let name = name_in(&text);
+                        handed.extend(both.iter().map(|program| Item::RootIn(name.clone(), program.clone())));
+                    }
+                    handed.push(Item::Handed(text));
+                }
+            }
+            // Nobody can tell what it hands on.
+            Err(_) => handed.extend(both.iter().cloned().map(Item::Root)),
+        }
         let mut state = self.state();
         let target = state.spans.target(tid);
-        for one in handed.into_iter().chain(knows) {
+        for one in handed {
             state.spans.note(target, one, UNKNOWN);
         }
     }
@@ -424,8 +427,12 @@ impl World {
         for step in 0..6 {
             let Some(head) = mem::head(&at) else { return (step > 0).then(String::new) };
             let words = head.strip_prefix(b"#!").and_then(|line| line.split(|byte| *byte == b'\n').next());
-            let Some(word) = words.and_then(|line| line.split(|byte| b" \t".contains(byte)).find(|word| !word.is_empty())) else {
-                return Some(mem::realpath(&at).map_or_else(String::new, |real| String::from_utf8_lossy(&real).into_owned()));
+            let Some(word) =
+                words.and_then(|line| line.split(|byte| b" \t".contains(byte)).find(|word| !word.is_empty()))
+            else {
+                return Some(
+                    mem::realpath(&at).map_or_else(String::new, |real| String::from_utf8_lossy(&real).into_owned()),
+                );
             };
             let Some(next) = self.named_by(tid, word) else { break };
             at = next;
@@ -1602,10 +1609,11 @@ impl World {
             mem::mapped(who).map(|files| files.join(&0))
         };
         let told = text.map_or_else(|| BTreeSet::from([String::new()]), |text| self.told_by(&text));
-        let knows = told.contains("").then(|| Item::Knows(String::from_utf8_lossy(&mem::exe(tid)).into_owned()));
+        let program = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
         let mut state = self.state();
         let target = state.spans.target(tid);
-        for one in told.into_iter().map(Item::Place).chain(knows) {
+        for name in told {
+            let one = if name.is_empty() { Item::Root(program.clone()) } else { Item::Place(name) };
             state.spans.note(target, one, UNKNOWN);
         }
     }
@@ -2564,6 +2572,7 @@ impl World {
             })
             .collect();
         let own_names = state.own_names(&dirs.iter().map(Vec::as_slice).collect(), target);
+        let (mut asks_root, mut root_in) = (false, HashSet::new());
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -2582,16 +2591,30 @@ impl World {
                     continue;
                 }
                 Item::Place(name) => {
+                    debug_assert!(!name.is_empty(), "who learned where the root is has to be named");
                     facts.push((Ask::Place(name.clone()), Got::Unknown));
                     continue;
                 }
+                // The root has its own items, which name the programs.
                 Item::Handed(text) => {
-                    let name = answer::text(text.split(|byte| *byte == b'=').next().unwrap_or(text));
-                    let told = self.told_by(text).into_iter().map(|place| Ask::Told(name.clone(), place));
-                    facts.extend(told.map(|ask| (ask, Got::Unknown)));
+                    let (name, told) = (name_in(text), self.told_by(text));
+                    let beside = told.into_iter().filter(|place| !place.is_empty());
+                    facts.extend(beside.map(|place| (Ask::Told(name.clone(), place), Got::Unknown)));
                     continue;
                 }
-                Item::Knows(_) => continue,
+                // Each once, however many programs know it.
+                Item::Root(_) => {
+                    if !std::mem::replace(&mut asks_root, true) {
+                        facts.push((Ask::Place(String::new()), Got::Unknown));
+                    }
+                    continue;
+                }
+                Item::RootIn(name, _) => {
+                    if root_in.insert(name) {
+                        facts.push((Ask::Told(name.clone(), String::new()), Got::Unknown));
+                    }
+                    continue;
+                }
                 Item::Path(place, kind) => (*place, *kind),
             };
             // What a unit asked about its own result before it wrote it is no input, and neither is a directory that it
@@ -3049,10 +3072,15 @@ impl World {
     }
 }
 
-/// The programs that learned where the root is, in these uses ([`Item::Knows`]).
+/// The name of a variable, of which this is `NAME=value`.
+fn name_in(variable: &[u8]) -> String {
+    answer::text(variable.split(|byte| *byte == b'=').next().unwrap_or(variable))
+}
+
+/// The programs that learned where the root is, in these uses ([`Item::Root`], [`Item::RootIn`]).
 fn programs(items: &[Item]) -> impl Iterator<Item = String> + '_ {
     items.iter().filter_map(|item| match item {
-        Item::Knows(program) => Some(program.clone()),
+        Item::Root(program) | Item::RootIn(_, program) => Some(program.clone()),
         _ => None,
     })
 }

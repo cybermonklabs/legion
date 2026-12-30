@@ -231,6 +231,7 @@ impl Started for Record {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use incremental::start::{Watch, recorder};
 
     /// The names of the compiler proper, the assembler, the linkers and the drivers, with a target before them, and a
     /// version after a driver; a name that only begins or ends like one is none, nor is a wrapper or a shell.
@@ -273,5 +274,44 @@ mod tests {
         for name in others {
             assert!(!is_known_name(name), "{name}");
         }
+    }
+
+    /// A driver whose use of the directory is known asks where it is and starts a program with that in a variable. Nobody knows what
+    /// the other one does with it, so the step holds in this checkout alone, also where its output says nothing of the root. The
+    /// controls: a tool in its place that is known, and the same program with nothing of the root, for which the shell gives no `PWD`.
+    #[test]
+    fn a_step_whose_driver_hands_the_root_to_a_program_that_nobody_knows_is_bound() {
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!("leanplug-handed-{}", std::process::id()));
+        let (root, tools) = (base.join("project"), base.join("tools"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(tools.join("bin")).unwrap();
+        // The program runs by the name of its file: a shell does what a driver does here, and the others do nothing.
+        for (from, to) in [("/bin/sh", "gcc"), ("/bin/true", "as"), ("/bin/true", "other")] {
+            std::fs::copy(from, tools.join("bin").join(to)).unwrap();
+        }
+        let output = root.join("out.o");
+        std::fs::write(&output, "an object").unwrap();
+        for (gives, program, is_bound) in [
+            ("WHERE=$PWD/x", "other", true),
+            ("WHERE=$PWD/x", "as", false),
+            ("unset PWD; WHERE=/nowhere/x", "other", false),
+        ] {
+            let started = tools.join("bin").join(program);
+            let does = format!("{gives} {}", started.display());
+            let command = [tools.join("bin/gcc").into_os_string(), "-c".into(), does.clone().into()];
+            let environment = Some(vec![("PATH".to_owned(), "/usr/bin:/bin".into())]);
+            let watch = Watch { environment, unmarked: true, ..Watch::default() };
+            let mut process = recorder(watch).and_then(|mut starter| starter.start(&command, &root)).unwrap();
+            assert_eq!(process.wait().unwrap(), None, "{does}");
+            let mut record = Record::new(process, &root, &base.join("tmp"), &output, Some(tools.clone()), false);
+            let seen = record.seen("step", &[], &[]).unwrap();
+            let used = seen.own.iter().chain(seen.lists.iter().flat_map(|(_, used)| used));
+            let asks = used.filter(|(question, _)| *question == Question::Place(String::new())).count();
+            assert_eq!((asks > 0, record.bound.is_some()), (is_bound, is_bound), "{does}: {:?}", record.bound);
+            let names_it = |why: &String| why.starts_with(&started.display().to_string());
+            assert!(record.bound.iter().all(names_it), "{does}: {:?}", record.bound);
+            assert!(seen.knows_root.contains(&tools.join("bin/gcc").display().to_string()), "{does}: the driver asked");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
