@@ -59,6 +59,7 @@ go_test(
         "definition_side_question_order_test.go",
         "delivery_intents_rig_test.go",
         "delivery_queued_test.go",
+        "deploy_turn_answers_test.go",
         "derived_test.go",
         "document_turn_test.go",
         "earlier_page_test.go",
