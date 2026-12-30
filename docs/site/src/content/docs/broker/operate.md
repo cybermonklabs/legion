@@ -614,8 +614,8 @@ Without `--config`, or with a descriptor of version 1 or 2, it writes, for each 
 Adding the member changes every deployment's configuration digest, with or without minting sources: deploy this release, and any rollback below it, at a greater profile generation ([Ordering a profiles change](#ordering-a-profiles-change)).
 A release of a name with a minting source reads the source account's live token record before it mints, as a release of an untagged secret bound to that account does: while a token of the source account lives, the release gets `409 ACCOUNT_TOKEN_LIVE` and its grant ends; while a mint of it is reserved, the release gets `409 ACCOUNT_TOKEN_PENDING`.
 That read does not depend on the tag, so it also holds when the account's last tag is removed while its token lives.
-`BROKER_DIRECTORY_ACCOUNT` and `BROKER_PERSON_POD_ACCOUNT` also have the broker mint a token of a configured account.
-The broker refuses to start when `BROKER_SERVICE_ACCOUNT_SECRETS` binds any secret to either account, tagged or not, so no `one-live-token` secret can be bound to one, and the tag needs no policy-load refusal for them.
+`BROKER_PERSON_POD_ACCOUNT` also has the broker mint a token of a configured account.
+The broker refuses to start when `BROKER_SERVICE_ACCOUNT_SECRETS` binds any secret to that account, tagged or not, so no `one-live-token` secret can be bound to it, and the tag needs no policy-load refusal for it.
 
 A release of a tagged secret reserves its account for one minute while it mints.
 Another release of the account in that minute gets `409 ACCOUNT_TOKEN_PENDING` with the reservation's expiry, and its grant stays live.
