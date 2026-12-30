@@ -1448,6 +1448,34 @@ test.each([
   }
 );
 
+test.each([
+  ["rows above shrink", { grown: { a: -60, b: -60 } }, 180, ["x", ...SIX]],
+  ["the view grows to the reader's place", { viewportHeight: 350 }, 250, [...SIX, "g"]],
+  ["the view grows past the reader's place", { viewportHeight: 400 }, 200, [...SIX, "g"]],
+])(
+  "a history page or a replay keeps the reader's turn and does not follow the end when %s and so puts a reader who did not scroll at the end",
+  (_cause, geometry, cut, contentIds) => {
+    for (const change of [{ historyPages: 1 }, { replayCount: 1 }]) {
+      const live = startHarness([...SIX]);
+
+      try {
+        live.scroll({ scrollTop: 250 });
+        expect(offsetOf(live, "c")).toBe(-50);
+
+        live.layout(geometry);
+        expect(live.position()).toBe(cut);
+
+        live.update({ contentIds, ...change });
+
+        expect(offsetOf(live, "c")).toBe(-50);
+        expect(live.atEnd()).toBe(false);
+      } finally {
+        live.stop();
+      }
+    }
+  }
+);
+
 test("a view that wakes at a stored place reports the reader placed, and offers a line to hold, only once the replay has drawn their turn back where they left it", async () => {
   jest.useFakeTimers();
   const live = startHarness([], { id: "c", top: -10 });

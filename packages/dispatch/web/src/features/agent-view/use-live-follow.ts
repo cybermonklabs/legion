@@ -510,7 +510,14 @@ export function useLiveFollow({
   );
 
   const seeScroll = useCallback(() => {
-    if (viewport !== null) answerScroll(viewport);
+    if (
+      viewport === null ||
+      viewport.scrollTop === heldAt.current ||
+      cutToItsEnd(viewport, heldAt.current)
+    ) {
+      return;
+    }
+    answerScroll(viewport);
   }, [answerScroll, viewport]);
 
   useEffect(() => {
