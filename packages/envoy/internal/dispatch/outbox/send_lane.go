@@ -135,7 +135,7 @@ func (l *ownerLanes) place(ctx context.Context, c *chain, window int) error {
 			continue
 		}
 		private, err := reading.private(send.dest.lane)
-		taken := private && send.privateCopyTaken()
+		taken := private && send.privateCopyTaken() && window < 0
 		if err != nil || taken {
 			send.reading = nil
 			if i != c.next {
