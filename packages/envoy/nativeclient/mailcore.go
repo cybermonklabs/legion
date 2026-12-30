@@ -45,7 +45,7 @@ func (c *mailCore) connect(context string, projects []string, isRenewed bool, no
 	if changed || isAsked {
 		c.list.renewed(context, now)
 	}
-	c.list.connect(changed, isAsked, now)
+	c.list.connect(changed, now)
 	c.box.connect(now)
 	c.settles()
 }

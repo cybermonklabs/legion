@@ -282,7 +282,6 @@ func (b *inbox) put(c native.SessionMailCopy, page bool, now time.Time) {
 
 func (b *inbox) refusesUnasked(i *boxItem, now time.Time) bool {
 	i.fault = b.limits.judge(*i.copy)
-	// The host of an earlier program can have finished what a page brings, so this host decides on it first.
 	if i.fault != nil && i.fault.isMode && i.page && !b.known[i.key].isHad {
 		i.fault = nil
 	}
@@ -660,7 +659,7 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 	if i.old || b.reading == readingAgain {
 		b.oldsPutOff = true
 		at := b.pauses[i.key]
-		if b.reading == readingAgain && !b.restUntil.IsZero() {
+		if !b.restUntil.IsZero() {
 			at = b.restUntil
 		}
 		b.readsAgain(at)

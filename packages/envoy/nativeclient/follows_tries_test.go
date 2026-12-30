@@ -228,7 +228,7 @@ func TestFollows_Tries_AConnectionThatIsGoneTakesItsTriesAlong(t *testing.T) {
 			t.Parallel()
 			r, first, second, _, _ := asksTwice(t)
 			r.f.disconnect()
-			r.f.connect(changed, false, r.now)
+			r.f.connect(changed, r.now)
 			r.brings("list " + map[bool]string{false: "add a b, ", true: ""}[changed] + "on l1:11")
 			for _, number := range []uint64{first, second} {
 				r.hearsOf(number, storedList("l1", 12, topicC, topicA, topicB))
@@ -243,9 +243,9 @@ func TestFollows_Tries_AnAnswerFromBeforeAnotherLogCountsForNothing(t *testing.T
 	r, first, second, _, _ := asksTwice(t)
 	r.f.otherLog("l2")
 	r.hearsOf(first, storedList("l1", 12, topicC, topicA))
-	r.brings()
-	r.hearsOf(second, storedList("l1", 13, topicC, topicA, topicB))
 	r.brings("list start")
+	r.hearsOf(second, storedList("l1", 13, topicC, topicA, topicB))
+	r.brings()
 }
 
 func TestFollows_LO2_AChangedListOfAnotherLogOwesASignIn(t *testing.T) {
@@ -387,12 +387,12 @@ func TestFollows_FO18_TheEndWaitsForASignInThatWasGivenUp(t *testing.T) {
 		"it is stored": {func(r *followRun, signIn uint64) { r.hearsOf(signIn, storedList("l1", 15, topicC)) }, "list end l1:15"},
 		"its connection breaks": {func(r *followRun, _ uint64) {
 			r.f.disconnect()
-			r.f.connect(false, false, r.now)
+			r.f.connect(false, r.now)
 		}, "list end l1:11"},
 		"its rights are gone": {func(r *followRun, _ uint64) {
 			r.f.disconnect()
 			r.f.renewed("other rights", r.now)
-			r.f.connect(true, false, r.now)
+			r.f.connect(true, r.now)
 		}, "list end l1:11"},
 		"no answer comes": {func(r *followRun, _ uint64) { r.now = r.now.Add(20 * time.Second) }, "list end l1:11"},
 	} {
@@ -729,7 +729,7 @@ func TestFollows_FO24_AListThatOthersAlwaysOvertakeGoesWithGrowingPauses(t *test
 	underNewRights := func(r *followRun) {
 		r.f.disconnect()
 		r.f.renewed("narrow", r.now)
-		r.f.connect(true, false, r.now)
+		r.f.connect(true, r.now)
 	}
 	for name, run := range map[string]struct {
 		begins func(t *testing.T) *followRun
@@ -775,7 +775,7 @@ func TestFollows_FO24_AListThatOthersAlwaysOvertakeGoesWithGrowingPauses(t *test
 func sendsWholeAgain(t *testing.T, topics ...string) *followRun {
 	r := sendsWhole(t, topics...)
 	r.f.disconnect()
-	r.f.connect(false, false, r.now)
+	r.f.connect(false, r.now)
 	return r
 }
 
@@ -923,15 +923,15 @@ func TestFollows_FO24_ThePausesEndWithTheirList(t *testing.T) {
 		r.wishes(topicD, false)
 		isAnew(t, r)
 	})
-	t.Run("a new connection tries at once, one time", func(t *testing.T) {
+	t.Run("a new connection leaves it as it is", func(t *testing.T) {
 		t.Parallel()
 		r := signedInWith(t, topicC)
 		r.wishes(topicA, false)
 		r.contends(4, contested("l1", "", topicC))
 		r.hears(changedList("l1", 24, topicC))
 		r.f.disconnect()
-		r.f.connect(false, false, r.now)
-		if got := r.contends(3, contested("l1", "", topicC)); !slices.Equal(got, []string{"0s", "30s", "30s"}) {
+		r.f.connect(false, r.now)
+		if got := r.contends(3, contested("l1", "", topicC)); !slices.Equal(got, []string{"20s", "30s", "30s"}) {
 			t.Fatalf("on the new connection the lists go after %v", got)
 		}
 	})
@@ -986,7 +986,7 @@ func TestFollows_FO18_AWordOnASaveThatComesLateChangesNothing(t *testing.T) {
 			"the mail is read again": func(r *followRun) { r.f.recordIsRead(false) },
 			"a new connection": func(r *followRun) {
 				r.f.disconnect()
-				r.f.connect(true, false, r.now)
+				r.f.connect(true, r.now)
 			},
 			"the list is lost again": func(r *followRun) {
 				r.beats("l1", 0)

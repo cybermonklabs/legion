@@ -26,8 +26,9 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, sent followSent,
 			delete(f.removals, t)
 		case has.takenOff[t] != "":
 			if list.logID != r.list.logID || r.isOlderThan(list, sent.number) {
-				r.list, r.heard = list, f.calls
+				r.list = list
 			}
+			r.heard = f.calls
 		case r.isTold && sent.saves >= r.saves, holds && r.isOlderThan(list, sent.number) && !slices.Contains(off, t):
 			delete(f.removals, t)
 		case holds:

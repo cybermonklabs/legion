@@ -7437,3 +7437,19 @@ func TestInbox_RD14_AForgottenMessageThatComesLiveOnceMoreCostsOneRead(t *testin
 	w.after(time.Hour)
 	w.sees("mail after=map[] reach=7", "copy 5")
 }
+
+func TestInbox_RD5_ALaterNotNowMovesNoReadThatIsDueBeforeTheFirstPage(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(2, 1, 2))
+	w.reconnect()
+	w.isRefused(native.SessionCallRefusalUnavailable, 8000)
+	w.says(1, boxNotNow)
+	w.after(5 * time.Second)
+	w.says(2, boxNotNow)
+	w.calls = nil
+	w.after(3*time.Second - time.Nanosecond)
+	w.sees("", "copy 1; copy 2")
+	w.after(time.Nanosecond)
+	w.sees("mail after=map[] reach=2", "copy 1; copy 2")
+}

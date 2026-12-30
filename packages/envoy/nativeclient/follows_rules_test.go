@@ -26,7 +26,7 @@ func savedList(seq uint64, topics ...string) followRecord {
 func runsWith(t *testing.T, saved followRecord, changes ...followChange) *followRun {
 	t.Helper()
 	r := &followRun{t, newFollows(me, followSearchLimits(), false, saved, changes), boxStart}
-	r.f.connect(true, false, r.now)
+	r.f.connect(true, r.now)
 	return r
 }
 
@@ -496,7 +496,7 @@ func TestFollows_ThePathsWordGoesBackAsTheHostHasSavedIt(t *testing.T) {
 func TestFollows_LO13_ChangedStoresNoNewRights(t *testing.T) {
 	t.Parallel()
 	r := signedInWith(t, topicC)
-	r.f.connect(true, false, r.now)
+	r.f.connect(true, r.now)
 	r.brings("list on l1:11")
 	r.hears(changedList("l1", 12, topicC))
 	r.brings("save l1:12 [c]", "list on l1:12")
@@ -841,9 +841,9 @@ func TestFollows_FO29_WhenMailMayBeRead(t *testing.T) {
 	reads(1, "l1", 12)
 	r.f.disconnect()
 	shut("without a connection")
-	r.f.connect(false, false, r.now)
+	r.f.connect(false, r.now)
 	reads(1, "l1", 12)
-	r.f.connect(true, false, r.now)
+	r.f.connect(true, r.now)
 	shut("under new rights")
 	r.f.next(r.now, false)
 	r.saves()
@@ -1049,7 +1049,7 @@ func TestFollows_HB5_OtherRightsShortenNoNamedWait(t *testing.T) {
 	r.brings("list add a, on l1:11")
 	r.isRefused(native.SessionCallRefusalUnavailable, 20000)
 	r.f.renewed("other rights", r.now)
-	r.f.connect(true, false, r.now)
+	r.f.connect(true, r.now)
 	r.now = r.now.Add(20*time.Second - time.Millisecond)
 	r.brings()
 	r.now = r.now.Add(time.Millisecond)
@@ -1088,7 +1088,7 @@ func TestFollows_EN3_NothingBringsAListAfterTheEnd(t *testing.T) {
 				r.hears(native.SessionListResult{Status: native.SessionListStatusEnded})
 				happens(r)
 				r.f.disconnect()
-				r.f.connect(true, false, r.now)
+				r.f.connect(true, r.now)
 				r.now = r.now.Add(time.Hour)
 				r.brings()
 			})
@@ -1285,7 +1285,7 @@ func TestFollows_FO18_WithoutAnAnswerTheEndNamesTheNewestList(t *testing.T) {
 	tryAgain := func(r *followRun) { r.isRefused(native.SessionCallRefusalUnavailable, 12000) }
 	unread := func(r *followRun) { r.f.answered(r.f.call.number, nil, r.now) }
 	tooLarge := func(r *followRun) { r.isRefused(native.SessionCallRefusalListTooLarge, 0) }
-	broken := func(r *followRun) { r.f.disconnect(); r.f.connect(false, false, r.now) }
+	broken := func(r *followRun) { r.f.disconnect(); r.f.connect(false, r.now) }
 	for name, run := range map[string]struct {
 		starts  func(*testing.T) *followRun
 		happens func(*followRun)
@@ -1646,7 +1646,7 @@ func TestFollows_FO18_NoWaitOfAnotherCallHoldsTheEnd(t *testing.T) {
 	r.now = r.now.Add(time.Millisecond)
 	r.brings("list end l1:11")
 	r.f.disconnect()
-	r.f.connect(false, false, r.now)
+	r.f.connect(false, r.now)
 	r.brings()
 	r.now = r.now.Add(time.Second)
 	r.brings("list end l1:11")
@@ -1791,7 +1791,7 @@ func TestFollows_RI5_AConnectionInPlaceOfAStandingOneGivesUpItsCalls(t *testing.
 	r.wishes(topicA, false)
 	r.brings("list add a, on l1:11")
 	old := r.f.call.number
-	r.f.connect(false, false, r.now)
+	r.f.connect(false, r.now)
 	r.brings("list add a, on l1:11")
 	r.hearsOf(old, storedList("l1", 12, topicC, topicA))
 	r.brings()
@@ -2562,7 +2562,7 @@ func TestFollows_LO11_ALowerOwnListIsTheFirstOneOnlyUnderNewRights(t *testing.T)
 	r.f.next(r.now, false)
 	r.saves()
 	r.f.disconnect()
-	r.f.connect(true, false, r.now)
+	r.f.connect(true, r.now)
 	r.brings("list on l1:8")
 	r.hears(storedList("l1", 8, topicC, topicA))
 	if first := r.f.mail().first; first != (listNumber{"l1", 8}) {

@@ -120,6 +120,9 @@ type followWorld struct {
 	wholeWanted    bool
 	beyond         map[string]bool
 	storedHere     map[string]bool
+	turns          int
+	wasChanged     bool
+	overtook       map[uint64]bool
 	toldOn         map[string]bool
 	token          bool
 	positions      map[native.SessionListBase][]string
@@ -235,14 +238,16 @@ func (w *followWorld) starts() {
 	for t := range w.foreign {
 		if isSaved := slices.Contains(saved.topics, t); w.hasNoneFor(saved.at) || !isSaved && !slices.Contains(w.topics, t) {
 			w.wants[t] = isSaved
+		} else if !saved.wasAsked && !w.isAhead(saved.at) {
+			w.wants[t] = slices.Contains(w.topics, t)
 		}
 	}
 	w.firstOwn, w.stands, w.isGone = listNumber{}, false, false
 	w.core.renewed(w.context, w.now)
 	clear(w.overtaken)
 	clear(w.overtakenAt)
-	w.overtakenLists, w.skips, w.unread = 0, 0, nil
-	w.core.connect(true, false, w.now)
+	w.overtakenLists, w.skips, w.unread, w.wasChanged, w.overtook = 0, 0, nil, false, map[uint64]bool{}
+	w.core.connect(true, w.now)
 	w.pump()
 }
 
@@ -470,7 +475,7 @@ func (w *followWorld) derives(n followNews) {
 	}
 	for t := range w.toldOn {
 		isAnswered := slices.ContainsFunc(n.answered, func(a followAnswer) bool { return a.topic == t })
-		if w.toldOn[t] && w.timeOf(n, t).isLost && !isAnswered && n.takenOn[t] == "" && n.takenOff[t] == "" && !slices.Contains(n.list.topics, t) {
+		if w.toldOn[t] && w.timeOf(n, t).isLost && !isAnswered && !explains(t, true) && n.takenOn[t] == "" && n.takenOff[t] == "" && !slices.Contains(n.list.topics, t) {
 			w.fails("%s has gone again, and the host has heard only that it is on again", t)
 		}
 	}
@@ -832,9 +837,15 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	}
 	w.unread, w.ended = nil, w.ended || c.request.End != "" && a.Result != nil
 	w.core.answered(c.number, &a, w.now)
-	for _, other := range w.out {
-		if c.givenUp && isDefinite {
-			other.givenUp, other.maySignIn = false, false
+	if wasGivenUp, wasAbandoned := c.givenUp, c.isAbandoned; isDefinite && (wasGivenUp || wasAbandoned) {
+		for _, other := range w.out {
+			if wasGivenUp && other.givenUp {
+				other.givenUp, other.maySignIn = false, false
+			}
+			other.isAbandoned = other.isAbandoned && !wasAbandoned
+		}
+		if w.air != nil && w.air.late {
+			w.early, w.air = w.air, nil
 		}
 	}
 	counts := a.Result != nil && !c.late && !w.over
@@ -845,6 +856,12 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 		w.fails("a second answer to one call counts")
 	case isCounted != counts:
 		w.fails("an answer counts %t, want %t: %+v", isCounted, counts, a.Result)
+	}
+	if counts {
+		w.wasChanged = a.Result.Status == native.SessionListStatusChanged
+		for _, number := range c.numbers {
+			w.overtook[number] = w.overtook[number] || w.wasChanged
+		}
 	}
 	_, before := w.lastHeard()
 	isOwed := c.request.Start || !w.stands || len(c.numbers)+len(c.request.Saved) > 0 || w.heldRights != "" && w.heldRights != w.context
@@ -888,7 +905,9 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 			for _, t := range c.request.Add {
 				w.storedHere[t] = true
 			}
-			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool { return !w.settled[c.number] && w.overtaken[c.number] > 0 }) {
+			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool {
+				return !w.settled[c.number] && (w.overtaken[c.number] > 0 || w.overtook[c.number])
+			}) {
 				w.overtakenLists = 0
 			}
 		}
@@ -988,6 +1007,7 @@ func (w *followWorld) mayTellAgain(losses uint64) {
 	if w.news != nil {
 		told = joined(told, slices.Collect(maps.Keys(w.news.takenOff)))
 	}
+	told = joined(told, slices.Collect(maps.Keys(w.beatOff)))
 	for _, t := range told {
 		if w.toldAgain[t] == nil {
 			w.toldAgain[t] = map[uint64]bool{}
@@ -1349,7 +1369,6 @@ func (w *followWorld) happens(event string) (happened bool) {
 		}
 		w.token, w.isFresh, w.unread = false, true, nil
 		w.core.renewed(w.context, w.now)
-		clear(w.overtakenAt)
 		w.pump()
 	case "the host saves", "the host puts it off":
 		if w.news == nil {
@@ -1378,10 +1397,8 @@ func (w *followWorld) happens(event string) (happened bool) {
 			w.firstOwn, w.stands, w.token, w.isFresh = listNumber{}, false, false, true
 			w.context += "+"
 			w.core.renewed(w.context, w.now)
-			clear(w.overtakenAt)
 		}
-		w.core.connect(event == "the rights change", false, w.now)
-		clear(w.overtakenAt)
+		w.core.connect(event == "the rights change", w.now)
 		w.pump()
 	case "the service has no list any more", "the list is lost in a move":
 		if !w.has {
@@ -1399,6 +1416,7 @@ func (w *followWorld) happens(event string) (happened bool) {
 	case "the log is restored":
 		w.logs++
 		w.oldLog, w.log, w.seq = w.log, fmt.Sprint("l", 1+w.logs), 5
+		w.keepsWhatIsAhead()
 	case "the log loses its end", "the log loses a million lists":
 		if w.seq < 5 {
 			return false
@@ -1544,6 +1562,12 @@ func (w *followWorld) happens(event string) (happened bool) {
 				topics = append(topics, t)
 			}
 		}
+		if len(w.lists) > 0 && w.wasChanged {
+			own := w.lists[len(w.lists)-1].own
+			for t, wish := range w.disk.pending {
+				own[t] = own[t].with(ownWish{follows: !wish.ends, ends: wish.ends})
+			}
+		}
 		w.unknown = w.unknown || event == "the host knows no list"
 		known := event == "the host gives its list"
 		var changes []followChange
@@ -1561,7 +1585,7 @@ func (w *followWorld) happens(event string) (happened bool) {
 			}
 		}
 		for _, c := range changes {
-			w.given[c.number], w.gave[c.number] = true, c.provesFollow()
+			w.given[c.number], w.gave[c.number] = !w.wasChanged, c.provesFollow()
 		}
 		w.core.hostList(changes, known, w.now)
 		w.pump()
@@ -1739,6 +1763,7 @@ type listAnswer = native.SessionCallAnswer[native.SessionListResult]
 
 type steadyFault struct {
 	list        func(w *followWorld, c *airList) *listAnswer
+	isInTurn    bool
 	late        time.Duration
 	host, token string
 	beat        func(h *followBeat)
@@ -1806,6 +1831,18 @@ func steadyFaults() map[string]steadyFault {
 		}
 	}
 	sound := func(w *followWorld, c *airList) *listAnswer { a := w.makes(c); return &a }
+	inTurn := steadyAnswers()
+	inTurn["stored"] = sound
+	maps.DeleteFunc(inTurn, func(_ string, list func(*followWorld, *airList) *listAnswer) bool { return list == nil })
+	names := slices.Sorted(maps.Keys(inTurn))
+	for i, first := range names {
+		for _, second := range names[i+1:] {
+			faults[first+" and "+second+", in turn"] = steadyFault{isInTurn: true, list: func(w *followWorld, c *airList) *listAnswer {
+				w.turns++
+				return inTurn[[]string{second, first}[w.turns%2]](w, c)
+			}}
+		}
+	}
 	for name, beat := range map[string]func(h *followBeat){
 		"wants the names":       func(h *followBeat) { h.names = true },
 		"names no list":         func(h *followBeat) { h.list, h.write = listNumber{logID: h.list.logID}, "" },
@@ -1868,7 +1905,7 @@ func (w *followWorld) staysWrong(fault steadyFault, between string) (why string)
 			w.air, w.token, w.isFresh, w.stands = nil, false, true, w.stands && !isOther
 			w.core.disconnect()
 			w.core.renewed(w.context, w.now)
-			w.core.connect(isOther, true, w.now)
+			w.core.connect(isOther, w.now)
 			w.pump()
 		case w.news != nil:
 			w.happens("the host saves")
@@ -1922,8 +1959,11 @@ func (w *followWorld) staysWrong(fault steadyFault, between string) (why string)
 		if fault.late > 0 {
 			bound, inAll = 5, 50
 		}
-		if slices.ContainsFunc(fresh, func(t time.Time) bool { return w.now.Sub(t) <= time.Minute+beat/12 }) {
-			bound = 10
+		if fault.isInTurn {
+			bound, inAll = 6, 66
+		}
+		if grows := map[bool]time.Duration{false: time.Minute + beat/12, true: 3 * time.Minute}[fault.isInTurn]; slices.ContainsFunc(fresh, func(t time.Time) bool { return w.now.Sub(t) <= grows }) {
+			bound = map[bool]int{false: 10, true: 14}[fault.isInTurn]
 		}
 		for _, verb := range slices.Sorted(maps.Keys(goes)) {
 			var lately []string
@@ -1949,7 +1989,7 @@ func TestFollows_NoSteadyFaultBringsARoundWithoutAPause(t *testing.T) {
 			starts := followStarts()
 			for _, start := range slices.Sorted(maps.Keys(starts)) {
 				for _, between := range []string{"", "the connection breaks", "the rights change", "the agent follows A", "the agent ends C", "C is closed", "the names are wanted", "the mail says no list", "a live copy comes"} {
-					if (fault.host != "" || fault.token != "") && !strings.HasPrefix(between, "the connection") && between != "" {
+					if (fault.host != "" || fault.token != "") && !strings.HasPrefix(between, "the connection") && between != "" || fault.isInTurn && !strings.HasPrefix(between, "the agent") && between != "" {
 						continue
 					}
 					r := rand.New(rand.NewPCG(*slowFollowSeed, uint64(played)))
@@ -1958,6 +1998,9 @@ func TestFollows_NoSteadyFaultBringsARoundWithoutAPause(t *testing.T) {
 						"the longest": func(d time.Duration) time.Duration { return d + d/4 },
 						"a drawn":     func(d time.Duration) time.Duration { return d + time.Duration(r.Int64N(int64(d/4)+1)) },
 					} {
+						if fault.isInTurn && most != "a drawn" {
+							continue
+						}
 						w, _ := replayFollows(starts[start])
 						w.core.limits.spread = spread
 						played++

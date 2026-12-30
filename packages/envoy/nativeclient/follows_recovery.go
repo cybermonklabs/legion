@@ -284,6 +284,9 @@ func (f *follows) noList(r *native.SessionListResult, now time.Time) {
 		return
 	}
 	saved := f.willHave()
+	if !f.sent.isWhole && len(f.sent.changes)+len(f.sent.request.Saved) > 0 {
+		f.unlisted.times++
+	}
 	f.recovery, f.noMail.until = followRecovery{stay: r.CameBy, lastWrite: r.LastWrite}, time.Time{}
 	if f.sent.isWhole || f.fresh {
 		f.asks(nil)
@@ -372,7 +375,11 @@ func (f *follows) pausedUntil() time.Time {
 	at := f.restated[followContexts{f.context, f.rights.context}]
 	switch {
 	case !f.isPassive():
-		return slices.MaxFunc([]time.Time{f.pauses.until, f.noMail.until, f.recovery.noLists.until}, time.Time.Compare)
+		until := []time.Time{f.pauses.until, f.noMail.until, f.recovery.noLists.until}
+		if f.state() == listRests {
+			until = append(until, f.unlisted.until)
+		}
+		return slices.MaxFunc(until, time.Time.Compare)
 	case f.rights.isFresh:
 		return f.restateAt
 	case at.IsZero(), f.reconcile.is && f.differs.ListSeq == 0:

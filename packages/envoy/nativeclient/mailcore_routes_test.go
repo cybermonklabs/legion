@@ -237,7 +237,7 @@ func TestMailCore_RI1_RightsThatChangeThereAndBack(t *testing.T) {
 	})
 }
 
-func TestMailCore_FO24_WhichConnectionEndsAPause(t *testing.T) {
+func TestMailCore_FO24_NoConnectionEndsAPauseAfterChanged(t *testing.T) {
 	t.Parallel()
 	for name, run := range map[string]struct {
 		changes          int
@@ -288,5 +288,17 @@ func TestMailCore_FO24_WhichConnectionEndsAPause(t *testing.T) {
 				t.Fatalf("on the new connection %+v goes, want the list to wait %t", w.list, run.waits)
 			}
 		})
+	}
+}
+
+func TestMailCore_RI1_ATokenThatNobodyAskedForBringsNoList(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.list = nil
+	w.c.disconnect()
+	w.c.connect("ours", []string{"P", "Q"}, true, w.now)
+	w.pump()
+	if w.list != nil {
+		t.Fatalf("under the same rights %+v goes for a token that nobody asked for", w.list)
 	}
 }

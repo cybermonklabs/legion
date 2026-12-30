@@ -831,8 +831,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
   For the same reason no token cuts a pause short, neither the one after a `changed` nor the one after a `no_list`, whether the list or the mail heard it.
-  A list that states the rights alone asks at once for a new token where nobody has met the rights of the newest list before, and the next list still waits; a list that is owed for another reason waits out its pause first and then asks.
-  On a new connection the list goes at once, but not on one that such a token has brought: else each token would be a way around the pause.
+  A list that only states the rights asks at once for a new token where nobody has met those of the newest list before; an owed one waits out its pause first.
+  A new connection ends only the pause of a call without an answer; one that an answer has begun goes on, else each token that brings a connection would be a way around it.
+  A change that hears `no_list` again after the recovery's sign-in was stored waits longer each time, or one service that is behind would bring a round without a pause.
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
   That a list was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
@@ -859,7 +860,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The session's own names and those of its subagents are told neither as taken on nor as taken off, since the service leaves them out of each list without a word.
   Where the service takes a topic off the list, the host's save of that word ends the agent's earlier follow of the topic in the same write, so no restart sends it again; a follow that the agent makes afterwards is a new wish.
   The list in that save no longer has the topic either, and no older list brings it back, so a later start still hears it when another program follows the topic again.
-  A list is newer than the newest word on the removal if it answers a try that went out after that word, or if it has a higher number under the same log: once a log has lost its end or is another one, only the order in time tells.
+  A list is newer than the last answer that named the removal if it answers a try that went out after that answer had come, or if it has a higher number under the same log: once a log has lost its end or is another one, only the order in time tells.
   A heartbeat goes out after the answer whose list still waits for the host, so a removal that it names is newer than that list, whatever their numbers say.
   Where no list is in force a heartbeat names no removal, so it does not show that the service has stopped telling of one.
   Only a list that the service has stored for a follow of the topic keeps it, whatever its log and its number, since leaving it out there would lose that follow without a word.
