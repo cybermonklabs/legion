@@ -2955,7 +2955,7 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	}
 	f.advancesPriority = "access-01"
 	if !slices.ContainsFunc(corpus.Priorities, func(p issuelistseed.PriorityList) bool { return p.ID == f.advancesPriority }) {
-		t.Fatalf("AccessTree holds no priority %s: %+v", f.advancesPriority, corpus.Priorities)
+		t.Fatalf("%s holds no priority %s: %+v", corpus.Profile, f.advancesPriority, corpus.Priorities)
 	}
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
@@ -2963,10 +2963,11 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
-// issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
-// time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
-// does. The other triggers of issues run as they do for any insert.
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with four triggers of
+// issues off. Two fill issue_resolved and priority_members an issue at a time: it fills both tables
+// through the functions those triggers call, as issuelistseed's Scale does. The two others queue an
+// issue's embedding and its meaning vector, which no test of the fixture reads. The other triggers of
+// issues run as they do for any insert.
 func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -3131,10 +3132,11 @@ func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handle
 // private project, none of which a reader who may not read it examines or names in changed_through;
 // the offset and the cursor's refusals; child.added; a task-progress reconciliation; and the horizon
 // held by a lower event id open while a higher one commits, then committed or rolled back. The reads
-// over more than 1,000 changes start at one cursor, behind it 1,050 flat issues in the reverse of
-// their order, with one issue of each other kind after the first 1,000: a dense page, the sparse
-// status=retro read, ancestor=, inherited priority= and advances=, key= and ref=, key= of a parent of
-// 99 changed children, route_status=live past the first 1,000, and a cursor above the horizon. Reads
+// over more than 1,000 changes start at one cursor, behind it 1,050 flat issues, the first 1,000 in
+// the reverse of their order, and then the issues of each other kind, so that the read from the
+// 1,000th change examines a page of 50 flat issues before the two that inherit a match: a dense page,
+// the sparse status=retro read, ancestor=, inherited priority= and advances=, key= and ref=, key= of a
+// parent of 99 changed children, route_status=live, and a cursor above the horizon. Reads
 // whose rows the rule bounds are replayed under EXPLAIN (v2IssueScanRig). The negative control: a
 // scan of every issue's changes in order for key= reads the 1,050 other changes, and the count names
 // it.
@@ -3352,8 +3354,8 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	cursor := fixture.maxEventID()
 	order := slices.Clone(fixture.flat)
 	slices.Reverse(order[:changedAfterBound])
-	order = slices.Concat(order[:changedAfterBound], []string{fixture.priorityChild, fixture.advancesChild, fixture.referenced, fixture.live},
-		order[changedAfterBound:], fixture.children99, []string{fixture.parentOf99})
+	order = slices.Concat(order, []string{fixture.priorityChild, fixture.advancesChild, fixture.referenced, fixture.live},
+		fixture.children99, []string{fixture.parentOf99})
 	ids := fixture.change(order...)
 	horizon, lastExamined := fixture.maxEventID(), ids[order[changedAfterBound-1]]
 
@@ -3853,7 +3855,8 @@ func TestEveryV2IssueListReadAnswersTheComponentsReasonTree(t *testing.T) {
 // without continuation=true, which tests each issue against the union's terms, answers the list
 // with no filter, the same keys in the same order and the same total; and the union with
 // continuation=true, whose key statement reads it as no filter, answers through every page of its
-// continuation the keys and total of the same union read without continuation=true.
+// continuation the keys and total of the same union read without continuation=true. On a project's
+// route advances=none&advances=any answers Member so too.
 // advances=none&advances=any&own=true, which keeps of the issues that advance a priority only those
 // whose own row names it, is no such union: it answers fewer issues than the list with no filter,
 // and with continuation=true the same keys and total as without. Its control reads priority= of
@@ -3872,19 +3875,19 @@ func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 	}
 	rig := newContinuationRig(t, database, newFakeListenerServer(t, &apitest.FakeRoster{}))
 	const list = "/api/v2/issues"
-	serve := func(target string) *httptest.ResponseRecorder { return rig.serve(t, corpus.Outsider, target) }
-	read := func(target string) ([]string, int) {
+	read := func(reader, target string) ([]string, int) {
 		t.Helper()
+		serve := func(target string) *httptest.ResponseRecorder { return rig.serve(t, reader, target) }
 		items, total := apitest.FetchAllV2IssuePages(t, serve, target, 250)
 		return v2ItemKeys(items), total
 	}
-	readContinued := func(target string) ([]string, int) {
+	readContinued := func(reader, target string) ([]string, int) {
 		t.Helper()
 		var keys []string
 		total := -1
 		next := target + "&continuation=true&limit=250"
 		for next != "" {
-			resp := serve(next)
+			resp := rig.serve(t, reader, next)
 			if resp.Code != http.StatusOK {
 				t.Fatalf("GET %s: status=%d body=%s", next, resp.Code, resp.Body.String())
 			}
@@ -3910,7 +3913,7 @@ func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 		}
 		return *page.Total
 	}
-	every, total := read(list)
+	every, total := read(corpus.Outsider, list)
 	for _, union := range []struct {
 		name   string
 		values []string
@@ -3920,7 +3923,7 @@ func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 	} {
 		held := map[string]int{}
 		for _, value := range union.values {
-			keys, _ := read(list + "?" + value)
+			keys, _ := read(corpus.Outsider, list+"?"+value)
 			for _, key := range keys {
 				held[key]++
 			}
@@ -3942,20 +3945,29 @@ func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 			t.Errorf("%s: for a reader of every project the lists %v count %d issues, want the %d of the list with no filter, which are more than the %d of a reader of one", union.name, union.values, sum, all, total)
 		}
 		query := strings.Join(union.values, "&")
-		plain, got := read(list + "?" + query)
+		plain, got := read(corpus.Outsider, list+"?"+query)
 		if got != total || !slices.Equal(plain, every) {
 			t.Errorf("%s answers %d keys of total %d, want the %d of the list with no filter, in its order", query, len(plain), got, total)
 		}
-		if keys, continued := readContinued(list + "?" + query); continued != got || !slices.Equal(keys, plain) {
+		if keys, continued := readContinued(corpus.Outsider, list+"?"+query); continued != got || !slices.Equal(keys, plain) {
 			t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", query, len(keys), continued, len(plain), got)
 		}
 	}
+	project := "/api/v2/projects/" + corpus.PublicProject + "/issues"
+	inProject := project + "?advances=none&advances=any"
+	plain, got := read(corpus.Member, inProject)
+	if all := counted(corpus.Member, project+"?limit=1"); got != all || got <= 250 {
+		t.Errorf("%s answers %d issues, want the %d of the project's list with no filter, more than one page of 250", inProject, got, all)
+	}
+	if keys, continued := readContinued(corpus.Member, inProject); continued != got || !slices.Equal(keys, plain) {
+		t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", inProject, len(keys), continued, len(plain), got)
+	}
 	const own = "advances=none&advances=any&own=true"
-	plain, got := read(list + "?" + own)
+	plain, got = read(corpus.Outsider, list+"?"+own)
 	if got == 0 || got >= total {
 		t.Errorf("%s answers %d of the list's %d issues, want some and fewer: it keeps only the issues whose own row names a priority", own, got, total)
 	}
-	if keys, continued := readContinued(list + "?" + own); continued != got || !slices.Equal(keys, plain) {
+	if keys, continued := readContinued(corpus.Outsider, list+"?"+own); continued != got || !slices.Equal(keys, plain) {
 		t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", own, len(keys), continued, len(plain), got)
 	}
 	const levels = "priority=0&priority=1&priority=2&priority=3"

@@ -979,7 +979,7 @@ func accessTreeLayout(profile Profile, issues int) *layout {
 		b.order = append(b.order, index)
 		b.issues[index].open = spread(index, open, len(b.issues))
 	}
-	eventless := issues - 1
+	eventless := issues - 2
 	b.issues[eventless].eventless = true
 	l, _ := b.finish([]priority{
 		{id: "access-01", title: "Priority 01 of the access-tree corpus", roots: []int{accessAboveHidden, accessPriorityTop, restatingChild}},
