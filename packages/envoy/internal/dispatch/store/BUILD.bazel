@@ -91,7 +91,9 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
+        "pool.go",  # keep
         "sqlfunctions_generated.go",  # keep
+        "store.go",  # keep
         ":files_migrations_any",  # keep
         ":table_classes.txt",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
@@ -99,6 +101,9 @@ go_test(
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:cluster/failover.sh",  # keep
         "//packages/envoy/loadtest:cluster/prewindow.sh",  # keep
+        "//packages/envoy/loadtest:cluster/readiness-graphs.sql",  # keep
+        "//packages/envoy/loadtest:cluster/readiness-residency.sql",  # keep
+        "//packages/envoy/loadtest:cluster/readiness-search.sql",  # keep
         "//packages/envoy/loadtest:cluster/recall.sh",  # keep
         "//packages/envoy/loadtest:cluster/scratch.sh",  # keep
         "//packages/envoy/loadtest:cluster/shapes.sh",  # keep
