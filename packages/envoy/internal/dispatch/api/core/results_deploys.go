@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -11,6 +12,7 @@ import (
 type DeployRecorderRow struct {
 	Repo, Program string `json:"-" dispatch:"private"`
 }
+
 type DeployRecorderOwner struct {
 	Service, Session string `json:"-" dispatch:"private"`
 }
@@ -19,9 +21,16 @@ type DeployRecorderOwner struct {
 // Its zero value grants nothing.
 type DeployRecorderRows map[DeployRecorderRow]DeployRecorderOwner
 
-func (rows DeployRecorderRows) Allows(actor model.Actor, repo, program string) bool {
+func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) bool {
 	owner, ok := rows[DeployRecorderRow{repo, program}]
 	return ok && actor.Proven && actor.Service != nil && *actor.Service == owner.Service && actor.ID == owner.Session
+}
+
+func (rows DeployRecorderRows) Refusal(actor model.Actor, repo, program string) error {
+	if actor.Credential != nil && actor.Credential.DeploysOnly && !rows.allows(actor, repo, program) {
+		return Errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
+	}
+	return nil
 }
 
 type currentDeploysAnswer struct {

@@ -42,33 +42,6 @@ func declaredVariants() []apitest.DeclaredVariant {
 	}
 }
 
-func insertDeclaredVersion(t *testing.T, database *store.Store, artifactID string, number int, markdown string, v apitest.DeclaredVariant) {
-	t.Helper()
-	apitest.AddVersionFormTable(t, database)
-	if v.Unknown {
-		markdown += apitest.DeclaredNewerElement
-	}
-	var declared *int
-	if v.Declares > 0 {
-		declared = &v.Declares
-	}
-	var written int64
-	if err := database.Pool.QueryRow(context.Background(), `
-		with version as (
-			insert into artifact_versions (artifact_id, number, markdown, authors, renderer_version, doc_update_version)
-			select artifact_id, $2, $3, authors, renderer_version, doc_update_version
-			from artifact_versions where artifact_id = $1::uuid and number = $2 - 1
-			returning id
-		), form as (
-			insert into artifact_version_forms (version_id, schema_version)
-			select id, $4::integer from version
-		)
-		select count(*) from version
-	`, artifactID, number, markdown, declared).Scan(&written); err != nil || written != 1 {
-		t.Fatalf("insert version %d of %s as %s: %v (%d rows)", number, artifactID, v.Name, err, written)
-	}
-}
-
 func requireDeclaredOutcome(t *testing.T, what string, v apitest.DeclaredVariant, response *httptest.ResponseRecorder, known int) {
 	t.Helper()
 	if v.Newer {
@@ -366,7 +339,7 @@ func declaredOwedAsk(t *testing.T) {
 			if !strings.Contains(stored, question) {
 				t.Fatalf("version %d of asks.md holds %q, want a1's question %q", latest, stored, question)
 			}
-			insertDeclaredVersion(t, database, asks.Id, latest+1, strings.Replace(stored, question, "Which transport ships first?", 1), v)
+			apitest.InsertDeclaredVersion(t, database, asks.Id, latest+1, strings.Replace(stored, question, "Which transport ships first?", 1), v)
 			if indexed := apitest.BlockIndexVersion(t, database, asks.Id); indexed != nil {
 				t.Fatalf("the version written past the block index left asks.md indexed at %d, want it owed", *indexed)
 			}
@@ -487,7 +460,7 @@ func declaredReopenFollow(t *testing.T) {
 				artifactID := issue.PrimaryArtifactID
 				branch.before(t, handler, artifactID)
 				apitest.CloseArtifactIssue(t, handler, issue.Key)
-				insertDeclaredVersion(t, database, artifactID, 2, apitest.VersionText(t, database, artifactID, 1)+"\nWritten while the issue was closed.\n", v)
+				apitest.InsertDeclaredVersion(t, database, artifactID, 2, apitest.VersionText(t, database, artifactID, 1)+"\nWritten while the issue was closed.\n", v)
 				reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice")
 				requireDeclaredOutcome(t, branch.name+" PATCH /api/v1/issues/{key} (reopen)", v, reopened, http.StatusOK)
 			})
@@ -504,7 +477,7 @@ func declaredKeptTurn(t *testing.T) {
 			artifactID := issue.PrimaryArtifactID
 			request := apitest.RequestApproval(t, handler, artifactID)
 			apitest.CloseArtifactIssue(t, handler, issue.Key)
-			insertDeclaredVersion(t, database, artifactID, 2, apitest.VersionText(t, database, artifactID, 1), apitest.DeclaredVariant{})
+			apitest.InsertDeclaredVersion(t, database, artifactID, 2, apitest.VersionText(t, database, artifactID, 1), apitest.DeclaredVariant{})
 			another := pmdoc.RendererVersion - 1
 			apitest.RespellVersion(t, database, artifactID, 1, &another)
 			apitest.StoreDeclaredVersion(t, database, artifactID, 1, v)

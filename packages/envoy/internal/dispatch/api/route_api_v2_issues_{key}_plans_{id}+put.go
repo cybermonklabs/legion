@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Sight: core.SightPathForAPI, OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			"A task's child_issue binds the existing child named in the plan document. " +
@@ -63,7 +64,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
 			return core.KeyedRoute{Unkeyed: true}, core.V2Body[core.PlanRecordInput](r).PreviousVersion != nil
 		},
-		IDs: &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredPlanEdit,
+		IDs:                    &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepWriterRefusal,
 			runReportForbiddenRefusal, runReportConflictRefusal,

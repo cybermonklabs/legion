@@ -7,8 +7,8 @@ It refuses a removal that changes the URL's authority or makes malformed passwor
 A service profile can override `PGPASSWORD`, so extracting a URL password in that case would change authentication.
 `PGSERVICEFILE` alone selects no profile and remains supported, as does service selection without a URL password.
 An unexported `PGSERVICE` shell variable does not select a profile for a child process and remains allowed.
-The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their client launchers enforce the same ambient-service refusal.
-They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
+The shell, Go, Python and TypeScript splitters are tested on the shared `fixtures/pg-url.json`, and their client launchers enforce the same ambient-service refusal.
+The Go, Python and TypeScript ones refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
 `lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
 
 ## e2e-local.sh
@@ -489,8 +489,8 @@ Its database input is the last `--database-url VALUE` or `--database-url=VALUE` 
 Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
 Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
 It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
-`pg_url_run` (`lib/pg-url.sh`) moves only the password forms its URL splitter recognizes into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
-The SSL-key passphrase is refused because the splitter would leave it in psql's arguments.
+`pg_url_run` (`lib/pg-url.sh`) moves the URL's password into `PGPASSWORD`, and reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
+The SSL-key passphrase is refused because libpq reads one from no environment variable, so it would stand in psql's arguments.
 
 Dispatch's migrations need `vector` and `btree_gin`.
 `pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.
@@ -1091,8 +1091,8 @@ The tests `EXPECTED_SKIPS` names skip by their own design in each target that do
 Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
 The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
-A test that skips in every CI run of a target can instead leave that target by name: in `internal/dispatch/api/tests`, the `<subject>_test` of `asks`, `issues`, `plain` and `search` leaves out the tests of its package's `test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of it reports their skips.
-`go test -tags testhooks -run` with a test's variable set still runs it as before. Each of those four packages has an `on_request_test`, tagged `manual`, which runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows, in `issues`, `plain` and `search`, can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api/tests/issues:on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
+A test that skips in every CI run of a target can instead leave that target by name: in `internal/dispatch/api/tests`, the `<subject>_test` of `asks`, `documents`, `issues`, `plain` and `search` leaves out the tests of its package's `test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, the `EDIT_TIME_SHAPES` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of it reports their skips.
+`go test -tags testhooks -run` with a test's variable set still runs it as before. Each of those five packages has an `on_request_test`, tagged `manual`, which runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows, in `issues`, `plain` and `search`, can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api/tests/issues:on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the edit timing gets its variables from `scripts/edit-time.sh`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
 `api-no-database-skips.sh`, the `check` of the API's no-database targets, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.
@@ -1132,7 +1132,12 @@ Replacements whose targets are module versions remain in the copied workspace.
 The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
 A nats-server that `go.mod` replaces with a module version, as Envoy's does with its fork, is
-hooked as that version. It reads go's JSON with `jq`. Nothing else of nats-server
+hooked as that version. It reads go's JSON with `jq`. Besides the hooks, one change of
+nats-server's own order is in 2.10.29's patch: `setSystemAccount` stores the system account before
+it starts the Raft send queue, whose goroutine reads that account to register its client. In the
+released 2.10.29 a goroutine that reads first registers with no account, and every Raft message the
+member sends goes nowhere, so no other member hears it; 2.15.4 hands the queue its account. So the
+2.10.29 tests cover the order of its writes, not its start. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -1143,9 +1148,9 @@ on each copy but the candidate's keeps a new group from electing its first leade
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
-start with its system account made and its Raft send queue started, before it stores the account
-the queue's goroutine reads, which reports `sendq.registered` with the account it registered its
-client with; a hold at the first until the second starts a member whose Raft messages go nowhere);
+start with its system account stored and its Raft send queue started, whose goroutine reads that
+account and reports `sendq.registered` with the account it registered its client with; a hold at the
+first until the second has the goroutine read while the start waits, and it still finds the account);
 `hooks.go` says where each one is. A server's shutdown, and its lame duck, report `server.shutdown`
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the
@@ -1238,6 +1243,7 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
+Its `GO_TEST_TIMEOUT` is 55 s, inside Bazel's 60 s: `testwait` keeps a quarter of it, so a wait that stalls gives up about 41 s after its test's process starts and names itself before Bazel stops the target.
 Every forced-order target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass; it takes a skip only of a test that the target's `FORCED_ORDER_MAY_SKIP` names.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
@@ -1336,9 +1342,9 @@ in that package. By default, a `proxy-*.patch` must fail each of those tests in 
 proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
-or the test binary itself, with its exit status. A `requests-*.patch` and a
-`nats-session-path-*.patch` need the Postgres
-`BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
+or the test binary itself, with its exit status. A `requests-*.patch`, and a
+`nats-session-path-*.patch`, `nats-session-list-*.patch` or `nats-daemon-projects-*.patch`, need the
+Postgres `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
 names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
 caught one.
 `--skip-database-mutants` leaves those mutants out on purpose: each prints `SKIPPED:`, the summary
@@ -1370,9 +1376,10 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 
 A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
-`natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`,
-`internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`,
-`natscred`, `internal/bus`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
+`natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
+`internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
+`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/cipherclient`, `natscred`, `internal/bus`, `infra/core`, `infra/gcp`,
+`infra/barrierread` and `infra/census`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
@@ -1800,9 +1807,10 @@ example `gcloud auth
 print-access-token | docker login <region>-docker.pkg.dev -u oauth2accesstoken --password-stdin`,
 or `gcloud auth configure-docker <region>-docker.pkg.dev` run with that `DOCKER_CONFIG` set, which
 makes docker ask `docker-credential-gcloud` for each pull. With only the ghcr.io login, every
-Artifact Registry image prints `UNKNOWN`. The VM hub, the images' clients and the developer box
-are read by `lib/daemon-release-gate-read-vm-hub.sh`, `lib/daemon-release-gate-read-image-clients.sh`
-and `lib/daemon-release-gate-read-developer-box.sh`, which the gate sources.
+Artifact Registry image prints `UNKNOWN`. The VM hub, the running daemon, the images' clients and
+the developer box are read by `lib/daemon-release-gate-read-vm-hub.sh`,
+`lib/daemon-release-gate-read-running-daemon.sh`, `lib/daemon-release-gate-read-image-clients.sh` and
+`lib/daemon-release-gate-read-developer-box.sh`, which the gate sources.
 
 ## legacy-subjects-gate.sh
 
@@ -1898,10 +1906,15 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
   `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
   operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
-  runs as the operator. An edge listener's entry
-  (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
-  replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
-  `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
+  runs as the operator.
+  A broker's entry (`broker-wake/<account>`, without an account's `google:` prefix) needs a
+  `--publisher` mapping to the pin key for the broker's own image, not an unrelated listener's.
+  The option accepts that key by hand, but `daemon-release-gate.sh --listeners` currently reads
+  no broker image pin.
+  An entry with no mapping, or a key for which the pin reader prints no `PASS`, is `UNKNOWN`.
+  An edge listener's entry (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment
+  names the edge listener's replicas as that stack's. No edge listener runs yet, so until that
+  stack runs one on a pin `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
   mapped and every key it maps to printed `PASS`; a key that printed `GATE SHUT` makes it false; a
   user no `--publisher` maps, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
   an `auth.conf` of another shape, a callout with no `--broker`, whose Deployment cannot be read,
@@ -2073,7 +2086,7 @@ What it reads, all of it read-only:
   nobody named, or one offline, asleep or restarting at the reading, is never left out of the count
   while its durable lasts (7 days unbound); the line says to name it with `--listener` if it runs
   outside the cluster, or its `NATS_URLS` with `--bus-alias` if it runs in the cluster and dials the
-  bus by another address. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is
+  bus by another address. For a listener of an earlier build with `ENVOY_CONSUMER_NAMES=fresh` the durable is
   `listener-<machine>~<random>`, and the gate reads its machine from its metadata `envoy.logical`,
   which names the durable `listener-<machine>`, never from the name past its `~`; a fresh name
   whose `envoy.logical` is missing or names another durable than the one before its last `~` prints
@@ -2192,6 +2205,15 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
+The `version_texts` stage runs after `load` and repoints a delta whose base is newer than the document's newest copied whole version onto that whole version.
+In the same transaction, it records documents with a copied whole Markdown row beside a delta form, plus every document returned by the base repair.
+These sets cover saves between the separate exports: a save can demote the copied newest whole row against an absent newer version, or repoint equal-text members beyond the copied rows.
+One bounded structural query checks that every true delta (`markdown IS NULL AND text_form = 2`) reaches a copied whole version through increasing bases in at most 15 steps, without reading Markdown or delta bodies.
+Only the recorded documents get full `artifact_version_text` reads and reconstruction, length and SHA-256 checks, in document UUID and version-number order.
+The stage returns no version text, rejects an unexpected null document text, and names the document and version on failure; corruption reports `XX001`, while other errors report only their SQLSTATE.
+Orphan form rows are accepted and counted as `{"kind":"ignored","name":"artifact_version_forms","rows":N}`.
+Delta bodies and digests of unaffected documents are not checked, so this is not a full integrity audit of their text.
+An originally null Markdown row with a missing form is indistinguishable from a file version in these exports, so validation cannot prove that every copied version is readable.
 It refuses, before loading rows, a night whose recorded migrations lack any creating migration of the ten retired one-time fills, and asks for a later night.
 It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
 The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
@@ -2396,7 +2418,7 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
+generation (`gen:go:envoy-web`, or `gen:go` at a commit without it) and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds

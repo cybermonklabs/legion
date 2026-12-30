@@ -6,25 +6,27 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	marksProject         = "ACME"
-	marksOwnRepo         = "acme/widgets"
 	marksLinkedRepo      = "acme/gadgets"
 	marksBasisRepo       = "acme/sprockets"
-	marksOtherProject    = "OTHR"
-	marksOtherRepo       = "other/repo"
 	marksOwnRepoCased    = "Acme/Widgets"
 	marksLinkedRepoCased = "Acme/Gadgets"
 	marksMovedRepo       = "acme/tools"
@@ -33,12 +35,6 @@ const (
 const checkStatesBackfillVersion = 20261206090025
 
 const (
-	marksVerification = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
-		"The server records a result against a check.\n" +
-		":::\n\n" +
-		":::check{#k2 surface=\"cli\" run=\"go test ./...\"}\n" +
-		"The server answers a read of the results.\n" +
-		":::\n"
 	marksVerificationReworded = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
 		"The server records a result against a check, named by its block id.\n" +
 		":::\n\n" +
@@ -50,146 +46,13 @@ const (
 		":::\n"
 )
 
-type marksRig struct {
-	handler  http.Handler
-	database *store.Store
-	document string
-	result   string
-	settler  *api.CheckStatesSettlerForTest
-}
-
-func newMarksRig(t *testing.T, issues int) *marksRig {
-	t.Helper()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	r := &marksRig{handler: handler, database: database}
-	r.Project(t, marksProject, marksOwnRepo)
-	for n := 1; n <= issues; n++ {
-		r.FileIssue(t, marksProject, n)
-	}
-	return r
-}
-
-func (r *marksRig) Project(t *testing.T, key, repo string) {
-	t.Helper()
-	if response := apitest.DispatchRequest(t, r.handler, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": key, "name": key + " project"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
-	}
-	testserver.SetDefaultRepository(t, r.handler, key, repo)
-}
-
-func (r *marksRig) FileIssue(t *testing.T, project string, n int) {
-	t.Helper()
-	response := apitest.DispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": project, "title": fmt.Sprintf("Issue %d of %s", n, project),
-		"spec": fmt.Sprintf("The spec of issue %d of %s.\n", n, project), "force": true,
-	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("file issue %d of %s: status=%d body=%s", n, project, response.Code, response.Body.String())
-	}
-	if key, want := apitest.DecodeBody[model.Issue](t, response).Key, fmt.Sprintf("%s-%d", project, n); key != want {
-		t.Fatalf("filed %s, want %s", key, want)
-	}
-}
-
-func (r *marksRig) otherProject(t *testing.T) {
-	t.Helper()
-	r.Project(t, marksOtherProject, marksOtherRepo)
-	r.FileIssue(t, marksOtherProject, 1)
-}
-
-func (r *marksRig) Exec(t *testing.T, sql string, args ...any) {
-	t.Helper()
-	if _, err := r.database.Pool.Exec(context.Background(), sql, args...); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-}
-
-func (r *marksRig) head(t *testing.T, repo string, number int, sha, state, issue string) {
+func headOntoItsRow(t *testing.T, r *testserver.MarksRig, repo string, number int, sha, state, issue string) {
 	t.Helper()
 	r.Exec(t, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
-		values ($1, $2, $3, $4, nullif($5, ''), now())`, repo, number, sha, state, issue)
-}
-
-func (r *marksRig) link(t *testing.T, issue, url string) {
-	t.Helper()
-	r.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
-}
-
-func (r *marksRig) formerHead(t *testing.T, repo string, number int, sha string) {
-	t.Helper()
-	r.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, now())`,
-		repo, number, sha)
-}
-
-func (r *marksRig) formerHeads(t *testing.T) []string {
-	t.Helper()
-	rows, err := r.database.Pool.Query(context.Background(),
-		`select repo || '#' || number || '@' || head_sha from pull_request_former_heads order by 1`)
-	if err != nil {
-		t.Fatalf("read the former heads: %v", err)
-	}
-	defer rows.Close()
-	var heads []string
-	for rows.Next() {
-		var head string
-		if err := rows.Scan(&head); err != nil {
-			t.Fatalf("read a former head: %v", err)
-		}
-		heads = append(heads, head)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the former heads: %v", err)
-	}
-	return heads
-}
-
-func (r *marksRig) uploadVerification(t *testing.T, text string) {
-	t.Helper()
-	r.document = apitest.UploadDocument(t, r.handler, "/api/v1/issues/ACME-1", "verification.md", text).Artifact.ID
-}
-
-func (r *marksRig) checkBlocks(t *testing.T, document string) int {
-	t.Helper()
-	var count int
-	if err := r.database.Pool.QueryRow(context.Background(),
-		`select count(*) from document_blocks where artifact_id = $1::uuid and type = 'check'`, document).Scan(&count); err != nil {
-		t.Fatalf("count the check blocks of %s: %v", document, err)
-	}
-	return count
-}
-
-func (r *marksRig) verificationWithChild(t *testing.T) {
-	t.Helper()
-	r.uploadVerification(t, marksVerification)
-	r.Exec(t, `update issues set parent_key = 'ACME-1' where key = 'ACME-2'`)
-}
-
-func (r *marksRig) recordChildFail(t *testing.T) {
-	t.Helper()
-	recorded := apitest.RecordResultAsSession(t, r.handler, "ACME-2", "ses-worker",
-		apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1}))
-	if recorded.CheckIssueKey != "ACME-1" {
-		t.Fatalf("ACME-2's result stands against %s's check, want ACME-1's", recorded.CheckIssueKey)
-	}
-	r.result = recorded.ID
-}
-
-func (r *marksRig) storedPass(t *testing.T, issue, repo string) {
-	t.Helper()
-	document := apitest.UploadDocument(t, r.handler, "/api/v1/issues/"+issue, "verification.md", marksVerification).Artifact.ID
-	testserver.AwaitSettledDocuments(t, r.database)
-	var result string
-	if err := r.database.Pool.QueryRow(context.Background(), `
-		insert into check_results (
-			issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
-			role, commit_sha, verdict, actor, commit_repo)
-		select $1, $1, b.artifact_id, b.block_id, b.changed_version, b.text_sha256,
-			'tester', $2, 'pass', '{"kind":"user","id":"alice"}', nullif($3, '')
-		from document_blocks b where b.artifact_id = $4::uuid and b.block_id = 'k1'
-		returning id::text`, issue, apitest.HeadCommit, repo, document).Scan(&result); err != nil {
-		t.Fatalf("store the pass of %s's k1 at %s@%s: %v", issue, repo, apitest.HeadCommit, err)
-	}
+		values ($1, $2, $3, $4, nullif($5, ''), now())
+		on conflict (lower(repo), number) do update set
+			(head_sha, state, issue_key, event_at) = (excluded.head_sha, excluded.state, excluded.issue_key, excluded.event_at)`,
+		repo, number, sha, state, issue)
 }
 
 func lastMark(t *testing.T, database *store.Store) int64 {
@@ -241,8 +104,8 @@ func requireMarks(t *testing.T, marks map[string]int, marked, unmarked []string)
 type markRow struct {
 	name             string
 	issues           int
-	seed             func(t *testing.T, r *marksRig)
-	write            func(t *testing.T, r *marksRig)
+	seed             func(t *testing.T, r *testserver.MarksRig)
+	write            func(t *testing.T, r *testserver.MarksRig)
 	marked, unmarked []string
 }
 
@@ -262,29 +125,29 @@ func markRows() []markRow {
 	rows := []markRow{
 		{
 			name: "a result of a check recorded marks the check's issue", issues: 2,
-			seed:   func(t *testing.T, r *marksRig) { r.verificationWithChild(t) },
-			write:  func(t *testing.T, r *marksRig) { r.recordChildFail(t) },
+			seed:   func(t *testing.T, r *testserver.MarksRig) { r.VerificationWithChild(t) },
+			write:  func(t *testing.T, r *testserver.MarksRig) { r.RecordChildFail(t) },
 			marked: []string{"ACME-1"}, unmarked: []string{"ACME-2"},
 		},
 		{
 			name: "a retraction of a result marks the retracted result's issue", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.verificationWithChild(t)
-				r.recordChildFail(t)
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.VerificationWithChild(t)
+				r.RecordChildFail(t)
 			},
-			write: func(t *testing.T, r *marksRig) {
-				if response := apitest.RetractAsSession(t, r.handler, r.result, "ses-worker", "The run was against the wrong commit."); response.Code != http.StatusCreated {
-					t.Fatalf("retract %s: status=%d body=%s", r.result, response.Code, response.Body.String())
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				if response := apitest.RetractAsSession(t, r.Handler, r.Result, "ses-worker", "The run was against the wrong commit."); response.Code != http.StatusCreated {
+					t.Fatalf("retract %s: status=%d body=%s", r.Result, response.Code, response.Body.String())
 				}
 			},
 			marked: []string{"ACME-1"}, unmarked: []string{"ACME-2"},
 		},
 		{
 			name: "a check block of a Verification document inserted marks the document's issue", issues: 2,
-			write: func(t *testing.T, r *marksRig) {
-				r.uploadVerification(t, marksVerification)
-				testserver.AwaitSettledDocuments(t, r.database)
-				if blocks := r.checkBlocks(t, r.document); blocks != 2 {
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.UploadVerification(t, apitest.MarksVerification)
+				testserver.AwaitSettledDocuments(t, r.Database)
+				if blocks := r.CheckBlocks(t, r.Document); blocks != 2 {
 					t.Fatalf("the block index holds %d check blocks of the Verification document, want 2", blocks)
 				}
 			},
@@ -292,26 +155,26 @@ func markRows() []markRow {
 		},
 		{
 			name: "a check block of a Verification document whose words change marks the document's issue", issues: 1,
-			seed:   func(t *testing.T, r *marksRig) { r.uploadVerification(t, marksVerification) },
-			write:  func(t *testing.T, r *marksRig) { r.uploadVerification(t, marksVerificationReworded) },
+			seed:   func(t *testing.T, r *testserver.MarksRig) { r.UploadVerification(t, apitest.MarksVerification) },
+			write:  func(t *testing.T, r *testserver.MarksRig) { r.UploadVerification(t, marksVerificationReworded) },
 			marked: []string{"ACME-1"},
 		},
 		{
 			name: "a check block of a Verification document whose changed_version moves marks the document's issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) { r.uploadVerification(t, marksVerification) },
-			write: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) { r.UploadVerification(t, apitest.MarksVerification) },
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update document_blocks set changed_version = changed_version + 1
-					where artifact_id = $1::uuid and block_id = 'k1'`, r.document)
+					where artifact_id = $1::uuid and block_id = 'k1'`, r.Document)
 			},
 			marked: []string{"ACME-1"},
 		},
 		{
 			name: "a check block of a Verification document deleted marks the document's issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) { r.uploadVerification(t, marksVerification) },
-			write: func(t *testing.T, r *marksRig) {
-				r.uploadVerification(t, marksVerificationWithoutK2)
-				testserver.AwaitSettledDocuments(t, r.database)
-				if blocks := r.checkBlocks(t, r.document); blocks != 1 {
+			seed: func(t *testing.T, r *testserver.MarksRig) { r.UploadVerification(t, apitest.MarksVerification) },
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.UploadVerification(t, marksVerificationWithoutK2)
+				testserver.AwaitSettledDocuments(t, r.Database)
+				if blocks := r.CheckBlocks(t, r.Document); blocks != 1 {
 					t.Fatalf("the block index holds %d check blocks of the Verification document, want k1 alone", blocks)
 				}
 			},
@@ -319,12 +182,12 @@ func markRows() []markRow {
 		},
 		{
 			name: "a check block of a document that is no Verification document marks none", issues: 1,
-			seed: func(t *testing.T, r *marksRig) { r.uploadVerification(t, marksVerification) },
-			write: func(t *testing.T, r *marksRig) {
-				notes := apitest.UploadDocument(t, r.handler, "/api/v1/issues/ACME-1", "notes.md",
+			seed: func(t *testing.T, r *testserver.MarksRig) { r.UploadVerification(t, apitest.MarksVerification) },
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				notes := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/ACME-1", "notes.md",
 					":::check{#n1 surface=\"cli\" run=\"go test ./...\"}\nA check in a document of notes.\n:::\n").Artifact.ID
-				testserver.AwaitSettledDocuments(t, r.database)
-				if blocks := r.checkBlocks(t, notes); blocks != 1 {
+				testserver.AwaitSettledDocuments(t, r.Database)
+				if blocks := r.CheckBlocks(t, notes); blocks != 1 {
 					t.Fatalf("the block index holds %d check blocks of notes.md, want 1: the row would write nothing", blocks)
 				}
 			},
@@ -332,127 +195,139 @@ func markRows() []markRow {
 		},
 		{
 			name: "a pull_request_heads row inserted marks its issue", issues: 2,
-			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
 			},
 			marked: []string{"ACME-1"}, unmarked: []string{"ACME-2"},
 		},
 		{
 			name: "a pull_request_heads row's head_sha updated marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1") },
-			write: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+			},
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set head_sha = $1 where number = 70`, apitest.NewHeadCommit)
 			},
 			marked: []string{"ACME-1"},
 		},
 		{
 			name: "a pull_request_heads row closed marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1") },
-			write: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+			},
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set state = 'closed' where number = 70`)
 			},
 			marked: []string{"ACME-1"},
 		},
 		{
 			name: "a pull_request_heads row merged marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1") },
-			write: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+			},
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set state = 'merged' where number = 70`)
 			},
 			marked: []string{"ACME-1"},
 		},
 		{
 			name: "a pull_request_heads row given to another issue marks both issues", issues: 2,
-			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1") },
-			write: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+			},
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set issue_key = 'ACME-2' where number = 70`)
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
 		{
 			name: "a pull_request_heads row's repo updated marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1") },
-			write: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+			},
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set repo = $1 where number = 70`, marksMovedRepo)
 			},
 			marked: []string{"ACME-1"},
 		},
 		{
 			name: "a pull_request_heads row deleted marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) { r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1") },
-			write: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+			},
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `delete from pull_request_heads where number = 70`)
 			},
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "an open row inserted under another letter case marks the displaced row's issue " +
+			name: "an open head written under another letter case marks the issue its row had and the issue it has now, " +
 				"and leaves another repository's pull request of that number alone", issues: 3,
-			seed: func(t *testing.T, r *marksRig) {
-				r.otherProject(t)
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
-				r.head(t, marksOtherRepo, 70, apitest.HeadCommit, "open", "OTHR-1")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.OtherProject(t)
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+				r.Head(t, apitest.MarksOtherRepo, 70, apitest.HeadCommit, "open", "OTHR-1")
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-2")
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				headOntoItsRow(t, r, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-2")
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
-			name: "a closed row inserted under another letter case marks the displaced open row's issue " +
+			name: "a close written under another letter case marks the issue its open row had " +
 				"and the issue that links the pull request alone", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepoCased, 71, apitest.HeadCommit, "open", "ACME-1")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepoCased, 71, apitest.HeadCommit, "open", "ACME-1")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "closed", "")
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				headOntoItsRow(t, r, marksLinkedRepo, 71, apitest.HeadCommit, "closed", "")
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
 		{
 			name: "a head move of a pull request ACME-2 holds by a link alone marks ACME-2, and not an issue " +
 				"that links it from the pull request's own repository", issues: 3,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 				r.Exec(t, `update issues set repo = $1 where key = 'ACME-3'`, marksLinkedRepo)
-				r.link(t, "ACME-3", "https://github.com/Acme/Gadgets/pull/71")
+				r.Link(t, "ACME-3", "https://github.com/Acme/Gadgets/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set head_sha = $1 where number = 71`, apitest.NewHeadCommit)
 			},
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1", "ACME-3"},
 		},
 		{
 			name: "a close at the same head of a pull request ACME-2 holds by a link alone marks ACME-2", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set state = 'closed' where number = 71`)
 			},
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		},
 		{
 			name: "a merge of a pull request ACME-2 holds by a link alone marks ACME-2", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set state = 'merged' where number = 71`)
 			},
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		},
 		{
 			name: "a deletion of a pull request ACME-2 holds by a link alone marks ACME-2", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `delete from pull_request_heads where number = 71`)
 			},
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
@@ -460,49 +335,49 @@ func markRows() []markRow {
 		{
 			name: "a first insert, as merged, of a pull request ACME-2 links at the head of another pull request " +
 				"it links (a placement basis) marks ACME-2", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
-				r.link(t, "ACME-2", "https://github.com/"+marksBasisRepo+"/pull/72")
-				r.storedPass(t, "ACME-2", marksBasisRepo)
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+				r.Link(t, "ACME-2", "https://github.com/"+marksBasisRepo+"/pull/72")
+				r.StoredPass(t, "ACME-2", marksBasisRepo)
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksBasisRepo, 72, apitest.HeadCommit, "merged", "")
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksBasisRepo, 72, apitest.HeadCommit, "merged", "")
 			},
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		},
 		{
 			name: "a head move of a pull request that ACME-2 links in another letter case marks ACME-2", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set head_sha = $1 where number = 71`, apitest.NewHeadCommit)
 			},
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		},
 		{
 			name: "with repo_projects dropped, an attributed and a linked head move each mark their issue", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 				r.Exec(t, `drop table repo_projects`)
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set head_sha = $1`, apitest.NewHeadCommit)
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
 		{
 			name: "with repo_projects dropped, check_states_owe_pull_request marks the issues holding the open pull request", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 				r.Exec(t, `drop table repo_projects`)
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `select check_states_owe_pull_request($1, 71)`, marksLinkedRepo)
 			},
 			marked: []string{"ACME-1", "ACME-2"},
@@ -510,31 +385,31 @@ func markRows() []markRow {
 		{
 			name: "check_states_owe_pull_request of an open pull request marks its issue and the issue linking it, " +
 				"and leaves another repository's pull request of that number alone", issues: 3,
-			seed: func(t *testing.T, r *marksRig) {
-				r.otherProject(t)
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.OtherProject(t)
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
 				r.Exec(t, `update issues set repo = $1 where key = 'ACME-2'`, marksLinkedRepo)
-				r.link(t, "ACME-2", "https://github.com/"+marksOwnRepo+"/pull/70")
-				r.head(t, marksOtherRepo, 70, apitest.HeadCommit, "open", "OTHR-1")
+				r.Link(t, "ACME-2", "https://github.com/"+apitest.MarksOwnRepo+"/pull/70")
+				r.Head(t, apitest.MarksOtherRepo, 70, apitest.HeadCommit, "open", "OTHR-1")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `select check_states_owe_pull_request('Acme/Widgets', 70)`)
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
 			name: "an issue_external_links row naming a pull request inserted marks its issue", issues: 2,
-			write: func(t *testing.T, r *marksRig) {
-				r.link(t, "ACME-1", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.Link(t, "ACME-1", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
 			marked: []string{"ACME-1"}, unmarked: []string{"ACME-2"},
 		},
 		{
 			name: "an issue_external_links row's URL updated marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) {
-				r.link(t, "ACME-1", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Link(t, "ACME-1", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update issue_external_links set url = $1 where issue_key = 'ACME-1'`,
 					"https://github.com/"+marksLinkedRepo+"/pull/72")
 			},
@@ -542,36 +417,36 @@ func markRows() []markRow {
 		},
 		{
 			name: "an issue_external_links row naming a pull request deleted marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) {
-				r.link(t, "ACME-1", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Link(t, "ACME-1", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `delete from issue_external_links where issue_key = 'ACME-1'`)
 			},
 			marked: []string{"ACME-1"},
 		},
 		{
 			name: "an issue_external_links row naming no pull request inserted marks none", issues: 1,
-			write: func(t *testing.T, r *marksRig) {
-				r.link(t, "ACME-1", "https://github.com/"+marksLinkedRepo+"/issues/5")
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.Link(t, "ACME-1", "https://github.com/"+marksLinkedRepo+"/issues/5")
 			},
 			unmarked: []string{"ACME-1"},
 		},
 		{
 			name: "an update of issues.repo marks the issue and each issue below it holding an open head or a " +
 				"link to a pull request", issues: 5,
-			seed: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update issues set parent_key = 'ACME-1' where key in ('ACME-2', 'ACME-4')`)
 				r.Exec(t, `update issues set parent_key = 'ACME-2' where key = 'ACME-3'`)
-				r.head(t, marksOwnRepo, 69, apitest.HeadCommit, "open", "ACME-1")
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-2")
-				r.link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/71")
-				r.head(t, marksOwnRepo, 72, apitest.HeadCommit, "open", "ACME-5")
-				r.otherProject(t)
+				r.Head(t, apitest.MarksOwnRepo, 69, apitest.HeadCommit, "open", "ACME-1")
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-2")
+				r.Link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/71")
+				r.Head(t, apitest.MarksOwnRepo, 72, apitest.HeadCommit, "open", "ACME-5")
+				r.OtherProject(t)
 				r.Exec(t, `update issues set parent_key = 'ACME-1' where key = 'OTHR-1'`)
-				r.head(t, marksOtherRepo, 70, apitest.HeadCommit, "open", "OTHR-1")
+				r.Head(t, apitest.MarksOtherRepo, 70, apitest.HeadCommit, "open", "OTHR-1")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update issues set repo = $1 where key = 'ACME-1'`, marksLinkedRepo)
 			},
 			marked: []string{"ACME-1", "ACME-2", "ACME-3"}, unmarked: []string{"ACME-4", "ACME-5", "OTHR-1"},
@@ -579,110 +454,109 @@ func markRows() []markRow {
 		{
 			name: "an update of issues.parent_key marks the issue and each issue below it holding an open head or " +
 				"a link to a pull request", issues: 4,
-			seed: func(t *testing.T, r *marksRig) {
+			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update issues set repo = $1 where key = 'ACME-1'`, marksLinkedRepo)
 				r.Exec(t, `update issues set parent_key = 'ACME-2' where key in ('ACME-3', 'ACME-4')`)
-				r.head(t, marksLinkedRepo, 69, apitest.HeadCommit, "open", "ACME-1")
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-2")
-				r.link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/71")
+				r.Head(t, marksLinkedRepo, 69, apitest.HeadCommit, "open", "ACME-1")
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-2")
+				r.Link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update issues set parent_key = 'ACME-1' where key = 'ACME-2'`)
 			},
 			marked: []string{"ACME-2", "ACME-3"}, unmarked: []string{"ACME-1", "ACME-4"},
 		},
 		{
 			name: "an update of issues.project_key marks the issue and descendants holding an open head or a link", issues: 5,
-			seed: func(t *testing.T, r *marksRig) {
-				r.otherProject(t)
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
-				r.head(t, marksOwnRepo, 71, apitest.HeadCommit, "open", "ACME-2")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.OtherProject(t)
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+				r.Head(t, apitest.MarksOwnRepo, 71, apitest.HeadCommit, "open", "ACME-2")
 				r.Exec(t, `update issues set parent_key = 'ACME-2' where key in ('ACME-3', 'ACME-4', 'ACME-5')`)
-				r.head(t, marksOwnRepo, 72, apitest.HeadCommit, "open", "ACME-4")
-				r.link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/73")
+				r.Head(t, apitest.MarksOwnRepo, 72, apitest.HeadCommit, "open", "ACME-4")
+				r.Link(t, "ACME-3", "https://github.com/"+marksLinkedRepo+"/pull/73")
 				r.Exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.Exec(t, `update issues set project_key = $1 where key = 'ACME-2'`, marksOtherProject)
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.Exec(t, `update issues set project_key = $1 where key = 'ACME-2'`, apitest.MarksOtherProject)
 			},
 			marked: []string{"ACME-2", "ACME-3", "ACME-4"}, unmarked: []string{"ACME-1", "ACME-5", "OTHR-1"},
 		},
 		{
 			name: "an update of projects.default_repo marks each issue of the project holding an open head or a " +
 				"link to a pull request", issues: 3,
-			seed: func(t *testing.T, r *marksRig) {
-				r.otherProject(t)
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
-				r.head(t, marksOtherRepo, 72, apitest.HeadCommit, "open", "OTHR-1")
-				r.storedPass(t, "ACME-1", "")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.OtherProject(t)
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+				r.Head(t, apitest.MarksOtherRepo, 72, apitest.HeadCommit, "open", "OTHR-1")
+				r.StoredPass(t, "ACME-1", "")
 			},
-			write: func(t *testing.T, r *marksRig) {
-				testserver.SetDefaultRepository(t, r.handler, marksProject, marksMovedRepo)
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				testserver.SetDefaultRepository(t, r.Handler, apitest.MarksProject, marksMovedRepo)
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
 			name: "a pull_request_former_heads row inserted marks the issue of its pull request and the issue linking it", issues: 3,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
 				r.Exec(t, `update issues set repo = $1 where key = 'ACME-2'`, marksLinkedRepo)
-				r.link(t, "ACME-2", "https://github.com/"+marksOwnRepo+"/pull/70")
+				r.Link(t, "ACME-2", "https://github.com/"+apitest.MarksOwnRepo+"/pull/70")
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.formerHead(t, marksOwnRepo, 70, apitest.HeadCommit)
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3"},
 		},
 		{
 			name: "a pull_request_former_heads row deleted while its pull request is open, as a reopen prunes it, " +
 				"marks the issue of its pull request and the issue linking it", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
 				r.Exec(t, `update issues set repo = $1 where key = 'ACME-2'`, marksLinkedRepo)
-				r.link(t, "ACME-2", "https://github.com/"+marksOwnRepo+"/pull/70")
-				r.formerHead(t, marksOwnRepo, 70, apitest.HeadCommit)
+				r.Link(t, "ACME-2", "https://github.com/"+apitest.MarksOwnRepo+"/pull/70")
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `delete from pull_request_former_heads where number = 70`)
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
 		{
 			name: "a pull_request_former_heads row of a pull request that is not open marks none", issues: 1,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepo, 70, apitest.NewHeadCommit, "closed", "ACME-1")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "closed", "ACME-1")
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.formerHead(t, marksOwnRepo, 70, apitest.HeadCommit)
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 			},
 			unmarked: []string{"ACME-1"},
 		},
 		{
 			name: "a move of a pull request's row to another repository carries its former heads to the new key and marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
-				r.formerHead(t, marksOwnRepo, 70, apitest.HeadCommit)
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.Exec(t, `update pull_request_heads set repo = $1 where repo = $2 and number = 70`, marksMovedRepo, marksOwnRepo)
-				if heads, want := r.formerHeads(t), marksMovedRepo+"#70@"+apitest.HeadCommit; len(heads) != 1 || heads[0] != want {
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.Exec(t, `update pull_request_heads set repo = $1 where repo = $2 and number = 70`, marksMovedRepo, apitest.MarksOwnRepo)
+				if heads, want := r.FormerHeads(t), marksMovedRepo+"#70@"+apitest.HeadCommit; len(heads) != 1 || heads[0] != want {
 					t.Fatalf("after the move the former heads are %v, want [%s]", heads, want)
 				}
 			},
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "a close of a pull request deletes its former heads under every spelling and marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-1")
-				r.head(t, marksOwnRepo, 70, apitest.NewHeadCommit, "open", "")
-				r.formerHead(t, marksOwnRepoCased, 70, apitest.HeadCommit)
-				r.formerHead(t, marksOwnRepo, 70, apitest.MergeCommit)
+			name: "a close of a pull request deletes its former heads and marks its issue", issues: 1,
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.MergeCommit)
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.Exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, marksOwnRepoCased)
-				if heads := r.formerHeads(t); len(heads) != 0 {
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				r.Exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, apitest.MarksOwnRepo)
+				if heads := r.FormerHeads(t); len(heads) != 0 {
 					t.Fatalf("after the close the former heads are %v, want none", heads)
 				}
 			},
@@ -690,13 +564,13 @@ func markRows() []markRow {
 		},
 		{
 			name: "a delete of a pull request's row takes its former heads with it and marks its issue", issues: 1,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
-				r.formerHead(t, marksOwnRepo, 70, apitest.HeadCommit)
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `delete from pull_request_heads where number = 70`)
-				if heads := r.formerHeads(t); len(heads) != 0 {
+				if heads := r.FormerHeads(t); len(heads) != 0 {
 					t.Fatalf("after the delete the former heads are %v, want none", heads)
 				}
 			},
@@ -704,24 +578,24 @@ func markRows() []markRow {
 		},
 		{
 			name: "a head moved to another repository and closed in one write marks holders of both repositories", issues: 3,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
-				r.link(t, "ACME-3", "https://github.com/"+marksBasisRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+				r.Link(t, "ACME-3", "https://github.com/"+marksBasisRepo+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set repo = $1, state = 'closed' where number = 71`, marksBasisRepo)
 			},
 			marked: []string{"ACME-1", "ACME-2", "ACME-3"},
 		},
 		{
 			name: "check_states_owe_pull_request after the linked pull request was deleted marks none", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 				r.Exec(t, `delete from pull_request_heads where number = 71`)
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `select check_states_owe_pull_request($1, 71)`, marksLinkedRepo)
 			},
 			unmarked: []string{"ACME-1", "ACME-2"},
@@ -730,12 +604,12 @@ func markRows() []markRow {
 	for _, update := range ciOnlyColumns {
 		rows = append(rows, markRow{
 			name: "an update of pull_request_heads." + update.column + " alone marks none", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
+			write: func(t *testing.T, r *testserver.MarksRig) {
 				r.Exec(t, `update pull_request_heads set `+update.column+` = `+update.value)
 			},
 			unmarked: []string{"ACME-1", "ACME-2"},
@@ -747,25 +621,25 @@ func markRows() []markRow {
 	} {
 		rows = append(rows, markRow{
 			name: write.name + " and marks the linked-only holder ACME-2", issues: 2,
-			seed: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, "merged", "")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "merged", "")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
 			},
-			write:  func(t *testing.T, r *marksRig) { r.Exec(t, write.sql) },
+			write:  func(t *testing.T, r *testserver.MarksRig) { r.Exec(t, write.sql) },
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		})
 	}
 	for _, state := range []string{"open", "merged", "closed"} {
 		rows = append(rows, markRow{
-			name: "a " + state + " insert under another letter case displacing a merged row marks its attributed and linked holders", issues: 3,
-			seed: func(t *testing.T, r *marksRig) {
-				r.otherProject(t)
-				r.head(t, marksLinkedRepoCased, 71, apitest.HeadCommit, "merged", "ACME-1")
-				r.head(t, marksOtherRepo, 71, apitest.HeadCommit, "open", "OTHR-1")
-				r.link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
+			name: "a merged row written as " + state + " under another letter case marks its attributed and linked holders", issues: 3,
+			seed: func(t *testing.T, r *testserver.MarksRig) {
+				r.OtherProject(t)
+				r.Head(t, marksLinkedRepoCased, 71, apitest.HeadCommit, "merged", "ACME-1")
+				r.Head(t, apitest.MarksOtherRepo, 71, apitest.HeadCommit, "open", "OTHR-1")
+				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
-			write: func(t *testing.T, r *marksRig) {
-				r.head(t, marksLinkedRepo, 71, apitest.HeadCommit, state, "ACME-3")
+			write: func(t *testing.T, r *testserver.MarksRig) {
+				headOntoItsRow(t, r, marksLinkedRepo, 71, apitest.HeadCommit, state, "ACME-3")
 			},
 			marked: []string{"ACME-1", "ACME-2", "ACME-3"}, unmarked: []string{"OTHR-1"},
 		})
@@ -779,15 +653,15 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	for _, row := range markRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newMarksRig(t, row.issues)
+			r := testserver.NewMarksRig(t, row.issues)
 			if row.seed != nil {
 				row.seed(t, r)
 			}
-			testserver.AwaitSettledDocuments(t, r.database)
-			before := lastMark(t, r.database)
+			testserver.AwaitSettledDocuments(t, r.Database)
+			before := lastMark(t, r.Database)
 			row.write(t, r)
-			testserver.AwaitSettledDocuments(t, r.database)
-			requireMarks(t, marksAfter(t, r.database, before), row.marked, row.unmarked)
+			testserver.AwaitSettledDocuments(t, r.Database)
+			requireMarks(t, marksAfter(t, r.Database, before), row.marked, row.unmarked)
 		})
 	}
 
@@ -795,7 +669,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		t.Parallel()
 		database := migratedOver(t, checkStatesBackfillVersion-1, checkStatesBackfillVersion, "the check states backfill", []seedStatement{
 			{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
-				[]any{marksOwnRepo}},
+				[]any{apitest.MarksOwnRepo}},
 			{`insert into issues (key, project_key, number, title, created_by, rank) values
 				('ACME-1', 'ACME', 1, 'One', '{"kind":"user","id":"alice"}', 'U1'),
 				('ACME-2', 'ACME', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2'),
@@ -805,7 +679,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 				($1, 70, $3, 'open', 'ACME-1'),
 				($2, 71, $3, 'open', null),
 				($1, 72, $3, 'merged', 'ACME-3'),
-				($2, 73, $3, 'closed', null)`, []any{marksOwnRepo, marksLinkedRepo, apitest.HeadCommit}},
+				($2, 73, $3, 'closed', null)`, []any{apitest.MarksOwnRepo, marksLinkedRepo, apitest.HeadCommit}},
 			{`insert into issue_external_links (issue_key, url, kind) values
 				('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url'),
 				('ACME-4', 'https://github.com/' || $1 || '/pull/73', 'url')`, []any{marksLinkedRepoCased}},
@@ -944,28 +818,109 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{CiVerify: true})
 		standIn, client := newReconcileStandIn(t)
+		sentinel := rig.FileIssue(t, "An issue whose pull request no write of the verify touches")
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 72, eachHeadH3, "open", sentinel)
 		rig.ageHead(t, 70)
 		testserver.SettleOwed(t, rig.CheckStatesRig)
+		start := lastMark(t, rig.Database)
 		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "")
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
+		recordKey := cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
+		latest, err := rig.Listener.Bucket().Get(testnats.Context(t), recordKey)
+		if err != nil {
+			t.Fatalf("read the record of the head H1: %v", err)
+		}
+		rig.awaitWatchPast(t, 81)
+		var deadline time.Time
+		var attachedEarly, initialAttributed int
+		if err := rig.Database.Pool.QueryRow(testwait.Context(t), `select
+			(select coalesce(ci_record_expires_at, 'epoch') from pull_request_heads where repo = $1 and number = 70),
+			(select count(*) from check_states_owed where issue_key = $2 and id > $3),
+			(select count(*) from check_states_owed where issue_key = $4 and due_at <= now())`,
+			apitest.CiJobRepository, sentinel, start, rig.Issue).Scan(&deadline, &attachedEarly, &initialAttributed); err != nil {
+			t.Fatalf("read the CI record deadline of #70 and the marks of %s and %s: %v", sentinel, rig.Issue, err)
+		}
+		if attachedEarly != 0 {
+			t.Fatalf("after the run's first write of H1 began, %d marks of %s, whose pull request no write touches, were made: the CI record watch attached again, and an attach can skip a write of H1", attachedEarly, sentinel)
+		}
+		if want := latest.Created().Add(rig.Listener.Ttl).Truncate(time.Microsecond); deadline.Before(want) {
+			t.Fatalf("the CI record watch applied a later write but left the CI record deadline of #70 at %s, before the %s of the write of H1 at revision %d: it lost that write's update",
+				deadline.UTC().Format(time.RFC3339Nano), want.UTC().Format(time.RFC3339Nano), latest.Revision())
+		}
+		if initialAttributed == 0 {
+			t.Fatalf("the run's first observation of H1 left no due mark of %s before the push", rig.Issue)
+		}
 		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH4, rig.Issue, time.Now()), "the intake acknowledging the move to H4")
 		if head := rig.headOf(t, 70); head != eachHeadH4 {
 			t.Fatalf("#70 is at %.7s after the push, want H4", head)
 		}
 		testserver.SettleOwed(t, rig.CheckStatesRig)
-		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() {
-			rig.Record(99, eachHeadH2, apitest.CheckStatesJob, 991, "in_progress", "")
-			rig.awaitRecordProcessed(t, 99, eachHeadH2)
+		before := lastMark(t, rig.Database)
+		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() {})
+		verifyKey := "verify." + recordKey
+		testwait.Until(t, "the listener's verify request of the former head H1", func() (bool, bool) {
+			held := rig.Listener.Holds(verifyKey)
+			return held, held
 		})
-		wantEachMarked(t, rig, linked, 1, "the run's end at the former head")
-		testserver.SettleOwed(t, rig.CheckStatesRig)
+		rig.stopSummary()
+		rig.awaitWatchPast(t, 82)
+		var recovered, completedAttributed, completedLinks, dueAttributed, dueLinks int
+		if err := rig.Database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, before, sentinel, rig.Issue, linked).Scan(&recovered, &completedAttributed, &completedLinks, &dueAttributed, &dueLinks); err != nil {
+			t.Fatalf("count the marks of the run's completed write of H1: %v", err)
+		}
+		if recovered != 0 {
+			t.Fatalf("after the run's completed write of the former head H1 began, %d marks of %s, whose pull request no write touches, are due: the marks of every issue with an open head (an attach of the CI record watch) could stand in for the write's", recovered, sentinel)
+		}
+		if completedAttributed != 1 || completedLinks != 1 {
+			t.Fatalf("the run's completed write of the former head H1 left %d marks of %s and %d of %s before the verify, want 1 each", completedAttributed, rig.Issue, completedLinks, linked)
+		}
+		if dueAttributed != completedAttributed || dueLinks != completedLinks {
+			t.Fatalf("before the verify %d marks of %s and %d of %s are due in all, want only the %d and %d of the run's completed write of H1", dueAttributed, rig.Issue, dueLinks, linked, completedAttributed, completedLinks)
+		}
+		var watermark int64
+		drain := eventuallyContext(t)
+		testwait.Eventually(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() bool {
+			testserver.SettleOwed(t, rig.CheckStatesRig)
+			var left int
+			if err := rig.Database.Pool.QueryRow(drain,
+				`select count(*) filter (where due_at <= now()), coalesce(max(id), 0) from check_states_owed`).Scan(&left, &watermark); err != nil {
+				t.Fatalf("read the marks left before the verify: %v", err)
+			}
+			return left == 0
+		})
+		writes := watchCommittedWrites(t, rig.Listener.Conn, recordKey)
 		reconciler := rig.Reconciler(t, client, nil)
-		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
-			reconciler.Verify(t.Context())
-			marks := [2]int{dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked)}
-			return marks, marks[0] > 0 && marks[1] > 0
+		testwait.Until(t, "the verify pass's retirement of the former head H1", func() (bool, bool) {
+			reconciler.Verify(testwait.Context(t))
+			retired := !rig.Listener.Holds(verifyKey)
+			return retired, retired
 		})
-		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
+		if stopped := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 {
+			t.Fatalf("the verify of the former head left its record %+v, want the episode stopped once without a claim", stopped)
+		}
+		if stops := writes.since(t); len(stops) != 1 {
+			t.Fatalf("the verify of the former head committed %d writes of the record of H1 after the baseline (revisions %v), want its one stop", len(stops), stops)
+		}
+		rig.awaitWatchPast(t, 83)
+		var attached, attributed, links, allAttributed, allLinks int
+		if err := rig.Database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, watermark, sentinel, rig.Issue, linked).Scan(&attached, &attributed, &links, &allAttributed, &allLinks); err != nil {
+			t.Fatalf("count the marks since the verify began: %v", err)
+		}
+		if attached != 0 {
+			t.Fatalf("the CI record watch attached again during the verify of the former head: it left %d marks of %s, whose pull request no write touches, want none", attached, sentinel)
+		}
+		if attributed != 1 || links != 1 {
+			t.Fatalf("the verify of the former head left %d marks of %s and %d of %s, want 1 each", attributed, rig.Issue, links, linked)
+		}
+		if allAttributed != attributed || allLinks != links {
+			t.Fatalf("the verify of the former head left %d due marks of %s and %d of %s in all, want the %d and %d it made", allAttributed, rig.Issue, allLinks, linked, attributed, links)
+		}
 		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
@@ -1020,6 +975,139 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			return marks, marks[0] > 0 && marks[1] > 0
 		})
 	})
+}
+
+// committedWrites reads each write that JetStream commits to one key of the listener's CI
+// bucket after watchCommittedWrites. The bucket keeps one entry for each key, so a write that a
+// later write replaces can be gone before a read or a watch reaches it. The test's own stream
+// therefore republishes each write of the key once it is stored, with the sequence of the key's
+// write before it (Nats-Last-Sequence), and since reads the writes back as one unbroken chain
+// from the key's revision at the start.
+type committedWrites struct {
+	js     jetstream.JetStream
+	key    string
+	from   uint64
+	writes chan *natsgo.Msg
+}
+
+// committedWritesHeld is the number of republished writes the channel holds unread. NATS drops a
+// write that finds it full, and the chain then fails the test: a dropped write is never uncounted.
+const committedWritesHeld = 64
+
+func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committedWrites {
+	t.Helper()
+	ctx := testnats.Context(t)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	stream, err := js.Stream(ctx, "KV_"+bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the stream of the CI bucket: %v", err)
+	}
+	inbox := natsgo.NewInbox()
+	writes := make(chan *natsgo.Msg, committedWritesHeld)
+	sub, err := conn.ChanSubscribe(inbox, writes)
+	if err != nil {
+		t.Fatalf("subscribe to the writes of %s: %v", key, err)
+	}
+	testcleanup.Add(t, func() { _ = sub.Unsubscribe() })
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush the subscription to the writes of %s: %v", key, err)
+	}
+	config := stream.CachedInfo().Config
+	config.RePublish = &jetstream.RePublish{Source: "$KV." + bus.CIStateBucket + "." + key, Destination: inbox}
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		t.Fatalf("republish the writes of %s: %v", key, err)
+	}
+	w := &committedWrites{js: js, key: key, writes: writes}
+	w.from = w.revision(t)
+	return w
+}
+
+func (w *committedWrites) revision(t *testing.T) uint64 {
+	t.Helper()
+	ctx := testnats.Context(t)
+	kv, err := w.js.KeyValue(ctx, bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the CI bucket: %v", err)
+	}
+	entry, err := kv.Get(ctx, w.key)
+	if err != nil {
+		t.Fatalf("read %s: %v", w.key, err)
+	}
+	return entry.Revision()
+}
+
+// since returns the revisions of the writes committed to the key after watchCommittedWrites,
+// up to the key's revision now, in order. A write whose predecessor is not the write read
+// before it fails the test: a write of the key was not read. A write that is not republished
+// within testwait.Eventually's bound (a minute, or a second before the test binary's deadline,
+// also under -test.timeout 0) fails the test as well.
+func (w *committedWrites) since(t *testing.T) []uint64 {
+	t.Helper()
+	last := w.revision(t)
+	var writes []uint64
+	for at := w.from; at < last; {
+		var msg *natsgo.Msg
+		testwait.Eventually(t, fmt.Sprintf("the republished write of %s after revision %d, up to revision %d", w.key, at, last), func() bool {
+			select {
+			case msg = <-w.writes:
+				return true
+			default:
+				return false
+			}
+		})
+		seq, _ := strconv.ParseUint(msg.Header.Get(jetstream.SequenceHeader), 10, 64)
+		if seq <= w.from {
+			continue
+		}
+		if before, _ := strconv.ParseUint(msg.Header.Get(jetstream.LastSequenceHeader), 10, 64); before != at {
+			t.Fatalf("the write of %s at revision %d follows revision %d, and the write read before it is at %d: a write of the key was not read", w.key, seq, before, at)
+		}
+		writes = append(writes, seq)
+		at = seq
+	}
+	return writes
+}
+
+// awaitWatchPast writes a CI record of the pull request number, whose open head at H2 only this
+// call writes and no issue holds, and waits for the CI record watch to apply it: only that apply
+// sets the head's CI record deadline. The watch applies the bucket's writes one at a time in their
+// stream order, so once it applied this one it had applied every earlier write the stream still
+// held when the watch read it, unless it attached again in between, and each attach marks every
+// issue with an open head. The bucket keeps one entry for each key, so a write that a later write
+// of its key replaced before the watch read it is never applied; the later write carries its
+// facts. The wait is testwait.Eventually's, which gives up after a minute, or a second before the
+// test binary's deadline where that is sooner, so it ends also under -test.timeout 0, and each of
+// its readings ends by eventuallyContext.
+func (r *ciSettlementRig) awaitWatchPast(t *testing.T, number int) {
+	t.Helper()
+	apitest.WriteHead(t, r.Database, apitest.CiJobRepository, number, eachHeadH2, "open", "")
+	r.Record(number, eachHeadH2, "barrier-job", uint64(900+number), "in_progress", "")
+	reading := eventuallyContext(t)
+	testwait.Eventually(t, fmt.Sprintf("the CI record watch applying the write of #%d", number), func() bool {
+		var applied bool
+		if err := r.Database.Pool.QueryRow(reading, `select ci_record_expires_at is not null from pull_request_heads
+			where repo = $1 and number = $2`, apitest.CiJobRepository, number).Scan(&applied); err != nil {
+			t.Fatalf("read the CI record deadline of #%d: %v", number, err)
+		}
+		return applied
+	})
+}
+
+// eventuallyContext bounds the readings of a testwait.Eventually wait that starts now: it ends five
+// seconds after Eventually's minute, or at the test's give-up time where that is sooner, so a
+// reading that blocks cannot hold the wait past its bound, also under -test.timeout 0.
+func eventuallyContext(t *testing.T) context.Context {
+	t.Helper()
+	end := time.Now().Add(time.Minute + 5*time.Second)
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded && giveUp.Before(end) {
+		end = giveUp
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	testcleanup.Add(t, cancel)
+	return ctx
 }
 
 type seedStatement struct {
@@ -1079,7 +1167,7 @@ func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
 		{`insert into issues (key, project_key, number, title, created_by, rank) values
 			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`, nil},
 		{`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values
-			('ACME-1', $1, $2, 1)`, []any{marksOwnRepo, apitest.HeadCommit}},
+			('ACME-1', $1, $2, 1)`, []any{apitest.MarksOwnRepo, apitest.HeadCommit}},
 		{`insert into check_state_serials (issue_key, serial) values ('ACME-1', 1)`, nil},
 	})
 	hub := startCheckStatesHub(t, database)

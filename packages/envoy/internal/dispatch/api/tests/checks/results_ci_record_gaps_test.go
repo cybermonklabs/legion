@@ -78,7 +78,7 @@ func TestOnlyTheNamesAGapTouchesReadUnread(t *testing.T) {
 	requireCIRecordGaps(t, database, repo, stuckHead, cievents.Gap{SuiteID: 750, Reason: cievents.GapSuiteRunning})
 
 	apitest.DeliverCIRuns(t, rig, repo, shortHead, []map[string]any{apitest.CompletedRun(711, "unit-tests", "success")})
-	rig.ActionsRun(repo, shortHead, "lint", 721, 720, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+	rig.ActionsRun(repo, shortHead, "lint", 721, 720, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: shortHead, ID: 720, Count: 2, RunID: 7720,
 		Path: ".github/workflows/lint.yaml", StartedAt: apitest.CiTime(t, apitest.CiAttemptStartedAt)})
 	requireCIRecordGaps(t, database, repo, shortHead, cievents.Gap{SuiteID: 720, Reason: cievents.GapSuiteShort})
@@ -98,7 +98,7 @@ func TestOnlyTheNamesAGapTouchesReadUnread(t *testing.T) {
 			ciRecordLacks(shortHead, repo, 71, "integration")+"check suite 720 counts more runs of its newest attempt than the record holds")
 	}
 
-	rig.ActionsRun(repo, shortHead, "lint-race", 722, 720, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+	rig.ActionsRun(repo, shortHead, "lint-race", 722, 720, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	requireCIRecordGaps(t, database, repo, shortHead)
 	for _, route := range testserver.CiReadsRoutes {
 		checks := route.Checks(t, handler, short)
@@ -247,7 +247,7 @@ func TestALateSuiteFactMarksTheStatesOwed(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-			rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 9001, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+			rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 9001, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 			apitest.ApplyCIEnvelopes(t, rig.Database.Pool, ciLateEpoch, &ciLateSeq, ciLateWorkflowRun(t, apitest.CiJobRepository, apitest.EachHeadH1, 9001, 79001))
 			requireCIRecordGaps(t, rig.Database, apitest.CiJobRepository, apitest.EachHeadH1, cievents.Gap{SuiteID: 9001, Reason: cievents.GapSuiteMissing})
 			apitest.WantEvents(t, "k3 while suite 9001's completion is missing", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1),
@@ -342,7 +342,7 @@ func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 	settler := rig.SettlerOf(t, (*api.ServerDepsForTest(served)), "check states counted", core.CheckStatesHooksForTest{})
 
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 9001, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+	rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 9001, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	requireCIRecordGaps(t, rig.Database, apitest.CiJobRepository, apitest.EachHeadH1, cievents.Gap{SuiteID: 9001, Reason: cievents.GapSuiteRunning})
 	apitest.WantEvents(t, "k3 at a head whose record is not whole", apitest.EventsOfCheck(testserver.SettleOwedBy(t, rig.Database, settler), "k3", apitest.EachHeadH1),
 		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "unknown", Reason: "read_failed"})
@@ -383,7 +383,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 		apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="go-checks"`)+"\n"+
 			apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="lint"`)+"\n"+
 			apitest.CiCheckBlock("c3", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciApprovalCheck.Name+`"`))
-	apitest.StoreCIChecksMap(t, database, repo, ciMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
+	apitest.StoreCIChecksMap(t, database, repo, apitest.CiMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue)
 	apitest.DeliverCIRuns(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, "go-checks", "success")})
 	deliverCIRunsAlone(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "lint", "success")})

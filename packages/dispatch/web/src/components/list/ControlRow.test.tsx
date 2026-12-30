@@ -8,6 +8,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../../__tests__/chips-line";
 import { precedes } from "../../__tests__/document-order";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { expectSameElements } from "../../__tests__/same-elements";
 import {
   installResizeObserver,
@@ -20,6 +21,8 @@ import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
+import { pressArmed } from "../focus-place";
+import { armBarFor } from "../narrow-bar";
 import {
   ControlRow,
   type ControlRowProps,
@@ -44,6 +47,13 @@ function chip(name: string): HTMLElement {
 
 function queryChip(name: string): HTMLElement | null {
   return screen.queryByRole("button", { name: `Remove ${name} filter` });
+}
+
+function focusName(): string | null {
+  const focused = document.activeElement;
+  return focused === null || focused === document.body
+    ? "the page"
+    : focused.getAttribute("aria-label");
 }
 
 function lineChips(): string[] {
@@ -1475,6 +1485,164 @@ test("a line that widens takes back the chips that now fit, and one that narrows
     sizes.resize();
     expect(lineChips()).toEqual(["Alpha", "Beta"]);
     expect(screen.getByRole("button", { name: "2 more filters" })).toHaveTextContent("+2 more");
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("a focused chip that folds into +N more hands the focus to +N more when the reader's key or window narrows the line, and to nothing when the line narrows by itself", async () => {
+  for (const [by, focused, width, focus] of [
+    ["a key", "Delta", 300, "2 more filters"],
+    ["a key, in a frame drawn once its press is over", "Delta", 300, "2 more filters"],
+    ["the window", "Delta", 300, "2 more filters"],
+    ["the window, once +N more is measured", "Gamma", 360, "2 more filters"],
+    ["the line alone", "Delta", 300, "the page"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const restore = layOutLine(room, FOUR);
+    const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
+    let restoreWindow = () => {};
+    try {
+      act(() => chip(focused).focus());
+      if (by.startsWith("a key")) act(() => armBarFor(document.activeElement));
+      if (by.endsWith("press is over")) {
+        await afterFrameAndTasks();
+        expect(pressArmed()).toBe(false);
+      }
+      room.width = width;
+      if (by.startsWith("the window")) restoreWindow = resizeWindow(window.innerWidth - 140);
+      sizes.resize();
+      expect(lineChips()).toEqual(["Alpha", "Beta"]);
+      await afterFrameAndTasks();
+      expect([by, focusName()]).toEqual([by, focus]);
+    } finally {
+      view.unmount();
+      restoreWindow();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("a focused chip that a change of the chips folds away hands the focus to nothing, also after a key of the reader's whose press is over", async () => {
+  const drawn = (names: readonly string[]) => (
+    <Bar chips={names.map((label) => ({ label, remove: () => undefined }))} />
+  );
+  const before = ["Alpha", "Beta", "Gamma", "Delta"];
+  for (const [change, width] of [
+    ["a chip joins and leaves the focused one no room", 430],
+    ["a chip joins, and +1 more, once measured, takes the focused one's room", 440],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 460 };
+    const restore = layOutLine(room, { ...FOUR, Epsilon: 100 });
+    const view = render(drawn(before));
+    try {
+      act(() => chip("Delta").focus());
+      act(() => armBarFor(document.activeElement));
+      room.width = width;
+      sizes.resize();
+      await afterFrameAndTasks();
+      expect([change, pressArmed(), focusName()]).toEqual([change, false, "Remove Delta filter"]);
+      view.rerender(drawn([...before, "Epsilon"]));
+      expect([change, lineChips()]).toEqual([change, ["Alpha", "Beta", "Gamma"]]);
+      await afterFrameAndTasks();
+      expect([change, focusName()]).toEqual([change, "the page"]);
+    } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("+N more that goes hands its focus to the last chip in the line when the reader widens the line, and to Filter when they narrow the bar below 640 px", async () => {
+  for (const [change, line, bar, focus] of [
+    ["the line widens", 440, 0, "Remove Delta filter"],
+    ["the bar narrows", 300, 390, "Filter · 4"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const row = { width: 0 };
+    const restore = layOutLine(room, FOUR, row);
+    const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
+    const step = async (measure: () => void) => {
+      act(() => armBarFor(document.activeElement));
+      measure();
+      sizes.resize();
+      await afterFrameAndTasks();
+      return focusName();
+    };
+    try {
+      act(() => chip("Delta").focus());
+      expect([change, await step(() => (room.width = 300))]).toEqual([change, "2 more filters"]);
+      const after = await step(() => {
+        room.width = line;
+        row.width = bar;
+      });
+      expect([change, after]).toEqual([change, focus]);
+    } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("the focus that the bar hands to +N more, to Filter or to More asks for no scroll", () => {
+  for (const [from, bar, to] of [
+    ["Remove Delta filter", 0, "2 more filters"],
+    ["Remove Delta filter", 390, "Filter · 4"],
+    ["New document", 390, "More"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const row = { width: 0 };
+    const restore = layOutLine(room, FOUR, row);
+    const view = render(
+      <Bar
+        chips={Object.keys(FOUR).map((label) => ({ label, remove: () => undefined }))}
+        narrowings={Object.keys(FOUR)}
+      />
+    );
+    const button = (name: string) => screen.getByRole("button", { name });
+    act(() => button(from).focus());
+    const moves = watchMoves();
+    try {
+      act(() => armBarFor(document.activeElement));
+      room.width = 300;
+      row.width = bar;
+      sizes.resize();
+      expect(button(to)).toHaveFocus();
+      expect([to, moves.focused.map(({ options }) => options), moves.scrolled.length]).toEqual([
+        to,
+        [{ preventScroll: true }],
+        0,
+      ]);
+    } finally {
+      moves.restore();
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("a focused chip hands the focus to Filter when the reader's key narrows the bar below 640 px", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 1280 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar />);
+  try {
+    act(() => chip("Type: Question").focus());
+    act(() => armBarFor(document.activeElement));
+    bar.width = 390;
+    sizes.resize();
+    expect(queryChip("Type: Question")).toBeNull();
+    expect(within(row()).getByRole("button", { name: "Filter · 1" })).toHaveFocus();
   } finally {
     view.unmount();
     restore();

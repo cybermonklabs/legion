@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -26,7 +26,7 @@ func ciRunNumberRows(column string) []storetest.CheckRow {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	var rows []storetest.CheckRow
 	for _, value := range []int64{-1, 0, 1, 2} {
-		run := oauthwire.CIRun{
+		run := cipheroauth.CIRun{
 			Repository: repo, WorkflowRef: repo + "/.github/workflows/check.yml@refs/heads/main",
 			Ref: "refs/heads/main", SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunnerEnvironment: "github-hosted",
 			RunID: "1", RunAttempt: "1", CheckRunID: "1",
@@ -40,7 +40,7 @@ func ciRunNumberRows(column string) []storetest.CheckRow {
 		case "run_id":
 			run.RunID = number
 		}
-		_, err := oauthwire.ParseCIRun(run)
+		_, err := cipheroauth.ParseCIRun(run)
 		rows = append(rows, storetest.CheckRow{Name: number, Values: map[string]any{column: value}, Go: err == nil})
 	}
 	return rows

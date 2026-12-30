@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -41,6 +42,7 @@ type IDRoute struct {
 	NoNotFound      bool
 	BlockNotFound   apicode.Code
 	Reason          string
+	Opaque          bool
 }
 
 func Resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
@@ -73,7 +75,8 @@ func (rule ScopeRule) String() string {
 type RouteDecl struct {
 	Method      string
 	Pattern     string
-	Sight       sightClass
+	Sight       SightClassForAPI
+	OwnerRules  []store.OwnerRule
 	Description string
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
 
@@ -126,6 +129,8 @@ type RouteDecl struct {
 	RefuseKey         func(s *Server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	Reread            keyedReread
 	AnswerHoldsSecret bool
+
+	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) bool
 
 	StatusChangeForm    bool
 	AnswersLatency      bool
@@ -208,6 +213,10 @@ func ReplyQuoteDescription(field, code string) string {
 		field, code)
 }
 
+func CommentQuoteDescription() string {
+	return ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " A quote of a block of a generated status comment that names an issue the writer may not see is 400 INVALID_COMMENT."
+}
+
 func BlockIndexOwedDescription(what, naming string) string {
 	return fmt.Sprintf("%s of a document whose block index is owed - its newest version is not indexed - is 409 BLOCK_INDEX_OWED with Retry-After: %d, naming %s",
 		what, BlockIndexOwedRetryAfter, naming)
@@ -220,7 +229,7 @@ func ThreadPageDescription(entries, filters string) string {
 		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
 }
 
-type registeredDecl struct {
+type RegisteredDecl struct {
 	Decl RouteDecl `json:"-" dispatch:"private"`
 	Ref  RouteRef  `json:"-" dispatch:"private"`
 }
@@ -230,14 +239,14 @@ type RegisteredRow struct {
 	Ref RouteRef `json:"-" dispatch:"private"`
 }
 
-func (pair RouteRegistries) SortedDeclarations() []registeredDecl {
-	var declared []registeredDecl
+func (pair RouteRegistries) SortedDeclarations() []RegisteredDecl {
+	var declared []RegisteredDecl
 	for _, registry := range []*routeRegistry{pair.Api, pair.V1Legacy} {
 		for index, decl := range registry.declarations() {
-			declared = append(declared, registeredDecl{Decl: decl, Ref: RouteRef{Module: registry.Module, Index: index}})
+			declared = append(declared, RegisteredDecl{Decl: decl, Ref: RouteRef{Module: registry.Module, Index: index}})
 		}
 	}
-	slices.SortFunc(declared, func(left, right registeredDecl) int { return byPatternThenMethod(left.Decl, right.Decl) })
+	slices.SortFunc(declared, func(left, right RegisteredDecl) int { return byPatternThenMethod(left.Decl, right.Decl) })
 	return declared
 }
 

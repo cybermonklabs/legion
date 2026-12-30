@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -27,7 +28,6 @@ type ReasoningNode struct {
 	Tuples               []graphstore.Tuple    `json:"-" dispatch:"private"`
 }
 
-// again under the issue's owner lock (refuseGoneFarEnds): the lens a lens is triggered by.
 type ReasoningWrite struct {
 	ReasoningCaller `dispatch:"private"`
 	Issue           string          `json:"-" dispatch:"private"`
@@ -42,44 +42,64 @@ func LockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 	return project, err
 }
 
-func LockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []string) error {
+// UnlockedDocuments are the ref_keys of the documents a write names and does not hold the owners of.
+type UnlockedDocuments map[string]struct{}
+
+// Hold is whether address names a block of one of the documents.
+func (d UnlockedDocuments) Hold(address string) bool {
+	document, ok := checkDocument(address)
+	_, unlocked := d[document]
+	return ok && unlocked
+}
+
+func checkDocument(address string) (refKey string, ok bool) {
+	kind, id, ok := DecodeNodeAddress(address)
+	if !ok || kind != refs.BlockNodeKind {
+		return "", false
+	}
+	refKey, _, ok = strings.Cut(id, "#")
+	return refKey, ok
+}
+
+// LockReasoningOwners locks the owner of issue and of each document of checks that reader finds. The
+// write refuses a check of a document it did not find then as an absent check, even where a later
+// read finds it, since a prevented_by needs its check's document held.
+func LockReasoningOwners(ctx context.Context, tx pgx.Tx, reader model.Actor, issue string, checks []string) (UnlockedDocuments, error) {
 	if err := RefuseMissingIssue(ctx, tx, issue); err != nil {
-		return err
+		return nil, err
 	}
 	owners := events.OwnerRows{}
 	owners.Add(issue, "")
-	documents := make(map[string]struct{}, len(checks))
+	unlocked := make(UnlockedDocuments, len(checks))
 	for _, check := range checks {
-		kind, id, ok := DecodeNodeAddress(check)
-		if !ok || kind != refs.BlockNodeKind {
-			continue
-		}
-		if document, _, held := strings.Cut(id, "#"); held {
-			documents[document] = struct{}{}
+		if document, ok := checkDocument(check); ok {
+			unlocked[document] = struct{}{}
 		}
 	}
-	if len(documents) > 0 {
-		rows, err := tx.Query(ctx, `
-			select id::text, coalesce(issue_key, '') from artifacts where ref_key = any($1)
-		`, slices.Collect(maps.Keys(documents)))
+	if len(unlocked) > 0 {
+		viewer, err := refs.ViewerArg(reader)
 		if err != nil {
-			return fmt.Errorf("read the documents of the checks the write names: %w", err)
+			return nil, err
 		}
-		var id, issueKey string
-		if _, err := pgx.ForEachRow(rows, []any{&id, &issueKey}, func() error {
+		rows, err := tx.Query(ctx, `
+			select a.id::text, coalesce(a.issue_key, ''), a.ref_key from artifacts a
+			where a.ref_key = any($1) and `+access.DocumentClause("a", "$2"),
+			slices.Collect(maps.Keys(unlocked)), viewer)
+		if err != nil {
+			return nil, fmt.Errorf("read the documents of the checks the write names: %w", err)
+		}
+		var id, issueKey, refKey string
+		if _, err := pgx.ForEachRow(rows, []any{&id, &issueKey, &refKey}, func() error {
 			owners.Add(issueKey, id)
+			delete(unlocked, refKey)
 			return nil
 		}); err != nil {
-			return fmt.Errorf("read the documents of the checks the write names: %w", err)
+			return nil, fmt.Errorf("read the documents of the checks the write names: %w", err)
 		}
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return unlocked, events.LockOwnerRows(ctx, tx, owners)
 }
 
-// each node's parent again and refuses one the store holds gone (refuseGoneParents), 409
-// NODE_GONE, and one that stands on a document its delete marked (refuseDeletedDocumentParents),
-// 410 ARTIFACT_DELETED, and each far end the route found under the issue (refuseGoneFarEnds), 404
-// waits for that lock (refuseGoneFarEnds). A caller whose write asserts a prevented_by first takes
 func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) ([]graphstore.Node, error) {
 	written := make([]graphstore.Node, len(write.Nodes))
 	for index, node := range write.Nodes {
@@ -104,13 +124,7 @@ func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) (
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseGoneParents(ctx, tx, write.Nodes); err != nil {
-		return nil, err
-	}
-	if err := refuseDeletedDocumentParents(ctx, tx, write.Nodes); err != nil {
-		return nil, err
-	}
-	if err := refuseGoneFarEnds(ctx, tx, write.Issue, write.FarEnds); err != nil {
+	if err := ReasoningWriteRefusal(ctx, tx, write); err != nil {
 		return nil, err
 	}
 
@@ -157,7 +171,6 @@ func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) (
 			}
 		}
 	}
-	// refuseGoneNode names a gone parent (goneEndError): a document by its ref_key, a block by its
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		if noRow := (*graphstore.NoDocumentRowError)(nil); errors.As(err, &noRow) {
 			return nil, goneEndError(StoredEnd{Kind: noRow.ToKind, Id: noRow.ToID})
@@ -167,9 +180,17 @@ func WriteReasoningNodes(ctx context.Context, tx pgx.Tx, write ReasoningWrite) (
 	return written, nil
 }
 
-// refuseGoneParents is the 409 NODE_GONE of a write of nodes one of whose parents the store holds
-// (refuseGoneNode). The route found each parent present before it took that lock, and a write that
-func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []ReasoningNode) error {
+func ReasoningWriteRefusal(ctx context.Context, q Queryer, write ReasoningWrite) error {
+	if err := refuseGoneParents(ctx, q, write.Nodes); err != nil {
+		return err
+	}
+	if err := refuseDeletedDocumentParents(ctx, q, write.Nodes); err != nil {
+		return err
+	}
+	return refuseGoneFarEnds(ctx, q, write.Issue, write.FarEnds)
+}
+
+func refuseGoneParents(ctx context.Context, q Queryer, nodes []ReasoningNode) error {
 	read := make(map[StoredEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
 		read[StoredEnd{Kind: node.Kind, Id: node.Id}] = true
@@ -180,7 +201,7 @@ func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []ReasoningNode) er
 			continue
 		}
 		read[parent] = true
-		if err := refuseGoneNode(ctx, tx, parent); err != nil {
+		if err := refuseGoneNode(ctx, q, parent); err != nil {
 			return err
 		}
 	}
@@ -192,8 +213,7 @@ var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_
 	join artifact_deletions mark on mark.artifact_id = stood.id
 	where stood.ref_key = ` + refs.StandingDocumentSQL(`$1`, `$2`) + ` and mark.deleted_at is not null`
 
-// refuseDeletedDocumentParents is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write of
-func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []ReasoningNode) error {
+func refuseDeletedDocumentParents(ctx context.Context, q Queryer, nodes []ReasoningNode) error {
 	read := make(map[StoredEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
 		read[StoredEnd{Kind: node.Kind, Id: node.Id}] = true
@@ -204,19 +224,18 @@ func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []Reason
 			continue
 		}
 		read[parent] = true
-		if err := RefuseDeletedStandingDocument(ctx, tx, parent); err != nil {
+		if err := RefuseDeletedStandingDocument(ctx, q, parent); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// refuseDeletedStandingDocument is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write on
-func RefuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end StoredEnd) error {
+func RefuseDeletedStandingDocument(ctx context.Context, q Queryer, end StoredEnd) error {
 	var document model.Artifact
 	var deletedAt *time.Time
 	var deletedBy []byte
-	err := tx.QueryRow(ctx, deletedStandingDocumentQuery, end.Kind, end.Id).
+	err := q.QueryRow(ctx, deletedStandingDocumentQuery, end.Kind, end.Id).
 		Scan(&document.Slug, &document.Name, &deletedAt, &deletedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -230,9 +249,8 @@ func RefuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end StoredEnd
 	return ArtifactDeletedError(document)
 }
 
-// refuseGoneNode is the 409 NODE_GONE of a write on the node the store keys as end, where its row
-func refuseGoneNode(ctx context.Context, tx pgx.Tx, end StoredEnd) error {
-	gone, err := StoredGone(ctx, tx, end)
+func refuseGoneNode(ctx context.Context, q Queryer, end StoredEnd) error {
+	gone, err := StoredGone(ctx, q, end)
 	if err != nil || !gone {
 		return err
 	}
@@ -247,10 +265,9 @@ func goneEndError(end StoredEnd) error {
 	return NodeGone(kind, address)
 }
 
-// refuseGoneFarEnds is the 404 NOT_FOUND of a write one of whose tuples points at a far end the
-func refuseGoneFarEnds(ctx context.Context, tx pgx.Tx, issue string, ends []NamedEnd) error {
+func refuseGoneFarEnds(ctx context.Context, q Queryer, issue string, ends []NamedEnd) error {
 	for _, end := range ends {
-		gone, err := StoredGone(ctx, tx, end.Stored())
+		gone, err := StoredGone(ctx, q, end.Stored())
 		if err != nil {
 			return err
 		}
@@ -264,9 +281,9 @@ func refuseGoneFarEnds(ctx context.Context, tx pgx.Tx, issue string, ends []Name
 var storedGoneQuery = `select ` + refs.GoneOrStaleRow(`held`) + `
 	from graph_nodes held where held.kind = $1 and held.id = $2`
 
-func StoredGone(ctx context.Context, tx pgx.Tx, end StoredEnd) (bool, error) {
+func StoredGone(ctx context.Context, q Queryer, end StoredEnd) (bool, error) {
 	var gone bool
-	err := tx.QueryRow(ctx, storedGoneQuery, end.Kind, end.Id).Scan(&gone)
+	err := q.QueryRow(ctx, storedGoneQuery, end.Kind, end.Id).Scan(&gone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -282,7 +299,6 @@ const (
 	PointerRetarget = "retarget"
 )
 
-// gave, which the write reads again under the issue's owner lock (refuseGoneFarEnds): the lens of a
 type ReasoningPointer struct {
 	Issue        string           `json:"-" dispatch:"private"`
 	Action       string           `json:"-" dispatch:"private"`
@@ -291,9 +307,6 @@ type ReasoningPointer struct {
 	FarEnds      []NamedEnd       `json:"-" dispatch:"private"`
 }
 
-// (refuseGoneNode), as a gone parent is for writeReasoningNodes; one that stands on a document its
-// (refuseDeletedStandingDocument), as such a parent is; and a far end of farEnds a write took gone
-// is the route's 404 (refuseGoneFarEnds), while one that stands on a deleted document is no node
 func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointer) error {
 	if _, err := LockIssueOwner(ctx, tx, write.Issue); err != nil {
 		return err
