@@ -153,13 +153,48 @@ while IFS= read -r -d '' path; do
   git show "HEAD:$path" > "$work/.changes/unreleased/${path##*/}"
 done < "$work/fragments"
 if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]; then
+  pre_build_args=()
+  if [ -n "$pre_build_script" ]; then
+    pre_build_args=(--pre-build "$pre_build_script")
+  fi
   if [ "$previous" = 0.0.0 ]; then
-    content_decision=changed
-  else
-    pre_build_args=()
-    if [ -n "$pre_build_script" ]; then
-      pre_build_args=(--pre-build "$pre_build_script")
+    # Check whether the package already exists on npm (manual first publication
+    # without a GitHub release tag).  When the registry holds a version whose
+    # bytes match the current source, skip instead of allocating a redundant
+    # patch.  When the bytes differ, plan normally.
+    npm_published=''
+    for name in "${npm_packages[@]}"; do
+      if npm_result=$(npm view --json --prefer-online "$name" version 2>/dev/null); then
+        npm_published=$(jq -er 'strings' <<< "$npm_result") || true
+        if [ -n "$npm_published" ]; then break; fi
+      fi
+    done
+    if [ -n "$npm_published" ]; then
+      npm_prev_dest="$work/npm-prev"
+      mkdir -p "$npm_prev_dest"
+      npm_downloaded=false
+      for name in "${npm_packages[@]}"; do
+        if npm pack "$name@$npm_published" --pack-destination "$npm_prev_dest" >/dev/null 2>&1; then
+          npm_downloaded=true
+          break
+        fi
+      done
+      if $npm_downloaded; then
+        npm_prev_tgz=("$npm_prev_dest"/*.tgz)
+        content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" --previous-tarball "${npm_prev_tgz[0]}" "$package" "${npm_packages[@]}") || {
+          printf 'release-plan.sh: pack comparison against npm %s failed for %s\n' "$npm_published" "$package" >&2
+          exit 1
+        }
+        if [ "$content_decision" = unchanged ]; then
+          previous=$npm_published
+        fi
+      else
+        content_decision=changed
+      fi
+    else
+      content_decision=changed
     fi
+  else
     content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
       printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
       exit 1
@@ -175,7 +210,9 @@ version=''
 if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
   if [ -s "$work/fragments" ]; then
     git show "HEAD:$package/.changie.yaml" > "$work/.changie.yaml"
-    touch "$work/.changes/$previous.md"
+    version_ext=$(sed -n 's/^versionExt:[[:space:]]*//p' "$work/.changie.yaml")
+    : "${version_ext:=md}"
+    touch "$work/.changes/$previous.$version_ext"
     version=$(cd "$work" && changie next auto)
   fi
   if [ "$#" -gt 0 ]; then

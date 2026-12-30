@@ -2347,6 +2347,93 @@ esac
         self.assertEqual(output.get("resolved_version"), "0.0.0",
                           f"expected previous as resolved_version on skip, got: {result.stdout}")
 
+    def test_manual_npm_publication_without_tag_compares_against_registry(self):
+        """When npm has a version but no GitHub release tag exists (manual first
+        publication), the automatic planner compares packed content against the
+        registry archive.  Identical bytes skip with resolved_version set to the
+        npm version.  Changed bytes allocate a version past npm's."""
+        workspace = self.work / "npm-no-tag"
+        workspace.mkdir()
+        origin = workspace / "origin.git"
+        repo = workspace / "repo"
+        git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(origin)],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "clone", str(origin), str(repo)],
+                        capture_output=True, check=True, env=git_env)
+        shutil.copytree(SCRIPTS.parent.parent / "plugins" / "pi-cipher", repo / "plugins" / "pi-cipher",
+                         symlinks=True, ignore=shutil.ignore_patterns("BUILD.bazel", "test", "node_modules"))
+        subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@test",
+                         "commit", "-m", "init"], capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "push"], capture_output=True, check=True, env=git_env)
+        notes = workspace / "notes.md"
+        bin_dir = workspace / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text("#!/usr/bin/env bash\nexit 1\n")
+        (bin_dir / "gh").chmod(0o755)
+        # npm stub: view returns 0.0.1, pack creates a minimal tarball.
+        npm_calls = workspace / "npm-calls.log"
+        (bin_dir / "npm").write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" >> "' + str(npm_calls) + '"\n'
+            'case "$1" in\n'
+            '  view) printf \'"0.0.1"\\n\' ;;\n'
+            '  pack)\n'
+            '    dest=""\n'
+            '    for arg in "$@"; do\n'
+            '      if [ "$prev" = "--pack-destination" ]; then dest="$arg"; fi\n'
+            '      prev="$arg"\n'
+            '    done\n'
+            '    mkdir -p "$dest"\n'
+            '    tdir=$(mktemp -d)\n'
+            '    mkdir -p "$tdir/package"\n'
+            '    printf \'{"name":"@sjawhar/pi-cipher","version":"0.0.1"}\\n\' > "$tdir/package/package.json"\n'
+            '    tar -czf "$dest/sjawhar-pi-cipher-0.0.1.tgz" -C "$tdir" package\n'
+            '    rm -rf "$tdir"\n'
+            '    ;;\n'
+            '  *) printf \'{"error":{"code":"EUNKNOWN"}}\\n\'; exit 1 ;;\n'
+            'esac\n')
+        (bin_dir / "npm").chmod(0o755)
+        # Copy release-plan.sh to a temp scripts dir so we can place a
+        # controlled release-pack-decision.sh alongside it.
+        plan_scripts = workspace / "scripts"
+        plan_scripts.mkdir()
+        shutil.copy(SCRIPTS / "release-plan.sh", plan_scripts / "release-plan.sh")
+        for decision in ("unchanged", "changed"):
+            with self.subTest(decision=decision):
+                npm_calls.unlink(missing_ok=True)
+                notes.unlink(missing_ok=True)
+                (plan_scripts / "release-pack-decision.sh").write_text(
+                    '#!/usr/bin/env bash\nprintf "%s\\n" "' + decision + '"\n')
+                (plan_scripts / "release-pack-decision.sh").chmod(0o755)
+                result = subprocess.run(
+                    ["bash", str(plan_scripts / "release-plan.sh"),
+                     "pi-cipher-v", "plugins/pi-cipher", str(notes),
+                     "--npm", "@sjawhar/pi-cipher"],
+                    capture_output=True, text=True, cwd=str(repo),
+                    env=git_env | {"GITHUB_REPOSITORY": "example/project",
+                                   "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+                output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+                if decision == "unchanged":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.get("skip"), "true",
+                                     f"identical bytes must skip, got: {result.stdout}")
+                    self.assertEqual(output.get("previous"), "0.0.1",
+                                     f"previous must be the npm version, got: {result.stdout}")
+                    self.assertEqual(output.get("resolved_version"), "0.0.1",
+                                     f"resolved_version must be the npm version, got: {result.stdout}")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.get("skip"), "false",
+                                     f"changed bytes must plan, got: {result.stdout}")
+                    self.assertEqual(output.get("version"), "0.0.2",
+                                     f"version must be past npm, got: {result.stdout}")
+                    self.assertEqual(output.get("previous"), "0.0.0",
+                                     f"previous must stay 0.0.0, got: {result.stdout}")
+                    self.assertEqual(output.get("resolved_version"), "0.0.2",
+                                     f"resolved_version must match version, got: {result.stdout}")
+
     def test_noisy_prebuild_does_not_alter_decision(self):
         """Prebuild stdout must not appear in the captured decision."""
         workspace = self.work / "noisy-prebuild"
