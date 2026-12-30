@@ -546,7 +546,7 @@ func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool,
 func windowPushMovesBase(p map[string]string) (string, bool) {
 	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
 	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
-		(forced == "" && before != "" && after != "" && before != after)
+		(forced == "" && before != "" && before != after)
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
 	return branch, isBranch && branch != "" && moved
 }
