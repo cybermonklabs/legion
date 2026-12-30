@@ -12,6 +12,7 @@ import {
   createHandoff,
   createIssueArtifact,
   createMessage,
+  getIssueEvents,
 } from "./api";
 import { indexedBlockAsk } from "./editor";
 import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
@@ -50,12 +51,24 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
     { body: `The comment says 2026-03-08T06:30:00Z. ${readingText(world)}` },
     readingAgent
   );
-  await createMessage(
+  const sessionMessage = await createMessage(
     world.host.key,
     { body: "The message says 2026-03-08T06:30:00Z." },
     readingAgent
   );
-  await createMessage(world.host.key, { body: "The human says 2026-03-08T06:30:00Z." });
+  const humanMessage = await createMessage(world.host.key, {
+    body: "The human says 2026-03-08T06:30:00Z.",
+  });
+  const events = (await getIssueEvents(world.host.key)).filter(
+    (event) => event.type === "message.created"
+  );
+  const sessionEvent = events.find((event) => event.payload.id === sessionMessage.id);
+  const humanEvent = events.find((event) => event.payload.id === humanMessage.id);
+  if (sessionEvent === undefined || humanEvent === undefined) {
+    throw new Error("Activity did not return both stored message events");
+  }
+  expect(sessionEvent.actor).toMatchObject(readingAgent.actor);
+  expect(humanEvent.actor.kind).toBe("user");
 
   await page.goto(`/issues/${world.host.key}/activity`);
   const row = page
@@ -75,14 +88,17 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   await expect(comment.locator(utc)).toHaveCount(0);
 
   const activity = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
-  const message = activity.filter({ hasText: "The message says" });
-  await expect(message.locator(utc)).toBeVisible();
-  const human = activity.filter({ hasText: "The human says" });
-  await expect(human).toContainText("2026-03-08T06:30:00Z");
-  await expect(human.locator(utc)).toHaveCount(0);
+  const message = activity.locator(`[data-event-seq="${sessionEvent.seq}"]`);
+  const human = activity.locator(`[data-event-seq="${humanEvent.seq}"]`);
+  await expect(message).toContainText("sent a message");
+  await expect(human).toContainText("sent a message");
   await message.getByRole("button", { name: "Pin" }).click();
   const pinnedMessage = margin.locator("article").filter({ hasText: "The message says" });
   await expect(pinnedMessage.locator(utc)).toBeVisible();
+  await human.getByRole("button", { name: "Pin" }).click();
+  const pinnedHuman = margin.locator("article").filter({ hasText: "The human says" });
+  await expect(pinnedHuman).toContainText("2026-03-08T06:30:00Z");
+  await expect(pinnedHuman.locator(utc)).toHaveCount(0);
 });
 
 // SLOW(>=2s): the reading world's seeding and an ask, then one cold load of the Activity tab;
