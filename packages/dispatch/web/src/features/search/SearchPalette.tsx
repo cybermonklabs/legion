@@ -996,6 +996,7 @@ function PaletteDialog({
       return;
     }
     if (row.kind === "offer") {
+      if (row.id === NEW_ISSUE_OPTION_ID && press !== "plain") return;
       if (row.id === ASK_OPTION_ID) {
         toPanel(searchText);
         return;
