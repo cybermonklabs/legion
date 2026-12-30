@@ -1,0 +1,8 @@
+{
+  "properties": {
+    "hold_ms": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}
