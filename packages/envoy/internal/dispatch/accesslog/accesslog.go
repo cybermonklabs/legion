@@ -163,6 +163,7 @@ type recorder struct {
 	searchKey              string
 	searchShape            string
 	searchFallback         string
+	overloadRefusal        string
 	searchDegraded         string
 	searchDegradedCause    string
 	nearCopy, relatedCheck notedStep
@@ -1116,6 +1117,19 @@ func NoteReadShape(ctx context.Context, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteOverloadRefusal records that the request's answer refuses work to stay within a limit, under
+// the refusal's error code, which OverloadRefusalsMetric counts once for the answer. A later call
+// replaces the earlier.
+func NoteOverloadRefusal(ctx context.Context, code string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.overloadRefusal = code
+	rec.mu.Unlock()
+}
+
 // CutSource is where the cut of a past-time request came from. Zero means no cut.
 type CutSource uint8
 
@@ -1770,6 +1784,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
+	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
 	status, closed := rec.status, rec.closedByClient.Load()
 	switch {
@@ -1787,6 +1802,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			observed = http.StatusInternalServerError
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
+	}
+	if rec.observer != nil && overloadRefusal != "" {
+		rec.observer.refused(rec.method, rec.route, status, overloadRefusal)
 	}
 	if rec.observer != nil && rec.priorities.api != 0 {
 		observed := status
