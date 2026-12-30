@@ -175,7 +175,9 @@ esac
 exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        self.write('.github/scripts/ci-required.py', SCRIPT.read_text())
+        selector = SCRIPT.read_text().replace(
+            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//scripts:known_failure',", 1)
+        self.write('.github/scripts/ci-required.py', selector)
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
@@ -265,15 +267,15 @@ source file //scripts:BUILD
 source file //pkg:BUILD.bazel
 source file //pkg/nested:BUILD
 source file //scripts:BUILD
-sh_test rule //scripts:sub_architect_test
-sh_test rule //scripts:sub_architect_test_extra
+sh_test rule //scripts:known_failure
+sh_test rule //scripts:known_failure_extra
 sh_test rule //pkg/nested:unit_shard_2
 sh_test rule //:root_test
 sh_test rule //pkg/nested:unit
 ''')
         self.assertEqual(['//:root_test', '//pkg/nested:unit', '//pkg/nested:unit_shard_2',
-                          '//scripts:sub_architect_test_extra'], result.stdout.splitlines())
-        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+                          '//scripts:known_failure_extra'], result.stdout.splitlines())
+        self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertNotIn('bun_test_e2e_guide_links', result.stderr)
         query = (self.root / 'query').read_text()
         self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
@@ -344,7 +346,7 @@ sh_test rule //pkg/nested:unit
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
         target = f'//{model}:formal_model_dispatch_fence'
-        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'store', 'processes')]:
+        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'api/core', 'store', 'processes')]:
             self.write(package + '/BUILD.bazel')
             self.write(package + '/changed.go')
         self.write(model + '/BUILD.bazel')
@@ -362,6 +364,22 @@ go_test rule //{root}/store:store_test
                           '//packages/envoy:go_vet_linux'], self.select(head, rows).stdout.splitlines())
         self.assertNotIn(f'Changed package: //{model}', self.select(head, rows).stderr)
         self.assertEqual('', self.select(head, f'source file //{root}/store:BUILD.bazel\n', mode=('larger',)).stdout)
+
+    def test_a_change_of_the_api_core_alone_selects_the_fence_model(self):
+        root = 'packages/envoy/internal/dispatch'
+        model = root + '/legion/fencemodel'
+        target = f'//{model}:formal_model_dispatch_fence'
+        for package in (root + '/api/core', model):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(root + '/api/core/legion_fence.go')
+        head = self.commit()
+        rows = f'''source file //{root}/api/core:BUILD.bazel
+source file //{model}:BUILD.bazel
+service_test rule {target}
+'''
+        self.comparison(rows)
+        self.assertIn(target, self.select(head, rows).stdout.splitlines())
 
     def test_missing_fence_package_does_not_hide_ordinary_tests(self):
         package = 'packages/envoy/internal/dispatch/legion'
@@ -900,12 +918,12 @@ sh_test rule //pkg/new:moved
         self.write('scripts/BUILD', 'changed')
         head = self.commit()
         build = 'source file //scripts:BUILD\n'
-        rows = build + 'sh_test rule //scripts:sub_architect_test\nsh_test rule //scripts:manual\n'
+        rows = build + 'sh_test rule //scripts:known_failure\nsh_test rule //scripts:manual\n'
         tags = {'//scripts:manual': ['manual']}
         self.comparison(rows, tags)
         result = self.select(head, rows, tags=tags)
         self.assertEqual('', result.stdout)
-        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+        self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertEqual('', self.select(head, build).stdout)
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):

@@ -11,6 +11,7 @@ import { PaneHead } from "../inbox/reading-view-slots";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { handoffTitle } from "./handoff-rows";
+import { ConversationPin } from "./ThreadActions";
 
 export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode {
   const fieldsId = useId();
@@ -22,6 +23,7 @@ export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode
           <CopyRefButton
             route={{ handoffId: handoff.id, key: handoff.issue_key, kind: "handoff" }}
           />
+          <ConversationPin id={handoff.id} issueKey={handoff.issue_key} kind="handoff" />
         </PaneHead>
       }
       label="Selected handoff"

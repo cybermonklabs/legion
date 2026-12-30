@@ -12,7 +12,3 @@ var (
 var (
 	InvalidRepository = both("INVALID_REPOSITORY", http.StatusBadRequest, "The repository named is not written as owner/name.")
 )
-
-var (
-	NothingToAge = both("NOTHING_TO_AGE", http.StatusNotFound, "No durable GitHub state matches the GitHub state test hook's aging.")
-)
