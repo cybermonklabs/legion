@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 // The raw table events.bus keeps the copy. The deliveries go in as the reader inserts them, one
 // message at a time, with the table's merges stopped, so no merge hides a second row. The control
 // is a push to a tag named body: its own subject ends in ".body" too, and the typed table keeps it.
+// The typed table also leaves out repository cache notifications, which the raw table keeps.
 //
 //nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestTheTypedDeliveriesLeaveOutTheBodyCopy(t *testing.T) {
@@ -55,23 +57,47 @@ func TestTheTypedDeliveriesLeaveOutTheBodyCopy(t *testing.T) {
 	if len(tagPush) != 1 || tagPush[0].Topic == bodySubject || !strings.HasSuffix(tagPush[0].Topic, ".body") {
 		t.Fatalf("control: the listener's envelopes of the push to tag body: %+v; want one, whose own subject ends in .body", tagPush)
 	}
-	for _, envelope := range append(opened, tagPush...) {
+	envelopes := append(opened, tagPush...)
+	var wantTyped []string
+	for _, envelope := range []contracts.Envelope{opened[0], tagPush[0]} {
+		wantTyped = append(wantTyped, envelope.DedupeKey+"\t"+envelope.Topic)
+	}
+	for _, input := range []contracts.GithubEnvelopeInput{
+		{Event: "push", Delivery: "cache-copy-branch", EventID: "branch",
+			Body: map[string]any{"ref": "refs/heads/main", "after": "2222222222222222222222222222222222222222", "repository": repository.body()}},
+		{Event: "repository", Delivery: "cache-copy-rename", EventID: "rename",
+			Body: map[string]any{"action": "renamed", "repository": repository.body()}},
+		{Event: "repository", Delivery: "cache-copy-transfer", EventID: "transfer",
+			Body: map[string]any{"action": "transferred", "repository": repository.body()}},
+	} {
+		original := contracts.GithubEnvelope(input)
+		input.EventID += "-copy"
+		copy, ok := contracts.GithubRepositoryCacheEnvelope(input)
+		if !ok || copy.Topic != "notifications.github.repository_cache" || copy.DedupeKey != original.DedupeKey {
+			t.Fatalf("the listener's cache copy of %s = %+v (%v); want a copy with the delivery's key", input.Delivery, copy, ok)
+		}
+		envelopes = append(envelopes, original, copy)
+		wantTyped = append(wantTyped, original.DedupeKey+"\t"+original.Topic)
+	}
+	var wantRaw []string
+	for _, envelope := range envelopes {
+		wantRaw = append(wantRaw, envelope.Topic)
 		if err := store.Client(telemetrytest.Connect).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+busRows(t, []contracts.Envelope{envelope})); err != nil {
 			t.Fatalf("insert %s as the reader: %v", envelope.Topic, err)
 		}
 	}
-	if got, want := store.Query(t, telemetrytest.Admin, "SELECT subject FROM events.bus WHERE startsWith(subject, 'notifications.github.') ORDER BY subject"),
-		opened[1].Topic+"\n"+opened[0].Topic+"\n"+tagPush[0].Topic; got != want {
-		t.Fatalf("events.bus holds the subjects %q, want every envelope's, the body copy's among them: %q", got, want)
+	slices.Sort(wantRaw)
+	if got, want := store.Query(t, telemetrytest.Admin, "SELECT subject FROM events.bus WHERE startsWith(subject, 'notifications.github.') ORDER BY subject"), strings.Join(wantRaw, "\n"); got != want {
+		t.Fatalf("events.bus holds the subjects %q, want every envelope's, including the copies: %q", got, want)
 	}
-	if got, want := store.Query(t, telemetrytest.Admin, "SELECT fact_key, subject FROM events.github_deliveries ORDER BY fact_key"),
-		"github.body-copy-opened\t"+opened[0].Topic+"\ngithub.body-copy-tag\t"+tagPush[0].Topic; got != want {
+	slices.Sort(wantTyped)
+	if got, want := store.Query(t, telemetrytest.Admin, "SELECT fact_key, subject FROM events.github_deliveries ORDER BY fact_key, subject"), strings.Join(wantTyped, "\n"); got != want {
 		t.Errorf("events.github_deliveries holds (fact_key, subject):\n%s\nwant each delivery once, on its own subject:\n%s", got, want)
 	}
-	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.github_deliveries_public WHERE delivery_id = 'body-copy-opened'"); got != "1" {
-		t.Errorf("legion_reader reads %s rows of the opened pull request, want 1", got)
+	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.github_deliveries_public"); got != "5" {
+		t.Errorf("legion_reader reads %s GitHub deliveries, want 5", got)
 	}
-	if got := store.Query(t, telemetrytest.Admin, "SELECT sum(row_count) FROM events.bus_freshness WHERE lane = 'github'"); got != "2" {
-		t.Errorf("events.bus_freshness counts %s rows of GitHub's lane, want the 2 deliveries", got)
+	if got := store.Query(t, telemetrytest.Admin, "SELECT sum(row_count) FROM events.bus_freshness WHERE lane = 'github'"); got != "5" {
+		t.Errorf("events.bus_freshness counts %s rows of GitHub's lane, want 5", got)
 	}
 }
