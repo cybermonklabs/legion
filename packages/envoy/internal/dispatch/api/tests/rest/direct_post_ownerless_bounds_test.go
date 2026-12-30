@@ -30,46 +30,61 @@ import (
 
 // TestAReplyNamesOnlyADirectPostItsWriterReads: once a conversation is private, a person outside it
 // who names its post in a reply is answered as for an id that no post holds, also on the repeat of
-// the request's key, and stores nothing. The person who began it still replies there.
+// the request's key and with a block or a quote of the post, and stores nothing. The person who began
+// it still replies there.
 func TestAReplyNamesOnlyADirectPostItsWriterReads(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
 	rig.PrivateConversations(t)
 	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A post of alice's private conversation"))
-	for _, route := range []struct{ version, collection, field, refusal string }{
-		{"v1", "messages", "in_reply_to", "MESSAGE_INPUT"},
-		{"v2", "messages", "in_reply_to", "MESSAGE_INPUT"},
-		{"v1", "comments", "reply_to", "INVALID_COMMENT"},
-		{"v2", "comments", "reply_to", "INVALID_COMMENT"},
+	var block string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select block_id from item_blocks where comment_id = $1`, post).Scan(&block); err != nil {
+		t.Fatalf("read the post's block: %v", err)
+	}
+	for _, route := range []struct{ version, collection, field, blockField, refusal string }{
+		{"v1", "messages", "in_reply_to", "in_reply_to_block", "MESSAGE_INPUT"},
+		{"v2", "messages", "in_reply_to", "in_reply_to_block", "MESSAGE_INPUT"},
+		{"v1", "comments", "reply_to", "reply_to_block", "INVALID_COMMENT"},
+		{"v2", "comments", "reply_to", "reply_to_block", "INVALID_COMMENT"},
 	} {
-		t.Run(route.version+" "+route.collection, func(t *testing.T) {
-			reply := func(login, named, key string) *httptest.ResponseRecorder {
-				request := apitest.UnreadableStateAtABrowser(login)(t, http.MethodPost, "/api/"+route.version+"/agents/"+apitest.DirectSession+"/"+route.collection,
-					map[string]any{"body": apitest.DirectText("A reply"), "delivery": "btw", route.field: named})
-				request.Header.Set(contracts.IdempotencyKeyHeader, key)
-				response := httptest.NewRecorder()
-				rig.Handler.ServeHTTP(response, request)
-				return response
-			}
-			before, missing := directPostCount(t, rig), uuid.NewString()
-			hiddenKey, unknownKey := uuid.NewString(), uuid.NewString()
-			for _, turn := range []string{"first", "repeated"} {
-				hidden, unknown := reply("mallory", post, hiddenKey), reply("mallory", missing, unknownKey)
-				if code, _ := apitest.UnreadableRowRefusal(hidden); hidden.Code != http.StatusBadRequest || code != route.refusal {
-					t.Errorf("the %s reply to a post its writer does not read: status=%d body=%s, want 400 %s", turn, hidden.Code, hidden.Body.String(), route.refusal)
+		for what, naming := range map[string]map[string]any{
+			"the post": {}, "its block": {route.blockField: block}, "a quote of it": {route.blockField: block, "quote": "alice's private"},
+			"a quote it lacks": {route.blockField: block, "quote": "no such words"},
+		} {
+			t.Run(route.version+" "+route.collection+" naming "+what, func(t *testing.T) {
+				reply := func(login, named, key string) *httptest.ResponseRecorder {
+					body := map[string]any{"body": apitest.DirectText("A reply"), "delivery": "btw", route.field: named}
+					maps.Copy(body, naming)
+					request := apitest.UnreadableStateAtABrowser(login)(t, http.MethodPost, "/api/"+route.version+"/agents/"+apitest.DirectSession+"/"+route.collection, body)
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					response := httptest.NewRecorder()
+					rig.Handler.ServeHTTP(response, request)
+					return response
 				}
-				if hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() || apitest.Replayed(hidden) != apitest.Replayed(unknown) {
-					t.Errorf("the %s reply to a post its writer does not read answers %d %s (replayed %t), and one to an unknown id %d %s (replayed %t), want one answer", turn,
-						hidden.Code, hidden.Body.String(), apitest.Replayed(hidden), unknown.Code, unknown.Body.String(), apitest.Replayed(unknown))
+				before, missing := directPostCount(t, rig), uuid.NewString()
+				hiddenKey, unknownKey := uuid.NewString(), uuid.NewString()
+				for _, turn := range []string{"first", "repeated"} {
+					hidden, unknown := reply("mallory", post, hiddenKey), reply("mallory", missing, unknownKey)
+					if code, _ := apitest.UnreadableRowRefusal(hidden); hidden.Code != http.StatusBadRequest || code != route.refusal {
+						t.Errorf("the %s reply to a post its writer does not read: status=%d body=%s, want 400 %s", turn, hidden.Code, hidden.Body.String(), route.refusal)
+					}
+					if hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() || apitest.Replayed(hidden) != apitest.Replayed(unknown) {
+						t.Errorf("the %s reply to a post its writer does not read answers %d %s (replayed %t), and one to an unknown id %d %s (replayed %t), want one answer", turn,
+							hidden.Code, hidden.Body.String(), apitest.Replayed(hidden), unknown.Code, unknown.Body.String(), apitest.Replayed(unknown))
+					}
 				}
-			}
-			if after := directPostCount(t, rig); after != before {
-				t.Errorf("the refused replies stored rows: %s, then %s", before, after)
-			}
-			if taken := reply("alice", post, uuid.NewString()); taken.Code != http.StatusCreated {
-				t.Errorf("the reply of the person who began the conversation: status=%d body=%s, want 201", taken.Code, taken.Body.String())
-			}
-		})
+				if after := directPostCount(t, rig); after != before {
+					t.Errorf("the refused replies stored rows: %s, then %s", before, after)
+				}
+				want := http.StatusCreated
+				if naming["quote"] == "no such words" {
+					want = http.StatusNotFound
+				}
+				if own := reply("alice", post, uuid.NewString()); own.Code != want {
+					t.Errorf("the reply of the person who began the conversation: status=%d body=%s, want %d", own.Code, own.Body.String(), want)
+				}
+			})
+		}
 	}
 }
 

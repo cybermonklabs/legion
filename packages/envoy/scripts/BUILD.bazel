@@ -17,6 +17,24 @@ load(":lastseqfault.bzl", "lastseqfault_tests")
 _RELEASE_ONE_COMMIT = PINS["RELEASE_ONE_BASE_COMMIT"] if PINS["RELEASE_ONE_BASE_COMMIT"] == PINS["RELEASE_ONE_LISTENER_COMMIT"] else fail("RELEASE_ONE_BASE_COMMIT and RELEASE_ONE_LISTENER_COMMIT must match: the release-1 builds share one source")
 
 tool_harness_test(
+    name = "corpus_copy_test",
+    size = "small",
+    src = "corpus-copy.test.sh",
+    data = [
+        "corpus-copy.sh",
+        "corpus-copy-tables.txt",
+        "testdata/corpus-copy/versions.sql",
+        "//bazel/sh:load-function.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    services = ["postgres_dispatch"],
+    tools = [
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
     name = "daemon_release_gate_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",

@@ -407,7 +407,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
 				stamped = true
 				mark = rig.Listened.Mark()
-				dispatchenvoy.WithGoogleIdentity("envoy-listener")(api.ServerDepsForTest(rig.Served).Envoy)
+				dispatchenvoy.WithGoogleIdentity("envoy-listener")(api.ServerDepsForTest(rig.Served).Envoy.(*dispatchenvoy.Client))
 			})
 			type result struct {
 				outcome model.IntentOutcome
