@@ -41,6 +41,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cmdtest",
