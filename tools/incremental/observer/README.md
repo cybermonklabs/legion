@@ -268,5 +268,23 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   clock; and a file that has its old content again at the end, where the unit read it in between.
 - **A file with two names, and a directory that is mounted at two places.** A program that compares inodes sees that two paths
   are one thing. For directories the record asks for each link on the way, which says it. For these two no question does.
+- **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
+  just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
+  kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
+  50 ms is read at the first look and again at the end, and the record is incomplete where the two are not the same. Two changes
+  right after each other can go unnoticed there if the second one brings back what was there before, or if that clock is
+  more than 50 ms behind.
+- **A write that goes on behind the time of its file.** A file gets its time as a `write` begins. So at the first look at a
+  file of a stranger the recorder asks the kernel, by a lease, whether somebody has it open for writing or mapped so. If so, it
+  reads the file then and again at the end, and the record is incomplete where the two are not the same. For the moment of that
+  question, some microseconds, a stranger who opens the file for writing waits, and one who opens it with `O_NONBLOCK` is refused.
+  - The kernel tells only the owner of a file and who has `CAP_LEASE`, and some file systems have no leases. There a file counts
+    as written to for ten seconds after its time and one more for each 4 MB of it. A single write that takes longer, or one
+    through a map, goes unnoticed.
+  - Who maps a file for writing after the look moves its time with the first change of a page. On `tmpfs`, and on a mount that
+    `virtiofs` or the like brings in, that is not always so, and such a change goes unnoticed.
+  - A writer on another machine that shares the mount is seen only by the time of the file.
+- **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
+  there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

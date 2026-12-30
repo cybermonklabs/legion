@@ -49,11 +49,24 @@ pub fn is_since((seconds, nanos): (i64, i64), since: SystemTime) -> bool {
     (seconds + step, nanos) >= time_of(since)
 }
 
-/// Whether a file that had this time when somebody looked at it can change again and keep the time. `looked` is from before that
-/// look, and what was read after it may be kept for the file's stamp only where this says no: a later change could be behind
-/// the reader.
-pub fn is_young(changed: (i64, i64), looked: SystemTime) -> bool {
-    is_since(changed, looked - 5 * TICK)
+/// Whether what had this time at a look before `now` can change again and keep the time, where the system does not say it
+/// ([`crate::start::tells`]).
+fn is_young(changed: (i64, i64), now: SystemTime) -> bool {
+    is_since(changed, now - 5 * TICK)
+}
+
+/// Reads something of a file, and says beside it whether that may be kept for the file's stamp: a later change moves the stamp
+/// then, also one behind the reader. `changed` is the time that the file had at a look before the read. Whatever is kept for a
+/// stamp is read by this, so the look can't come after it.
+pub fn read_for<T>(path: &Path, changed: (i64, i64), read: impl FnOnce() -> T) -> (T, bool) {
+    let tells = crate::start::tells(path, changed).unwrap_or_else(|| !is_young(changed, SystemTime::now()));
+    (read(), tells)
+}
+
+/// Whether the `write` that gave a file of this size this time can still go on at `looked`. A file gets its time as a write
+/// begins. One call writes 2 GiB at most, and here it gets ten seconds and one more for each 4 MB of the file.
+pub fn can_go_on(changed: (i64, i64), size: u64, looked: SystemTime) -> bool {
+    is_since(changed, looked - Duration::from_secs(10) - Duration::from_millis(size.min(1 << 31) / 4000))
 }
 
 /// Where the times of file systems can be had.
