@@ -352,6 +352,13 @@ func MultipartRequest(t testing.TB, handler http.Handler, target string, fields 
 	return response
 }
 
+// slotTable is the one table that DatabaseFingerprint hashes by its columns' values, not by its rows'
+// text, and slotColumns are those columns.
+const (
+	slotTable   = "search_upkeep_window_slots"
+	slotColumns = "slot,touched"
+)
+
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -383,6 +390,15 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		case "delivery_intents":
 			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
 				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
+		case slotTable:
+			// Its 65,536 seeded rows make it the dearest table to hash as text. A hash of each row's
+			// slot keyed by its touch count tells two rows apart as a hash of their text does, in
+			// about a sixth of the time. The digest starts with the table's column names, and a
+			// column that the hash leaves out fails the fingerprint below.
+			digests[index] = `(select (select string_agg(attname, ',' order by attnum) from pg_attribute
+				where attrelid = 'search_upkeep_window_slots'::regclass and attnum > 0 and not attisdropped)
+				|| ':' || count(*) || ':' || coalesce(sum(hashint8extended(t.slot, t.touched)), 0) from search_upkeep_window_slots t)`
+			continue
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
@@ -392,6 +408,9 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	}
 	fingerprint := make(map[string]string, len(tables))
 	for index, table := range tables {
+		if table == slotTable && !strings.HasPrefix(values[index], slotColumns+":") {
+			t.Fatalf("%s holds the columns of %q; its fingerprint hashes %s alone, so hash every column", slotTable, values[index], slotColumns)
+		}
 		fingerprint[table] = values[index]
 	}
 	return fingerprint
