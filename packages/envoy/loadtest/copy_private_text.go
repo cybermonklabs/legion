@@ -521,7 +521,34 @@ func publicRepositoriesSQL(byTable map[string][]copyRepoColumn) string {
 	return repositoryOwnersSQL(byTable, `select repo from named where not private order by 1`)
 }
 
+func refuseMissingRepoColumns(ctx context.Context, pool *store.Pool) error {
+	var tables, columns []string
+	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+		rule := copyRules[table]
+		if rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal {
+			continue
+		}
+		for _, column := range rule.RepoCols {
+			tables, columns = append(tables, table), append(columns, column)
+		}
+	}
+	var missing []string
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(n.tab || '.' || n.col order by n.tab, n.col), '{}')
+		from unnest($1::text[], $2::text[]) n (tab, col) join pg_class c on c.relname = n.tab and c.relnamespace = 'public'::regnamespace
+		where not exists (select from pg_attribute a where a.attrelid = c.oid and a.attname = n.col and a.attnum > 0 and not a.attisdropped)`,
+		tables, columns).Scan(&missing); err != nil {
+		return fmt.Errorf("read the repository columns: %w", err)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the copy rules name the repository columns %v, which their tables do not hold: the copy would neither find a private repository in one nor rename it, so name each column as its table does", missing)
+	}
+	return nil
+}
+
 func readCopyRepositories(ctx context.Context, pool *store.Pool, byTable map[string][]copyRepoColumn, privateProjects []string) (private, public []string, documented map[string]bool, err error) {
+	if err := refuseMissingRepoColumns(ctx, pool); err != nil {
+		return nil, nil, nil, err
+	}
 	rows, err := pool.Query(ctx, privateRepositoriesSQL(byTable), privateProjects)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("read the private repositories: %w", err)
