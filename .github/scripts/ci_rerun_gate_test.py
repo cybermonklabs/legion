@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1298,6 +1299,30 @@ class ActionTest(unittest.TestCase):
             "::warning::UNKNOWN: GitHub did not answer within 1 s. This step cannot tell whether the last build ran out "
             "of time, so this re-run builds as usual."])
 
+    def test_a_stalled_read_does_not_hold_the_step_past_its_deadline(self):
+        # The read that stalled runs in a daemon thread, so the step's process ends at the deadline without it.
+        code = ("import importlib.util, sys, time\n"
+                f"spec = importlib.util.spec_from_file_location('gate', {str(SCRIPT)!r})\n"
+                "gate = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(gate)\n"
+                "env = dict(GITHUB_REPOSITORY='o/r', GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='2', RUNNER_NAME='runner')\n"
+                "sys.exit(gate.main(env, lambda path: time.sleep(60), deadline=1))\n")
+        began = time.monotonic()
+        ran = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertTrue(ran.stdout.startswith("::warning::UNKNOWN: GitHub did not answer within 1 s."), ran.stdout)
+
+    def test_a_fault_while_judging_lets_the_re_run_build_and_names_it(self):
+        # A fault in the thread that reads and judges becomes UNKNOWN, not a wait for the deadline.
+        printed = io.StringIO()
+        env = dict(GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2", RUNNER_NAME=RUNNER)
+        with contextlib.redirect_stdout(printed):
+            code = gate.main(env, lambda path: self.fail(f"read {path}"), deadline=60)
+        self.assertEqual(code, 0)
+        self.assertTrue(printed.getvalue().startswith("::warning::UNKNOWN: this step failed (KeyError('GITHUB_REPOSITORY'))."),
+                        printed.getvalue())
+
 
 class ReaderTest(unittest.TestCase):
     def test_the_jobs_of_every_attempt_are_read_page_by_page(self):
@@ -1305,6 +1330,11 @@ class ReaderTest(unittest.TestCase):
                  (b'{"jobs": [{"id": 1}]}', '<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=3>; rel="last"'),
                  "https://api.github.com/x?page=2": (b'{"jobs": [{"id": 2}]}', "")}
         self.assertEqual([1, 2], [found["id"] for found in gate.run_jobs(pages.__getitem__, "o/r", "1")])
+
+    def test_a_log_s_first_line_is_read_past_its_byte_order_mark(self):
+        # GitHub serves a step's log with a byte order mark before its first timestamp.
+        log = f"\ufeff{iso(0, 7)} first\n{iso(1, 7)} second"
+        self.assertEqual(gate.numbered(log), [(1, "first"), (2, "second")])
 
 
 if __name__ == "__main__":
