@@ -19,7 +19,7 @@ func (route MountedRoute) TestHook() bool {
 }
 
 var testHookMounts = sync.OnceValue(func() map[MountedRoute]bool {
-	served := &server{Server: &core.Server{Deps: core.Deps{TestHooksEnabled: true}}}
+	served := &server{Server: &core.Server{Deps: everyRouteDeps()}}
 	out := map[MountedRoute]bool{}
 	for _, declaration := range served.Registries().SortedDeclarations() {
 		if !declaration.Decl.TestHook {
