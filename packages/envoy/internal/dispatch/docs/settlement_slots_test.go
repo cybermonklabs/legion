@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -680,6 +681,64 @@ func stillOwedErr(database *store.Store, document string) error {
 		return errors.New("the write went before the settlement that stood in line first")
 	}
 	return nil
+}
+
+func TestALoadGoesOnWhenTheSettlementThatBeganItLeaves(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		settle func(*Service, string)
+		leave  func(*Service, *clocktest.Fake, string)
+		cause  error
+	}{
+		{"for a newer one", func(service *Service, document string) { service.settleAfter(document, 0) },
+			func(service *Service, _ *clocktest.Fake, document string) { service.settleAfter(document, 0) }, errSettlementOvertaken},
+		{"after the 3 s of an issue's close", func(service *Service, document string) {
+			_ = service.settleOwedNow(context.Background(), document, &settlementWait{left: issueSettleBudget})
+		}, func(_ *Service, fake *clocktest.Fake, _ string) { fake.Advance(issueSettleBudget) }, errSettlementWaited},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			fake := clocktest.New(time.Now())
+			service := newSlotService(t, database, fake)
+			document := oweDocument(t, service, 1)
+			waitForLandedAppends(t, service, document)
+			closeDocumentRoom(t, service, document)
+
+			loading, goOn := make(chan struct{}), make(chan struct{})
+			var held atomic.Bool
+			service.afterLoadDeletesRead = func(string) {
+				if held.CompareAndSwap(false, true) {
+					close(loading)
+					<-goOn
+				}
+			}
+			release := sync.OnceFunc(func() { close(goOn) })
+			testcleanup.Add(t, release)
+			var settling sync.WaitGroup
+			testcleanup.Add(t, settling.Wait)
+			settling.Go(func() { row.settle(service, document) })
+			testwait.Receive(t, "the settlement to load its document", loading)
+			loads := waitingSettlement(service, document)
+			read := make(chan error, 1)
+			go func() { read <- service.warmLiveDocument(context.Background(), document) }()
+			testwait.Span(t, 200*time.Millisecond, "the reader has to wait for the load that the settlement began")
+
+			row.leave(service, fake, document)
+			testwait.Receive(t, "the settlement to leave while its document loads", loads.over)
+			if cause, _ := loads.limit.ended(); !errors.Is(cause, row.cause) {
+				t.Fatalf("the settlement left for %v, want %v", cause, row.cause)
+			}
+			release()
+			if err := testwait.Receive(t, "the reader to have the document", read); err != nil {
+				t.Fatalf("read a document whose settlement left during its load: %v", err)
+			}
+			settling.Wait()
+			service.settleAfter(document, 0)
+			awaitNoneOwed(t, database, []string{document})
+		})
+	}
 }
 
 func TestACloseWhoseWaitIsSpentSettlesWhatIsFree(t *testing.T) {

@@ -136,10 +136,11 @@ func (st *settlement) run(ctx context.Context, mayLoad bool) settleOutcome {
 	if err != nil {
 		return st.stoppedShort(err)
 	}
-	if !st.mayGoEarly() && next.After(s.clock.Now()) {
+	fromPage := st.parent.Value(settlementLoadKeyForFault{}) != nil && store.Fault("a-page-that-leaves-brings-the-next-try-forward")
+	if !st.mayGoEarly() && !fromPage && !store.Fault("an-edit-brings-the-next-try-forward") && next.After(s.clock.Now()) {
 		return settleOutcome{next: settleLater, at: next}
 	}
-	st.steady = stops > 0
+	st.steady = stops > 0 && !store.Fault("an-edit-ends-a-try-after-a-stop")
 	st.limit.stoppedBefore(stops)
 	if step, outcome := st.take(ctx, mayLoad); step != settleOn {
 		return outcome
@@ -159,7 +160,12 @@ func (st *settlement) inTurn(ctx context.Context) settleOutcome {
 		GiveWay:  st.giveWay(),
 		Hold:     st.limit.hold(),
 		Admit:    st.admit,
-		GiveBack: st.giveBack,
+		GiveBack: func() {
+			if !store.Fault("a-slot-is-kept-before-10-s") {
+				st.giveBack()
+			}
+		},
+		OutsidePlaces: store.Fault("settlements-wait-outside-the-8"),
 		Options:  pgx.TxOptions{BeginQuery: wholeVersionBeginQuery},
 		Opening:  st.open,
 		Work: func(ctx context.Context, tx pgx.Tx) error {
@@ -239,6 +245,9 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	switch {
 	case cause != nil && changed:
 		err = fmt.Errorf("%w: %w", cause, err)
+		if store.Fault("a-caught-up-document-stays-open-at-its-limit") {
+			return settleOutcome{next: settleRetry, err: err, generation: st.countedGeneration()}
+		}
 		s.failRoom(st.room, err)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	case errors.Is(cause, errSettlementOvertaken) || errors.Is(err, errSettlementOvertaken):
@@ -249,6 +258,9 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	switch {
 	case endedByTime(cause, err, changed):
 		next = settleStopped
+		if store.Fault("a-stop-counts-as-a-failure") {
+			next = settleRetry
+		}
 	case cause != nil || st.parent.Err() != nil:
 		next = settleOutOfBudget
 	case st.documentRemoved(st.parent):
@@ -278,18 +290,7 @@ func (st *settlement) take(ctx context.Context, mayLoad bool) (settleStep, settl
 		return settleDone, settleOutcome{}
 	}
 	if s.srv.GetDoc(room) == nil {
-		state.mu.Lock()
-		state.settleWarming = true
-		s.unlockState(room, state)
-		warmCtx := withOwnerVerified(ctx)
-		if shuttingDown {
-			warmCtx = withShutdownLoad(warmCtx)
-		}
-		err := s.srv.Apply(warmCtx, room, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
-		state.mu.Lock()
-		state.settleWarming = false
-		s.unlockState(room, state)
-		if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+		if err := st.load(ctx, shuttingDown); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 			return settleDone, st.stoppedShort(fmt.Errorf("warm document for settlement: %w", err))
 		}
 	}
@@ -310,6 +311,49 @@ func (st *settlement) take(ctx context.Context, mayLoad bool) (settleStep, settl
 	return settleOn, settleOutcome{}
 }
 
+func (st *settlement) load(ctx context.Context, shuttingDown bool) error {
+	s, room, state := st.service, st.room, st.state
+	warmCtx := withOwnerVerified(st.parent)
+	if store.Fault("a-load-ends-with-its-settlement") {
+		warmCtx = withOwnerVerified(ctx)
+	}
+	if shuttingDown {
+		warmCtx = withShutdownLoad(warmCtx)
+	}
+	state.mu.Lock()
+	state.settling++
+	state.settleWarming = true
+	s.unlockState(room, state)
+	load := func(ctx context.Context) (last bool, err error) {
+		err = s.srv.Apply(ctx, room, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
+		state.mu.Lock()
+		defer s.unlockState(room, state)
+		state.settling--
+		state.settleWarming = false
+		return state.settling == 0, err
+	}
+	if !s.admit(&s.settles) {
+		_, err := load(warmCtx)
+		return err
+	}
+	loaded := make(chan error, 1)
+	go func() {
+		defer s.settles.Done()
+		last, err := load(poolguard.ForConcurrentWorker(warmCtx))
+		loaded <- err
+		if last {
+			s.releaseIfUnused(room)
+			s.retireSettlementRoom(room)
+		}
+	}()
+	select {
+	case err := <-loaded:
+		return err
+	case <-store.FaultNever(ctx.Done(), "a-settlement-waits-for-its-load"):
+		return context.Cause(ctx)
+	}
+}
+
 func (st *settlement) keep(slot *suppressSlot, update []byte) {
 	if slot != nil {
 		st.slots, st.updates = append(st.slots, slot), append(st.updates, update)
@@ -328,6 +372,9 @@ func (st *settlement) abandon(err error) settleOutcome {
 	}
 	if len(st.slots) > 0 {
 		st.service.discardSuppressedPersistence(st.room, st.slots...)
+		if store.Fault("a-stamped-document-stays-open-at-its-limit") {
+			return settleOutcome{next: settleRetry, err: err, generation: st.countedGeneration()}
+		}
 		st.service.failRoom(st.room, err)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}

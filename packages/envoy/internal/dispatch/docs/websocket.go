@@ -87,6 +87,8 @@ func (s *Service) closedIssueCommentAnchor(ctx context.Context, q store.Queryer,
 
 type shutdownLoadContextKey struct{}
 
+type settlementLoadKeyForFault struct{}
+
 func withShutdownLoad(ctx context.Context) context.Context {
 	return context.WithValue(ctx, shutdownLoadContextKey{}, true)
 }
@@ -817,5 +819,5 @@ func (s *Service) settleLastPeer(_ context.Context, room string) {
 		state.settling--
 		s.unlockState(room, state)
 	}()
-	s.followUpSettlement(room, s.settleRoomWithin(withSettlementLoad(context.Background()), room, generation, false))
+	s.followUpSettlement(room, s.settleRoomWithin(context.WithValue(withSettlementLoad(context.Background()), settlementLoadKeyForFault{}, true), room, generation, false))
 }
