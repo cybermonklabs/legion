@@ -409,7 +409,11 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       (next) => {
         if (next !== null) {
           queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
-            old?.plan?.state === "waiting" ? { ...old, plan: next } : old
+            old?.plan?.state === "waiting" &&
+            old.plan.plan === shownPlan.plan &&
+            old.plan.version === shownPlan.version
+              ? { ...old, plan: next }
+              : old
           );
         }
         patchOf(id, () => ({ busy: undefined }));

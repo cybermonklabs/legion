@@ -391,6 +391,37 @@ test("an approval's late answer does not take back the changes a newer read has 
   }
 });
 
+test("an approval's late answer does not replace a newer version of the plan that waits for review", async () => {
+  const bar = openBar();
+  const late = Promise.withResolvers<unknown>();
+  bar.answers.set(`PUT ${REVIEW}`, () => late.promise);
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(threeRows.slice(0, 2), { version: "v2" }),
+    });
+    await give(bar, "run-1", "plan", { plan: 1, state: "waiting" });
+    expect(runView().textContent).toContain("Plan2 changes");
+    bar.readFault.current = new TypeError("Failed to fetch");
+    await act(async () =>
+      late.resolve(
+        changePlan(
+          threeRows.map((row) => ({ ...row, state: "approved" as const })),
+          { state: "approved" }
+        )
+      )
+    );
+    await flush();
+    expect(runView().textContent).toContain("Plan2 changes");
+    expect(runView().textContent).not.toContain("Making the changes…");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a second approval while the first is out is refused", async () => {
   const bar = openBar();
   bar.answers.set(`PUT ${REVIEW}`, () => new Promise(() => {}));
