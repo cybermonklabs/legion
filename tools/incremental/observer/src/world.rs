@@ -183,6 +183,10 @@ pub struct World {
     pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
+    /// Whether the work made a link that leads into `/proc`.
+    links_to_proc: AtomicBool,
+    /// Whether two processes of the work can have one directory or one table of open files, which each changes for both.
+    shares: AtomicBool,
 }
 
 impl World {
@@ -231,6 +235,8 @@ impl World {
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
+            links_to_proc: AtomicBool::new(false),
+            shares: AtomicBool::new(false),
         }
     }
 
@@ -498,6 +504,13 @@ impl World {
             return false;
         }
         match state.owner(&to, kind, target) {
+            // The recorder's own `/proc/self` led to it, and that of the unit leads elsewhere.
+            Owner::Own | Owner::Via if to.goes_by_proc() => {
+                if let Some((kind, what)) = by_way_of_proc(true) {
+                    state.spans.gap(target, kind, path, what);
+                }
+                return false;
+            }
             Owner::Own if kind != NAMES || state.owned.is_alone_in(&to.name, target) => {
                 state.use_own(path, &to, who);
                 state.spans.note_own(target, to.clone(), kind);
@@ -591,6 +604,11 @@ impl World {
         if !to.by.is_empty() {
             drop(state);
             self.by_way_of(tid, &to);
+            if to.goes_by_proc()
+                && let Some((kind, what)) = by_way_of_proc(true)
+            {
+                self.gap_at(tid, kind, path, &what);
+            }
             state = self.state();
         }
         (state, to)
@@ -961,6 +979,20 @@ impl World {
         }
     }
 
+    /// The same for a symbolic link with the text at `text`.
+    fn make_link(&self, tid: i32, text: u64, path: &[u8]) {
+        if let Ok((mut to, _, base)) = mem::path(tid, AT_FDCWD, text) {
+            // The kernel goes on from the directory of the link, not from that of the process.
+            if base != 0 {
+                to = join(split(path).0, to.get(base + 1..).unwrap_or_default());
+            }
+            if answer::way_into_proc(&to, true).is_some() {
+                self.links_to_proc.store(true, Relaxed);
+            }
+        }
+        self.make(tid, path, true);
+    }
+
     /// The same, where that is known and what is there was asked.
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
         let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
@@ -1191,7 +1223,8 @@ impl World {
     /// The path that a program names for the kernel, in its first line or its header. The kernel goes there from the directory of
     /// the thread, and as that thread.
     fn named_by(&self, tid: i32, word: &[u8]) -> Option<Vec<u8>> {
-        self.own_view(tid, &mem::absolute(tid, AT_FDCWD, word))
+        let path = self.own_view(tid, &mem::absolute(tid, AT_FDCWD, word))?;
+        self.followed(tid, &path).map(Cow::into_owned)
     }
 
     fn program(&self, tid: i32, path: &[u8], depth: u32) {
@@ -1236,7 +1269,7 @@ impl World {
 
     fn peer(&self, call: &Call, at: u64, len: u64) {
         match mem::sockaddr(call.tid, at, len as usize) {
-            Ok(address) => match parse_peer(&address, call.tid).map(|peer| self.as_seen(call.tid, peer)) {
+            Ok(address) => match parse_peer(&address, call.tid).map(|peer| self.as_reached(call.tid, peer)) {
                 Some(Some(peer)) => self.reach(call, peer),
                 Some(None) => self.gap(call.tid, "network", "an address that only the work itself knows".to_owned()),
                 None => {}
@@ -1249,6 +1282,14 @@ impl World {
     fn as_seen(&self, tid: i32, peer: Peer) -> Option<Peer> {
         match peer {
             Peer::Unix(path) => self.own_view(tid, &path).map(Peer::Unix),
+            peer => Some(peer),
+        }
+    }
+
+    /// The same for a call that goes there, also by a link at the end.
+    fn as_reached(&self, tid: i32, peer: Peer) -> Option<Peer> {
+        match self.as_seen(tid, peer)? {
+            Peer::Unix(path) => self.followed(tid, &path).map(|path| Peer::Unix(path.into_owned())),
             peer => Some(peer),
         }
     }
@@ -1381,6 +1422,62 @@ impl World {
         }
     }
 
+    /// Where a path leads in `/proc` by a link that the unit itself made. That counts as if the unit had named what is there,
+    /// since `/proc/self` is another process here. By a link that was there before, it is a gap.
+    fn own_way(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
+        if !self.links_to_proc.load(Relaxed) {
+            return None;
+        }
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        let by = state.owned.place(path, true).by;
+        // Behind the first name in `/proc`, the way is the recorder's own.
+        let by: Vec<_> = by.into_iter().take_while(|at| !at.starts_with(b"/proc/")).collect();
+        let to = Place { name: Vec::new(), by };
+        if !matches!(state.owner(&to, LINK, target), Owner::Via) {
+            return None;
+        }
+        drop(state);
+        let way = answer::way_into_proc(path, true)?;
+        self.by_way_of(tid, &to);
+        Some(way)
+    }
+
+    /// The path for a call that follows a link at its end. `None` as [`World::own_view`] says.
+    fn followed<'a>(&self, tid: i32, path: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+        match self.own_way(tid, path) {
+            Some(way) => self.led(tid, &way).map(Cow::Owned),
+            None => Some(Cow::Borrowed(path)),
+        }
+    }
+
+    /// The same as [`World::own_view`] for such a way. The directory of a process and its open files can change up to the call
+    /// itself, unless nobody is there to do that: the caller waits in its call. Where somebody is, it is a gap.
+    fn led(&self, tid: i32, way: &[u8]) -> Option<Vec<u8>> {
+        let names: Vec<&[u8]> = way.split(|byte| *byte == b'/').skip(2).collect();
+        let (who, what) = match names[..] {
+            [who, b"task", _, what, ..] | [who, what, ..] => (who, what),
+            _ => return self.own_view(tid, way),
+        };
+        let number = std::str::from_utf8(who).ok().and_then(|who| who.parse().ok());
+        let is_itself = who == b"self" || who == b"thread-self" || number.map(mem::group) == Some(mem::group(tid));
+        let stays = match what {
+            b"cwd" | b"root" | b"fd" | b"map_files" => {
+                is_itself && !self.shares.load(Relaxed) && mem::status(tid, "Threads") == Some(1)
+            }
+            b"exe" => is_itself,
+            _ => true,
+        };
+        if !stays {
+            let way = answer::text(way);
+            let text =
+                format!("a link that it made leads to {way}, and another thread or process can change what is there");
+            self.gap(tid, "process", text);
+            return None;
+        }
+        self.own_view(tid, way)
+    }
+
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
@@ -1397,7 +1494,11 @@ impl World {
             (tid, [b"fd/", number].concat())
         } else {
             let Some(rest) = path.strip_prefix(b"/proc/") else {
-                return Some(path.to_vec());
+                let (dir, name) = split(path);
+                return match self.own_way(tid, dir) {
+                    Some(way) => self.led(tid, &join(&way, name)),
+                    None => Some(path.to_vec()),
+                };
             };
             let mut names = rest.splitn(2, |byte| *byte == b'/');
             let who = names.next().unwrap_or(b"");
@@ -1595,13 +1696,28 @@ impl World {
                 then(&path);
             }
         };
+        // The same for a call that goes on by a link at the end, or with a slash there, which says so.
+        let goes_on = |dir: u64, path: u64, follows: bool, then: &dyn Fn(&[u8])| {
+            with(dir, path, &|path| {
+                let follows = follows || ends_in_slash.get();
+                let end = if follows { self.followed(tid, path) } else { Some(Cow::Borrowed(path)) };
+                end.iter().for_each(|path| then(path));
+            });
+        };
+        let to_end = |dir: u64, path: u64, then: &dyn Fn(&[u8])| goes_on(dir, path, true, then);
+        let opens = |dir: u64, path: u64, flags: i32, then: &dyn Fn(&[u8])| {
+            goes_on(dir, path, flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != O_CREAT | O_EXCL, then);
+        };
         let follows = |flags: u64| flags & AT_SYMLINK_NOFOLLOW as u64 == 0;
-        let look_as = |path: &[u8], follow: bool| {
-            if follow || ends_in_slash.get() {
-                self.look(tid, path);
-            } else {
-                self.look_at(tid, path);
-            }
+        let look_as = |dir: u64, path: u64, follow: bool, then: &dyn Fn(&[u8])| {
+            goes_on(dir, path, follow, &|path| {
+                if follow || ends_in_slash.get() {
+                    self.look(tid, path);
+                } else {
+                    self.look_at(tid, path);
+                }
+                then(path);
+            });
         };
         // What `access` asks for.
         let may = |path: &[u8], how: u64| {
@@ -1612,29 +1728,29 @@ impl World {
             }
         };
         match call.nr as c_long {
-            SYS_open => with(cwd, args[0], &|path| self.open(tid, path, args[1] as i32)),
-            SYS_creat => with(cwd, args[0], &|path| self.open(tid, path, O_CREAT | O_WRONLY | O_TRUNC)),
-            SYS_openat => with(args[0], args[1], &|path| self.open(tid, path, args[2] as i32)),
+            SYS_open => opens(cwd, args[0], args[1] as i32, &|path| self.open(tid, path, args[1] as i32)),
+            SYS_creat => to_end(cwd, args[0], &|path| self.open(tid, path, O_CREAT | O_WRONLY | O_TRUNC)),
+            SYS_openat => opens(args[0], args[1], args[2] as i32, &|path| self.open(tid, path, args[2] as i32)),
             SYS_openat2 => match mem::words::<3>(tid, args[2]) {
                 // Its words are the flags, the mode and the rule. RESOLVE_IN_ROOT gives the path another root.
                 Ok(how) if how[2] & RESOLVE_IN_ROOT != 0 => {
                     self.gap(tid, "call", "openat2 with a root of its own".to_owned())
                 }
-                Ok(how) => with(args[0], args[1], &|path| {
+                Ok(how) => {
                     // Any other rule can refuse the path for a link on the way.
                     if how[2] != 0 {
-                        ups(path).for_each(|at| self.look_at(tid, at));
+                        with(args[0], args[1], &|path| ups(path).for_each(|at| self.look_at(tid, at)));
                     }
-                    self.open(tid, path, how[0] as i32);
-                }),
+                    opens(args[0], args[1], how[0] as i32, &|path| self.open(tid, path, how[0] as i32));
+                }
                 Err(error) => self.unread(call, error),
             },
-            SYS_stat => with(cwd, args[0], &|path| self.look(tid, path)),
-            SYS_access => with(cwd, args[0], &|path| {
+            SYS_stat => to_end(cwd, args[0], &|path| self.look(tid, path)),
+            SYS_access => to_end(cwd, args[0], &|path| {
                 self.look(tid, path);
                 may(path, args[1]);
             }),
-            SYS_chdir => with(cwd, args[0], &|path| {
+            SYS_chdir => to_end(cwd, args[0], &|path| {
                 self.look(tid, path);
                 self.right_at(tid, path, RUN);
             }),
@@ -1647,19 +1763,16 @@ impl World {
                 Err(EBADF | ENOENT) => {}
                 Err(error) => self.unread(call, error),
             },
-            SYS_lstat | SYS_readlink => with(cwd, args[0], &|path| look_as(path, false)),
-            SYS_newfstatat => with(args[0], args[1], &|path| look_as(path, follows(args[3]))),
-            SYS_statx => with(args[0], args[1], &|path| look_as(path, follows(args[2]))),
-            SYS_faccessat2 => with(args[0], args[1], &|path| {
-                look_as(path, follows(args[3]));
-                may(path, args[2]);
-            }),
-            SYS_faccessat => with(args[0], args[1], &|path| {
+            SYS_lstat | SYS_readlink => look_as(cwd, args[0], false, &|_| {}),
+            SYS_newfstatat => look_as(args[0], args[1], follows(args[3]), &|_| {}),
+            SYS_statx => look_as(args[0], args[1], follows(args[2]), &|_| {}),
+            SYS_faccessat2 => look_as(args[0], args[1], follows(args[3]), &|path| may(path, args[2])),
+            SYS_faccessat => to_end(args[0], args[1], &|path| {
                 self.look(tid, path);
                 may(path, args[2]);
             }),
-            SYS_readlinkat => with(args[0], args[1], &|path| look_as(path, false)),
-            SYS_inotify_add_watch => with(cwd, args[1], &|path| {
+            SYS_readlinkat => look_as(args[0], args[1], false, &|_| {}),
+            SYS_inotify_add_watch => to_end(cwd, args[1], &|path| {
                 self.look(tid, path);
                 self.right_at(tid, path, READ);
             }),
@@ -1672,19 +1785,20 @@ impl World {
                 Err(EBADF | ENOENT) => {}
                 Err(error) => self.unread(call, error),
             },
-            SYS_statfs => with(cwd, args[0], &|path| {
+            SYS_statfs => to_end(cwd, args[0], &|path| {
                 self.look(tid, path);
                 // Where nothing is, that is the answer, and the look has it. What the kernel makes up takes no space.
                 if answer::stat(path, true).is_ok() && !answer::is_made_up(path) {
                     self.gap_at(tid, "host", path, "how much space is free in its file system");
                 }
             }),
-            SYS_getxattr | SYS_lgetxattr | SYS_listxattr | SYS_llistxattr => with(cwd, args[0], &|path| {
-                look_as(path, matches!(call.nr as c_long, SYS_getxattr | SYS_listxattr));
-                if !self.is_new(tid, path) && answer::has_attributes(path) {
-                    self.gap_at(tid, "attribute", path, "an extended attribute of it");
-                }
-            }),
+            SYS_getxattr | SYS_lgetxattr | SYS_listxattr | SYS_llistxattr => {
+                look_as(cwd, args[0], matches!(call.nr as c_long, SYS_getxattr | SYS_listxattr), &|path| {
+                    if !self.is_new(tid, path) && answer::has_attributes(path) {
+                        self.gap_at(tid, "attribute", path, "an extended attribute of it");
+                    }
+                });
+            }
             SYS_fgetxattr | SYS_flistxattr => {
                 let path = match mem::fd_path(tid, args[0] as i32) {
                     Ok(path) => path,
@@ -1717,7 +1831,7 @@ impl World {
                 Ok([flags]) => self.fork(tid, flags),
                 Err(error) => self.unread(call, error),
             },
-            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path, args[2])),
+            SYS_execve => to_end(cwd, args[0], &|path| self.exec(tid, path, args[2])),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
                     match mem::fd_path(tid, args[0] as i32) {
@@ -1728,13 +1842,13 @@ impl World {
                         Err(error) => self.unread(call, error),
                     }
                 } else {
-                    with(args[0], args[1], &|path| self.exec(tid, path, args[3]));
+                    to_end(args[0], args[1], &|path| self.exec(tid, path, args[3]));
                 }
             }
             SYS_mkdir | SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
             SYS_mkdirat | SYS_mknodat => with(args[0], args[1], &|path| self.make(tid, path, false)),
-            SYS_symlink => with(cwd, args[1], &|path| self.make(tid, path, true)),
-            SYS_symlinkat => with(args[1], args[2], &|path| self.make(tid, path, true)),
+            SYS_symlink => with(cwd, args[1], &|path| self.make_link(tid, args[0], path)),
+            SYS_symlinkat => with(args[1], args[2], &|path| self.make_link(tid, args[0], path)),
             SYS_link | SYS_linkat => {
                 let (from_dir, from, to_dir, to) = if call.nr as c_long == SYS_link {
                     (cwd, args[0], cwd, args[1])
@@ -1744,7 +1858,7 @@ impl World {
                 // Only linkat follows a link at the end, and only if it is told so. Else the new name is that link once more.
                 let follows = call.nr as c_long == SYS_linkat && args[4] & AT_SYMLINK_FOLLOW as u64 != 0;
                 let is_link = Cell::new(false);
-                with(from_dir, from, &|path| {
+                goes_on(from_dir, from, follows, &|path| {
                     let there = answer::stat(path, false);
                     is_link.set(!follows && there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK));
                     if !follows {
@@ -1786,11 +1900,11 @@ impl World {
                 self.write_at(tid, path);
                 self.sets_rights(tid, path);
             }),
-            SYS_chmod | SYS_chown => with(cwd, args[0], &|path| {
+            SYS_chmod | SYS_chown => to_end(cwd, args[0], &|path| {
                 self.write(tid, path);
                 self.sets_rights(tid, path);
             }),
-            SYS_truncate | SYS_setxattr | SYS_removexattr => with(cwd, args[0], &|path| {
+            SYS_truncate | SYS_setxattr | SYS_removexattr => to_end(cwd, args[0], &|path| {
                 self.right_at(tid, path, WRITE);
                 self.write(tid, path);
             }),
@@ -1798,13 +1912,13 @@ impl World {
                 self.right_at(tid, path, WRITE);
                 self.write_at(tid, path);
             }),
-            SYS_utime | SYS_utimes => with(cwd, args[0], &|path| self.sets_times(tid, path)),
+            SYS_utime | SYS_utimes => to_end(cwd, args[0], &|path| self.sets_times(tid, path)),
             // A null path changes the descriptor's own file, whose opening was seen.
             SYS_utimensat | SYS_futimesat if args[1] == 0 => {}
             SYS_utimensat if !follows(args[3]) => with(args[0], args[1], &|path| {
                 self.write_at(tid, path);
             }),
-            SYS_utimensat | SYS_futimesat => with(args[0], args[1], &|path| self.sets_times(tid, path)),
+            SYS_utimensat | SYS_futimesat => to_end(args[0], args[1], &|path| self.sets_times(tid, path)),
             SYS_fchmodat2 | SYS_fchownat if !follows(args[if call.nr as c_long == SYS_fchownat { 4 } else { 3 }]) => {
                 with(args[0], args[1], &|path| {
                     self.write_at(tid, path);
@@ -1813,7 +1927,7 @@ impl World {
                     }
                 });
             }
-            SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat => with(args[0], args[1], &|path| {
+            SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat => to_end(args[0], args[1], &|path| {
                 self.write(tid, path);
                 self.sets_rights(tid, path);
             }),
@@ -2139,6 +2253,9 @@ impl World {
         }
         if flags & CLONE_NEWUSER as u64 != 0 {
             self.gave_away.store(true, Relaxed);
+        }
+        if flags & (CLONE_FS | CLONE_FILES) as u64 != 0 {
+            self.shares.store(true, Relaxed);
         }
         self.state().spans.fork(tid);
     }

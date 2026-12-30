@@ -124,6 +124,81 @@ pub fn cases() -> Vec<Case> {
             gap("it leads through /proc/self by another way"),
         )
         .setup(both(file("s/a", "old"), link("l", "/proc/self/cwd"))),
+        // The same where the link is the unit's own: the recorder is another process, with another directory.
+        sh(
+            "a file by a link that it made to its own directory",
+            "ln -s /proc/self/cwd l; cd s; cat ../l/a; rm ../l",
+            changed("file s/a"),
+        )
+        .setup(file("s/a", "old"))
+        .change(file("s/a", "new")),
+        sh(
+            "its own child by a link that it made",
+            "sleep 5 & ln -s /proc/$! l; cat l/stat l/task/$!/children > /dev/null; ls l/task > /dev/null; test -d l; \
+             kill $!; wait; test -d l; rm l",
+            Want::Same,
+        ),
+        sh(
+            "what the client was given, by a link that it made",
+            "ln -s /proc/$PPID l; cat l/environ | wc -c; rm l",
+            gap("process: it reads environ"),
+        ),
+        // What it does by such a link happens in its own directory, and the file `b` beside the link stays an input.
+        sh(
+            "a write by a link that it made to its own directory",
+            "ln -s /proc/self/cwd l; cd s; echo mine > ../l/b; cat ../b; rm b ../l",
+            changed("file s/../b"),
+        )
+        .setup(both(file("b", "old"), file("s/a", "old")))
+        .change(file("b", "new")),
+        sh(
+            "a write by such a link, and the file taken away by it",
+            "ln -s /proc/self/cwd l; cd s; echo mine > ../l/b; cat ../b; rm ../l/b ../l",
+            changed("file s/../b"),
+        )
+        .setup(both(file("b", "old"), file("s/a", "old")))
+        .change(file("b", "new")),
+        sh(
+            "a directory made by such a link",
+            "ln -s /proc/self/cwd l; cd s; mkdir ../l/b; ls ../l/b; rmdir ../l/b; cat ../b; rm ../l",
+            changed("file s/../b"),
+        )
+        .setup(both(file("b", "old"), file("s/a", "old")))
+        .change(file("b", "new")),
+        sh(
+            "a write by a link that it made to a file there",
+            "ln -s /proc/self/cwd/b l; cd s; echo mine > ../l; cat ../b; rm b ../l",
+            changed("file s/../b"),
+        )
+        .setup(both(file("b", "old"), file("s/a", "old")))
+        .change(file("b", "new")),
+        sh(
+            "its own output by a link that it made",
+            "ln -s /proc/self/fd/1 l; echo mine > l | cat; cat b; rm l",
+            changed("file b"),
+        )
+        .setup(file("b", "old"))
+        .change(file("b", "new")),
+        sh(
+            "a file by such a link, and it made one of that name beside the link",
+            "echo mine > b; ln -s /proc/self/cwd l; cd s; cat ../l/b; rm ../b ../l",
+            changed("file s/b"),
+        )
+        .setup(file("s/b", "old"))
+        .change(file("s/b", "new")),
+        sh(
+            "a file by a link that it made to one that was there",
+            "ln -s l m; cd s; cat ../m/a; rm ../m",
+            changed("file s/a"),
+        )
+        .setup(both(file("s/a", "old"), link("l", "/proc/self/cwd")))
+        .change(file("s/a", "new")),
+        sh(
+            "a file by a link that was there, and it made one of that name beside the link",
+            "echo mine > b; cd s; cat ../l/b; rm ../b",
+            gap("it leads through /proc/self by another way"),
+        )
+        .setup(both(file("s/b", "old"), link("l", "/proc/self/cwd"))),
         sh("a file of the kernel through a link", "cat up", gap("moved: up")).setup(link("up", "/proc/uptime")),
         sh("what the machine does now", OF_THE_MOMENT, Want::Same),
         has(sh("the memory in a file", "cat /proc/meminfo", Want::Same), r#"{"host":"memory"}"#),
@@ -158,6 +233,73 @@ pub fn cases() -> Vec<Case> {
             .setup(file("s/a", "old"))
             .change(file("s/b", "")),
     ];
+    // Each way into `/proc` by a link that it made, alone and with a file of its own beside the link, of the name behind it.
+    let ways = [
+        "ln -s /proc/self/cwd l; cd s; cat ../l/b; cd ..",
+        "ln -s /proc/thread-self/cwd l; cd s; cat ../l/b; cd ..",
+        "ln -s /proc/self/task l; cd s; read x < ../l/$$/cwd/b; echo $x; cd ..",
+        "ln -s /proc/self/root l; cat l$PWD/s/b",
+        "ln -s /proc/self/fd/7 l; exec 7< s; cat l/b",
+        "ln -s /proc/self/fd/7 l; exec 7< s/b; cat l",
+        "ln -s /dev/fd/7 l; exec 7< s; cat l/b",
+        "ln -s /dev/fd/7 l; exec 7< s/b; cat l",
+        "ln -s /dev/fd l; exec 7< s; cat l/7/b",
+        "ln -s /dev/stdin l; cat l < s/b",
+    ];
+    for way in ways {
+        for (own, name) in
+            [("", "a link that it made"), ("echo mine > b; ", "a link that it made, beside a file of its own")]
+        {
+            let line = format!("{own}{way}; rm -f b l");
+            all.push(sh(name, &line, changed("file s/b")).setup(file("s/b", "old")).change(file("s/b", "new")));
+        }
+    }
+    let list = sh(
+        "the names by a link that it made",
+        "ln -s /proc/self/fd/7 l; exec 7< s; ls l/; rm l",
+        changed("names in s"),
+    );
+    all.push(list.setup(file("s/a", "old")).change(file("s/b", "")));
+    let others = "ln -s /proc/$$/cwd l; cd s; cat ../l/b; rm ../l";
+    let others = sh("a link that it made to the directory of another process", others, gap("can change what"));
+    all.push(others.setup(file("s/b", "old")));
+    // The same where a call goes on by the link at the end of its path, and more is asked than what is there.
+    let odd_by = |name: &'static str, to: &str, how: &str, want: Want| {
+        let line = format!("ln -s /proc/self/cwd/{to} l; cd s; {} {how}; cd ..; rm l", super::ODD);
+        sh(name, &line, want).setup(file("s/f", "old"))
+    };
+    all.push(odd_by("a server by a link that it made", "../sock", "unix ../l", gap("network: unix")).setup(|d| {
+        fs::create_dir(d.join("s")).unwrap();
+        serve(d);
+    }));
+    all.push(odd_by("the free space by a link that it made", "f", "statfs ../l", gap("how much space is free")));
+    all.push(odd_by("an attribute by a link that it made", "f", "xattr ../l", gap("attribute: ")).setup(|d| {
+        file("s/f", "old")(d);
+        let set = std::process::Command::new(super::ODD).args(["raw", "setxattr"]).arg(d.join("s/f")).output().unwrap();
+        assert!(set.status.success(), "{set:?}");
+    }));
+    let rights = "ln -s /proc/self/cwd/g l; cd s; echo mine > g; chmod 600 ../l; touch -d @1 ../l; rm g ../l";
+    all.push(sh("the mode and the times of its own file by such a link", rights, Want::Same).setup(file("s/f", "old")));
+    let script = "ln -s /proc/self/root/bin/sh l; echo \"#!$PWD/l\" > x; echo 'cat s/b' >> x; chmod 755 x; ./x; rm x l";
+    let script = sh("a script that names such a link", script, changed("file s/b"));
+    all.push(script.setup(file("s/b", "old")).change(file("s/b", "new")));
+    // A program with a second thread changes no other one's directory.
+    let threads = "{odd} thread s/f > /dev/null; ln -s /proc/self/cwd l; cd s; cat ../l/b; rm ../l";
+    let threads = sh(
+        "such a link after a program with a second thread",
+        &threads.replace("{odd}", super::ODD),
+        changed("file s/b"),
+    );
+    all.push(threads.setup(both(file("s/b", "old"), file("s/f", "old"))).change(file("s/b", "new")));
+    // Between the look of the recorder and the call, somebody else changes where that link leads.
+    for who in ["thread", "process"] {
+        let line = odd(
+            "a link that it made to what changes",
+            &["beside", who, "{d}/s", "{d}/t", "b", "9"],
+            gap("can change what"),
+        );
+        all.push(line.setup(both(file("s/b", "old"), file("t/b", "other"))));
+    }
     let probes = ["sched_rr_get_interval", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo"];
     for call in probes {
         all.push(odd("another process by one more call", &["probe", call, &me], gap("process: it asks for a process")));
