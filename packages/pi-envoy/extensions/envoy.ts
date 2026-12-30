@@ -5261,7 +5261,8 @@ function installDelivery(
               },
             }
           : undefined,
-      close: unfollow,
+      followed,
+      close: dropFollow,
       unregister: (topics) => {
         const expanded = expandSubscriptionTopics(topics);
         return inTopicTurns(

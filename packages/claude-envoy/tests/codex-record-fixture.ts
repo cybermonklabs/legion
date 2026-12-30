@@ -348,6 +348,11 @@ interface ToolAnswer {
   readonly result?: { readonly content: readonly { readonly text?: string }[] }
 }
 
+interface CodexFixtureRemoval {
+  readonly topics: readonly string[]
+  readonly left: readonly string[]
+}
+
 interface CodexFixtureRegistration {
   readonly instance: string
   readonly topics: readonly string[]
@@ -397,7 +402,13 @@ export function codexConversations() {
     const registrations: CodexFixtureRegistration[] = []
     const confirmedGaps: EnvoyGapKey[] = []
     const releases: string[] = []
-    const removals: (readonly string[])[] = []
+    const removals: CodexFixtureRemoval[] = []
+    const listed = new Map<string, Set<string>>()
+    const listedFor = (id: string): Set<string> => {
+      const topics = listed.get(id) ?? new Set<string>()
+      listed.set(id, topics)
+      return topics
+    }
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     let gap: EnvoyGapKey | undefined
     let firstRegistration = 0
@@ -425,7 +436,10 @@ export function codexConversations() {
           releases.push(`${request.method} ${pathname}`)
         }
         if (pathname === "/v1/interests/unsubscribe") {
-          removals.push(read.body["topics"] as string[])
+          const topics = read.body["topics"] as string[]
+          const row = listedFor(read.body["session_id"] as string)
+          for (const topic of topics) row.delete(topic)
+          removals.push({ topics, left: [...row] })
           return Response.json({})
         }
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
@@ -447,6 +461,7 @@ export function codexConversations() {
           const topics = read.body["topics"] as string[]
           const instance = read.body["client_instance_id"] as string
           registrations.push({ instance, topics, delivery })
+          for (const topic of topics) listedFor(asking).add(topic)
           const confirmed = delivery.confirmed_gap
           if (
             gap !== undefined &&

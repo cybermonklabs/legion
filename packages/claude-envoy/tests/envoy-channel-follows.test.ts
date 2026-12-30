@@ -71,6 +71,7 @@ function listener(rows: Readonly<Record<string, readonly string[]>> = {}) {
   return {
     client,
     registrations,
+    listed: (sessionID: string): readonly string[] => [...row(sessionID)],
     readable: (next: boolean) => {
       readable = next
     },
@@ -436,7 +437,7 @@ const WIDE = `${TEAM}.>`
 
 function followingSession(optionsOn: OptionsOn) {
   const directory = scratchState()
-  const { client } = listener()
+  const { client, listed } = listener()
   const released: string[][] = []
   let refuses = false
   const wire = createEnvoyClient({
@@ -445,9 +446,15 @@ function followingSession(optionsOn: OptionsOn) {
       const request =
         url instanceof Request ? new Request(url, init) : new Request(String(url), init)
       const body = (await request.json()) as { session_id: string; topics: string[] }
+      const named = { sessionID: body.session_id, topics: body.topics }
+      if (new URL(request.url).pathname === "/v1/interests/subscribe") {
+        return Response.json(
+          await client.subscribe(named as Parameters<FakeClient["subscribe"]>[0]),
+        )
+      }
       released.push(body.topics)
       if (refuses) return Response.json({ error: "the listener is down" }, { status: 400 })
-      await client.unsubscribe({ sessionID: body.session_id, topics: body.topics })
+      await client.unsubscribe(named)
       return Response.json({ removed: body.topics })
     },
   })
@@ -455,6 +462,7 @@ function followingSession(optionsOn: OptionsOn) {
     use: (host: {
       readonly session: ChannelSession
       readonly post: (seq: number) => ReturnType<typeof delivered>
+      readonly personRemoves: (seq: number, topics: readonly string[]) => Promise<void>
     }) => Promise<unknown>,
   ): Promise<void> => {
     const nats = new FakeNats()
@@ -463,7 +471,7 @@ function followingSession(optionsOn: OptionsOn) {
       optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: nats,
         notifier,
-        client: { ...client, unsubscribe: wire.unsubscribe },
+        client: { ...client, subscribe: wire.subscribe, unsubscribe: wire.unsubscribe },
       }),
     )
     try {
@@ -471,6 +479,34 @@ function followingSession(optionsOn: OptionsOn) {
         session,
         post: (seq) =>
           delivered(nats, notifier, { session: SESSION, topic: TEAM, seq, at: Date.now() }),
+        personRemoves: async (seq, topics) => {
+          const reply = `_INBOX.removal.${seq}`
+          const by = { kind: "user", id: "alice" }
+          nats.emitRelay(SESSION, {
+            subject: DIRECT,
+            seq,
+            raw: JSON.stringify({
+              event_id: `evt-removal-${seq}`,
+              source: "dispatch",
+              topic: DIRECT,
+              issued_at: Date.now(),
+              payload_summary: "subscription removed",
+              payload: JSON.stringify({
+                issue_key: "DSP-1",
+                type: "subscription.removed",
+                actor: by,
+                payload: { session_id: SESSION, by, topics },
+              }),
+            }),
+            reply,
+            storedAt: new Date().toISOString(),
+          })
+          expect(await nats.settled(reply)).toBe("done")
+          await waitFor(
+            async () => !topics.some((topic) => listed(SESSION).includes(topic)),
+            "the removal to reach the listener's record",
+          )
+        },
       })
     } finally {
       await session.shutdown()
@@ -478,6 +514,7 @@ function followingSession(optionsOn: OptionsOn) {
   }
   return {
     directory,
+    listed: () => listed(SESSION),
     released,
     run,
     refuse: (next: boolean) => {
@@ -506,7 +543,7 @@ test.each([
 ] as const)(
   "a topic asked for by its own name %s its wide form stays when that is removed, also through restarts",
   async (_, order) => {
-    const { released, refuse, run } = followingSession(sessionOptions)
+    const { listed, released, refuse, run } = followingSession(sessionOptions)
     await run(async ({ session }) => {
       for (const topic of order) await session.follow([topic])
     })
@@ -522,6 +559,7 @@ test.each([
     await run(async ({ session, post }) => {
       expect(released).toEqual([[WIDE], [WIDE]])
       expect(session.topics()).toEqual([DIRECT, TEAM])
+      expect(listed()).toEqual([DIRECT, TEAM])
       expect(await post(4)).toEqual({ answer: "done", shown: 1 })
       expect(await session.unfollow([TEAM])).toEqual({ removed: [TEAM] })
     })
@@ -536,11 +574,12 @@ test.each([
 testOnBothPaths(
   "a wide form that was asked for alone takes its topic with it, also after a restart",
   async (optionsOn) => {
-    const { released, run } = followingSession(optionsOn)
+    const { listed, released, run } = followingSession(optionsOn)
     await run(({ session }) => session.follow([WIDE]))
     await run(async ({ session, post }) => {
       expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE] })
       expect(released).toEqual([[TEAM, WIDE]])
+      expect(listed()).toEqual([DIRECT])
       expect(session.topics()).toEqual([DIRECT])
       expect(await post(4)).toEqual({ answer: "done", shown: 0 })
     })
@@ -548,10 +587,11 @@ testOnBothPaths(
 )
 
 test("without records, a topic's own name holds while the process runs, and no file keeps it", async () => {
-  const { directory, released, run } = followingSession(optionsWithoutRecords)
+  const { directory, listed, released, run } = followingSession(optionsWithoutRecords)
   await run(async ({ session, post }) => {
     await session.follow([TEAM, WIDE])
     expect(await session.unfollow([WIDE])).toEqual({ removed: [WIDE] })
+    expect(listed()).toEqual([DIRECT, TEAM])
     expect(await post(4)).toEqual({ answer: "done", shown: 1 })
     await session.follow([WIDE])
   })
@@ -561,6 +601,29 @@ test("without records, a topic's own name holds while the process runs, and no f
   })
   expect(released).toEqual([[WIDE], [TEAM, WIDE]])
 })
+
+test.each([
+  ["the wide form alone leaves a topic that was asked for", [TEAM, WIDE], [WIDE], [TEAM], [WIDE]],
+  ["the wide form alone takes a topic that was not asked for", [WIDE], [WIDE], [], [TEAM, WIDE]],
+  ["the topic alone leaves its wide form", [TEAM, WIDE], [TEAM], [WIDE], [TEAM, WIDE]],
+  ["both leaves neither", [TEAM, WIDE], [TEAM, WIDE], [], [TEAM, WIDE]],
+] as const)(
+  "a person's removal of %s, also for the names after a restart",
+  async (_, asked, named, left, endedNext) => {
+    const { listed, run } = followingSession(sessionOptions)
+    await run(async ({ session, personRemoves, post }) => {
+      await session.follow(asked)
+      await personRemoves(4, named)
+      expect(session.topics()).toEqual([DIRECT, ...left])
+      expect(listed()).toEqual([DIRECT, ...left])
+      expect(await post(5)).toEqual({ answer: "done", shown: left.length })
+    })
+    await run(async ({ session }) => {
+      await session.follow([WIDE])
+      expect(await session.unfollow([WIDE])).toEqual({ removed: [...endedNext] })
+    })
+  },
+)
 
 test("a topic that a build without names removed is not followed again for its name", async () => {
   const { run, withoutNames } = followingSession(sessionOptions)
