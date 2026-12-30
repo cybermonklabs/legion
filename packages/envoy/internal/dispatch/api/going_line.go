@@ -154,7 +154,6 @@ func (c lineChoices) Decide(ctx context.Context, state json.RawMessage, question
 func operationSays(operation goingapi.Operation) string {
 	said := saysParenthetical.ReplaceAllString(operation.Description, "")
 	if end := saysClauseEnd.FindStringIndex(said); end != nil {
-		said = said[:end[0]]
 	}
 	said = strings.TrimSpace(said)
 	for _, member := range slices.Sorted(maps.Keys(operation.Picks)) {
