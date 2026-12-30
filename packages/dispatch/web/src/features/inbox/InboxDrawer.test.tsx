@@ -12,6 +12,7 @@ import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
+import type { PersonKeys } from "../shell/keymap-catalogue";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 
@@ -37,14 +38,14 @@ function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function renderDrawer() {
+function renderDrawer(personKeys?: PersonKeys) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
+        <KeymapProvider personKeys={personKeys}>
           <LocationProbe />
           <Harness />
         </KeymapProvider>
@@ -371,7 +372,7 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
     act(() => row.focus());
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "decline")).toBe(true);
-    expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(false);
+    expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true);
     await user.keyboard("n");
     expect(await screen.findByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
     expect(screen.queryByTestId("compose-dialog")).not.toBeInTheDocument();
@@ -386,6 +387,39 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true);
     await user.keyboard("n");
+    expect(await screen.findByTestId("compose-dialog")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Decline to answer" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    window_.happyDOM.setViewport({ width: was });
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("in the drawer, New message on a key of its own writes a new message with a question in hand", async () => {
+  const user = userEvent.setup();
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width: 390 });
+  const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const getAsk = mockAskReads([ask]);
+  const view = renderDrawer({ "inbox.compose": ["u"] });
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(drawer).findByTestId("ask-ask-a");
+    const row = card.closest<HTMLElement>("[data-inbox-row]");
+    if (row === null) throw new Error("the card is drawn in no row");
+
+    act(() => row.focus());
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "decline")).toBe(true);
+    await user.keyboard("u");
     expect(await screen.findByTestId("compose-dialog")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Decline to answer" })).not.toBeInTheDocument();
   } finally {
