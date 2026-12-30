@@ -301,6 +301,13 @@ func ResolvesNodeKind(kind string) bool {
 	return nodeRegistry[kind].load != nil
 }
 
+// ReadByEveryReader is whether the access rule of kind admits every reader (everyReader): no
+// project, document or person holds a node of it from anyone.
+func ReadByEveryReader(kind string) bool {
+	entry, held := nodeRegistry[kind]
+	return held && entry.access != nil && entry.access("id", false, func() string { return "$1" }) == everyRowTrue
+}
+
 // ResolvableKinds is every node kind a read of the graph answers nodes of (ResolvesNodeKind),
 // sorted (nodeKinds): the kinds of VisibilityKinds less those the registry holds a predicate for
 // and no loader, the block schema's supertag and attribute. model.GraphNode's kind enum is these.

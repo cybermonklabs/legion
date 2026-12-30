@@ -324,9 +324,19 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 			body: `{"node":{"kind":"block","id":"b-abcdefgh","project":"FERRY","text":"The harbour code is 4242.","parent":{"kind":"artifact","id":"` + one + `"}},` +
 				`"items":[{"kind":"mentions","direction":"in","node":{"kind":"comment_block","id":"b-ijklmnop","parent":{"kind":"comment","id":"` + two + `"}}}],"total":1}`,
 			want: `{"artifact":["` + one + `"],"comment":["` + two + `"],"open":["/api/v2/references"],"project":["FERRY"]}`},
-		{name: "a linked node of a kind the reader of sources does not know", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
-			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"constrained_by","node":{"kind":"constraint","id":"FERRY/c1","parent":null}}],"total":1}`,
-			want: `{"open":["/api/v2/references"],"project":["FERRY"],"unknown":["constraint"]}`},
+		{name: "linked nodes of kinds the reader of sources does not know, or whose holder the answer leaves out", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"links","node":{"kind":"widget","id":"w1"}},{"kind":"links","node":{"kind":"role","id":"reviewer"}},` +
+				`{"kind":"constrained_by","node":{"kind":"constraint","id":"` + one + `","parent":null}}],"total":3}`,
+			want: `{"open":["/api/v2/references"],"project":["FERRY"],"unknown":["constraint","role","widget"]}`},
+		{name: "linked nodes held by what the answer carries beside them", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"constrained_by","node":{"kind":"constraint","id":"` + one + `","project":"VAULT"}},` +
+				`{"kind":"part_of","node":{"kind":"component","id":"HARBOUR/quay","project":"HARBOUR","parent":{"kind":"component","id":"DOCK/pier"}}},` +
+				`{"kind":"part_of","node":{"kind":"lens","id":"` + two + `","parent":{"kind":"artifact","id":"` + one + `"}}}],"total":3}`,
+			want: `{"artifact":["` + one + `"],"open":["/api/v2/references"],"project":["DOCK","FERRY","HARBOUR","VAULT"]}`},
+		{name: "a linked person, a session's page and a lens kind", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","node":{"kind":"person","id":"carol@d.example"}},{"kind":"links","node":{"kind":"page","id":"session/legion-ferry-1"}},` +
+				`{"kind":"links","node":{"kind":"page","id":"role/reviewer"}},{"kind":"kind","node":{"kind":"lens_kind","id":"trade-off"}}],"total":4}`,
+			want: `{"open":["/api/v2/references"],"person":["carol@d.example"],"project":["FERRY"],"session":["legion-ferry-1"],"unknown":["page"]}`},
 		{name: "blocks that name no holder but their address", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
 			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","block":{"kind":"block","id":"VAULT-2/spec#x","parent":null}},{"kind":"mentions","block":{"kind":"block","id":"notes#y"}}],"total":2}`,
 			want: `{"open":["/api/v2/references"],"project":["FERRY","VAULT"],"unknown":["block"]}`},

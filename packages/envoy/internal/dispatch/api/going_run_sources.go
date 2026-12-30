@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,6 +35,7 @@ const (
 	sourceAsk      = "ask"
 	sourceMessage  = "message"
 	sourceSession  = "session"
+	sourcePerson   = "person"
 	sourceOpen     = "open"
 	sourceOwn      = "own"
 	sourceUnknown  = "unknown"
@@ -237,8 +239,39 @@ func (g goingSources) addNamed(value any) {
 var (
 	goingDocumentFields = map[string]bool{"artifact_id": true, "question_document": true, "ask_question_document": true, "scope_artifact_id": true}
 	goingNodeFields     = map[string]bool{"node": true, "block": true, "parent": true}
-	goingBlockKinds     = map[string]bool{refs.BlockNodeKind: true, "ask_block": true, "comment_block": true, "message_block": true, "lens_block": true}
 )
+
+type goingNodeRule struct{ source, holder, open, unknown string }
+
+const (
+	goingHeldByKey     = "key"
+	goingHeldBeside    = "beside"
+	goingHeldBySubject = "subject"
+)
+
+var goingNodeRules = map[string]goingNodeRule{
+	graphstore.KindArtifact:    {source: sourceDocument},
+	graphstore.KindAsk:         {source: sourceAsk},
+	graphstore.KindComment:     {source: sourceComment},
+	graphstore.KindMessage:     {source: sourceMessage},
+	graphstore.KindSession:     {source: sourceSession},
+	graphstore.KindPerson:      {source: sourcePerson},
+	graphstore.KindIssue:       {holder: goingHeldByKey},
+	refs.BlockNodeKind:         {holder: goingHeldBeside},
+	"ask_block":                {holder: goingHeldBeside},
+	"comment_block":            {holder: goingHeldBeside},
+	"message_block":            {holder: goingHeldBeside},
+	graphstore.KindLensBlock:   {holder: goingHeldBeside},
+	"component":                {holder: goingHeldBeside},
+	graphstore.KindConstraint:  {holder: goingHeldBeside},
+	graphstore.KindInteraction: {holder: goingHeldBeside},
+	graphstore.KindLens:        {holder: goingHeldBeside},
+	graphstore.KindLensKind:    {open: "every reader reads a lens kind (refs.ReadByEveryReader)"},
+	graphstore.KindRisk:        {holder: goingHeldBeside},
+	refs.ResultNodeKind:        {holder: goingHeldBeside},
+	graphstore.KindPage:        {holder: goingHeldBySubject},
+	graphstore.KindRole:        {unknown: "a role is read by its own rule (access.RoleClause), which no source of a run states"},
+}
 
 func (g goingSources) addNode(node map[string]any) {
 	kind, _ := node["kind"].(string)
@@ -246,22 +279,42 @@ func (g goingSources) addNode(node map[string]any) {
 	if id == "" {
 		id, _ = node["address"].(string)
 	}
+	rule, stated := goingNodeRules[kind]
+	session, ofSession := strings.CutPrefix(id, graphstore.SessionPageID(""))
+	switch {
+	case !stated || id == "" || rule.unknown != "":
+		g.add(sourceUnknown, cmp.Or(kind, "node"))
+	case rule.source != "":
+		g.add(rule.source, id)
+	case rule.open != "":
+	case rule.holder == goingHeldByKey && text.IsIssueKey(id):
+		g.addNamed(id)
+	case rule.holder == goingHeldBySubject && ofSession:
+		g.add(sourceSession, session)
+	case rule.holder == goingHeldBeside && g.heldBeside(node, id):
+	default:
+		g.add(sourceUnknown, kind)
+	}
+}
+
+func (g goingSources) heldBeside(node map[string]any, id string) bool {
+	parent, _ := node["parent"].(map[string]any)
+	parentKey, _ := node["parent"].(string)
+	project, _ := node["project"].(string)
+	issue, _ := node["issue_key"].(string)
+	if parent["kind"] != nil || text.IsIssueKey(parentKey) || project != "" || text.IsIssueKey(issue) {
+		return true
+	}
 	holder, _, _ := strings.Cut(id, "/")
 	switch {
-	case id == "":
-		g.add(sourceUnknown, cmp.Or(kind, "node"))
-	case kind == sourceDocument || kind == "document":
-		g.add(sourceDocument, id)
-	case kind == sourceComment || kind == sourceAsk || kind == sourceMessage || kind == sourceSession || kind == sourceProject:
-		g.add(kind, id)
-	case kind == "issue" && text.IsIssueKey(id):
-		g.addNamed(id)
-	case goingBlockKinds[kind] && node["parent"] != nil:
-	case goingBlockKinds[kind] && text.IsIssueKey(holder):
+	case text.IsIssueKey(holder):
 		g.addNamed(holder)
+	case projectKeyPattern.MatchString(holder):
+		g.add(sourceProject, holder)
 	default:
-		g.add(sourceUnknown, cmp.Or(kind, "node"))
+		return false
 	}
+	return true
 }
 
 type goingMadeFrom struct {
@@ -659,7 +712,7 @@ func hiddenRows(ctx context.Context, q queryer, reader model.Actor, viewer model
 	asked := make(map[string][]string)
 	for source := range wanted {
 		switch source.kind {
-		case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage:
+		case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourcePerson:
 			asked[source.kind] = append(asked[source.kind], source.id)
 		case sourceSession:
 		case sourceOpen:
@@ -675,7 +728,7 @@ func hiddenRows(ctx context.Context, q queryer, reader model.Actor, viewer model
 		}
 	}
 	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader),
-		access.SeesEveryRow(viewer), asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage])
+		access.SeesEveryRow(viewer), asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage], asked[sourcePerson])
 	if err != nil {
 		return nil, fmt.Errorf("read which sources a reader may not see: %w", err)
 	}
@@ -726,4 +779,6 @@ var hiddenSourcesSQL = `
 	union all
 	select 'message', wanted.id from unnest($8::text[]) wanted(id) where not exists (
 		select from messages m where m.id = ` + store.CastableUUID("wanted.id") + ` and m.deleted_at is null
-			and ($3 or ` + access.MessageClause("m", "$1") + `) and ` + refs.VisibleKind("message", "m.id::text", "$2") + `)`
+			and ($3 or ` + access.MessageClause("m", "$1") + `) and ` + refs.VisibleKind("message", "m.id::text", "$2") + `)
+	union all
+	select 'person', wanted.id from unnest($9::text[]) wanted(id) where not ($3 or ` + access.PersonClause("wanted.id", "$1") + `)`
