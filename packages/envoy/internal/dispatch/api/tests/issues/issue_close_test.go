@@ -236,18 +236,18 @@ func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) 
 	for _, tc := range []struct {
 		name, private, counted string
 		code                   apicode.Code
-		block                  func(t *testing.T, rig testserver.CloseRig, private string) string
+		block                  func(t *testing.T, rig testserver.VerifiedCloseRig, private string) string
 	}{
 		{
 			name: "an open child of a private project", private: "VCPX", counted: "1 it cannot name", code: apicode.CloseChildOpen,
-			block: func(t *testing.T, rig testserver.CloseRig, private string) string {
+			block: func(t *testing.T, rig testserver.VerifiedCloseRig, private string) string {
 				t.Helper()
 				return apitest.CreateChildIssue(t, rig.Handler, private, rig.Issue, "A child of a private project\n").Key
 			},
 		},
 		{
 			name: "a joining pull request of a private project", private: "VCPY", counted: "1 joining pull request it cannot name", code: apicode.CloseDeliveryMissing,
-			block: func(t *testing.T, rig testserver.CloseRig, private string) string {
+			block: func(t *testing.T, rig testserver.VerifiedCloseRig, private string) string {
 				t.Helper()
 				joiner := apitest.IssueOfProject(t, rig.Handler, private, "The joiner's issue", apitest.AfterMergeChecks)
 				apitest.SeedJoinedPulls(t, rig.Database, rig.Issue, &joiner, true)
