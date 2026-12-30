@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	pganalyze "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
@@ -136,24 +134,22 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
 func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
-	return w.walkSQLNode(readJSONTree(raw))
-}
-
-func (w *sqlWalker) walkSQLNode(node *jsonNode) error {
-	if node.object {
-		for _, member := range node.members {
-			if err := w.visitNode(member.name, member.value.raw); err != nil {
+	if object, ok := objectFields(raw); ok {
+		for kind, body := range object {
+			if err := w.visitNode(kind, body); err != nil {
 				return err
 			}
-			if err := w.walkSQLNode(member.value); err != nil {
+			if err := w.walkSQLValue(body); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	for _, item := range node.items {
-		if err := w.walkSQLNode(item); err != nil {
-			return err
+	if list, ok := rawList(raw); ok {
+		for _, value := range list {
+			if err := w.walkSQLValue(value); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -606,31 +602,32 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
-	return w.walkPLNode(readJSONTree(raw))
-}
-
-func (w *sqlWalker) walkPLNode(node *jsonNode) error {
-	for _, member := range node.members {
-		var err error
-		switch body := member.value.raw; member.name {
-		case "PLpgSQL_stmt_dynexecute":
-			err = w.readDynamicField(body, "query", true)
-		case "PLpgSQL_stmt_dynfors":
-			err = w.readDynamicField(body, "query", false)
-		case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-			err = w.readDynamicField(body, "dynquery", false)
-		case "PLpgSQL_expr":
-			err = w.readPLExpression(body)
-		default:
-			err = w.walkPLNode(member.value)
+	if object, ok := objectFields(raw); ok {
+		for kind, body := range object {
+			var err error
+			switch kind {
+			case "PLpgSQL_stmt_dynexecute":
+				err = w.readDynamicField(body, "query", true)
+			case "PLpgSQL_stmt_dynfors":
+				err = w.readDynamicField(body, "query", false)
+			case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
+				err = w.readDynamicField(body, "dynquery", false)
+			case "PLpgSQL_expr":
+				err = w.readPLExpression(body)
+			default:
+				err = w.walkPLValue(body)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			return err
-		}
+		return nil
 	}
-	for _, item := range node.items {
-		if err := w.walkPLNode(item); err != nil {
-			return err
+	if list, ok := rawList(raw); ok {
+		for _, value := range list {
+			if err := w.walkPLValue(value); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1189,115 +1186,6 @@ func rawList(raw json.RawMessage) ([]json.RawMessage, bool) {
 		return nil, false
 	}
 	return list, true
-}
-
-type jsonNode struct {
-	raw     json.RawMessage
-	object  bool
-	members []jsonMember
-	items   []*jsonNode
-}
-
-type jsonMember struct {
-	name  string
-	value *jsonNode
-}
-
-func readJSONTree(raw json.RawMessage) *jsonNode {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') || !json.Valid(raw) {
-		return &jsonNode{raw: raw}
-	}
-	reader := jsonTreeReader{text: raw}
-	return reader.value()
-}
-
-type jsonTreeReader struct {
-	text []byte
-	at   int
-}
-
-func (r *jsonTreeReader) value() *jsonNode {
-	r.space()
-	start, node := r.at, &jsonNode{}
-	switch r.text[r.at] {
-	case '{':
-		node.object = true
-		for r.at++; r.space() != '}'; r.comma() {
-			name := r.at
-			r.skipString()
-			key := memberName(r.text[name:r.at])
-			r.space()
-			r.at++
-			node.members = append(node.members, jsonMember{key, r.value()})
-		}
-		r.at++
-		node.members = lastOfEachName(node.members)
-	case '[':
-		for r.at++; r.space() != ']'; r.comma() {
-			node.items = append(node.items, r.value())
-		}
-		r.at++
-	case '"':
-		r.skipString()
-	default:
-		for r.at < len(r.text) && !bytes.ContainsAny(r.text[r.at:r.at+1], " \t\r\n,]}") {
-			r.at++
-		}
-	}
-	node.raw = r.text[start:r.at:r.at]
-	return node
-}
-
-func (r *jsonTreeReader) space() byte {
-	for ; r.at < len(r.text); r.at++ {
-		switch r.text[r.at] {
-		case ' ', '\t', '\r', '\n':
-			continue
-		}
-		return r.text[r.at]
-	}
-	return 0
-}
-
-func (r *jsonTreeReader) comma() {
-	if r.space() == ',' {
-		r.at++
-	}
-}
-
-func (r *jsonTreeReader) skipString() {
-	r.at++
-	for {
-		r.at += bytes.IndexByte(r.text[r.at:], '"')
-		escapes := 0
-		for r.text[r.at-1-escapes] == '\\' {
-			escapes++
-		}
-		r.at++
-		if escapes%2 == 0 {
-			return
-		}
-	}
-}
-
-func memberName(quoted []byte) string {
-	if bytes.IndexByte(quoted, '\\') < 0 && utf8.Valid(quoted) {
-		return string(quoted[1 : len(quoted)-1])
-	}
-	var name string
-	_ = json.Unmarshal(quoted, &name)
-	return name
-}
-
-func lastOfEachName(members []jsonMember) []jsonMember {
-	kept := members[:0]
-	for index, member := range members {
-		if !slices.ContainsFunc(members[index+1:], func(later jsonMember) bool { return later.name == member.name }) {
-			kept = append(kept, member)
-		}
-	}
-	return kept
 }
 
 func rawString(raw json.RawMessage) string {

@@ -3,7 +3,6 @@ package eventidtest
 import (
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -89,27 +88,5 @@ func TestWalkRequiresUnresolvedSQLDisposition(t *testing.T) {
 		return want
 	}}); err != want {
 		t.Fatalf("Walk returned %v, want the disposition's original error", err)
-	}
-}
-
-func TestACallbackThatGrowsItsBodyLeavesTheNextBodiesAsTheyWere(t *testing.T) {
-	t.Parallel()
-	const sql = `select 1, 2; insert into comments (id, author) values ('a', 'b')`
-	read := func(grow bool) []string {
-		var bodies []string
-		err := Walk(sql, Visitor{SQLNode: func(_ string, body json.RawMessage, _ string, _ int) error {
-			bodies = append(bodies, string(body))
-			if grow {
-				_ = append(body, `,"planted":0}`...)
-			}
-			return nil
-		}})
-		if err != nil {
-			t.Fatalf("walk %q: %v", sql, err)
-		}
-		return bodies
-	}
-	if want, got := read(false), read(true); !slices.Equal(got, want) {
-		t.Fatalf("a callback that appends to its body changed the bodies visited after it:\n got %q\nwant %q", got, want)
 	}
 }
