@@ -74,7 +74,7 @@ fn does(order: &str, held: &mut Open) -> String {
     let path = words.get(1).copied().unwrap_or("");
     let other = words.get(2).copied().unwrap_or("");
     match words[0] {
-        "begin" | "end" => {
+        "begin" | "ready" | "end" => {
             let mark = std::env::var_os("INCREMENTAL_MARK").map(PathBuf::from).expect("where the marks are");
             look(mark.join(words[0]).join(path).to_str().expect("a text"), libc::AT_SYMLINK_NOFOLLOW)
         }

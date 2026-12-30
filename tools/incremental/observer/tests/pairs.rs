@@ -223,8 +223,32 @@ struct Flight {
     back: &'static str,
 }
 
+/// What lies at a path: what is in it, who may use it and how many names it has.
+type Lies = Option<(Vec<u8>, u32, u64)>;
+
+fn lies(at: &Path) -> Lies {
+    let there = at.symlink_metadata().ok()?;
+    let there = at.metadata().unwrap_or(there);
+    Some((std::fs::read(at).unwrap_or_default(), there.mode(), there.nlink()))
+}
+
+/// What a client can answer for itself in the record of a unit: what was not there whenever the unit looked, and the files of its
+/// start that were the same at each use. Each has what lies there now.
+fn answered(worker: &Worker, unit: &str, top: &Path, case: &str) -> Vec<(PathBuf, Lies)> {
+    let root = top.join(case);
+    let of_dir = |dir| ["x", "y", "z", "f", "n", "s/n", "s/z", "t/n"].map(|name| root.join(dir).join(name));
+    let files = [&["r/d1", "r/l", "r/ll", "r/d2", "r/d1/s"].map(of_dir).concat()[..], &[root.join("r/k")]].concat();
+    let missed = worker.watched.missed(unit, std::slice::from_ref(&root), &[]).into_iter().map(|path| (path, false));
+    let all = missed.chain(worker.watched.unchanged(unit, &files).into_iter().map(|path| (path, true)));
+    all.map(|(path, is_there)| (PathBuf::from(&path), lies(&top.join(path)).filter(|_| is_there))).collect()
+}
+
 /// One recorder for many cases, each in a directory of its own.
 struct Cases {
+    /// Whether the client answers for what [`answered`] gives. Then a unit is judged only where the same lies there at first.
+    answers: bool,
+    /// How many places it answered for.
+    answered: usize,
     scratch: Scratch,
     worker: Option<Worker>,
     free: Free,
@@ -236,7 +260,7 @@ impl Cases {
     fn new(name: &str) -> Self {
         let scratch = Scratch::new(name);
         let free = Free::start(&scratch.at);
-        Self { scratch, worker: None, free, lists: Lists::default(), many: 0 }
+        Self { answers: false, answered: 0, scratch, worker: None, free, lists: Lists::default(), many: 0 }
     }
 
     /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units. After the line
@@ -298,16 +322,19 @@ impl Cases {
                     let order = format!("end {}", units[at]);
                     let said = worker.ask(&format!("{who} {order}"));
                     saw[at].push((order, said));
-                    let of_it = worker.watched.seen(&units[at], &[], &[]);
+                    let own = if self.answers { answered(worker, &units[at], top, &name) } else { Vec::new() };
+                    let parts: Vec<PathBuf> = own.iter().map(|(path, _)| top.join(path)).collect();
+                    let of_it = worker.watched.seen(&units[at], &[], &parts);
                     let raced = of_it.raced.iter().map(|one| format!("raced: {}: {}", one.path, one.unit));
-                    seen[at] = Some((of_it.gaps.iter().cloned().chain(raced).collect(), self.lists.all(&of_it)));
+                    self.answered += own.len();
+                    seen[at] = Some((of_it.gaps.iter().cloned().chain(raced).collect(), self.lists.all(&of_it), own));
                 }
                 continue;
             }
-            // The same unit once more, in the process that has what the first time left there.
-            if let ("a" | "b", "begin") = (who, order) {
+            // The same unit once more, in the process that has what the first time left there, or its own code begins.
+            if let ("a" | "b", "begin" | "ready") = (who, order) {
                 let at = usize::from(who == "b");
-                let order = format!("begin {}", units[at]);
+                let order = format!("{order} {}", units[at]);
                 let said = worker.ask(&format!("{who} {order}"));
                 saw[at].push((order, said));
                 continue;
@@ -377,7 +404,7 @@ impl Cases {
         &mut self,
         case: &str,
         states: &[BTreeMap<PathBuf, What>; 2],
-        (gaps, facts): (Vec<String>, Vec<Fact>),
+        (gaps, facts, own): (Vec<String>, Vec<Fact>, Vec<(PathBuf, Lies)>),
         saw: Saw,
         always: bool,
     ) -> End {
@@ -390,6 +417,14 @@ impl Cases {
                 continue;
             }
             put_back(root, state);
+            let is_same = |(path, had): &(PathBuf, Lies)| lies(&root.join(path.strip_prefix(case).unwrap())) == *had;
+            if on == 0 && !own.iter().all(is_same) {
+                end.gaps.push("something else was there at first, and the client answers for it".to_owned());
+            }
+            // What the unit made there itself is the client's too.
+            if on == 1 && self.answers {
+                continue;
+            }
             end.broken[on] = end.facts.iter().filter(|fact| !holds(case, root, fact)).cloned().collect();
             if end.is_kept(on) || always {
                 end.alone[on] = Some(self.free.alone(root, &end.saw));
@@ -907,9 +942,21 @@ fn by_chance(number: u64) -> Vec<String> {
 /// The search. It has to see both ends: units that are kept, and units that saw what the other one did.
 #[test]
 fn no_unit_of_a_pair_by_chance_is_kept_with_what_it_does_not_see_alone() {
+    search(false);
+}
+
+/// The same with a client that answers for what was not there and for the files of the start.
+#[test]
+fn no_unit_of_a_pair_by_chance_is_kept_wrongly_by_what_its_client_answers_for() {
+    search(true);
+}
+
+fn search(answers: bool) {
     if let Ok(orders) = std::env::var("PAIRS_ORDERS") {
         // For a look at one case, say with orders left out.
-        for (unit, end) in ["a", "b"].iter().zip(Cases::new("pairs-one").case(&lines(&orders), true)) {
+        let mut one = Cases::new(&format!("pairs-one-{answers}"));
+        one.answers = answers;
+        for (unit, end) in ["a", "b"].iter().zip(one.case(&lines(&orders), true)) {
             println!("unit {unit}: wrong {}, gaps {:?}\n{}", end.is_wrong(), end.gaps, end.text());
         }
         return;
@@ -919,16 +966,23 @@ fn no_unit_of_a_pair_by_chance_is_kept_with_what_it_does_not_see_alone() {
     let next = std::sync::atomic::AtomicU64::new(from);
     let threads = std::thread::available_parallelism().map_or(2, usize::from).clamp(2, 16);
     let search = |thread: usize| {
-        let mut cases = Cases::new(&format!("pairs-chance-{thread}"));
+        let mut cases = Cases::new(&format!("pairs-chance-{answers}-{thread}"));
+        cases.answers = answers;
         let (mut kept, mut met, mut wrong) = (0, 0, Vec::new());
         loop {
             let number = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if number >= from + many || wrong.len() >= 3 {
-                return (kept, met, wrong);
+                return (kept, met, wrong, cases.answered);
             }
-            let orders = by_chance(number);
+            let mut orders = by_chance(number);
+            if answers {
+                let mut chance = Chance(!number);
+                for who in ["a", "b"] {
+                    orders.insert(chance.of(orders.len() + 1), format!("{who} ready"));
+                }
+            }
             for (unit, end) in ["a", "b"].iter().zip(cases.case(&orders, number % 8 == 0)) {
-                kept += u64::from(end.is_kept(0) || end.is_kept(1));
+                kept += u64::from(end.is_kept(0) || !answers && end.is_kept(1));
                 met += u64::from(number % 8 == 0 && end.alone[0].as_ref().is_some_and(|alone| *alone != end.saw));
                 if end.is_wrong() {
                     let (orders, end) = smaller(&mut cases, orders.clone(), end);
@@ -940,13 +994,17 @@ fn no_unit_of_a_pair_by_chance_is_kept_with_what_it_does_not_see_alone() {
             }
         }
     };
-    let found: Vec<(u64, u64, Vec<String>)> = std::thread::scope(|scope| {
+    let found: Vec<(u64, u64, Vec<String>, usize)> = std::thread::scope(|scope| {
         let all: Vec<_> = (0..threads).map(|thread| scope.spawn(move || search(thread))).collect();
         all.into_iter().map(|one| one.join().expect("a thread of the search")).collect()
     });
     let (kept, met) = found.iter().fold((0, 0), |(kept, met), one| (kept + one.0, met + one.1));
-    let wrong: Vec<Vec<&str>> = found.iter().flat_map(|(_, _, wrong)| wrong).map(|one| one.lines().collect()).collect();
+    let wrong: Vec<Vec<&str>> =
+        found.iter().flat_map(|(_, _, wrong, _)| wrong).map(|one| one.lines().collect()).collect();
+    let own: usize = found.iter().map(|(.., own)| own).sum();
     println!("{many} pairs from {from}: {kept} of {} units kept; {met} of {} saw the other one", 2 * many, many / 4);
+    println!("the client answered for {own} places");
+    assert!(!answers || many < 100 || own as u64 > many / 10, "it answered for too little: {own}");
     assert!(wrong.is_empty(), "{} kept wrongly: {wrong:#?}", wrong.len());
     assert!(many < 100 || (kept > many / 10 && met > many / 40), "the search sees too little: {kept} kept, {met} met");
 }
