@@ -6,6 +6,7 @@ import (
 )
 
 func TestCampaignClonesOneRunOfACopyAtATime(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.cluster.cloneTakes = 5 * time.Minute
 	if err := tc.run(testDryRunStart(tc.start)...); err != nil {

@@ -531,6 +531,7 @@ func TestCampaignFileFlagsAreRunJobs(t *testing.T) {
 }
 
 func TestCampaignKeepsTheSearchProfileItsJobsCarry(t *testing.T) {
+	t.Parallel()
 	raw := `{"version":2,"sample":1,"counts":[1,2,3]}`
 	src := filepath.Join(t.TempDir(), "profile.json")
 	recordsTestWrite(t, src, raw, 0o600)

@@ -10,6 +10,7 @@ import (
 )
 
 func TestCampaignRunsAFixThatIsALaterVersionOfTheCheck(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
 	_ = tc.run(tc.start...)
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
@@ -67,6 +68,7 @@ func TestCampaignRunsAFixThatIsALaterVersionOfTheCheck(t *testing.T) {
 }
 
 func TestCampaignSendsAFailedRecallPartDryRunToTheChecksOwnerAsInvalid(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
 	_ = tc.run(tc.start...)
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)

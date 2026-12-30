@@ -110,6 +110,7 @@ func TestCampaignStartsNoRunUntilTheOwnerRulesOnACauseOutsideTheShape(t *testing
 }
 
 func TestBusySearchesSpendTheOutsideShapeBudget(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	testDegradedCauses(t, filepath.Dir(argAfter(tc.start, "-dry-run-alone")), map[string]int64{searchClassBusy: 22})
 	err := tc.run(tc.start...)
@@ -120,8 +121,10 @@ func TestBusySearchesSpendTheOutsideShapeBudget(t *testing.T) {
 }
 
 func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
+	t.Parallel()
 	for _, broken := range []string{"complete", "missing alone", "missing shared", "not counted", "deciding reading", "void reading", "outside share", "no search route"} {
 		t.Run(broken, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			tc.start = dropFlags(tc.start, "-dry-run-alone", "-dry-run-shared")
 			var flags []string
@@ -211,6 +214,7 @@ func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
 }
 
 func TestCampaignKeepsBothDryRunHalvesOutsideTheirSourceDirectories(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	root := filepath.Dir(argAfter(tc.start, "-dry-run-alone"))
 	testDegradedCauses(t, root, map[string]int64{searchClassBusy: 22})
@@ -239,6 +243,7 @@ func TestCampaignKeepsBothDryRunHalvesOutsideTheirSourceDirectories(t *testing.T
 }
 
 func TestDryRunCompletenessRefusesAnOverScheduledMinuteWithoutVoidingIt(t *testing.T) {
+	t.Parallel()
 	for _, half := range []string{"alone", "shared"} {
 		for _, source := range []string{"replay", "neighbour"} {
 			if source == "neighbour" && half == "alone" {
@@ -246,6 +251,7 @@ func TestDryRunCompletenessRefusesAnOverScheduledMinuteWithoutVoidingIt(t *testi
 			}
 			for _, share := range []float64{1.04, 1.06} {
 				t.Run(fmt.Sprintf("%s/%s/%.2f", half, source, share), func(t *testing.T) {
+					t.Parallel()
 					tc := newTestCampaign(t, nil)
 					file := argAfter(tc.start, "-dry-run-"+half)
 					var sum shapesSummary
@@ -281,8 +287,10 @@ func TestDryRunCompletenessRefusesAnOverScheduledMinuteWithoutVoidingIt(t *testi
 }
 
 func TestDryRunCompletenessNeedsAFinalListingWithNoOwnInstance(t *testing.T) {
+	t.Parallel()
 	for _, broken := range []string{"none", "leftover", "other campaign", "failed listing", "before run", "before delete"} {
 		t.Run(broken, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			file := argAfter(tc.start, "-dry-run-shared")
 			after := map[string]any{"listed_at": "2026-12-21T12:00:00Z", "last_instance_step_at": "2026-12-21T11:00:00Z",
@@ -337,6 +345,7 @@ func TestDryRunCompletenessNeedsAFinalListingWithNoOwnInstance(t *testing.T) {
 }
 
 func TestBothDryRunHalvesCanUseOneCompletedCampaignReport(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	alone, shared := argAfter(tc.start, "-dry-run-alone"), argAfter(tc.start, "-dry-run-shared")
 	var sum, other shapesSummary
@@ -357,6 +366,7 @@ func TestBothDryRunHalvesCanUseOneCompletedCampaignReport(t *testing.T) {
 }
 
 func TestCampaignPostsSharedHalfIdentityBesideAnEmptyPaidColumn(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	file := argAfter(tc.start, "-dry-run-shared")
 	var sum shapesSummary
