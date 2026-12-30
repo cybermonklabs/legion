@@ -360,19 +360,39 @@ const (
 	slotColumns = `{"slot integer not null","touched bigint not null"}`
 )
 
+// eventsUnhashed are the columns of events that the publisher writes after a request: the
+// fingerprint leaves them out.
+var eventsUnhashed = []string{"published_at", "published_destinations", "refused_destinations",
+	"attempt_count", "next_attempt_at", "publish_error", "owed_keys", "owed_seq"}
+
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
+	// Each row names a table. The row of events also names every column of events but
+	// eventsUnhashed, in order, as e.<column>.
 	rows, err := database.Pool.Query(ctx, `
-		select tablename from pg_tables
-		where schemaname = 'public'
-		  and tablename not in ('duty_holds', 'duty_lease_generations')
-	`)
+		select t.tablename, case when t.tablename = 'events' then (
+			select string_agg('e.' || quote_ident(a.attname), ', ' order by a.attnum) from pg_attribute a
+			where a.attrelid = 'public.events'::regclass and a.attnum > 0 and not a.attisdropped
+			  and a.attname <> all($1::text[])) end
+		from pg_tables t
+		where t.schemaname = 'public'
+		  and t.tablename not in ('duty_holds', 'duty_lease_generations')
+	`, eventsUnhashed)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var tables []string
+	var eventColumns *string
+	var name string
+	var columns *string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &columns}, func() error {
+		tables = append(tables, name)
+		if name == "events" {
+			eventColumns = columns
+		}
+		return nil
+	}); err != nil {
 		t.Fatalf("read table names: %v", err)
 	}
 	if len(tables) == 0 {
@@ -384,8 +404,15 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		rows := pgx.Identifier{"public", table}.Sanitize() + " t"
 		switch table {
 		case "events":
-			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from public.events e) t`
+			// Each row's digest is the hash of the text of its columns but eventsUnhashed. That
+			// text tells two rows apart as the text of the same columns made into jsonb does, and
+			// it costs about a third as much on events of the size these tests write.
+			if eventColumns == nil {
+				t.Fatal("events has no column outside the publisher's; a fingerprint of it proves nothing")
+			}
+			digests[index] = `(select count(*) || ':' || coalesce(sum(hashtextextended(row(` + *eventColumns + `)::text, 0)), 0)
+				from public.events e)`
+			continue
 		case "comment_deliveries", "message_deliveries":
 			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
 				from ` + pgx.Identifier{"public", table}.Sanitize() + ` d) t`
