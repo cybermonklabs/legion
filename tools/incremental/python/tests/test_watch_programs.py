@@ -869,9 +869,10 @@ def test_what_a_forked_process_used_before_it_was_killed(stages: Stages) -> None
 
 def test_a_forked_process_that_says_nothing_is_named(root: pathlib.Path, library: str) -> None:
     dies = """
-        import os
         from incremental_watch import _stage
-        _stage._Forked.is_here = lambda *_: os._exit(9)
+        text = "def dies(*_): os._exit(9)"
+        exec(compile(text, _stage.__file__, "exec"), vars(_stage))  # not the project's own code
+        _stage._Forked.is_here = _stage.dies
     """
     starts = "import subprocess; subprocess.run(['cat', 'words.txt'], check=True)"
     ((one, after), _) = do(root, library, FORKS.format(""), starts, before=dies)
@@ -1374,6 +1375,46 @@ def test_a_look_that_a_list_answers_is_forgotten_and_the_record_stays_the_same(
         assert {k: v for k, v in short.items() if k not in times and v != whole[k]} == {}
     assert len(found[1][0]["looks"]) >= 150
     assert found[0][0]["looks"] == (found[1][0]["looks"] if left is None else left)
+
+
+@pytest.mark.parametrize("is_left", [True, False])
+def test_a_look_that_an_earlier_stage_made_too_is_said_to_be_of_both(
+    is_left: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    (root / "many").mkdir()
+    for number in range(150):
+        (root / f"many/{number}").touch()
+    (root / "kept.py").write_text("text = None\n")
+    if is_left:
+        makes = "import kept; kept.text = open('words.txt').read()"
+        asks = "import kept; kept.text"
+    else:
+        makes = asks = "import subprocess"
+    looks = "import subprocess; subprocess.run(['sh', '-c', {!r}], stdout=-3)"
+    first, second = stages(
+        f"{looks.format('stat many/5')}\n{makes}",
+        f"{asks}\n{looks.format('ls many; stat many/*')}",
+    )
+    assert "many/5" in first["links"]
+    assert ("words.txt" in second["earlier"]) is is_left
+    assert "many/5" not in second["earlier"]
+    assert not any("many/5" in said for said in second["earlier_missed"])
+
+
+def test_names_that_a_program_found_beside_its_own_are_those_of_now(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    """Else nobody knows when the look was right, and the stage starts again for nothing."""
+    (root / "data/folder").mkdir(parents=True)
+    (root / "data/file").touch()
+    (root / "data/led").symlink_to("file")
+    os.utime(root / "data", (1, 1))
+    (one,) = stages("""
+        import os, subprocess
+        os.path.exists("data/maybe")
+        subprocess.run(["touch", "data/own"], check=True)
+    """)
+    assert "data/maybe" in one["as_of"]
 
 
 @pytest.mark.parametrize("kind", ["directory", "file"])

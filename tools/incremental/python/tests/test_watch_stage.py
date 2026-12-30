@@ -1116,9 +1116,11 @@ def test_where_the_watch_fails_the_stage_goes_on(
 ) -> None:
     (root / "words.txt").write_text("old")
     monkeypatch.syspath_prepend(root)
-    right = asks()
+    right, real = asks(), getattr(_stage.Seen, fails)
 
-    def fail(*given: object, **named: object) -> None:
+    def fail(*given: object, **named: object) -> object:
+        if _hooks.listener is None:  # the stage is over
+            return real(*given, **named)
         raise RuntimeError("a fault of the watch")
 
     monkeypatch.setattr(_stage.Seen, fails, fail)
@@ -2093,6 +2095,32 @@ def test_a_change_during_the_check_is_seen(
     assert stage(work)["found_in"] == {"data": answer()}
 
 
+def test_where_a_name_comes_during_the_check_nobody_knows_when_the_look_was_right(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "data").mkdir()
+    names, comes = _stage._names, list[str]()
+
+    def and_then_another(folder: str, *kind: Any) -> dict[str, str]:
+        found = names(folder, *kind)
+        for name in comes:
+            (root / "data" / name).touch()
+        return found
+
+    def work() -> None:
+        os.path.exists("data/maybe")
+        replace(root / "data/own")
+        comes.extend(others)
+
+    monkeypatch.setattr(_stage, "_names", and_then_another)
+    others = list[str]()
+    grow_older(root / "data")
+    assert stage(work)["as_of"].keys() == {"data/maybe"}
+    others.append("maybe")
+    grow_older(root / "data")
+    assert stage(work)["as_of"] == {}
+
+
 @pytest.mark.parametrize("command", ["mkdir data/given", "ln -s /etc data/given"])
 def test_a_name_that_is_another_kind_now_is_a_change(
     command: str, root: pathlib.Path, stage: Finish
@@ -2530,6 +2558,28 @@ def test_what_a_look_found_is_said_where_it_is_a_file_or_directory(
     makes[kind](root / "it")
     record = stage(lambda: os.path.exists("it"))
     assert (record["links"], record["got"].get("it")) == (["it"], said)
+
+
+def test_a_right_that_it_does_not_have_is_not_that_nothing_is_there(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "it").touch(mode=0o600)
+    record = stage(lambda: os.access("it", os.X_OK))
+    assert (record["links"], record["got"]) == (["it"], {})
+
+
+@pytest.mark.parametrize("is_open", [True, False])
+def test_that_a_directory_is_there_which_it_made_is_no_find(
+    is_open: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.mkdir("out")
+        os.stat("out", dir_fd=above if is_open else None)
+
+    above = os.open(".", os.O_RDONLY)
+    record = stage(work)
+    os.close(above)
+    assert (record["own_changed"], record["own_seen"], record["links"]) == (["out/"], [], [])
 
 
 def test_a_root_that_is_a_link_leads_to_no_library(
