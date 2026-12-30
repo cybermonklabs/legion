@@ -198,6 +198,12 @@ _PARTS = {
             "git",
         ],
     ),
+    # A change of an event's sample payload runs this part and no shard.
+    "event_payloads_test": _part(
+        ["event_payloads"],
+        check = _SKIPS_CHECK,
+        data = ["//packages/envoy/internal/dispatch/model:files_testdata_event_payloads_any_json"],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
