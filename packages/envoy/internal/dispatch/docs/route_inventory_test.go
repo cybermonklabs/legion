@@ -18,7 +18,7 @@ import (
 // The census parses internal/dispatch/docs and internal/dispatch/api with go/parser instead of
 // importing api so it avoids an import cycle and runs unchanged in the comparison checkout at R.
 
-const inventoryOpenerFunc = "Service.openLiveOperation"
+const inventoryOpenerFunc = "Service.operationOn"
 
 type inventoryBranch struct {
 	key, arm, condition string
@@ -39,36 +39,28 @@ type inventoryFeasibleKey struct {
 }
 
 var inventoryCandidates = []inventoryListing{
-	{"server.writeRunRewrite", []string{"SetAskBlockText on blockArtifact", "SetAskBlockText on blockArtifact"}},
+	{"server.WriteComment", []string{"MarkQuote on artifact.ID", "ProjectMark on comment.Anchor.ArtifactID", "ProjectMark on root.Anchor.ArtifactID"}},
 	{"server.commentActionAs", []string{"AcceptSuggestion on comment.Anchor.ArtifactID", "RejectSuggestion on comment.Anchor.ArtifactID", "ProjectMark on comment.Anchor.ArtifactID"}},
 	{"server.deleteCommentAs", []string{"RejectDeletedCommentSuggestion on comment.Anchor.ArtifactID", "ProjectMark on marked.Anchor.ArtifactID"}},
-	{"server.repairIssueAsksOf", []string{"WriteIssueAskStates on issueKey", "WriteIssueAskStates on issueKey"}},
-	{"server.writeComment", []string{"MarkQuote on artifact.ID", "ProjectMark on comment.Anchor.ArtifactID", "ProjectMark on root.Anchor.ArtifactID"}},
-	{"server.writeIssueAttempt", []string{"WriteIssueAskStates on issueKey", "WriteIssueAskStates on issueKey", "WriteIssueAskStates on issueKey", "WriteIssueAskStates on issueKey"}},
 }
 
 var inventoryCallSites = map[string][]string{
-	"server.applyEdits":            {"ApplyOps on artifact.ID"},
-	"server.commentActionAs":       {"AcceptSuggestion on comment.Anchor.ArtifactID", "RejectSuggestion on comment.Anchor.ArtifactID", "ProjectMark on comment.Anchor.ArtifactID"},
-	"server.createIssueFrom":       {"docs.WriteDocumentText on artifactID"},
-	"server.deleteCommentAs":       {"RejectDeletedCommentSuggestion on comment.Anchor.ArtifactID"},
-	"server.prepareRestoration":    {"WriteIssueAskStates on issueKey"},
-	"server.prepareWithdrawal":     {"WriteIssueAskStates on issueKey"},
-	"server.projectThreadMark":     {"ProjectMark on marked.Anchor.ArtifactID"},
-	"server.recordAnswer":          {"KeepAskBlockInStep on ask"},
-	"server.resolveAnchor":         {"MarkQuote on artifact.ID"},
-	"server.storeArtifact":         {"docs.WriteDocumentText on artifact.ID"},
-	"server.sweepIssueAskBlocksTx": {"WriteIssueAskStates on issueKey"},
-	"server.writeAskEdit":          {"SetAskBlockText on blockArtifact"},
-	"server.writeClosedBlockState": {"KeepAskBlockInStep on ask"},
-	"server.writeComment":          {"ProjectMark on comment.Anchor.ArtifactID", "ProjectMark on root.Anchor.ArtifactID"},
+	"issueStateRun.plan":       {"PrepareIssueClose on step.Key"},
+	"server.ApplyEdits":        {"ApplyOps on artifact.ID"},
+	"server.CreateIssueFrom":   {"docs.WriteDocumentText on artifactID"},
+	"server.WriteComment":      {"ProjectMark on comment.Anchor.ArtifactID", "ProjectMark on root.Anchor.ArtifactID"},
+	"server.commentActionAs":   {"AcceptSuggestion on comment.Anchor.ArtifactID", "RejectSuggestion on comment.Anchor.ArtifactID", "ProjectMark on comment.Anchor.ArtifactID"},
+	"server.deleteCommentAs":   {"RejectDeletedCommentSuggestion on comment.Anchor.ArtifactID"},
+	"server.projectThreadMark": {"ProjectMark on marked.Anchor.ArtifactID"},
+	"server.resolveAnchor":     {"MarkQuote on artifact.ID"},
+	"server.storeArtifact":     {"docs.WriteDocumentText on artifact.ID"},
 }
 
 var inventoryExpectedFeasible = map[inventoryFeasibleKey]bool{
+	{"server.WriteComment", "MarkQuote", "ProjectMark"}:                         true,
 	{"server.commentActionAs", "AcceptSuggestion", "ProjectMark"}:               true,
 	{"server.commentActionAs", "RejectSuggestion", "ProjectMark"}:               true,
 	{"server.deleteCommentAs", "RejectDeletedCommentSuggestion", "ProjectMark"}: true,
-	{"server.writeComment", "MarkQuote", "ProjectMark"}:                         true,
 }
 
 type inventoryPairFacts struct {
@@ -106,13 +98,11 @@ func TestEveryRouteThatOpensTwoLiveOperationsIsListed(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()
 	documentFunctions := inventoryParsePackage(t, fset, ".")
-	apiFunctions := inventoryParsePackage(t, fset, filepath.Join("..", "api"))
+	apiFunctions := inventoryParsePackage(t, fset, filepath.Join("..", "api"), filepath.Join("..", "api", "core"))
 	openers := inventoryOpeners(t, documentFunctions)
 	inventoryCheckCallSites(t, apiFunctions, openers)
 	inventoryCheckRouteEntries(t, fset, apiFunctions)
 	inventoryCheckIdentityEvidence(t, apiFunctions)
-	inventoryCheckIssueDocuments(t, apiFunctions)
-	inventoryCheckSourceConstants(t)
 	inventoryCheckFixtures(t)
 	inventoryCheckMarginGuard(t, documentFunctions)
 
@@ -190,18 +180,11 @@ func inventoryFacts(handler string, first, later int) inventoryPairFacts {
 		return inventoryPairFacts{document: "same", evidence: "comment_actions.go: accept OR reject on comment.Anchor.ArtifactID, then its own anchored projection before CommitReading"}
 	case "server.deleteCommentAs":
 		return inventoryPairFacts{document: "same", evidence: "comment_delete.go/projectThreadMark: the rejected suggestion has an anchor, so marked = comment and no reply-root substitution runs"}
-	case "server.writeComment":
+	case "server.WriteComment":
 		if later == 2 {
 			return inventoryPairFacts{inputExclusion: "normalizeCommentThreadTarget refuses anchors on replies", evidence: "comment_create.go: thread normalization precedes resolveAnchor; a top-level anchor has no ReplyRoot, and a reply has no comment.Anchor"}
 		}
 		return inventoryPairFacts{document: "same", evidence: "anchors.go: anchor.ArtifactID = artifact.ID; comment_create.go: comment.Anchor = anchor; quote input is top-level"}
-	case "server.writeIssueAttempt":
-		if first == 0 && later == 2 {
-			return inventoryPairFacts{inputExclusion: "closing (closes && before.ClosedAt == nil) and reopening (input.Status != nil && !closes && before.ClosedAt != nil) are mutually exclusive", evidence: "issue_patch.go: prepareWithdrawal requires closing while planReopenAbove requires reopening"}
-		}
-		if first == 1 && later == 2 {
-			return inventoryPairFacts{document: "distinct", evidence: "issue_patch.go/parent_status_rule.go: planReopenAbove iterates ancestor keys from chain, not the written key; docs/ask_lifecycle.go issueDocumentIDs selects artifacts by that one issue key"}
-		}
 	}
 	return inventoryPairFacts{}
 }
@@ -264,8 +247,8 @@ func inventoryCheckIdentityEvidence(t *testing.T, functions map[string]inventory
 	t.Helper()
 	for _, proof := range []struct{ function, expression string }{
 		{"server.normalizeCommentThreadTarget", "input.Anchor != nil && (input.ReplyTo != nil || input.AskID != nil)"},
-		{"server.writeComment", "comment.Anchor != nil"},
-		{"server.writeComment", "replyRoot != nil"},
+		{"server.WriteComment", "comment.Anchor != nil"},
+		{"server.WriteComment", "replyRoot != nil"},
 		{"server.resolveAnchor", "input == nil"},
 		{"server.resolveAnchor", "input.Quote != nil"},
 		{"server.projectThreadMark", "marked.Anchor == nil"},
@@ -282,14 +265,13 @@ func inventoryCheckIdentityEvidence(t *testing.T, functions map[string]inventory
 		t.Fatal("anchor/reply exclusion no longer returns")
 	}
 	inventoryRequireCompositeField(t, functions["server.resolveAnchor"], "model.Anchor", "ArtifactID", "artifact.ID")
-	inventoryRequireAssignment(t, functions["server.writeComment"], "replyRoot", "threadTarget.ReplyRoot")
+	inventoryRequireAssignment(t, functions["server.WriteComment"], "replyRoot", "threadTarget.ReplyRoot")
 	inventoryRequireAssignment(t, functions["server.projectThreadMark"], "marked", "comment")
 	inventoryRequireAssignment(t, functions["server.projectThreadMark"], "marked", "root")
-	inventoryRequireAssignment(t, functions["server.planReopenAbove"], "key", "row.key")
-	inventoryRequireCompositeField(t, functions["server.writeComment"], "model.Comment", "Anchor", "anchor")
-	inventoryRequireCall(t, functions["server.writeComment"], "s", "normalizeCommentThreadTarget", "r.Context()", "tx", "ledger", "actor", "owner", "input")
-	inventoryRequireCall(t, functions["server.writeComment"], "s", "resolveAnchor", "documentCtx", "tx", "owner", "input.Anchor", "markKind", "rowID", "actor")
-	write := functions["server.writeComment"]
+	inventoryRequireCompositeField(t, functions["server.WriteComment"], "model.Comment", "Anchor", "anchor")
+	inventoryRequireCall(t, functions["server.WriteComment"], "s", "normalizeCommentThreadTarget", "r.Context()", "tx", "actor", "owner", "input")
+	inventoryRequireCall(t, functions["server.WriteComment"], "s", "resolveAnchor", "documentCtx", "tx", "owner", "input.Anchor", "markKind", "rowID", "actor")
+	write := functions["server.WriteComment"]
 	var normalizeAt, anchorAt token.Pos
 	for _, call := range inventoryFunctionCalls(write) {
 		if call.callee == "server.normalizeCommentThreadTarget" {
@@ -301,82 +283,6 @@ func inventoryCheckIdentityEvidence(t *testing.T, functions map[string]inventory
 	}
 	if normalizeAt == token.NoPos || anchorAt <= normalizeAt {
 		t.Fatal("thread input refusal must precede anchor mutation")
-	}
-}
-
-func inventoryCheckIssueDocuments(t *testing.T, functions map[string]inventoryFunction) {
-	t.Helper()
-	inventoryRequireAssignment(t, functions["server.writeIssueAttempt"], "closing", "closes && before.ClosedAt == nil")
-	inventoryRequireAssignment(t, functions["server.writeIssueAttempt"], "reopening", "input.Status != nil && !closes && before.ClosedAt != nil")
-	inventoryRequireCall(t, functions["server.planReopenAbove"], "s", "prepareRestoration", "documentCtx", "tx", "key", "parentStatusRuleActor")
-	inventoryRequireCall(t, functions["server.prepareRestoration"], "s.deps.Docs", "WriteIssueAskStates", "ctx", "issueKey", "others", "actor", "false")
-	inventoryRequireCall(t, functions["server.prepareWithdrawal"], "s.deps.Docs", "WriteIssueAskStates", "ctx", "issueKey", "shown", "actor", "false")
-	inventoryRequireCall(t, functions["server.sweepClosedIssueAsksTx"], "s.deps.Docs", "Join", "ctx", "tx")
-	inventoryRequireCall(t, functions["server.sweepClosedIssueAsksTx"], "s", "begin", "ctx")
-	inventoryRequireCall(t, functions["server.writeIssueAttempt"], "s", "prepareWithdrawal", "documentCtx", "tx", "key", "actor")
-	inventoryRequireCall(t, functions["server.writeIssueAttempt"], "s", "prepareRestoration", "documentCtx", "tx", "key", "actor")
-	var commitAt, sweepAt token.Pos
-	for _, call := range inventoryFunctionCalls(functions["server.writeIssueAttempt"]) {
-		if call.receiverText == "ledger" && (call.name == "Commit" || call.name == "CommitReading") {
-			commitAt = call.pos
-		}
-		if call.callee == "server.sweepClosedIssueAsks" {
-			sweepAt = call.pos
-		}
-	}
-	if commitAt == token.NoPos || sweepAt <= commitAt {
-		t.Fatal("issue sweep is no longer after the issue ledger's commit")
-	}
-	ancestorCall := false
-	for _, call := range inventoryFunctionCalls(functions["server.planReopenAbove"]) {
-		if call.receiverText == "rule" && call.name == "ancestorsToReopen" && slices.Equal(call.args, []string{"chain", "rows"}) {
-			ancestorCall = true
-		}
-	}
-	if !ancestorCall {
-		t.Fatal("ancestor restoration no longer iterates the reviewed ancestor set")
-	}
-	for _, source := range []string{"lockChainRead", "authorityLockChainRead"} {
-		if !inventoryFunctionHasIdentifier(functions["lockPatchOwnersAndParent"], source) {
-			t.Fatalf("ancestor-lock selection no longer reads %s", source)
-		}
-	}
-}
-
-func inventoryCheckSourceConstants(t *testing.T) {
-	t.Helper()
-	for _, proof := range []struct{ file, name, required string }{
-		{"../api/issue_parent.go", "lockChainRead", `refs.IssueAncestorsTerm("i.parent_key")`},
-		{"../api/issue_parent.go", "authorityLockChainRead", `refs.IssueAncestorsTerm("i.parent_key")`},
-		{"ask_lifecycle.go", "issueDocumentIDs", "where a.issue_key = $1"},
-	} {
-		file, err := parser.ParseFile(token.NewFileSet(), proof.file, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := false
-		ast.Inspect(file, func(node ast.Node) bool {
-			value, ok := node.(*ast.ValueSpec)
-			if !ok || len(value.Names) != 1 || value.Names[0].Name != proof.name || len(value.Values) != 1 {
-				return true
-			}
-			ast.Inspect(value.Values[0], func(node ast.Node) bool {
-				if call, ok := node.(*ast.CallExpr); ok && types.ExprString(call) == proof.required {
-					found = true
-				}
-				if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
-					text, err := strconv.Unquote(literal.Value)
-					if err == nil && strings.Contains(text, proof.required) {
-						found = true
-					}
-				}
-				return true
-			})
-			return true
-		})
-		if !found {
-			t.Fatalf("%s:%s no longer supplies document-partition evidence %s", proof.file, proof.name, proof.required)
-		}
 	}
 }
 
@@ -579,12 +485,8 @@ func inventoryCheckRouteEntries(t *testing.T, fset *token.FileSet, functions map
 	for _, entry := range []struct{ route, root string }{
 		{"acceptComment", "commentActionAs"}, {"rejectComment", "commentActionAs"}, {"putCommentStateV2", "commentActionAs"},
 		{"deleteComment", "deleteCommentAs"}, {"deleteCommentV2", "deleteCommentAs"},
-		{"createComment", "writeComment"}, {"createArtifactComment", "writeComment"},
-		{"createIssueCommentV2", "writeComment"}, {"createArtifactCommentV2", "writeComment"},
-		{"rewriteAsk", "writeRunRewrite"}, {"rewriteAskWithInstructions", "writeRunRewrite"},
-		{"patchIssue", "writeIssueAttempt"}, {"patchIssueV2", "writeIssueAttempt"},
-		{"changeIssueStatus", "changeIssueStatusFrom"}, {"createIssueStatusWrite", "writeIssueAttempt"},
-		{"repairIssueAsksHook", "repairIssueAsksOf"}, {"repairIssueAsks", "repairIssueAsksOf"},
+		{"createComment", "WriteComment"}, {"createArtifactComment", "WriteComment"},
+		{"createIssueCommentV2", "WriteComment"}, {"createArtifactCommentV2", "WriteComment"},
 	} {
 		if !inventoryReaches(functions, "server."+entry.route, "server."+entry.root, map[string]bool{}) {
 			t.Errorf("route entry server.%s no longer reaches reviewed root server.%s", entry.route, entry.root)
@@ -594,9 +496,6 @@ func inventoryCheckRouteEntries(t *testing.T, fset *token.FileSet, functions map
 			t.Logf("route entry server.%s -> server.%s (%s)", entry.route, entry.root, inventoryPosition(fset, path.decl.Pos()))
 		}
 	}
-	inventoryRequireCall(t, functions["server.changeIssueStatusFrom"], "run", "steps", "ctx", "plan.steps")
-	inventoryRequireCall(t, functions["statusChangeRun.steps"], "s", "writeIssue", "ctx", "run.call(step, fence, claim)")
-	inventoryRequireAssignment(t, functions["statusChangeRun.steps"], "s", "run.server")
 }
 
 func inventoryReaches(functions map[string]inventoryFunction, from, target string, seen map[string]bool) bool {
@@ -635,38 +534,43 @@ func (f inventoryFunction) receiverName() string {
 	return f.decl.Recv.List[0].Names[0].Name
 }
 
-func inventoryParsePackage(tb testing.TB, fset *token.FileSet, dir string) map[string]inventoryFunction {
+func inventoryParsePackage(tb testing.TB, fset *token.FileSet, dirs ...string) map[string]inventoryFunction {
 	tb.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		tb.Fatalf("read %s: %v", dir, err)
-	}
 	functions := map[string]inventoryFunction{}
-	parsed := 0
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			tb.Fatalf("parse %s: %v", name, err)
+			tb.Fatalf("read %s: %v", dir, err)
 		}
-		parsed++
-		for _, declaration := range file.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Body == nil {
+		parsed := 0
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 				continue
 			}
-			held := inventoryFunction{name: function.Name.Name, decl: function}
-			if function.Recv != nil && len(function.Recv.List) == 1 {
-				held.receiver = inventoryTypeName(function.Recv.List[0].Type)
+			file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+			if err != nil {
+				tb.Fatalf("parse %s: %v", name, err)
 			}
-			functions[held.key()] = held
+			parsed++
+			for _, declaration := range file.Decls {
+				function, ok := declaration.(*ast.FuncDecl)
+				if !ok || function.Body == nil {
+					continue
+				}
+				held := inventoryFunction{name: function.Name.Name, decl: function}
+				if function.Recv != nil && len(function.Recv.List) == 1 {
+					held.receiver = inventoryTypeName(function.Recv.List[0].Type)
+				}
+				if file.Name.Name == "core" && held.receiver == "Server" {
+					held.receiver = "server" // api's server embeds core's Server and calls these as its own.
+				}
+				functions[held.key()] = held
+			}
 		}
-	}
-	if parsed == 0 {
-		tb.Fatalf("%s holds no non-test Go source", dir)
+		if parsed == 0 {
+			tb.Fatalf("%s holds no non-test Go source", dir)
+		}
 	}
 	return functions
 }

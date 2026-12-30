@@ -167,7 +167,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		}
 	}
 	for _, candidate := range candidates {
-		if err := s.prepareCloseDocument(ctx, ledger, &candidate.op, &candidate.snapshot); err != nil {
+		if err := s.prepareCloseDocument(ctx, ledger, &candidate.op, candidate.snapshot); err != nil {
 			return closePreparationFailure(candidate.snapshot, err)
 		}
 	}
@@ -264,7 +264,7 @@ func (s *Service) stageCloseVersion(ctx context.Context, op *liveOperation, stam
 	return made, nil
 }
 
-func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, op *liveOperation, snapshot *CloseSnapshot) error {
+func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, op *liveOperation, snapshot CloseSnapshot) error {
 	write, room, tx := op.write, op.write.artifactID, ledger.tx
 	owner, _, err := lockArtifactOwner(ctx, tx, room)
 	if err != nil {
@@ -281,9 +281,6 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, op *
 				return closeStamp{}, err
 			}
 			if err := write.state.failure(); err != nil {
-				return closeStamp{}, err
-			}
-			if err := s.takeCloseContent(ctx, op, snapshot); err != nil {
 				return closeStamp{}, err
 			}
 		}

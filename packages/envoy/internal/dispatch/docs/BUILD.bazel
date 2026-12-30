@@ -712,10 +712,11 @@ go_test(
         # edits_test.go's R19 rows read these two made-up documents.
         "testdata/trailing-space/alternating-lists.md",  # keep
         "testdata/trailing-space/one-list.md",  # keep
-        # route_inventory_test.go parses this package's and the api package's sources.
+        # route_inventory_test.go parses this package's sources and those of api and api/core.
         ":go_files",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
+        "//packages/envoy/internal/dispatch/api/core:go_files",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
