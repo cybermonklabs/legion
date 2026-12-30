@@ -707,6 +707,103 @@ func TestOnlyTheAgentsOwnLinesAreShown(t *testing.T) {
 	}
 }
 
+func TestAPageNeverPassesTheLimits(t *testing.T) {
+	calls := func(update, status, path string) []string {
+		lines := make([]string, 205)
+		for i := range lines {
+			lines[i] = fmt.Sprintf(`{"sessionUpdate":%q,"toolCallId":"c%d","name":"read","title":"Read","status":%q,"rawInput":{"path":%q}}`, update, i, status, path)
+		}
+		return lines
+	}
+	long := strings.Repeat("p", 7000)
+	interleaved := []string{said("m1", "word ")}
+	for i := range 220 {
+		interleaved = append(interleaved, person(fmt.Sprint("d", i), "And this."), said("m1", "word "))
+	}
+	ends := calls("tool_call_update", "completed", "p")
+	blocks := make([]string, 40)
+	for i := range blocks {
+		blocks[i] = fmt.Sprintf(`{"type":"text","text":%q}`, strings.Repeat("a", 16_000))
+	}
+	control, _ := json.Marshal(strings.Repeat("\x01", 16_000))
+	for name, lines := range map[string][]string{
+		"205 calls at once":                   slices.Concat(calls("tool_call", "pending", "p"), calls("tool_call_update", "completed", "p")),
+		"205 calls with long arguments":       slices.Concat(calls("tool_call", "pending", long), calls("tool_call_update", "completed", long)),
+		"205 calls with later arguments":      slices.Concat(calls("tool_call", "pending", "p"), calls("tool_call_update", "in_progress", long), calls("tool_call_update", "completed", long)),
+		"205 calls with words between":        slices.Concat([]string{said("m1", "word ")}, calls("tool_call", "pending", "p"), ends[:10], []string{said("m1", "word ")}, ends[10:]),
+		"a reply with 220 messages in it":     interleaved,
+		"a message of 40 blocks":              {fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"d1","content":[%s]}`, strings.Join(blocks, ","))},
+		"a message of 40 parts":               slices.Repeat([]string{person("d1", strings.Repeat("a", 16_000))}, 40),
+		"a message of control characters":     slices.Repeat([]string{fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"d1","content":{"type":"text","text":%s}}`, control)}, 8),
+		"a message of 20,000 parts of 1 rune": slices.Repeat([]string{person("d1", "a")}, 20_000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.say(programSession, slices.Concat([]string{turnStarted("t1")}, lines, []string{turnEnded("t1", "end_turn")})...)
+			source := newSource(t, l, agentstream.NewMemory())
+			replay := watch(t, source).replay()
+			shown := newScreen(t).apply(replay.Frames)
+			for before := (place{log: "log-1", picture: noPicture}).cursor(); before != ""; {
+				var frames []json.RawMessage
+				frames, before = page(t, source, before)
+				shown.apply(frames)
+			}
+			if got, want := strings.Count(shown.text(), "word "), strings.Count(strings.Join(lines, ""), "word "); got != want {
+				t.Errorf("%d words of the reply are left of %d", got, want)
+			}
+			if !strings.HasPrefix(name, "205 calls") {
+				return
+			}
+			if got := len(shown.results); got != 205 {
+				t.Errorf("%d results of 205 calls", got)
+			}
+			if got := strings.Count(shown.text(), "  read "); got != 205 {
+				t.Errorf("%d calls of 205", got)
+			}
+		})
+	}
+}
+
+func TestALongOutputIsNotReadToItsStart(t *testing.T) {
+	l := startLauncher(t)
+	l.partBytes = 1 << 20
+	l.say(programSession, turnStarted("t1"), said("m1", "I run it."),
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"bash","title":"make","status":"pending","rawInput":{"command":"make"}}`)
+	for range 160 {
+		l.say(programSession, printed("c1", strings.Repeat("x", 64<<10)))
+	}
+	l.say(programSession, `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}`, said("m2", "Done."), turnEnded("t1", "end_turn"))
+	source := newSource(t, l, agentstream.NewMemory())
+	replay := watch(t, source).replay()
+	if l.reads > 6 {
+		t.Errorf("the newest rows took %d MiB of a log of 10", l.reads)
+	}
+	shown := newScreen(t).apply(replay.Frames)
+	if replay.Earlier == nil || !strings.Contains(shown.text(), "Done.") || strings.Contains(shown.text(), "I run it.") {
+		t.Fatalf("the newest rows are\n%s", shown.text())
+	}
+	earlier, _ := page(t, source, *replay.Earlier)
+	if text := shown.apply(earlier).text(); !strings.Contains(text, "I run it.") || !strings.Contains(text, `bash { "command": "make" }`) || len(shown.results) != 1 {
+		t.Errorf("with the earlier rows the page shows\n%.900s", text)
+	}
+}
+
+func TestAPlaceThatNoPageGaveOut(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, `{"sessionUpdate":"user_message_chunk","messageId":"d1","content":{"type":"image","mimeType":"image/png","data":"YQ=="}}`)
+	source := newSource(t, l, agentstream.NewMemory())
+	watch(t, source).replay()
+	for _, at := range []place{
+		{log: "log-1", line: 1, picture: -2, session: programSession},
+		{log: "log-1", line: 1, offset: -1, session: programSession},
+		{log: "log-1", line: -1, picture: noPicture},
+	} {
+		if answer, err := source.History(t.Context(), dispatchSession, at.cursor()); err == nil {
+			t.Errorf("History(%q) = %s", at.cursor(), answer)
+		}
+	}
+}
+
 func TestATerminalsViewDialsNothing(t *testing.T) {
 	l := startLauncher(t)
 	plugin := agentstream.NewMemory()
@@ -715,7 +812,8 @@ func TestATerminalsViewDialsNothing(t *testing.T) {
 	source := newSource(t, l, plugin)
 	v := watch(t, source)
 	v.replay()
-	for _, before := range []string{contracts.AgentStreamHistoryProbe, "a-place-of-the-plugin"} {
+	for _, before := range []string{contracts.AgentStreamHistoryProbe, "a-place-of-the-plugin", place{log: "log-1", line: 1, picture: noPicture}.cursor()} {
+		plugin.SetHistory(dispatchSession, before, agentstream.Frame(`{"v":1,"kind":"history","session_id":"`+dispatchSession+`","frames":[]}`))
 		_, _ = source.History(t.Context(), dispatchSession, before)
 	}
 	_, _ = source.Interrupt(t.Context(), t.Context(), dispatchSession, "t1")

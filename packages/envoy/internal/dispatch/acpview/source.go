@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -153,9 +154,9 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	if v := s.view(sessionID); v != nil {
 		c = v.joined()
 	}
-	if !ours && (c == nil || !probe) {
+	if known := ours || probe; c == nil || !known {
 		answer, err := s.others.History(ctx, sessionID, before)
-		if !probe || !errors.Is(err, agentstream.ErrNoResponder) {
+		if !known || !errors.Is(err, agentstream.ErrNoResponder) {
 			return answer, err
 		}
 	}
@@ -332,12 +333,12 @@ func (c *client) read(ctx context.Context, want span, rows, size int) (*fold, cu
 		}
 		f := c.fold(want, from, lines)
 		enough := bytesRead >= readAtMost
-		if read, ok := f.page(rows, size, !enough); ok && (read.start || read.full || enough) {
+		if read, ok := f.page(rows, size, enough); ok && (read.start || read.full || enough) {
 			return f, read, nil
 		}
 	}
 	f := c.fold(want, c.first, lines)
-	read, _ := f.page(rows, size, true)
+	read, _ := f.page(rows, size, false)
 	return f, read, nil
 }
 
@@ -585,19 +586,20 @@ func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	f := v.fold
-	state := f.stateSince(-1)
-	for _, kind := range []string{"plan", "subagents"} {
-		if list, ok := f.state[kind]; ok {
-			lists = append(lists, encode(list.frame))
-		}
-	}
+	var state []json.RawMessage
 	size := contracts.AgentStreamHistoryBytes - 2
-	for _, frame := range state {
+	for _, kind := range slices.Sorted(maps.Keys(f.state)) {
+		frame := encode(f.state[kind].frame)
+		if kind == "plan" || kind == "subagents" {
+			lists = append(lists, frame)
+			continue
+		}
+		state = append(state, frame)
 		size -= len(frame) + 1
 	}
-	shown, ok := f.page(v.source.rows, size, true)
+	shown, ok := f.page(v.source.rows, size, false)
 	if !ok {
-		shown, ok = f.page(v.source.rows, size, false)
+		shown, ok = f.page(v.source.rows, size, true)
 	}
 	whole := replay{
 		V: contracts.AgentStreamProtocol, SessionID: v.sessionID, Frames: slices.Concat(shown.frames, state),
