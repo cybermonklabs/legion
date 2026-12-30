@@ -70,6 +70,7 @@ export class ConfirmedLists {
       for (const { writes } of this.#watches) if (writes.has(write_before)) writes.add(write_id);
     }
     const [old, now] = [gapsIn(before), gapsIn(after)];
+    const isNewLog = before.records.sessions.get(SESSION)?.log_id !== before.log.id;
     const joined = [...old.keys()].filter((name) => !now.has(name));
     const isProven = (watch: Watch) =>
       isNamed || shown.has(watch) || watch.pending !== undefined || !isLost(before, watch);
@@ -94,7 +95,7 @@ export class ConfirmedLists {
                     coversList(
                       gap,
                       nowAt,
-                      watch.isRenewed,
+                      watch.isRenewed || isNewLog,
                       watch.pending === undefined ? undefined : fanoutAt
                     )
                   );

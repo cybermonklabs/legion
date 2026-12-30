@@ -1,7 +1,10 @@
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
-import { SESSION } from "./bench";
+import { HOUR, SESSION } from "./bench";
 import { text } from "./service-order-events";
 import type { Moment, StoredList } from "./types";
+
+/** @internal How long a list, a message and the session's record live. */
+export const RETAIN_MS = 72 * HOUR;
 
 /** @internal What fan-out has read, worked out from the order's events and not from the place that the service keeps. */
 export interface Reader {
@@ -47,9 +50,23 @@ export function gapsIn({ records }: Moment): Map<string, SessionMailPageGap> {
   );
 }
 
-export function counted({ log, records }: Moment): StoredList | undefined {
-  const logged = log.lists.get(SESSION);
-  const copy = records.lists.get(SESSION);
+/** @internal The newer of the log's list and the records' copy. Under another identity of the records the copy counts beside no list of
+ * the log. */
+export function newer(
+  logged: StoredList | undefined,
+  copy: StoredList | undefined,
+  records_id: string
+): StoredList | undefined {
   if (logged === undefined || copy === undefined) return logged ?? copy;
-  return copy.writtenRecords !== records.id || logged.count > copy.count ? logged : copy;
+  return copy.writtenRecords !== records_id || logged.count > copy.count ? logged : copy;
+}
+
+/** @internal The list that counts, also one that has ended by its age where no `now` is given. */
+export function counted({ log, records }: Moment, now?: number): StoredList | undefined {
+  const [logged, copy] = [log, records].map(({ lists }) => {
+    const list = lists.get(SESSION);
+    const isEnded = list !== undefined && now !== undefined && now - list.writtenAt >= RETAIN_MS;
+    return isEnded ? undefined : list;
+  });
+  return newer(logged, copy, records.id);
 }
