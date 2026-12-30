@@ -133,7 +133,8 @@ func (h *Hub) TurnStarted(turn, message string) {
 }
 
 // Message adds a message that went into the conversation, and who wrote it, which is empty when the
-// launcher does not know. The program does not send the message itself before the next start. A message that goes in again, for a new try, is added once.
+// launcher does not know. The program does not send the message itself before the next start. A message
+// that goes in again, for a new try, is added once.
 func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

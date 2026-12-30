@@ -80,8 +80,8 @@ func (v *viewer) listen() {
 		v.mu.Lock()
 		if message.ID != nil {
 			v.answers[string(message.ID)] = message.Result
-		} else {
-			v.lines = append(v.lines, told(v.r.t, message.Params))
+		} else if text := told(v.r.t, message.Params); text != "" {
+			v.lines = append(v.lines, text)
 		}
 		v.mu.Unlock()
 	}
@@ -129,6 +129,8 @@ func told(t *testing.T, params json.RawMessage) string {
 		return "over: " + update.Reason
 	case legionacp.UpdateProgramState:
 		return "the program: " + update.State + " since " + update.Since
+	case "usage_update":
+		return ""
 	default:
 		return update.Kind
 	}
@@ -174,7 +176,9 @@ func (v *viewer) earlier() (lines []string) {
 	var part legionacp.SessionHistoryResult[json.RawMessage]
 	v.call(&part, legionacp.MethodSessionHistory, map[string]any{"sessionId": v.r.opened, "from": 1, "to": v.last})
 	for _, line := range part.Updates {
-		lines = append(lines, told(v.r.t, line))
+		if text := told(v.r.t, line); text != "" {
+			lines = append(lines, text)
+		}
 	}
 	return lines
 }
@@ -202,6 +206,10 @@ func TestEachClientSeesTheTurnsOfTheAgent(t *testing.T) {
 				turn.Show()
 				return agentruntest.Overloaded()
 			}
+			if turn.Text() == "Say much." {
+				turn.Show()
+				return agentruntest.Outcome{Stop: acp.StopReasonMaxTokens}
+			}
 			return turn.Reply("Done.")
 		}
 		first, second := r.view("write"), r.view("watch")
@@ -209,6 +217,7 @@ func TestEachClientSeesTheTurnsOfTheAgent(t *testing.T) {
 		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("The job ended.") })
 		synctest.Wait()
 		own := r.daemon.ends()[1].Turn
+		cut := r.turn("m-3", "Say much.").next().(launcherwire.TurnStarted)
 		failed := r.turn("m-2", "Fail.").next().(launcherwire.TurnStarted)
 		synctest.Wait()
 		for _, v := range []*viewer{first, second} {
@@ -220,6 +229,7 @@ func TestEachClientSeesTheTurnsOfTheAgent(t *testing.T) {
 			v.wants(
 				`begins `+began.Turn+` for "m-1"`, "in: Do it.", "out: Done.", "ends "+began.Turn+" with end_turn",
 				`begins `+own+` for ""`, "out: The job ended.", "ends "+own+" with end_turn",
+				`begins `+cut.Turn+` for "m-3"`, "in: Say much.", "ends "+cut.Turn+" with max_tokens",
 				`begins `+failed.Turn+` for "m-2"`, "in: Fail.", "ends "+failed.Turn+" with _failed",
 			)
 		}
@@ -228,8 +238,15 @@ func TestEachClientSeesTheTurnsOfTheAgent(t *testing.T) {
 
 type namesNoPrompt struct{ agentrun.Program }
 
-func (namesNoPrompt) Update(acpclient.Update) agentrun.Signal           { return agentrun.Signal{} }
-func (namesNoPrompt) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
+func (p namesNoPrompt) Update(update acpclient.Update) agentrun.Signal {
+	p.Program.Update(update)
+	return agentrun.Signal{}
+}
+
+func (p namesNoPrompt) Extension(method string, params json.RawMessage) agentrun.Signal {
+	p.Program.Extension(method, params)
+	return agentrun.Signal{}
+}
 
 func TestAnOldMessageWithTheSameTextProvesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -258,22 +275,24 @@ func TestALaterMessageWithTheSameTextProvesNothing(t *testing.T) {
 		r.wrap = func(program agentrun.Program) agentrun.Program { return namesNoPrompt{program} }
 		turns := 0
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			time.Sleep(time.Second)
 			if turns++; turns > 1 {
 				turn.Show()
 			}
+			time.Sleep(time.Second)
 			return agentruntest.Outcome{}
 		}
 		r.launch()
-		lost := r.turn("m-1", "Do it.")
-		synctest.Wait()
+		r.turn("m-1", "Do it.")
+		pass(3 * time.Second)
 		over := r.daemon.ends()[0].Turn
-		if later, ok := r.turn("m-2", "Do it.").next().(launcherwire.TurnStarted); !ok || later.Turn == over {
-			t.Fatalf("the later message got the answer %+v, want a turn of its own", later)
+		for _, message := range []string{"m-2", "m-1"} {
+			if answer, ok := r.turn(message, "Do it.").next().(launcherwire.TurnStarted); !ok || answer.Turn == over {
+				t.Fatalf("%s got the answer %+v, want a turn after %s, whose prompt the program never wrote", message, answer, over)
+			}
+			pass(3 * time.Second)
 		}
-		if answer, ok := lost.within(time.Minute).(launcherwire.TurnStarted); ok && answer.Turn == over {
-			t.Fatalf("the answer is %+v, and the program wrote only the later message with the same text", answer)
-		}
-		wantPrompts(t, r, "Do it.", "Do it.", "Do it.")
+		wantPrompts(t, r, "Do it.", "Do it.", "Its ID is `m-1`")
 	})
 }
 
@@ -302,10 +321,7 @@ func TestAClientStopsATurnThatTheProgramBegan(t *testing.T) {
 		ended := make(chan struct{})
 		go func() {
 			defer close(ended)
-			r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
-				turn.Say("The job. ")
-				return turn.Hold()
-			})
+			r.agent.Work((*agentruntest.Turn).Hold)
 		}()
 		synctest.Wait()
 		turn := r.running()
@@ -315,7 +331,7 @@ func TestAClientStopsATurnThatTheProgramBegan(t *testing.T) {
 		v.stop(turn)
 		<-ended
 		pass(time.Second)
-		v.wants(`begins `+turn+` for ""`, "out: The job. ", "ends "+turn+" with cancelled")
+		v.wants(`begins `+turn+` for ""`, "ends "+turn+" with cancelled")
 		wantReasons(t, r, launcherwire.EndReasonStopped)
 	})
 }
@@ -383,7 +399,7 @@ func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
 		if again.log == before.log {
 			t.Error("the lines of the new start have the name of the old ones")
 		}
-		wantLines(t, again.earlier(), "in: Do it.", "out: Done.")
+		wantLines(t, again.earlier(), "in: Do it.", "out: Done.", "config_option_update")
 
 		cut := r.turn("m-2", "Go on.").next().(launcherwire.TurnStarted).Turn
 		r.crash()
@@ -391,11 +407,13 @@ func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
 
 		r.launch()
 		lines := r.view("watch").earlier()
-		if len(lines) != 4 || !strings.HasPrefix(lines[3], "in from legion: A turn of yours was interrupted") {
-			t.Fatalf("the client has the lines\n%s\nwant three of the conversation and the launcher's own message with its writer", strings.Join(lines, "\n"))
+		text := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "in from legion: A turn of yours was interrupted") })
+		if text < 0 {
+			t.Fatalf("the client has the lines\n%s\nwant the launcher's own message with its writer", strings.Join(lines, "\n"))
 		}
-		wantLines(t, lines[:3], "in: Do it.", "out: Done.", "in: Go on.")
+		lines[text] = "in from legion"
 		killed := r.running()
+		wantLines(t, lines, "in: Do it.", "out: Done.", "in: Go on.", "config_option_update", fmt.Sprintf("begins %s for %q", killed, killed), "in from legion")
 		r.dies()
 		if lines := r.view("watch").earlier(); slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, killed) }) {
 			t.Fatalf("the client has the lines\n%s\nwant none of the turn %s, whose start they do not have", strings.Join(lines, "\n"), killed)

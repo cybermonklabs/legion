@@ -40,6 +40,7 @@ type turn struct {
 	result       *journal.Ending
 	over         bool
 	ending       *journal.Ending
+	reason       acp.StopReason
 	told         bool
 	counted      bool
 	keys         []string

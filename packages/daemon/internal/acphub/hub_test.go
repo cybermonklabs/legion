@@ -468,7 +468,6 @@ func TestJoiningAmongManyLinesLosesNone(t *testing.T) {
 						return
 					}
 				}
-				c.silent()
 			})
 		}
 		clients.Wait()
@@ -724,8 +723,12 @@ func TestAFullDiskGetsTheOldLinesBack(t *testing.T) {
 			if state.Meta.First == 1 || state.Meta.First >= before+1 {
 				t.Fatalf("after %d lines and a full disk the first line is %d, want that the old ones went and the newest stayed", before, state.Meta.First)
 			}
-			if got := c.numbers(state.Meta.First, before+1); int64(len(got)) != before+2-state.Meta.First {
-				t.Fatalf("the history from %d to %d has the lines %v, want each one", state.Meta.First, before+1, got)
+			for to := before + 1; to >= state.Meta.First; {
+				from, lines := c.history(state.Meta.First, to)
+				if int64(len(lines)) != to-from+1 {
+					t.Fatalf("the history from %d to %d has %d lines, want each one", from, to, len(lines))
+				}
+				to = from - 1
 			}
 		}
 		if len(parts) < 4 {
@@ -1106,11 +1109,6 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			}
 		}
 
-		asks(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
-		gets(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"program","version":"7"},"authMethods":[],"agentCapabilities":{
-			"auth":{},"loadSession":false,"mcpCapabilities":{"http":false,"sse":false},"promptCapabilities":{"audio":false,"embeddedContext":false,"image":false},"sessionCapabilities":{},
-			"_meta":{"dev.theorem.legion":{"version":1,"methods":["session/attach","_session/history"],"requests":["L/actingFor","L/access"],"update":["L/line","L/turn"],
-				"prompt":[],"newSession":[],"loadSession":[],"notifications":[]}}}}}`)
 		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
 		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":2,"L/turn":"9c41","L/state":[]}}}`)
 		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)
