@@ -45,6 +45,7 @@ func TestEachQueryAnswerIsHeldAtLeastAsBeforeAndWhereverTheRuleReadsARefusal(t *
 		secondaryMessage  = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/graphql/overview/rate-limits-and-node-limits-for-the-graphql-api#secondary-rate-limits"}`
 		forbidden         = `{"data":{"repository":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`
 		data              = `{"data":{"repository":{"name":"envoy"}}}`
+		notFound          = `{"message":"Not Found","documentation_url":"https://docs.github.com/graphql"}`
 		secondsAfterRetry = 90
 	)
 	for _, row := range []struct {
@@ -71,6 +72,8 @@ func TestEachQueryAnswerIsHeldAtLeastAsBeforeAndWhereverTheRuleReadsARefusal(t *
 		{"a 400 with a RATE_LIMITED error", http.StatusBadRequest, http.Header{}, rateLimited, "", queryToday{true, time.Minute, false}},
 		{"a 403 with GitHub's secondary wording and a Retry-After", http.StatusForbidden, http.Header{"Retry-After": {"120"}}, secondaryMessage, "secondary", queryToday{true, 2 * time.Minute, true}},
 		{"a 502 with a RATE_LIMITED error", http.StatusBadGateway, http.Header{}, rateLimited, "", queryToday{true, time.Minute, false}},
+		{"a 404 with a Retry-After", http.StatusNotFound, http.Header{"Retry-After": {"60"}}, notFound, "", queryToday{}},
+		{"a 404 with no request remaining and a reset", http.StatusNotFound, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, notFound, "", queryToday{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			class := queryCensusClass(row.status, row.header, row.body)

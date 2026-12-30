@@ -207,9 +207,9 @@ func HoldOf(status int, header http.Header, body []byte, whole bool, now time.Ti
 // it (QueryHoldOf).
 type QueryHold struct {
 	// Kind is NoLimit for an answer that holds nothing. Otherwise it is the kind of the first reading
-	// below that holds the answer: HoldOf's for a 4xx, the rule's (ruleKind) for a query's 200, which
-	// may be UnclassifiedLimit, else SecondaryLimit for a floor's hold that is Secondary and
-	// PrimaryLimit for one that is not.
+	// below that holds the answer: HoldOf's for an answer of a status the rule reads, the rule's
+	// (ruleKind) for a query's 200, which may be UnclassifiedLimit, else SecondaryLimit for a floor's
+	// hold that is Secondary and PrimaryLimit for one that is not.
 	Kind LimitKind
 	// Wait is how long the hold lasts from now: the longest wait of the readings that hold it.
 	Wait time.Duration
@@ -224,7 +224,10 @@ type QueryHold struct {
 
 // QueryHoldOf is the hold of a GraphQL query's answer: the status, header and body (the body's first
 // bytes, all of them when whole) GitHub answered at now. It holds for the longest of:
-//  1. HoldOf's hold, for any 4xx: the shared rule's hold of a refusal;
+//  1. HoldOf's hold, for an answer of a status the refusal rule reads (isRuleRefusalStatus): the
+//     shared rule's hold of a refusal. An answer of any other status refused nothing, a 404 with a
+//     Retry-After among them: it holds by the floors below alone, as the client held it before, and
+//     its caller gets GitHub's answer;
 //  2. the rule's own reading of a query's 200 (the census's: readGraphQLRule and ruleKind), whose
 //     errors name a limit, for LimitWait;
 //  3. the envelope floor: an envelope whose top-level message or errors name a limit, an error typed
@@ -251,8 +254,10 @@ func QueryHoldOf(status int, header http.Header, body []byte, whole bool, now ti
 		}
 		hold.Wait = max(hold.Wait, wait)
 	}
-	if kind, wait := HoldOf(status, header, body, whole, now); kind != NoLimit {
-		held(kind, wait)
+	if isRuleRefusalStatus(status) {
+		if kind, wait := HoldOf(status, header, body, whole, now); kind != NoLimit {
+			held(kind, wait)
+		}
 	}
 	mentions := mentionsLimit(body)
 	if status == http.StatusOK && whole && mentions {

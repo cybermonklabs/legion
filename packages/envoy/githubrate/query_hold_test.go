@@ -12,7 +12,9 @@ import (
 // (the rule's where the rule holds it, else the floor's), its wait, its scope and the texts a
 // caller shows. Every answer the client held before it held (Dispatch's githubapp at 6c433d302b1)
 // holds for no shorter a wait and in no narrower a scope; class is the census's class of the same
-// answer, which the hold's kind differs from where a floor or HoldOf holds it.
+// answer, which the hold's kind differs from where a floor or HoldOf holds it. An answer of a status
+// the rule reads as no refusal, a 404 with a Retry-After or with no request remaining and a reset,
+// holds nothing unless its envelope names a limit, as the client held it before.
 func TestEachQueryAnswerIsHeldByTheRuleOrAFloor(t *testing.T) {
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
@@ -28,6 +30,7 @@ func TestEachQueryAnswerIsHeldByTheRuleOrAFloor(t *testing.T) {
 		secondaryTop    = `{"message":"` + secondary + `","documentation_url":"https://docs.github.com/graphql/overview/rate-limits-and-node-limits-for-the-graphql-api#secondary-rate-limits"}`
 		forbidden       = `{"data":{"repository":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`
 		data            = `{"data":{"repository":{"name":"envoy"}}}`
+		notFound        = `{"message":"Not Found","documentation_url":"https://docs.github.com/graphql"}`
 	)
 	for _, row := range []struct {
 		name      string
@@ -55,6 +58,9 @@ func TestEachQueryAnswerIsHeldByTheRuleOrAFloor(t *testing.T) {
 		{"a 400 with a RATE_LIMITED error", http.StatusBadRequest, http.Header{}, rateLimited, PrimaryLimit, time.Minute, false, []string{"RATE_LIMITED: " + primary}},
 		{"a 403 with GitHub's secondary wording and a Retry-After", http.StatusForbidden, http.Header{"Retry-After": {"120"}}, secondaryTop, SecondaryLimit, 2 * time.Minute, true, []string{secondary}},
 		{"a 502 with a RATE_LIMITED error", http.StatusBadGateway, http.Header{}, rateLimited, PrimaryLimit, time.Minute, false, []string{"RATE_LIMITED: " + primary}},
+		{"a 404 with a Retry-After", http.StatusNotFound, http.Header{"Retry-After": {"60"}}, notFound, NoLimit, 0, false, nil},
+		{"a 404 with no request remaining and a reset", http.StatusNotFound, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, notFound, NoLimit, 0, false, nil},
+		{"a 404 with a RATE_LIMITED error and a Retry-After", http.StatusNotFound, http.Header{"Retry-After": {"60"}}, rateLimited, PrimaryLimit, time.Minute, false, []string{"RATE_LIMITED: " + primary}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hold := QueryHoldOf(row.status, row.header, []byte(row.body), true, now)

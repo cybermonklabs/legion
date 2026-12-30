@@ -611,6 +611,55 @@ func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
 	}
 }
 
+// A query GitHub answers with a 404 and a Retry-After is GitHub's answer to the caller (its status
+// and body, or the read error with its status when the body is cut off) and holds nothing: the
+// refusal rule reads a 404 as no refusal, and the client held none before the GraphQL hold moved
+// into githubrate. The control: a 429 with the same Retry-After is the limit, held.
+func TestAQueryAnsweredWithA404AndARetryAfterIsGitHubsAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		cut     bool
+		limited bool
+	}{
+		{"a whole 404", http.StatusNotFound, `{"message":"Not Found"}`, false, false},
+		{"a 404 cut off", http.StatusNotFound, `{"message":"Not`, true, false},
+		{"a whole 429", http.StatusTooManyRequests, `{"message":"Too Many Requests"}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "60")
+				if tc.cut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+100))
+				}
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			}})
+			_, pemText := githubtest.Key(t)
+			limits := &holdingLimits{}
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, WithLimits(limits))
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+			client.RegisterInstallationToken("installation-token", 7, time.Now().Add(time.Hour))
+			body, status, _, err := client.GraphQL(t.Context(), "installation-token", "query { viewer { login } }", nil)
+			limited, isLimit := AsRateLimit(err)
+			holds := limits.recordedScopes()
+			switch {
+			case tc.limited && (!isLimit || limited.Status != tc.status || len(holds) == 0):
+				t.Errorf("GraphQL = %v, holds %v; want GitHub's %d as the limit, held", err, holds, tc.status)
+			case !tc.limited && (isLimit || len(holds) != 0):
+				t.Errorf("GraphQL = %v, holds %v; want GitHub's %d handed back and no hold", err, holds, tc.status)
+			case !tc.limited && tc.cut && (err == nil || status != tc.status):
+				t.Errorf("GraphQL = %d, %v; want the read error with GitHub's status %d", status, err, tc.status)
+			case !tc.limited && !tc.cut && (err != nil || status != tc.status || string(body) != tc.body):
+				t.Errorf("GraphQL = %d %q, %v; want GitHub's %d and its body", status, body, err, tc.status)
+			}
+		})
+	}
+}
+
 func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 	want := strings.Repeat("x", responseLimit)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
