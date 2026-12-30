@@ -509,7 +509,12 @@
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            }
           }
         ],
         "role": "assistant",
@@ -524,6 +529,8 @@
       "kind": "tool-result",
       "result": {
         "at": 1794614361200,
+        "status": "completed",
+        "endedAt": 1794614361200,
         "isError": false,
         "output": "1\thello from present.txt\n2\t",
         "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
@@ -548,14 +555,24 @@
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            }
           },
           {
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
             "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+            }
           }
         ],
         "role": "assistant",
@@ -570,6 +587,8 @@
       "kind": "tool-result",
       "result": {
         "at": 1794614361500,
+        "status": "failed",
+        "endedAt": 1794614361500,
         "isError": true,
         "output": "File does not exist. Note: your current working directory is /legion/scratch/tmp/infra-1026-capture/work.",
         "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
@@ -594,14 +613,24 @@
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+            }
           },
           {
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
             "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
             "toolName": "Read",
             "type": "tool-call",
-            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt",
+            "kind": "read",
+            "view": {
+              "kind": "read",
+              "path": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+            }
           }
         ],
         "role": "assistant",
@@ -773,14 +802,24 @@
               "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
               "toolName": "Read",
               "type": "tool-call",
-              "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+              "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt",
+              "kind": "read",
+              "view": {
+                "kind": "read",
+                "path": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
+              }
             },
             {
               "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
               "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
               "toolName": "Read",
               "type": "tool-call",
-              "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+              "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt",
+              "kind": "read",
+              "view": {
+                "kind": "read",
+                "path": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
+              }
             }
           ],
           "role": "assistant",
@@ -794,6 +833,8 @@
         "kind": "tool-result",
         "result": {
           "at": 1794614361200,
+          "status": "completed",
+          "endedAt": 1794614361200,
           "isError": false,
           "output": "1\thello from present.txt\n2\t",
           "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
@@ -806,6 +847,8 @@
         "kind": "tool-result",
         "result": {
           "at": 1794614361500,
+          "status": "failed",
+          "endedAt": 1794614361500,
           "isError": true,
           "output": "File does not exist. Note: your current working directory is /legion/scratch/tmp/infra-1026-capture/work.",
           "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
@@ -1172,6 +1215,7 @@
     ],
     "session_id": "81654ded-6405-46e0-9c8e-e176dc7ef126",
     "v": 1,
+    "seq": 1794614360000023,
     "transcriptSources": {
       "kind": "incomplete",
       "sessions": []

@@ -40,7 +40,7 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 			},
 		})
 	}
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	routes := api.ServerRoutesForTest(served)
 	if len(routes) == 0 {
 		t.Fatal("the table holds no route")

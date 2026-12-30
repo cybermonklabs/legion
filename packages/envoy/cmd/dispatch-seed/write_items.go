@@ -23,7 +23,7 @@ const askQuestionBlock = "b1"
 
 func (r *seedRun) writeAsks(ctx context.Context) error {
 	seqs := r.askEventSeqs()
-	return r.inBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		batch := make([]askRow, 0, to-from)
 		owners := make([]store.Owner, 0, to-from)
 		for index := from; index < to; index++ {
@@ -70,20 +70,20 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("ask %s: encode its options: %w", ask.ID, err)
 			}
-			var answerJSON, resolutionJSON any
+			var answerJSON, resolutionJSON *string
 			if row.answer != nil {
 				encoded, err := json.Marshal(row.answer)
 				if err != nil {
 					return fmt.Errorf("ask %s: encode its answer: %w", ask.ID, err)
 				}
-				answerJSON = string(encoded)
+				answerJSON = new(string(encoded))
 			}
 			if row.resolution != nil {
 				encoded, err := json.Marshal(row.resolution)
 				if err != nil {
 					return fmt.Errorf("ask %s: encode its resolution: %w", ask.ID, err)
 				}
-				resolutionJSON = string(encoded)
+				resolutionJSON = new(string(encoded))
 			}
 			nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked[position])
 			if _, err := tx.Exec(ctx, `
@@ -100,9 +100,9 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			// holds writes none, its question being the document's to index
 			// (refs.AskIndexedText). The seed writes no ask block - each ask it makes points at a
 			// paragraph of a brief or notes document - and the server counts an ask as held only
-			// where the document's block index holds its block as an ask block
-			// (refs.AskBlockHeldSQL, refs.AskBlockType), so each of these asks is read whole, as
-			// refs.RebuildAll reads it.
+			// where the document's block index holds its block under a type that waits on a person
+			// (refs.AskBlockHeldSQL), so each of these asks is read whole, as refs.RebuildAll reads
+			// it.
 			question := refs.AskIndexedText(model.Ask{Question: row.question, BlockID: blockID}, false).Question
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
@@ -400,7 +400,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 	if _, _, ok := graphstore.AuthorOf(seedAuthor); !ok {
 		return fmt.Errorf("the seed's author %s names nobody the store can name", seedAuthor.ID)
 	}
-	return r.inBatches(ctx, "comments", len(r.plan.comments), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "comments", len(r.plan.comments), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		nodes, tuples := r.commentStoreWrite(from, to)
 		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return fmt.Errorf("write the comment nodes of %d to %d: %w", from, to, err)
@@ -410,7 +410,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			comment := r.plan.comments[index]
 			body, beforeEdit, anchor := r.drawComment(comment)
 			var issueKey, artifactID, repliesTo, askID *string
-			var editedAt any
+			var editedAt *time.Time
 			if comment.Issue >= 0 {
 				issueKey = &r.plan.issues[comment.Issue].Key
 			}
@@ -437,7 +437,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				answers = &r.plan.comments[comment.RepliesTo].ID
 			}
 			if comment.Edited {
-				editedAt = comment.CreatedAt.Add(time.Hour)
+				editedAt = new(comment.CreatedAt.Add(time.Hour))
 			}
 			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
 				comment.CreatedAt, askID, repliesTo, editedAt}
@@ -513,7 +513,7 @@ func (r *seedRun) drawMessage(message messagePlan) (body, beforeReindex string) 
 }
 
 func (r *seedRun) writeMessages(ctx context.Context) error {
-	return r.inBatches(ctx, "messages", len(r.plan.messages), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "messages", len(r.plan.messages), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		mentions := newMentionRows("message")
 		nodes := make([]graphstore.Node, 0, to-from)
 		owners := make([]store.Owner, 0, to-from)

@@ -37,7 +37,7 @@ func isLifecycleWrite(ctx context.Context) bool {
 	return lifecycle
 }
 
-func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
@@ -72,12 +72,12 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	return nil
 }
 
-func (s *Service) WriteDocumentAskStates(ctx context.Context, artifactID string, asks []model.Ask, actor model.Actor) error {
+func (s *Service) WriteDocumentAskStates(ctx context.Context, artifactID string, listed []asks.Ask, actor model.Actor) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
 	}
-	if len(asks) == 0 {
+	if len(listed) == 0 {
 		return nil
 	}
 	retired, err := retiredUnderOwnerLock(ctx, tx, artifactID)
@@ -92,16 +92,16 @@ func (s *Service) WriteDocumentAskStates(ctx context.Context, artifactID string,
 		return err
 	}
 	// kept for one release: stored-ask-state
-	given := asksByID(asks)
+	given := asksByID(listed)
 	if err := s.writeDocumentAskStates(withLifecycleWrite(withOwnerVerified(ctx)), tx, artifactID, owner, given, actor, false); err != nil {
 		return fmt.Errorf("write the ask states of document %s: %w", artifactID, err)
 	}
 	return nil
 }
 
-func asksByID(asks []model.Ask) map[string]model.Ask {
-	given := make(map[string]model.Ask, len(asks))
-	for _, ask := range asks {
+func asksByID(listed []asks.Ask) map[string]asks.Ask {
+	given := make(map[string]asks.Ask, len(listed))
+	for _, ask := range listed {
 		given[ask.ID] = ask
 	}
 	return given
@@ -126,12 +126,12 @@ func (s *Service) writeDocumentAskStates(
 	tx pgx.Tx,
 	artifactID string,
 	owner artifactOwner,
-	asks map[string]model.Ask,
+	moved map[string]asks.Ask,
 	actor model.Actor,
 	stripUnindexed bool,
 ) error {
-	given := func(row model.Ask) (model.Ask, bool) {
-		ask, wanted := asks[row.ID]
+	given := func(row asks.Ask) (asks.Ask, bool) {
+		ask, wanted := moved[row.ID]
 		return ask, wanted
 	}
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
@@ -143,7 +143,8 @@ func (s *Service) writeDocumentAskStates(
 		if err != nil || !writes.changedTree() {
 			return err
 		}
-		return writes.writeLive(doc, nil)
+		_, err = rewriteLive(doc, writes.repairLive)
+		return err
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
@@ -367,7 +368,7 @@ const dropSettledClosedEditSources = `
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, false, latest.mover, nil, true); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -377,11 +378,10 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err != nil || newest == nil || newest.State != "approved" || newest.Version >= latest.version.Number {
 		return err
 	}
-	tree, err := latest.stored.Tree()
-	if err != nil {
+	if err := latest.stored.Admit(); err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
 func readIssueAskStateWrites(
@@ -390,7 +390,7 @@ func readIssueAskStateWrites(
 	artifactID string,
 	owner artifactOwner,
 	tree *pmdoc.Node,
-	wanted func(row model.Ask) (model.Ask, bool),
+	wanted func(row asks.Ask) (asks.Ask, bool),
 	stripUnindexed bool,
 ) (settlementReconciliation, error) {
 	var writes settlementReconciliation
@@ -409,7 +409,7 @@ func readIssueAskStateWrites(
 		return settlementReconciliation{}, err
 	}
 	// kept for one release: stored-ask-state
-	shown := func(ask, row model.Ask) model.Ask {
+	shown := func(ask, row asks.Ask) asks.Ask {
 		if ask.State != row.State {
 			return ask
 		}
@@ -435,7 +435,7 @@ func readIssueAskStateWrites(
 	return writes, nil
 }
 
-func closedIssueAskState(row model.Ask) (model.Ask, bool) {
+func closedIssueAskState(row asks.Ask) (asks.Ask, bool) {
 	return row, row.State == "resolved" || row.State == "answered"
 }
 
@@ -538,6 +538,9 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	s.unlockState(room, state)
 	s.retireSettlementRoom(room)
 	s.settles.Done()
+	if outcome.next == settleEnded && errors.Is(outcome.err, ErrDocumentTooLarge) {
+		return nil
+	}
 	if outcome.err != nil {
 		return outcome.err
 	}

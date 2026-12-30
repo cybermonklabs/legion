@@ -1,0 +1,2 @@
+v2 problem v2 TASK_TAKE_FLEET_BEHIND 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#task_take_fleet_behind","title":"Service Unavailable","status":503,"detail":"m","code":"TASK_TAKE_FLEET_BEHIND","error":"m"}
+v2 v2 TASK_TAKE_FLEET_BEHIND 503, v1 none	503	application/json	{}	{"code":"TASK_TAKE_FLEET_BEHIND","error":"m"}

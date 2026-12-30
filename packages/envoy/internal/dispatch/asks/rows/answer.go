@@ -118,6 +118,19 @@ func nodeAnsweredAtTextOf(ask string) string {
 		nodeValueOf(ask, graphstore.TupleAnsweredAt) + ` end`
 }
 
+func firstAnsweredAtTextOf(ask string) string {
+	answeredAt := func(alias string) string {
+		return alias + `.from_kind = '` + graphstore.KindAsk + `' and ` + alias + `.from_id = ` + ask + `.id::text and ` +
+			alias + `.kind = '` + graphstore.TupleAnsweredAt + `' and ` + alias + `.to_kind = '` + graphstore.KindValue + `'`
+	}
+	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'at' when ` +
+		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then (
+		select f.to_id from graph_tuples f
+		where ` + answeredAt("f") + ` and f.asserted
+			and f.seq > coalesce((select max(r.seq) from graph_tuples r where ` + answeredAt("r") + ` and not r.asserted), 0)
+		order by f.seq limit 1) end`
+}
+
 func NodeResolutionOf(ask string) string {
 	return `case when ` + ask + `.node_kind is null then ` + ask + `.resolution when ` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateResolved + `' then (` +

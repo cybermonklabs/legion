@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -63,12 +64,12 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 		Publish:   testnats.GrantRules{Allow: append(grant.Publish, natsgrant.PrivateProjectsWrite()...), Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	})
-	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, server.AdminURL)
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision the private-projects bucket: %v", err)
 	}
-	bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+	bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
 	if err != nil {
 		t.Fatalf("open the private-projects bucket: %v", err)
 	}
@@ -129,6 +130,7 @@ func (p *dispatchProcess) requireReadsAsMissing(t *testing.T, key string) {
 
 func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 	t.Helper()
+	p.awaitLoggedLine(t, want)
 	lines := p.linesMatching(want)
 	if len(lines) != 1 {
 		t.Fatalf("the process logged %d lines of %s, want one:\n%s", len(lines), want, p.Output.String())
@@ -164,6 +166,7 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.requireReadsAsMissing(t, "ONE")
 		process.waited(t, comparedLine)
+		process.awaitLoggedLine(t, process.listeningWant())
 		if compared, listening := process.logIndex(comparedLine), process.logIndex(process.listeningWant()); listening < compared {
 			t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, process.Output.String())
 		}
@@ -243,9 +246,9 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			restored := newRestoredStart(t)
-			restored.env = map[string]string{bus.StreamsOperatorMadeEnvVar: row.operatorMade}
+			restored.env = map[string]string{envoybus.StreamsOperatorMadeEnvVar: row.operatorMade}
 			_, js := streamCheckBus(t, restored.admin)
-			if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+			if err := js.DeleteKeyValue(topology.PrivateProjectsBucket); err != nil {
 				t.Fatalf("delete the bucket: %v", err)
 			}
 			process, first := restored.start(t, restored.nats)

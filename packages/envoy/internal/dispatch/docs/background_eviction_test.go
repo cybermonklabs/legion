@@ -514,8 +514,11 @@ func TestAnEarlierEvictionLeavesTheReplacementFailureForItsOwnClose(t *testing.T
 	if oldState == nil {
 		t.Fatal("the old room has no service state")
 	}
-	unsettled := oldState.unsettled
 	service.unlockState(room, oldState)
+	unsettled, _, err := readOwedSettlement(testwait.Context(t), service.store.Pool, room)
+	if err != nil {
+		t.Fatalf("read the old room's owed settlement: %v", err)
+	}
 	if !unsettled || old.Doc() == nil {
 		t.Fatal("the fixture must keep the old room's unsettled state across removal")
 	}

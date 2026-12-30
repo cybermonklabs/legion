@@ -102,7 +102,7 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	convert := func(viewer *model.Viewer) (map[string]api.PremortemCheckForTest, map[string]error) {
 		ctx, reader := core.WithHeldViewerForTest(context.Background(), *viewer), who
 		reader.Viewer = viewer
-		checks, owed, err := api.PremortemChecksForTest(ctx, f.Rig.Database.Pool, reader, []api.PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
+		checks, owed, err := api.PremortemChecksForTest(ctx, f.Rig.Database.Pool, reader, []api.PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}}, nil)
 		if err != nil {
 			t.Fatalf("read a pre-mortem map's checks: %v", err)
 		}
