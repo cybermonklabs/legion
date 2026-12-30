@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -363,4 +364,83 @@ func TestASessionUseThatGivesUpOnALockKeepsTheRequestsConnection(t *testing.T) {
 	if open := countRows(t, rig.database, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, pid); open != 1 {
 		t.Error("the use that gave up closed the connection that the request runs on")
 	}
+}
+
+func slowEventReads(t *testing.T, database *store.Store) (mend func()) {
+	t.Helper()
+	seedExec(t, database, "read the events slowly", `alter table events rename to test_events;
+		create view events as select * from test_events where (select pg_sleep(60)) is not null;
+		grant select on events to public`)
+	return sync.OnceFunc(func() {
+		seedExec(t, database, "read the events as before", `drop view events; alter table test_events rename to events`)
+	})
+}
+
+// TestAFirstUseWhoseLookupOutlivesItsLimitIsNotRecorded: a first use looks for the session in the events, and PostgreSQL
+// ends its transaction at the limit while the lookup still runs.
+func TestAFirstUseWhoseLookupOutlivesItsLimitIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	seedSessionProjects(t, rig.database, brokerTestProject, "OTHER")
+	caller := newBrokerCaller(t)
+	stored := func(t *testing.T, when, session string, sessions, entered, own int64) {
+		t.Helper()
+		for query, want := range map[string]int64{
+			`select count(*) from agent_sessions where id = $1`:                  sessions,
+			`select count(*) from session_use_sessions where session_id = $1`:    entered,
+			`select count(*) from session_use_own_records where session_id = $1`: own,
+		} {
+			if rows := countRows(t, rig.database, query, session); rows != want {
+				t.Errorf("%s %q finds %d, want %d", when, query, rows, want)
+			}
+		}
+	}
+	for _, mode := range []struct {
+		name, visibility, code string
+		status                 int
+	}{
+		{"with another project private", "private", "TRANSACTION_TIMEOUT", http.StatusServiceUnavailable},
+		{"with every project public", "public", "", http.StatusOK},
+	} {
+		t.Run("a request "+mode.name, func(t *testing.T) {
+			seedExec(t, rig.database, "set whether the deployment is restricted", `update projects set visibility = $1, owner = 'alice' where key = 'OTHER'`, mode.visibility)
+			session := "ses_looked_up_" + mode.visibility
+			token := liveNamedToken(caller.jkt)
+			token.Session = session
+			rig.broker.Says("token-of-"+session, token)
+			whoami := func() *httptest.ResponseRecorder {
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "token-of-"+session, nil))
+			}
+			mend := slowEventReads(t, rig.database)
+			defer mend()
+			if response := whoami(); response.Code != mode.status || gateRefusalOf(response).Code != mode.code {
+				t.Errorf("while the lookup runs the request answered %d %s, want %d %s", response.Code, response.Body.String(), mode.status, mode.code)
+			}
+			stored(t, "after the limit", session, 0, 0, 0)
+			mend()
+			if response := whoami(); response.Code != http.StatusOK {
+				t.Fatalf("the same request answered %d %s once the lookup was quick, want 200", response.Code, response.Body.String())
+			}
+			stored(t, "after the same request", session, 1, 1, 1)
+		})
+	}
+	t.Run("a report of an edge listener", func(t *testing.T) {
+		const session = "ses_looked_up_at_edge"
+		report := func() (envoybus.SessionAccessAnswer, error) {
+			return listenerSessionAccess(t.Context(), rig.database, nil, envoybus.SessionAccessRequest{Session: session, AtEdge: true, Credential: &envoybus.SessionCredential{
+				Person: "alice", Projects: []string{brokerTestProject}, HeldTo: brokerTestProject, Broker: true,
+			}}, nil)
+		}
+		mend := slowEventReads(t, rig.database)
+		defer mend()
+		if answer, err := report(); err == nil || answer.Allowed {
+			t.Errorf("while the lookup runs the report is answered %+v, %v; want an error and no yes", answer, err)
+		}
+		stored(t, "after the limit", session, 0, 0, 0)
+		mend()
+		if answer, err := report(); err != nil || !answer.Allowed {
+			t.Fatalf("the same report is answered %+v, %v once the lookup is quick; want a yes", answer, err)
+		}
+		stored(t, "after the same report", session, 1, 0, 0)
+	})
 }
