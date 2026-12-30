@@ -460,6 +460,21 @@ test("Escape with an empty inline reply collapses the thread", async () => {
   }
 });
 
+test("a held Enter that closed the thread does not open it again from its card", () => {
+  const view = renderCard(undefined, { expanded: false });
+  try {
+    const opener = screen.getByRole("button", { expanded: false });
+    const opens = (init: KeyboardEventInit) =>
+      opener.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })
+      );
+    expect(opens({ key: "Enter" })).toBe(true);
+    expect(opens({ key: "Enter", repeat: true })).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
 function ToggledCard(props: Omit<EditableCardProps, "expanded" | "onToggle">) {
   const [expanded, setExpanded] = useState(true);
   return (

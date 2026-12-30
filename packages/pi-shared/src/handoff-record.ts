@@ -51,24 +51,37 @@ const FILE_BACKED: Readonly<Partial<Record<LegionPhase, { word: string; role: Le
 
 const execFileAsync = promisify(execFile);
 
-export const pathJj: JjRunner = async (args, cwd) => {
-  try {
-    const { stdout } = await execFileAsync("jj", ["-R", cwd, ...args], {
-      cwd,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    return stdout.trim();
-  } catch (error) {
-    const detail =
-      error !== null && typeof error === "object" && "stderr" in error
-        ? String(error.stderr).trim()
-        : error instanceof Error
-          ? error.message
-          : String(error);
-    const note = await staleGitLockNote(detail);
-    throw new Error(`jj ${args.join(" ")} failed: ${detail}${note === "" ? "" : `\n${note}`}`);
-  }
-};
+export function jjWithin(limitMs: number): JjRunner {
+  return async (args, cwd) => {
+    const limit = AbortSignal.timeout(limitMs);
+    try {
+      const { stdout } = await execFileAsync("jj", ["-R", cwd, ...args], {
+        cwd,
+        maxBuffer: 16 * 1024 * 1024,
+        signal: limit,
+      });
+      return stdout.trim();
+    } catch (error) {
+      if (limit.aborted) {
+        throw new Error(
+          `jj ${args.join(" ")} in ${cwd} did not end within ${limitMs / 1_000} seconds and was stopped. ` +
+            "jj waits without end for a watchman that does not answer. If a watchman process runs, end it by its process ID; in an issue's pod it starts again by itself. " +
+            "Then send this call again. If jj is stopped again, tell the issue's architect."
+        );
+      }
+      const detail =
+        error !== null && typeof error === "object" && "stderr" in error
+          ? String(error.stderr).trim()
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      const note = await staleGitLockNote(detail);
+      throw new Error(`jj ${args.join(" ")} failed: ${detail}${note === "" ? "" : `\n${note}`}`);
+    }
+  };
+}
+
+export const pathJj = jjWithin(120_000);
 
 export function paneHandoffReport(env: NodeJS.ProcessEnv, jj: JjRunner = pathJj): HandoffReporter {
   return (issue, role, report) =>
@@ -319,7 +332,9 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
         ? known.head
         : undefined;
     const origin =
-      knownHead !== undefined || input.deferMissingBookmark || input.mergedPullForBranch !== undefined
+      knownHead !== undefined ||
+      input.deferMissingBookmark ||
+      input.mergedPullForBranch !== undefined
         ? await readPushedBranch(jj, bookmark, workspace)
         : undefined;
     const lookup =
@@ -327,7 +342,9 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
         ? await input.mergedPullForBranch?.(bookmark, stands)
         : undefined;
     const mergedHead =
-      origin === "" ? (knownHead ?? (lookup?.state === "merged" ? lookup.head : undefined)) : undefined;
+      origin === ""
+        ? (knownHead ?? (lookup?.state === "merged" ? lookup.head : undefined))
+        : undefined;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         throw new Error(

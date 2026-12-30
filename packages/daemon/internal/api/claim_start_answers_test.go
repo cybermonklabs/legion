@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -606,6 +608,29 @@ func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before
 	return got
 }
 
+func retryEndsAfterItsAnswer(t *testing.T, h *harness, ended error, level slog.Level) claim.Token {
+	t.Helper()
+	token := failedRoot(t, h)
+	before := h.stored(token).Generation
+	hung := hangStarts(t, h, ended)
+	recorder := answerWithin(t, "the retry of the failed architect", func() *httptest.ResponseRecorder {
+		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+	})
+	operatorLaunching(t, recorder, before)
+	hung.release()
+	lines := testwait.Until(t, "the line of the end of the start the route answered under way", func() ([]string, bool) {
+		lines := h.serverLog.lines("api: a start answered while it ran ended in an error")
+		return lines, len(lines) > 0
+	})
+	if len(lines) != 1 || !strings.Contains(lines[0], "level="+level.String()+" ") || !strings.Contains(lines[0], "claim="+string(token)) {
+		t.Fatalf("the start's end was logged as %q, want one line at %s naming %s", lines, level, token)
+	}
+	if errorLines := h.serverLog.lines("level=ERROR"); level != slog.LevelError && len(errorLines) != 0 {
+		t.Fatalf("the start's end logged %q at Error, want nothing at Error", errorLines)
+	}
+	return token
+}
+
 func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -623,6 +648,31 @@ func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	h.ready(token, "ses_architect", got.Generation)
 	if after := h.stored(token); after.State != supervise.StateReady {
 		t.Errorf("the architect is %s once its start ended, want ready", after.State)
+	}
+}
+
+func TestAStartAnsweredWhileItRanThatEndsInALaunchWaitIsLoggedAsAWarning(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		ended error
+		level slog.Level
+	}{
+		{"a launch that waits for what its spec reads",
+			fmt.Errorf("Dispatch no longer allows the architect to start: %w", supervise.ErrLaunchWaits), slog.LevelWarn},
+		{"an issue that stopped before its process was made",
+			fmt.Errorf("spawn the architect: %w", runtime.ErrProcessStartStopped), slog.LevelWarn},
+		{"a launch wait joined to a fault",
+			errors.Join(supervise.ErrLaunchWaits, errors.New("the store did not answer")), slog.LevelError},
+		{"control: a refusal that is no wait", errors.New("the runtime refused the start"), slog.LevelError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			token := retryEndsAfterItsAnswer(t, h, tc.ended, tc.level)
+			if got := h.stored(token); tc.level == slog.LevelWarn && got.State != supervise.StateLaunching {
+				t.Fatalf("the architect whose launch waits is %s, want launching: it is tried again after retryAfter", got.State)
+			}
+		})
 	}
 }
 
