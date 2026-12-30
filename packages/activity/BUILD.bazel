@@ -26,6 +26,7 @@ _WARMING_TESTS = [
 ]
 
 _REQUIRED_CLICKHOUSE_TESTS = [
+    "server/surfaces/experiment/clickhouse-fixture.clickhouse.test.ts",
     "server/surfaces/experiment/grades.clickhouse.test.ts",
     "server/surfaces/experiment/merge-facts.clickhouse.test.ts",
     "server/surfaces/experiment/message-presence.clickhouse.test.ts",
