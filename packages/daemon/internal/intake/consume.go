@@ -1327,9 +1327,6 @@ func endedAndConnected(ctx context.Context, closed <-chan struct{}, conn *nats.C
 		case <-ctx.Done():
 			return false
 		case <-changed:
-			if conn.IsClosed() {
-				return false
-			}
 		}
 	}
 	return true
