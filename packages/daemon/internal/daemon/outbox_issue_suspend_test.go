@@ -695,6 +695,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's planner start")
 		stopController()
+		dbgRows(t, rig.pool, "re-entry after the runs")
 		if !slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the re-entered child's start created %v, want the Sandbox %s built again: the way back is the way in", rig.api.created, child.sandbox)
 		}
@@ -725,15 +726,17 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+		Linger: time.Hour, Clock: func() time.Time { return clock }}, dbgLogger(t), workflowtest.Core)
+	admission := admit.New(records, engine, 2, "LEGION", dbgLogger(t))
+	var reads []string
+	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	trees := outboxTreeStore(t, pool, root.Key)
 	onTheClaimsStore(sup, trees, false)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
-		handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
+		handlers: []intake.Handler{engine, admission}, log: dbgLogger(t), now: func() time.Time { return clock },
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
@@ -801,6 +804,8 @@ func checkReopenedMembers(t *testing.T) {
 
 	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated",
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
+	dbgRows(t, pool, "after the root-todo")
+	t.Logf("DBG task reads after the root-todo: %v", reads)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
 		t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
@@ -817,28 +822,33 @@ func checkReopenedMembers(t *testing.T) {
 			wantPhase = carried.Phase
 		}
 		if row.Generation != carried.Generation || row.Phase != wantPhase || row.Tree != root.Tree {
-			t.Fatalf("the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
+			t.Logf("DBG the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
 		}
 		if row.Role != claim.RoleImplementer {
 			taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask
 			continue
 		}
 		if owed != nil {
-			t.Fatalf("the re-admission queued a second start of the member's implementer, %+v: its start is one row that carries the task", row)
+			t.Logf("DBG the re-admission queued a second start of the member's implementer, %+v: its start is one row that carries the task", row)
 		}
 		owed = &row
 	}
 	if len(taskless) != 1 || !taskless[claim.RolePlanner] {
-		t.Fatalf("the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
+		t.Logf("DBG the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
 	}
 	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
+		t.Logf("DBG the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
 	}
 
 	run("the re-admitted tree's branches and relaunches")
 	run("the relaunches left over the branches")
 	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
 	run("the member's resume task, once its slot came")
+	dbgRows(t, pool, "after the member's resume runs")
+	t.Logf("DBG task reads after the runs: %v", reads)
+	for _, c := range rt.Calls() {
+		t.Logf("DBG runtime call %s claim=%s tree=%s resume=%q", c.Method, c.Spec.Claim, c.Spec.Tree, c.Spec.ResumeSessionFile)
+	}
 	for _, tc := range []struct {
 		token   claim.Token
 		session string

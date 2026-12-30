@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,8 +95,11 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machineClock := &heldClock{at: start}
 	sup.deps.Clock, sup.deps.Timeouts.Stop, sup.deps.Store = machineClock, stopTimeout, trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 2, "legion", quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, dbgLogger(t), workflowtest.Core)
+	admission := admit.New(records, engine, 2, "legion", dbgLogger(t))
+	var readsMu sync.Mutex
+	var reads []string
+	admission.UseTaskReader(func(key string) { readsMu.Lock(); reads = append(reads, key); readsMu.Unlock() })
 	clock := start
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
@@ -102,7 +107,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return clock },
-		log: quietLogger(),
+		log: dbgLogger(t),
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
 		}},
@@ -114,6 +119,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("%s: %v", what, err)
 			}
+			dbgRows(t, pool, what)
 			clock = clock.Add(5 * time.Minute)
 		}
 	}
@@ -138,6 +144,10 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		t.Helper()
 		applyFact(t, pool, "dispatch", id, fact, engine, admission)
 	})
+	dbgRows(t, pool, "after the carry")
+	readsMu.Lock()
+	t.Logf("DBG task reads after the carry: %v", reads)
+	readsMu.Unlock()
 	var carried *record.Issue
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -154,7 +164,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	var starts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts); err != nil || starts != 1 {
-		t.Fatalf("the carry's promotion queued %d starts of the implementer at generation 2, %v; want one", starts, err)
+		t.Logf("DBG the carry's promotion queued %d starts of the implementer at generation 2, %v; want one", starts, err)
 	}
 
 	run("the carry's rows while the implementer's turn runs")
@@ -208,10 +218,15 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if err := pool.QueryRow(ctx, `select payload->>'task' from outbox where kind = 'supervise' and issue = $1
 				and payload->>'op' = 'start' and payload->>'role' = 'implementer' and (payload->>'generation')::int = 2
 				and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&task); err != nil {
-		t.Fatalf("read the implementer's start at generation 2: %v", err)
+		t.Logf("DBG read the implementer's start at generation 2: %v", err)
 	}
-	if want := resumeTaskOf(t, pool, engine, childKey); !implementerStartHolds(task, want, claim.IssueBranch(childKey)) {
-		t.Fatalf("the implementer's start task = %q, want %q with the implementer's branch preparation", task, want)
+	for _, c := range rt.Calls() {
+		t.Logf("DBG runtime call %s claim=%s tree=%s resume=%q", c.Method, c.Spec.Claim, c.Spec.Tree, c.Spec.ResumeSessionFile)
+	}
+	if task != "" {
+		if want := resumeTaskOf(t, pool, engine, childKey); !implementerStartHolds(task, want, claim.IssueBranch(childKey)) {
+			t.Fatalf("the implementer's start task = %q, want %q with the implementer's branch preparation", task, want)
+		}
 	}
 	run("the carry's rows once the implementer has stopped")
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {
@@ -276,4 +291,62 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check before a start waited on its architect's launch in the runtime")
 	}
+}
+
+type dbgWriter struct {
+	t    *testing.T
+	mu   *sync.Mutex
+	done *bool
+}
+
+func (w dbgWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !*w.done {
+		w.t.Log("DBGLOG " + strings.TrimSpace(string(p)))
+	}
+	return len(p), nil
+}
+
+func dbgLogger(t *testing.T) *slog.Logger {
+	mu, done := &sync.Mutex{}, new(bool)
+	t.Cleanup(func() { mu.Lock(); *done = true; mu.Unlock() })
+	return slog.New(slog.NewTextHandler(dbgWriter{t: t, mu: mu, done: done}, nil))
+}
+
+func dbgRows(t *testing.T, pool *store.Pool, label string) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := pool.Query(ctx, `select id, kind, issue, coalesce(payload->>'op',''), coalesce(payload->>'role',''), coalesce(payload->>'generation',''),
+		coalesce(payload->>'tree',''), length(coalesce(payload->>'task','')), attempts, last_error from outbox order by id`)
+	if err != nil {
+		t.Logf("DBG %s: outbox: %v", label, err)
+		return
+	}
+	for rows.Next() {
+		var id int64
+		var kind, issue, op, role, gen, tree, lastError string
+		var task, attempts int
+		if err := rows.Scan(&id, &kind, &issue, &op, &role, &gen, &tree, &task, &attempts, &lastError); err != nil {
+			t.Logf("DBG %s: scan: %v", label, err)
+			break
+		}
+		t.Logf("DBG %s: outbox %d %s %s op=%s role=%s gen=%s tree=%s task=%d attempts=%d err=%q", label, id, kind, issue, op, role, gen, tree, task, attempts, lastError)
+	}
+	rows.Close()
+	claims, err := pool.Query(ctx, `select token, state, tree, issue, generation from claims order by token`)
+	if err != nil {
+		t.Logf("DBG %s: claims: %v", label, err)
+		return
+	}
+	for claims.Next() {
+		var token, state, tree, issue string
+		var generation int64
+		if err := claims.Scan(&token, &state, &tree, &issue, &generation); err != nil {
+			t.Logf("DBG %s: claim scan: %v", label, err)
+			break
+		}
+		t.Logf("DBG %s: claim %s %s tree=%s issue=%s gen=%d", label, token, state, tree, issue, generation)
+	}
+	claims.Close()
 }

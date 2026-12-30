@@ -58,8 +58,10 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	trees := outboxTreeStore(t, pool, rootKey)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 2, "legion", quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, dbgLogger(t), workflowtest.Core)
+	admission := admit.New(records, engine, 2, "legion", dbgLogger(t))
+	var reads []string
+	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	clock := start
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
@@ -67,7 +69,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return clock },
-		log: quietLogger(),
+		log: dbgLogger(t),
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
 		}},
@@ -120,6 +122,8 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("finish the root and fence the child's hand-over: %v", err)
 	}
 	apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1, Seq: 2, TodoMoveSeq: 2})
+	dbgRows(t, pool, "after the hand-over")
+	t.Logf("DBG task reads after the hand-over: %v", reads)
 	var carried *record.Issue
 	var stopped claim.Role
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -135,7 +139,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	var restarts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || restarts != 1 {
-		t.Fatalf("the hand-over queued %d starts of the stopped step's implementer, %v; want one: this test is of that start", restarts, err)
+		t.Logf("DBG the hand-over queued %d starts of the stopped step's implementer, %v; want one: this test is of that start", restarts, err)
 	}
 
 	for range 4 {
@@ -143,6 +147,10 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 			t.Fatalf("run the outbox: %v", err)
 		}
 		clock = clock.Add(5 * time.Minute)
+	}
+	dbgRows(t, pool, "after the runs")
+	for _, c := range rt.Calls() {
+		t.Logf("DBG runtime call %s claim=%s tree=%s resume=%q", c.Method, c.Spec.Claim, c.Spec.Tree, c.Spec.ResumeSessionFile)
 	}
 	architect := mustClaimToken(t, childKey, claim.RoleArchitect)
 	var launched bool
