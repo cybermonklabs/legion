@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -120,5 +121,34 @@ func TestARepairWaitsForNoLoginThatCannotWorkAsTheTablesOwner(t *testing.T) {
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
 	if repaired, err := RepairMeaningVectorOwners(ctx, logins.pool(t, logins.owner), 10); err != nil || repaired != 1 {
 		t.Errorf("beside the open transactions of both the pass repaired %d owners, %v; want 1", repaired, err)
+	}
+}
+
+func TestASessionThatTheRepairMayNotSeeHoldsAClaimBack(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	logins := seedRepairLogins(t, ctx, db)
+	execFixture(t, ctx, db, "hide the state of other logins from the owner", `revoke pg_read_all_stats from `+logins.owner)
+	repairer := logins.pool(t, logins.owner)
+	writer, err := logins.pool(t, logins.server).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
+	readerSQL(t, writer, `select 1`)
+	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+	var hidden bool
+	if err := repairer.QueryRow(ctx, `select state is null and xact_start is null from pg_stat_activity where pid = $1`, int32(writer.Conn().PgConn().PID())).Scan(&hidden); err != nil || !hidden {
+		t.Fatalf("control: the owner's login sees no state of the other login = %t, %v; want true", hidden, err)
+	}
+	if repaired, err := RepairMeaningVectorOwners(ctx, repairer, 10); repaired != 0 || !errors.Is(err, ErrMeaningVectorOwnerRepairStatisticsUnavailable) {
+		t.Errorf("beside the hidden transaction the pass repaired %d owners, %v; want none and that the statistics are unavailable", repaired, err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if repaired, err := RepairMeaningVectorOwners(ctx, repairer, 10); err != nil || repaired != 1 {
+		t.Errorf("once the hidden transaction has ended the pass repaired %d owners, %v; want 1", repaired, err)
 	}
 }

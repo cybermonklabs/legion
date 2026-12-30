@@ -354,10 +354,11 @@ func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*m
 			select distinct pid from pg_locks where locktype = 'virtualxid'
 		)
 		select min(a.xact_start), least(min(a.xact_start), statement_timestamp()),
-		       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
+		       coalesce(bool_or(a.xact_start is null and x.pid is not null), false),
 		       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
 		from pg_stat_activity a left join in_transaction x on x.pid = a.pid
 		where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
+		  and a.state is distinct from 'idle'
 		  and (a.usesysid = (select oid from pg_roles where rolname = session_user)
 		       or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.meaning_vectors'::regclass), 'USAGE, SET')
 		          and not (select rolsuper from pg_roles where oid = a.usesysid))`).Scan(&oldest, &horizon, &unknown, &oldestPID); err != nil {

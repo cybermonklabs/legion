@@ -139,6 +139,71 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 	}
 }
 
+func idleInsideADelivery(t *testing.T, ctx context.Context, db *Store) uint32 {
+	t.Helper()
+	listener, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.PgConn().Conn().Close() })
+	if _, err := listener.Exec(ctx, `listen repair_delivery`); err != nil {
+		t.Fatal(err)
+	}
+	pid := listener.PgConn().PID()
+	testwait.Until(t, "PostgreSQL to stand in a delivery that the idle session's client does not read", func() (string, bool) {
+		execFixture(t, ctx, db, "send more than a socket holds", `select pg_notify('repair_delivery', g || repeat('x', 7900)) from generate_series(1, 500) g`)
+		stands := stateOfItsTransaction(t, ctx, db, pid)
+		return stands, stands == "idle ClientWrite"
+	})
+	return pid
+}
+
+func idleInItsTransaction(t *testing.T, ctx context.Context, db *Store) uint32 {
+	t.Helper()
+	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	readerSQL(t, tx, `select count(*) from artifacts`)
+	return tx.Conn().PgConn().PID()
+}
+
+func stateOfItsTransaction(t *testing.T, ctx context.Context, db *Store, pid uint32) string {
+	t.Helper()
+	var state string
+	if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(state || ' ' || wait_event, ''), 'none') from pg_stat_activity where pid = $1 and xact_start is not null`, int32(pid)).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestOnlyAClientsTransactionHoldsAClaimBack(t *testing.T) {
+	t.Parallel()
+	for _, session := range []struct {
+		name, state string
+		open        func(*testing.T, context.Context, *Store) uint32
+		repaired    int
+	}{
+		{"an idle session in which PostgreSQL delivers notifications", "idle ClientWrite", idleInsideADelivery, 1},
+		{"a session that is idle in its transaction", "idle in transaction ClientRead", idleInItsTransaction, 0},
+	} {
+		t.Run(session.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			pid := session.open(t, ctx, db)
+			seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+			if repaired, err := RepairMeaningVectorOwners(ctx, db.Pool, 10); err != nil || repaired != session.repaired {
+				t.Errorf("the pass repaired %d owners, %v; want %d", repaired, err, session.repaired)
+			}
+			if state := stateOfItsTransaction(t, ctx, db, pid); state != session.state {
+				t.Errorf("control: after the pass the session with an older transaction is %q, want %q", state, session.state)
+			}
+		})
+	}
+}
+
 func TestTheBoundOfAClaimIsNoLaterThanItsLook(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

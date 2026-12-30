@@ -895,6 +895,9 @@ So by the read every such transaction that was open when the entry was seen has 
 Servers of two releases can write under two logins side by side, so these are the claim's own login and each one that has the rights of the tables' owner or may take its role.
 Ask for `USAGE, SET` and not for `MEMBER`, which also counts a login that may only grant the role, and leave out a superuser of another name: PostgreSQL counts it as a member of every role, and the claim would wait for the sessions of the database's host.
 While a prepared transaction stands in the database, of any login, no claim takes an entry.
+A session in the state `idle` does not count, although `pg_stat_activity` can show an `xact_start` for it: PostgreSQL then takes in a `NOTIFY` or changes of the catalog in a short transaction of its own, and gives it the start of the session's last statement, which can be hours old.
+A client's write is never open in that state; between the statements of a transaction the session is `idle in transaction`.
+Ask with `is distinct from`, because the state is null where the reader may not see it, and such a session has to count.
 A copy that is right at the read needs no second look: a move or a deletion of the owner queues an entry, and so does a new owner that has a source, and a writer of a source repairs its copy.
 A copy that is wrong at the read is decided again under the key: a writer compares the model and the vector alone, so a source that comes back with the same vector leaves the copy as an earlier owner had it.
 So after each page of deletes the batch asks which of the page's ids have a source now, whatever the read found, and writes those too, each id once.
