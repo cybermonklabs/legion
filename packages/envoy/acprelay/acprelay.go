@@ -162,13 +162,17 @@ type conn struct {
 	to   string
 	done chan struct{}
 
+	// sending is held for a whole Write. A NATS connection that stalls can hold it long, so nothing that
+	// ends this side waits for it.
+	sending sync.Mutex
+	line    []byte
+	sent    uint64
+	quiet   bool
+
 	mu     sync.Mutex
 	came   *sync.Cond
 	got    net.Buffers
 	unread int
-	line   []byte
-	sent   uint64
-	quiet  bool
 	cause  error
 }
 
@@ -240,16 +244,16 @@ func (c *conn) take(piece []byte) {
 
 // Write sends each whole line of p, and keeps the start of a line until its end comes.
 func (c *conn) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cause != nil {
+	c.sending.Lock()
+	defer c.sending.Unlock()
+	if c.ended() {
 		return 0, io.ErrClosedPipe
 	}
 	for rest := p; len(rest) > 0; {
 		part, after, whole := bytes.Cut(rest, []byte{'\n'})
 		c.line = append(c.line, part...)
 		if len(c.line) > lineMost {
-			c.endLocked("line_too_large", fmt.Errorf("acprelay: a line has more than %d bytes", lineMost))
+			c.end("line_too_large", fmt.Errorf("acprelay: a line has more than %d bytes", lineMost))
 			return 0, io.ErrClosedPipe
 		}
 		if !whole {
@@ -259,7 +263,7 @@ func (c *conn) Write(p []byte) (int, error) {
 			piece := c.line[:min(len(c.line), pieceMost)]
 			c.line = c.line[len(piece):]
 			if err := c.publish(data, piece, len(c.line) > 0); err != nil {
-				c.endLocked("lost", err)
+				c.end("lost", err)
 				return 0, err
 			}
 		}
@@ -287,18 +291,27 @@ func (c *conn) alive(tick time.Duration) {
 			return
 		case <-every.C:
 		}
-		c.mu.Lock()
-		if c.quiet && c.cause == nil {
+		c.sending.Lock()
+		if c.quiet && !c.ended() {
 			_ = c.publish(data, nil, false)
 		}
 		c.quiet = true
-		c.mu.Unlock()
+		c.sending.Unlock()
 	}
 }
 
 func (c *conn) Close() error {
 	c.end("closed", io.ErrClosedPipe)
 	return nil
+}
+
+func (c *conn) ended() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *conn) end(tell string, cause error) {
@@ -313,10 +326,14 @@ func (c *conn) endLocked(tell string, cause error) {
 		return
 	}
 	c.cause = cause
-	if tell != "" {
-		_ = c.publish(closed, []byte(tell), false)
-	}
 	close(c.done)
-	_ = c.in.Unsubscribe()
 	c.came.Broadcast()
+	go func() {
+		c.sending.Lock()
+		defer c.sending.Unlock()
+		if tell != "" {
+			_ = c.publish(closed, []byte(tell), false)
+		}
+		_ = c.in.Unsubscribe()
+	}()
 }

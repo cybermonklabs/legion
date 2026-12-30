@@ -2,6 +2,7 @@ package acprelay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -328,5 +329,69 @@ func TestAnAgentThatTakesNothingIsLeftWhenItsViewerLeaves(t *testing.T) {
 	case <-agent.closed:
 	case <-time.After(10 * time.Second):
 		require.Fail(t, "the connection to the agent stays open")
+	}
+}
+
+// The other side may take nothing at all for a while: NATS then holds a write, and a viewer that leaves
+// must not hold the agent's connection for so long.
+func TestAViewerEndsWhileNATSTakesNothing(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	stalled := testnats.StartStallRelay(t, url)
+	nc, other := testnats.Connect(t, stalled.URL()), testnats.Connect(t, url)
+	to, from := Subject(session, "up.a"), Subject(session, "down.a")
+	heard, err := other.SubscribeSync(to)
+	require.NoError(t, err)
+	require.NoError(t, other.Flush())
+	in, err := nc.SubscribeSync(from)
+	require.NoError(t, err)
+	c := start(nc, in, to, time.Minute)
+	_, err = c.Write([]byte("{}\n"))
+	require.NoError(t, err)
+	_, err = heard.NextMsg(10 * time.Second)
+	require.NoError(t, err)
+
+	stalled.Freeze()
+	wrote := make(chan error, 1)
+	go func() {
+		line := append(bytes.Repeat([]byte("x"), lineMost), '\n')
+		for {
+			if _, err := c.Write(line); err != nil {
+				wrote <- err
+				return
+			}
+		}
+	}()
+	stalled.AwaitParked(t)
+	testnats.AwaitLockHeld(t, nc)
+	read := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		read <- err
+	}()
+	left := make(chan struct{})
+	go func() {
+		_ = c.Close()
+		close(left)
+	}()
+	for name, ended := range map[string]<-chan struct{}{"Close": left, "the viewer": c.done} {
+		select {
+		case <-ended:
+		case <-time.After(restWait):
+			require.Fail(t, name+" waits for NATS")
+		}
+	}
+	select {
+	case err := <-read:
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(restWait):
+		require.Fail(t, "Read waits for NATS")
+	}
+	stalled.Move()
+	select {
+	case err := <-wrote:
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "Write goes on after the end")
 	}
 }
