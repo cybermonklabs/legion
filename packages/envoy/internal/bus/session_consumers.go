@@ -490,20 +490,40 @@ func (s *SessionConsumers) prepare(ctx context.Context, sessionID string, subjec
 	return start, nil, err
 }
 
-func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
-	if s.fresh != nil {
-		return s.freshUpdateFilter(ctx, sessionID, subjects)
+// UpdateFilter sets the filter of the session's consumer. Its steps end with the consumer that it
+// found: the one that it read, or the one that the answer to its update names. A call whose read of the
+// consumer fails has no step.
+func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) ([]SessionConsumerStep, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	err := s.updateFilter(ctx, sessionID, subjects)
+	if errors.Is(err, ErrSessionConsumerNotFound) {
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
 	}
-	name, filters, err := sessionConsumerTarget(sessionID, subjects)
+	return taken.steps, err
+}
+
+func (s *SessionConsumers) updateFilter(ctx context.Context, sessionID string, subjects []string) error {
+	name, filters, info, err := s.filterTarget(ctx, sessionID, subjects)
 	if err != nil {
 		return err
 	}
-	info, err := s.info(ctx, name)
-	if err != nil {
-		return err
+	stepFound(ctx, info)
+	updated, err := s.update(ctx, sessionID, name, info, filters)
+	if updated.info != nil && !updated.info.Created.Equal(info.Created) {
+		stepFound(ctx, updated.info)
 	}
-	_, err = s.update(ctx, sessionID, name, info, filters)
 	return err
+}
+
+func (s *SessionConsumers) filterTarget(ctx context.Context, sessionID string, subjects []string) (name string, filters []string, info *jetstream.ConsumerInfo, err error) {
+	if s.fresh != nil {
+		return s.freshFilterTarget(ctx, sessionID, subjects)
+	}
+	if name, filters, err = sessionConsumerTarget(sessionID, subjects); err != nil {
+		return "", nil, nil, err
+	}
+	info, err = s.info(ctx, name)
+	return name, filters, info, err
 }
 
 // RestartAtFloor readies the session's consumer for a relay's next pull, which is delivered every

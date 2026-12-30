@@ -70,6 +70,19 @@ func (l consumerLook) relayID() string {
 	return l.relay.id
 }
 
+func (l consumerLook) called() (found calledConsumer, learned bool) {
+	switch {
+	case l.by == lookDelete || l.pauses:
+		return calledConsumer{}, true
+	case !l.start.CreatedAt.IsZero():
+		return calledConsumer{name: l.start.Name, created: l.start.CreatedAt}, true
+	case len(l.steps) == 0:
+		return calledConsumer{}, false
+	}
+	last := l.steps[len(l.steps)-1]
+	return calledConsumer{name: last.Name, created: last.CreatedAt}, true
+}
+
 type begunReplacement struct {
 	reason, relayID, runID string
 	replaces               time.Time
@@ -312,7 +325,7 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.calledLocked(sessionID, calledConsumer{name: look.start.Name, created: look.start.CreatedAt})
+	l.calledLocked(sessionID, look)
 	if l.onLook != nil {
 		l.onLook(look)
 	}
@@ -566,23 +579,19 @@ func (l *consumerLooks) holdCalls() (release func()) {
 	})
 }
 
-func (l *consumerLooks) calledLocked(sessionID string, found calledConsumer) {
-	if l.called == nil {
-		return
+func (l *consumerLooks) calledLocked(sessionID string, look consumerLook) {
+	if found, learned := look.called(); learned && l.called != nil {
+		l.called[sessionID] = found
 	}
-	if before, called := l.called[sessionID]; called && !before.is(found.name, found.created) {
-		found = calledConsumer{}
-	}
-	l.called[sessionID] = found
 }
 
-func (l *consumerLooks) calls(sessionID string) {
+func (l *consumerLooks) calls(sessionID string, look consumerLook) {
 	if l == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.calledLocked(sessionID, calledConsumer{})
+	l.calledLocked(sessionID, look)
 }
 
 func (l *consumerLooks) listStands(sessionID, name string, created time.Time) bool {

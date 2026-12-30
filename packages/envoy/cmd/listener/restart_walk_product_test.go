@@ -238,7 +238,11 @@ func (p *walkProduct) joins(before walkEntry) {
 
 func (p *walkProduct) slowEnds(a walkAnswer) {
 	p.steps(a)
-	p.relays.looks.calls(walkSessionID)
+	look := consumerLook{by: lookRegistration, steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerCreateSent}}}
+	if a.given {
+		look.start = p.start(a)
+	}
+	p.relays.looks.calls(walkSessionID, look)
 }
 
 func (p *walkProduct) repairs(a walkAnswer, by consumerLooker) {

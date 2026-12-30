@@ -171,7 +171,7 @@ func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.Co
 }
 
 func withoutPosition(start SessionConsumerStart) SessionConsumerStart {
-	start.Position = SessionPosition{}
+	start.Position, start.readFloor = SessionPosition{}, 0
 	return start
 }
 

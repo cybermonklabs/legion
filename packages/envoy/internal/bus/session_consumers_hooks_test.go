@@ -136,7 +136,7 @@ func TestAConsumerMadeAfterAFailedRecordReadBeginsAtTheSavedStart(t *testing.T) 
 		t.Fatalf("the plant did not take: RestartAtFloor = %+v, %v; want one read of the session's record with no answer", start, err)
 	}
 	read.Drop()
-	if err := consumers.UpdateFilter(ctx, session, filters); !errors.Is(err, ErrSessionConsumerNotFound) {
+	if _, err := consumers.UpdateFilter(ctx, session, filters); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Errorf("the correction after the failed restart = %v, want %v", err, ErrSessionConsumerNotFound)
 	}
 	if record := selectionRecord(t, store, session); record.Op != nil || record.Start != first {
@@ -387,7 +387,7 @@ func TestARestartThatReplacesAConsumerMadeAgainStartsAfterTheFloorItReadFirst(t 
 			if end.err != nil || !end.start.Created || end.start.StartSeq != confirmed+1 {
 				t.Fatalf("RestartAtFloor = %+v, %v; want a consumer created at %d", end.start, end.err, confirmed+1)
 			}
-			if err := consumers.UpdateFilter(ctx, session, append(filters, added)); err != nil {
+			if _, err := consumers.UpdateFilter(ctx, session, append(filters, added)); err != nil {
 				t.Fatalf("put the newest filter on the consumer: %v", err)
 			}
 			again := pullSessionNamed(t, consumers, session, end.start.Name)

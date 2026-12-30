@@ -231,7 +231,7 @@ func TestNarrowingAThreeCopyInterestStreamRequiresNoCountingConsumer(t *testing.
 	}
 	publishStored(t, owner, subject, "one")
 	publishStored(t, owner, subject, "two")
-	if err := consumers.UpdateFilter(ctx, session, nil); err != nil {
+	if _, err := consumers.UpdateFilter(ctx, session, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(dropped, []string{subject}) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -588,32 +590,103 @@ func TestAStartOnTheGainsListReadsAgainAfterACall(t *testing.T) {
 	}
 }
 
-// While a listener gains the sessions, a registration that it serves finds the consumer that the gain
-// listed, and then another listener's session works on a message. The relay's first start keeps the
-// consumer as it was listed, so that message comes once. Control: a start that reads the consumer again
-// after every call finds the message unconfirmed, and has it sent again.
+// While a listener gains the sessions, a call that it serves finds the consumer that the gain listed, or
+// learns nothing of it, and then another listener's session works on a message. The relay's first start
+// keeps the consumer as it was listed, so that message comes once. Where the call changed the filter,
+// the listed one is old, and the start has the message sent again. Control: a start that reads the
+// consumer again after every call finds the message unconfirmed, and has it sent again.
 func TestAStartOnTheGainsListKeepsTheConsumerThatACallFound(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run(fmt.Sprintf("names %s", mode), func(t *testing.T) {
-			t.Parallel()
-			r := newRestartRig(t, mode)
-			listed := r.info(t)
-			if listed.NumAckPending != 0 || listed.NumWaiting != 0 {
-				t.Fatalf("the plant did not take: the gain lists a consumer with %d unconfirmed messages and %d requests", listed.NumAckPending, listed.NumWaiting)
-			}
-			r.lists(listed)
+	const topic = "notifications.team.during-the-gain"
+	writes := func(t *testing.T, r *restartRig) error {
+		t.Helper()
+		return r.deps.consumers.storedFilterWrite(testwait.Context(t), r.deps.registry, r.deps.sessions, landedCreateSession, "the test's write")
+	}
+	for _, row := range []struct {
+		name  string
+		only  consumernames.Mode
+		again bool
+		play  func(*testing.T, *restartRig)
+	}{
+		{name: "a registration finds the consumer", play: func(t *testing.T, r *restartRig) {
+			r.lists(r.info(t))
 			r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
-			held := r.leavesMessage(t)
-			start := r.restart(t)
-			if start.pull == nil || !start.start.CreatedAt.Equal(listed.Created) {
-				t.Fatalf("the start = %+v, want a pull on the consumer created at %s", start, listed.Created)
+		}},
+		{name: "a registration's filter update is refused", play: func(t *testing.T, r *restartRig) {
+			r.lists(r.info(t))
+			consumers := r.deps.consumers.consumers
+			consumers.SetUpdateFault(func(string) error { return errCreateRefused })
+			defer consumers.SetUpdateFault(nil)
+			if answer := serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1", topic)); answer.Code == http.StatusOK {
+				t.Fatalf("the plant did not take: the registration whose update is refused was answered %d %s", answer.Code, answer.Body)
 			}
-			_, later := storeAs(t, r.relayRig, landedCreateSession, "later-")
-			if msg, err := start.pull.Next(testwait.Context(t)); err != nil || msg.StreamSeq != later {
-				t.Errorf("the relay is sent message %d, %v; want %d, since the other listener's session works on %d", msg.StreamSeq, err, later, held)
+		}},
+		{name: "a registration's create lands before the list, and is answered after the registration", only: consumernames.ModeFixed, play: func(t *testing.T, r *restartRig) {
+			info := r.info(t)
+			let, landed := r.registersSlowly(t, func(hold func()) {
+				r.createThen(t, info.Config, info.AckFloor.Stream+1, info.Config.FilterSubjects, func() error {
+					r.lists(r.info(t))
+					hold()
+					return answerLost()
+				})
+			})
+			let()
+			testwait.Receive(t, "the create to land", landed)
+		}},
+		{name: "a filter write changes nothing", play: func(t *testing.T, r *restartRig) {
+			r.lists(r.info(t))
+			if err := writes(t, r); err != nil {
+				t.Fatalf("the filter write that changes nothing: %v", err)
 			}
-		})
+		}},
+		{name: "a filter write's read of the consumer fails", play: func(t *testing.T, r *restartRig) {
+			r.lists(r.info(t))
+			consumers, unread := r.deps.consumers.consumers, errors.New("the read got no answer")
+			consumers.SetInfoFault(func(string) error { return unread })
+			defer consumers.SetInfoFault(nil)
+			if err := writes(t, r); err != nil && !errors.Is(err, unread) {
+				t.Fatalf("the filter write whose read fails: %v", err)
+			}
+		}},
+		{name: "a filter write changes the filter", again: true, play: func(t *testing.T, r *restartRig) {
+			r.lists(r.info(t))
+			if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{topic}); err != nil {
+				t.Fatalf("store the topic: %v", err)
+			}
+			if err := writes(t, r); err != nil {
+				t.Fatalf("the filter write that sets the topic: %v", err)
+			}
+			if filter := r.info(t).Config.FilterSubjects; !slices.Contains(filter, topic) {
+				t.Fatalf("the plant did not take: the consumer filters %q", filter)
+			}
+		}},
+	} {
+		for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+			if row.only != "" && row.only != mode {
+				continue
+			}
+			t.Run(fmt.Sprintf("names %s, %s", mode, row.name), func(t *testing.T) {
+				t.Parallel()
+				r := newRestartRig(t, mode)
+				row.play(t, r)
+				listed := *r.run.listed
+				if listed.NumAckPending != 0 || listed.NumWaiting != 0 || !listed.Created.Equal(r.info(t).Created) {
+					t.Fatalf("the plant did not take: the gain listed a consumer created at %s with %d unconfirmed messages and %d requests", listed.Created, listed.NumAckPending, listed.NumWaiting)
+				}
+				held := r.leavesMessage(t)
+				start := r.restart(t)
+				if start.pull == nil || !start.start.CreatedAt.Equal(listed.Created) {
+					t.Fatalf("the start = %+v, want a pull on the consumer created at %s", start, listed.Created)
+				}
+				_, want := storeAs(t, r.relayRig, landedCreateSession, "later-")
+				if row.again {
+					want = held
+				}
+				if msg, err := start.pull.Next(testwait.Context(t)); err != nil || msg.StreamSeq != want {
+					t.Errorf("the relay is sent message %d, %v; want %d, where the other listener's session works on %d", msg.StreamSeq, err, want, held)
+				}
+			})
+		}
 	}
 }
 

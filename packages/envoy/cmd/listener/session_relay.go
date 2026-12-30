@@ -1719,9 +1719,9 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
 // as well. Where a call of this listener on the session's consumer ended since the list began, the
-// restart reads the consumer again, unless each such call found exactly the listed one
-// (consumerLooks.listStands): that read can find a message that another listener's session works on, and
-// the restart then has it sent again.
+// restart reads the consumer again, unless the last call that learned anything of it found exactly the
+// listed one (consumerLooks.listStands): that read can find a message that another listener's session
+// works on, and the restart then has it sent again.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the

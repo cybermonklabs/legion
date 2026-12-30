@@ -562,7 +562,8 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	requireDelivered(t, got, later, "the consumer registered again at a full cap")
 
 	if err := madeAgainOnceBack(ctx, func() error {
-		return r.consumers.UpdateFilter(ctx, s.id, []string{s.agent, "notifications.team.forced-full-cap"})
+		_, err := r.consumers.UpdateFilter(ctx, s.id, []string{s.agent, "notifications.team.forced-full-cap"})
+		return err
 	}); err != nil {
 		t.Fatalf("the filter change at a full cap: %v", err)
 	}

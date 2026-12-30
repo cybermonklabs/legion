@@ -64,7 +64,7 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	}{
 		{"the stream read", func(ctx context.Context) error { _, err := consumers.StreamID(ctx); return err }},
 		{"a consumer create or update", func(ctx context.Context) error { _, err := consumers.Ensure(ctx, sessionID, filter, 0); return err }},
-		{"a filter write", func(ctx context.Context) error { return consumers.UpdateFilter(ctx, sessionID, filter) }},
+		{"a filter write", func(ctx context.Context) error { _, err := consumers.UpdateFilter(ctx, sessionID, filter); return err }},
 		{"a consumer list", func(ctx context.Context) error { _, _, err := consumers.ListSessionConsumers(ctx); return err }},
 		{"a pull", func(ctx context.Context) error {
 			pull, err := consumers.Pull(ctx, sessionID, start.Name)

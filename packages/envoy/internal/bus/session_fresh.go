@@ -386,17 +386,12 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 	return sel, nil
 }
 
-func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
-	filters, err := freshTarget(sessionID, subjects)
-	if err != nil {
-		return err
+func (s *SessionConsumers) freshFilterTarget(ctx context.Context, sessionID string, subjects []string) (name string, filters []string, info *jetstream.ConsumerInfo, err error) {
+	if filters, err = freshTarget(sessionID, subjects); err != nil {
+		return "", nil, nil, err
 	}
 	sel, err := s.freshCurrent(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	_, err = s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return err
+	return sel.Record.Current, filters, sel.Info, err
 }
 
 func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*jetstream.ConsumerInfo, error) {

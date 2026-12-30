@@ -822,6 +822,86 @@ func (r *madeAgainRig) leavePullWaiting(t *testing.T, session, name string) {
 	awaitWaiting(t, r.consumers, session, 1)
 }
 
+// The steps of a filter write end with the consumer that it found, as the answer to its update names it
+// where it sent one. A write whose read of the consumer fails has no step. Control: a write that reads
+// only its own read ends with the consumer that is gone.
+func TestTheStepsOfAFilterWriteEndWithTheConsumerItFound(t *testing.T) {
+	t.Parallel()
+	const (
+		unchanged = "the filter is set already"
+		changed   = "the filter changes"
+		unread    = "the read of the consumer fails"
+		missing   = "the consumer is gone"
+		replaced  = "another process makes the consumer again before the update"
+	)
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		rows := []string{unchanged, changed, unread, missing}
+		if mode == consumernames.ModeFixed {
+			rows = append(rows, replaced)
+		}
+		for _, row := range rows {
+			t.Run(fmt.Sprintf("names %s, %s", mode, row), func(t *testing.T) {
+				t.Parallel()
+				r := newMadeAgainRig(t, mode)
+				const session = "ses_filter_steps"
+				filters := []string{contracts.LegacyAgentSubject(session)}
+				r.awaiting(t, session, 0)
+				ctx := testwait.Context(t)
+				found, err := r.consumers.Info(ctx, session)
+				if err != nil {
+					t.Fatalf("read the session's consumer: %v", err)
+				}
+				deletes := func() {
+					if err := r.owner.JS().DeleteConsumer(Stream, found.Name); err != nil {
+						t.Errorf("delete the session's consumer: %v", err)
+					}
+				}
+				var wantErr error
+				switch row {
+				case changed:
+					filters = append(filters, "notifications.team.filter-steps")
+				case unread:
+					wantErr = errors.New("the read got no answer")
+					r.consumers.SetInfoFault(func(string) error { return wantErr })
+				case missing:
+					wantErr = ErrSessionConsumerNotFound
+					deletes()
+				case replaced:
+					filters = append(filters, "notifications.team.filter-steps")
+					r.consumers.SetUpdateFault(func(name string) error {
+						r.consumers.SetUpdateFault(nil)
+						deletes()
+						made, err := r.consumers.upsert(ctx, name, found.Config, "create")
+						if err != nil || made.Created.Equal(found.Created) {
+							t.Errorf("the plant did not take: the other process's consumer = %+v, %v", made, err)
+							return err
+						}
+						found = made
+						return nil
+					})
+				}
+				steps, err := r.consumers.UpdateFilter(ctx, session, filters)
+				if !errors.Is(err, wantErr) {
+					t.Fatalf("UpdateFilter = %v, want %v", err, wantErr)
+				}
+				if row == unread {
+					if len(steps) != 0 {
+						t.Errorf("the write that read nothing has the steps %+v, want none", steps)
+					}
+					return
+				}
+				want := SessionConsumerStep{Kind: ConsumerFound, Name: found.Name, CreatedAt: found.Created}
+				if row == missing {
+					want = SessionConsumerStep{Kind: ConsumerMissing}
+				}
+				if len(steps) == 0 || differ(steps[len(steps)-1], want) {
+					t.Errorf("the steps of the write are %+v, want the last to be %+v", steps, want)
+				}
+			})
+		}
+	}
+}
+
 // A consumer is created by the stream's name, so a stream made again after a restart planned its
 // consumer takes that consumer. The restart then fails, rather than answer the old stream's
 // identity for the new stream's messages. So does one that finds no identity after the create, and one
@@ -1202,7 +1282,10 @@ func TestAPlanTheConsumerStillShowsIsSentWhileAnEarlierUpdateIsUnanswered(t *tes
 			sent := relay.Sent()
 			return sent, sent == 1
 		})
-	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows[1:]) })
+	}, func(call context.Context) error {
+		_, err := consumers.UpdateFilter(call, session, twoFollows[1:])
+		return err
+	})
 
 	land := sync.OnceFunc(func() {
 		unhold()
@@ -1244,7 +1327,7 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) 
 			_, err := consumers.Info(ctx, session)
 			return err
 		}},
-		{"filter", func(session string) error { return consumers.UpdateFilter(ctx, session, twoFollows) }},
+		{"filter", func(session string) error { _, err := consumers.UpdateFilter(ctx, session, twoFollows); return err }},
 		{"restart", func(session string) error {
 			_, err := consumers.RestartAtFloor(ctx, session, twoFollows)
 			return err
@@ -1285,7 +1368,10 @@ func TestAnUpdateOverAnUnansweredOneIsInPlaceOnceTheConsumerShowsIt(t *testing.T
 	held := hold.Hold(consumerAPI("CREATE", name))
 	giveUpUpdate(t, fake, func() {
 		testwait.Receive(t, "the server's answer to the update to be withheld", held.Withheld())
-	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows) })
+	}, func(call context.Context) error {
+		_, err := consumers.UpdateFilter(call, session, twoFollows)
+		return err
+	})
 	hold.Release()
 
 	calls := spyOnConsumerCalls(t, owner.Connection())
@@ -1734,7 +1820,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	if msg := next(t, pull); msg.StreamSeq != after {
 		t.Fatalf("next message = %d %q, want %d (stored after the follow)", msg.StreamSeq, msg.Data, after)
 	}
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, session, []string{agent}) }); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error { _, err := consumers.UpdateFilter(ctx, session, []string{agent}); return err }); err != nil {
 		t.Fatalf("update filter: %v", err)
 	}
 	var info *jetstream.ConsumerInfo
@@ -1755,7 +1841,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	if !slices.Equal(info.Config.FilterSubjects, want) {
 		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms and the session's other own subjects, %q", info.Config.FilterSubjects, agent, want)
 	}
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, "ses_missing", []string{agent}) }); !errors.Is(err, ErrSessionConsumerNotFound) {
+	if err := madeAgainOnceBack(ctx, func() error { _, err := consumers.UpdateFilter(ctx, "ses_missing", []string{agent}); return err }); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("UpdateFilter of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
 	}
 }
@@ -1782,7 +1868,7 @@ func TestAFilterChangeReportsPatternsThatLoseCoverage(t *testing.T) {
 			consumers.SetNarrowed(func(_ string, dropped []string, _ bool) {
 				reports = append(reports, slices.Clone(dropped))
 			})
-			if err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
+			if _, err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
 				t.Fatalf("change the filters: %v", err)
 			}
 			switch {

@@ -1904,7 +1904,8 @@ A consumer is known by its creation time.
 A listener relays a session from the first bind of its receive term until that term ends, while the session's entry names consumer delivery on its machine and the listener does not run with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, whether or not a relay of the session runs.
 
 It looks at these points, each time at a read made under the session's lock that the look still holds, so the looks come in the order of their reads.
-The one read made without that lock is the list of the binding's gain, and a start takes the consumer from it only where each call of this listener for the session that ended since the list began found exactly the listed consumer, by its name and its creation time.
+The one read made without that lock is the list of the binding's gain, and a start takes the consumer from it only where no call of this listener for the session ended since the list began, or the last of them found exactly the listed consumer, by its name and its creation time.
+A delete always makes the start read again, and a call whose read of the consumer failed counts as none.
 
 - each start of its relay, at the consumer that the start read and at the one it ends on;
   the first start after the binding's gain takes the consumer from the gain's list, or reads it again (`consumerLooks.listStands`);
