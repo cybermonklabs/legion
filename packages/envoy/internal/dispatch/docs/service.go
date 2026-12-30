@@ -128,6 +128,7 @@ type VersionedStore interface {
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
 	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
+	LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error)
 	LoadRoom(ctx context.Context, room string) (StoredLoad, error)
 	historyHead(ctx context.Context, room string) (historyHead, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
@@ -203,8 +204,12 @@ type Service struct {
 	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
+	beforeIndexCheck            func(owner string)
+	afterLiveChange             func()
+	afterAskedRead              func(artifactID string)
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
+	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
 	afterCommitFailed           func(room string)
 	beforeObserveUpdate         func(room string)
@@ -229,6 +234,7 @@ type Service struct {
 	admissionRendered           func(room string)
 	afterSocketIssueRead        func(room string)
 	afterLoadDeletesRead        func(room string)
+	afterLoadRendered           func(room string)
 	afterLoadDeletesVerified    func(room string)
 	afterSocketAdmitted         func(room string)
 	afterSocketPreload          func(room string, loaded *persistence.LoadResult)
@@ -256,7 +262,7 @@ type Service struct {
 	suppressMu                  sync.Mutex
 	suppressed                  map[string][]*suppressSlot
 	serviceOrigins              sync.Map
-	conditionalGates            sync.Map
+	editGates                   sync.Map
 	rebuilding                  sync.Map
 	preloads                    sync.Map
 	schemaAdmissions            schemaAdmissions
@@ -298,6 +304,9 @@ type Service struct {
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
+	readsBehind                 chan struct{}
+	beforeRowsBehindRead        func(room string)
+	beforeRowsBehindDecode      func(room string)
 
 	afterConditionalEditAdmission func(artifactID string)
 }
@@ -633,6 +642,10 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	readsBehind := int32(store.DocumentChecksPoolSize)
+	if deps.Store != nil {
+		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
+	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
 	processID := uuid.NewString()
 	persist := deps.Persistence
@@ -669,6 +682,7 @@ func New(deps Deps) *Service {
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
+		readsBehind:       make(chan struct{}, readsBehind),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
@@ -1304,23 +1318,19 @@ func ArtifactVersionEventPayload(
 }
 
 func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
-	return stampBlockIDsWith(doc, at, nil, func(rewrite func(*crdt.Transaction) error) error {
+	return stampBlockIDsWith(doc, at, nil, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 }
 
-func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact func(rewrite func(*crdt.Transaction) error) error) (*pmdoc.Node, int, []stampedAsk, error) {
+func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact func(rewrite liveRewrite) error) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
 	tree, err := rewriteLiveWith(doc, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
-		before := askBlockOrder(live)
-		minted, stamped = pmdoc.EnsureBlockIDsWith(live, mint), nil
-		if minted > 0 && len(before) > 0 {
-			stamped = stampedAskBlocks(before, askBlockOrder(live))
-		}
+		minted, stamped = stampAskBlockIDs(live, mint)
 		return minted > 0
 	}, writeJudged, transact)
 	return tree, minted, stamped, err
@@ -1415,6 +1425,7 @@ const (
 	settleRefusedInShutdown
 	settleRoomFailed
 	settleReloaded
+	settleOvertaken
 )
 
 type settleOutcome struct {
@@ -1435,7 +1446,18 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 		s.log().Warn("dispatch: document settlement stopped at the shutdown budget", "room", room, "error", outcome.err)
 	case settleRefusedInShutdown:
 		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
+	case settleOvertaken:
+		s.log().Info("dispatch: a block schema install overtook a document settlement, which stored no version; its next pass settles the document under the installed schema", "room", room)
+		s.settleAgain(room, outcome.generation)
 	case settleEnded, settleRoomFailed, settleReloaded:
+	}
+}
+
+func (s *Service) settleAgain(room string, generation uint64) {
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	if state.roomGeneration == generation {
+		s.scheduleSettleLocked(room, state)
 	}
 }
 
@@ -1456,7 +1478,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		advanced = len(appended) > 0
 		exposedRepair = len(flush.repairs) > 0
 		if advanced {
-			inFlight = recordInFlightRun(inFlight, flush.cursor, appended)
+			inFlight = recordInFlightRun(inFlight, flush.cursor, appended, inFlightHeld)
 		}
 		captures = append(captures, flushCapture(flush))
 	}
@@ -1652,16 +1674,6 @@ func currentHistoryHead(ctx context.Context, q store.Queryer, artifactID string)
 		return historyHead{}, 0, fmt.Errorf("read document update cursor, history generation and deletes: %w", err)
 	}
 	return stored, deletes, nil
-}
-
-func currentHeadAndDeletes(ctx context.Context, q store.Queryer, artifactID string) (head, deletes int64, err error) {
-	if err := q.QueryRow(ctx, `
-		select coalesce(max(version), 0), (select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
-		from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&head, &deletes); err != nil {
-		return 0, 0, fmt.Errorf("read document update cursor: %w", err)
-	}
-	return head, deletes, nil
 }
 
 func transactionHistoryHead(ctx context.Context, tx pgx.Tx, artifactID string) (historyHead, error) {

@@ -65,10 +65,12 @@ type (
 	violationReportKey struct{}
 )
 
-// WithRoutePolicy is ctx with policy as the policy of the request it belongs to. A nil policy
-// holds a request to none.
+// WithRoutePolicy is ctx with policy as the policy of the request it belongs to, in a layer's
+// scope whatever scope ctx was in: a route served from inside another route's handler is held to
+// its own layers' codes until its own handler is marked (WithHandlerScope). A nil policy holds a
+// request to none.
 func WithRoutePolicy(ctx context.Context, policy *RoutePolicy) context.Context {
-	return context.WithValue(ctx, policyKey{}, policy)
+	return context.WithValue(context.WithValue(ctx, handlerScopeKey{}, false), policyKey{}, policy)
 }
 
 // WithViolationReport is ctx with report as the receiver of each violation a write for the
