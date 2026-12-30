@@ -2,6 +2,7 @@ import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legio
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
 import { nextFrames } from "./frames";
+import { openFootConversation } from "./inbox-pane";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { sqlLiteral } from "./seed";
@@ -316,9 +317,9 @@ async function threadsHoldTheLargestIssue(
     await row.scrollIntoViewIfNeeded();
     const openedAt = Date.now();
     await row.locator("time").first().click();
-    const turns = page.locator(
-      "#issue-threads-panel [data-testid='inbox-pane'] [data-inbox-thread-turn]"
-    );
+    const pane = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
+    await openFootConversation(pane);
+    const turns = pane.locator("[data-inbox-thread-turn]");
     await expect
       .poll(() => turns.count(), { timeout: OPEN_MS })
       .toBeGreaterThanOrEqual(largest.replies);
@@ -403,6 +404,7 @@ async function threadsHoldTheLargestIssue(
     expect
       .soft(full, `the list draws in full only the rows near the screen, at most ${FULL_ROWS}`)
       .toBeLessThanOrEqual(FULL_ROWS);
+    expect.soft(opened, "the largest thread opens within 10 s").toBeLessThanOrEqual(OPEN_MS);
     expect.soft(longest, "no long task over 500 ms").toBeLessThanOrEqual(LONG_TASK_MS);
     expect.soft(watch.errors, "the page records no error").toEqual([]);
   } finally {
