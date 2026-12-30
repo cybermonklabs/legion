@@ -36,6 +36,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,9 @@ const (
 	// runBoundsMarker is the word each target's spec starts with; the n-th edit of a spec replaces
 	// marker<n> with marker<n+1>.
 	runBoundsMarker = "marker"
+	// runBoundsEventPage is the most events one read of an issue's events pages (the API's
+	// maxEventPage).
+	runBoundsEventPage = 200
 )
 
 // runBoundsPeople are the people whose runs the tests queue. A person works at most 3 runs at
@@ -330,6 +334,8 @@ type runSeed struct {
 	targets, spec, comments int
 	// roster is the rows of people: runBoundsPeople, and as many more as make it up.
 	roster int
+	// events is the events of each target beyond those its creation wrote: copies of its first.
+	events int
 }
 
 // runServer is a Dispatch server started from this test binary (memoryHarness), its planner
@@ -417,8 +423,44 @@ func (s *runServer) launch(t *testing.T, env ...string) {
 			from generate_series(1, $2) n`, issue.Key, s.seed.comments); err != nil {
 			t.Fatalf("seed the comments of %s: %v", issue.Key, err)
 		}
+		if s.seed.events > 0 {
+			s.seedEvents(t, issue.Key)
+		}
 	}
 	s.settle(t)
+}
+
+// seedEvents gives the issue s.seed.events more events, copies of its first, and moves its
+// sequence past them, so a write after them takes the next number.
+func (s *runServer) seedEvents(t *testing.T, key string) {
+	t.Helper()
+	pool := s.memory.database.Pool
+	if _, err := pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select $1, top.seq + n, first.type, first.actor, first.payload, false, now()
+		from (select type, actor, payload from events where issue_key = $1 order by seq limit 1) first,
+			(select max(seq) seq from events where issue_key = $1) top, generate_series(1, $2) n`, key, s.seed.events); err != nil {
+		t.Fatalf("seed the events of %s: %v", key, err)
+	}
+	if _, err := pool.Exec(t.Context(), `update issues set last_seq = (select max(seq) from events where issue_key = $1) where key = $1`, key); err != nil {
+		t.Fatalf("move the event sequence of %s past its seeded events: %v", key, err)
+	}
+}
+
+// readEvents reads the newest page of the issue's events, as the person who filed it, and
+// answers how many events the page holds.
+func (s *runServer) readEvents(key string) (int, error) {
+	answer, err := s.trySend(http.MethodGet, "/api/v2/issues/"+key+"/events?limit="+strconv.Itoa(runBoundsEventPage), "", nil,
+		http.Header{"X-Dispatch-User": {"alice"}})
+	if err != nil {
+		return 0, err
+	}
+	var page struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &page) != nil {
+		return 0, fmt.Errorf("read the events of %s: status %d body %.300s", key, answer.status, answer.body)
+	}
+	return len(page.Items), nil
 }
 
 // spec is the markdown of each target's spec.

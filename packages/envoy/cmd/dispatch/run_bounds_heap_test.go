@@ -29,6 +29,9 @@ const (
 	// heapComments is the comments of each issue whose spec and comments a run reads. No figure
 	// of production's is recorded; a run reads the newest 50.
 	heapComments = 1000
+	// heapEvents is the events of each issue a run names, a page of which the test reads while
+	// the runs work. No figure of production's is recorded; a read pages at most 200.
+	heapEvents = 1000
 	// heapSpec is the length of each run's spec: its read answers it whole within the 1 MiB a
 	// read of the planner may carry (agentwire.CallBodyLimit).
 	heapSpec = 1_000_000
@@ -155,11 +158,11 @@ func (s *runServer) fillReadCache(t *testing.T) docs.ReadCacheFigures {
 // server, the fake model holding each decision until all 4 ask it, so they read at once: the
 // roster, the named issue, the project's labels, its issue listing (5,000 issues in 25 pages), a
 // search, and the named issue's spec of 1 MB and its newest comments. While they work the test
-// edits each run's spec, every 250 ms. The server's live heap outside the document rooms (ygo's
-// code and the docs package's room code, which dispatch://INFRA-179 bounds) stays under 1 GiB
-// above its level at rest before the runs, and at rest once the rooms have closed comes back to
-// within 5% of that level. The runs read comments, not an issue's events: the planner reads no
-// events.
+// edits each run's spec and reads a page of 200 of the 1,000 events of each named issue, each
+// every 250 ms: the planner reads no events, so the test reads them beside the runs. The
+// server's live heap outside the document rooms (ygo's code and the docs package's room code,
+// which dispatch://INFRA-179 bounds) stays under 1 GiB above its level at rest before the runs,
+// and at rest once the rooms have closed comes back to within 5% of that level.
 func TestTheServerHeapWithEveryRunPlaceInUse(t *testing.T) { //nolint:paralleltest // it measures one server's heap, so it runs with no other test beside it
 	roster := heapRoster
 	if rows := os.Getenv(heapControlEnv); rows != "" {
@@ -170,8 +173,8 @@ func TestTheServerHeapWithEveryRunPlaceInUse(t *testing.T) { //nolint:parallelte
 		roster = parsed
 		t.Logf("c26 negative control: the roster holds %d people", roster)
 	}
-	s := startRunServer(t, runSeed{issues: heapIssues, targets: runBoundsPlaces, spec: heapSpec, comments: heapComments, roster: roster},
-		"GODEBUG=gctrace=1")
+	s := startRunServer(t, runSeed{issues: heapIssues, targets: runBoundsPlaces, spec: heapSpec, comments: heapComments, roster: roster,
+		events: heapEvents}, "GODEBUG=gctrace=1")
 	cache := s.fillReadCache(t)
 	s.model.set(0, runBoundsPlaces)
 	if err := s.round(t, nil); err != nil {
@@ -184,10 +187,33 @@ func TestTheServerHeapWithEveryRunPlaceInUse(t *testing.T) { //nolint:parallelte
 
 	s.model.set(heapDecisionDelay, runBoundsPlaces)
 	var peak heapPeak
-	var watchErr, editErr error
+	var watchErr, editErr, eventsErr error
+	eventReads := 0
 	roundErr := s.round(t, func(stop <-chan struct{}) {
 		var beside sync.WaitGroup
 		beside.Go(func() { peak, watchErr = s.watchHeap(stop) })
+		beside.Go(func() {
+			ticker := time.NewTicker(heapEditPause)
+			defer ticker.Stop()
+			for {
+				for _, target := range s.targets {
+					read, err := s.readEvents(target.Key)
+					if err == nil && read != runBoundsEventPage {
+						err = fmt.Errorf("a read of the events of %s paged %d, want %d of its %d", target.Key, read, runBoundsEventPage, heapEvents)
+					}
+					if err != nil {
+						eventsErr = err
+						return
+					}
+					eventReads++
+				}
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+				}
+			}
+		})
 		beside.Go(func() {
 			ticker := time.NewTicker(heapEditPause)
 			defer ticker.Stop()
@@ -218,8 +244,8 @@ func TestTheServerHeapWithEveryRunPlaceInUse(t *testing.T) { //nolint:parallelte
 	t.Logf("c26: roster %d people, %d issues, read cache %d entries of %d MiB (budget %d MiB)",
 		roster, heapIssues, cache.Entries, cache.Bytes>>20, cache.Budget>>20)
 	t.Logf("c26: at rest before: %d MiB live outside the rooms (%d MiB live, rooms %d MiB)", before.outside>>20, before.live>>20, before.rooms>>20)
-	t.Logf("c26: while the runs worked: %d MiB live outside the rooms at the most, %d MiB above before, read from %s; rooms at most %d MiB (%s); %d profiles, %d traced collections; %d edits; the fake model held decision rounds of %v",
-		peak.outside>>20, (peak.outside-before.outside)>>20, peak.how, peak.rooms>>20, peak.roomsTop, peak.profiles, peak.traces, edits, rounds)
+	t.Logf("c26: while the runs worked: %d MiB live outside the rooms at the most, %d MiB above before, read from %s; rooms at most %d MiB (%s); %d profiles, %d traced collections; %d edits; %d reads of a page of events; the fake model held decision rounds of %v",
+		peak.outside>>20, (peak.outside-before.outside)>>20, peak.how, peak.rooms>>20, peak.roomsTop, peak.profiles, peak.traces, edits, eventReads, rounds)
 	t.Logf("c26: at rest after: %d MiB live outside the rooms (%d MiB live, rooms %d MiB), %+.1f%% of before",
 		after.outside>>20, after.live>>20, after.rooms>>20, 100*float64(after.outside-before.outside)/float64(before.outside))
 
@@ -239,6 +265,12 @@ func TestTheServerHeapWithEveryRunPlaceInUse(t *testing.T) { //nolint:parallelte
 	}
 	if edits == 0 {
 		t.Error("no spec was edited while the runs worked")
+	}
+	if eventsErr != nil {
+		t.Errorf("a read of an issue's events while the runs worked: %v", eventsErr)
+	}
+	if eventReads == 0 {
+		t.Error("no issue's events were read while the runs worked")
 	}
 	for _, held := range rounds {
 		if held != runBoundsPlaces {
