@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	repositoryBranchStaleAfter = time.Hour
+	repositoryBranchStaleAfter = 24 * time.Hour
+	repositoryBranchDeniedWait = time.Hour
 	repositoryBranchRetryAfter = 2 * WindowReconcileInterval
 	repositoryBranchPassLimit  = 45 * time.Second
 	repositoryBranchReadLimit  = 25 * time.Second
@@ -88,7 +89,7 @@ func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, br
 			}
 			delay := repositoryBranchRetryAfter
 			if cannotSeeRepository(err) {
-				delay = repositoryBranchStaleAfter
+				delay = repositoryBranchDeniedWait
 			} else {
 				failures = append(failures, fmt.Errorf("read the default branch of %s: %w", repo, err))
 			}

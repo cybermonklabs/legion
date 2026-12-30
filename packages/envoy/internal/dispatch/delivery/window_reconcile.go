@@ -652,6 +652,22 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return whole, err
 	}
+	if _, err := duty.ExecFenced(ctx, r.pool, `
+		with confirmed as materialized (
+			select repo from merge_window_repositories b
+			where b.repo = $1 and b.default_branch = $2 and b.base_sha = $3
+				and exists (select from check_state_base_waits h where h.repo = b.repo and h.check_after <= $4)
+			for share of b
+		), released as (
+			delete from check_state_base_waits h using confirmed c
+			where h.repo = c.repo and h.check_after <= $4 returning h.issue_key
+		), owed as (
+			insert into check_states_owed (issue_key) select issue_key from released returning issue_key
+		)
+		select pg_notify('dispatch_check_states_owed', '') where exists (select from owed)`,
+		full, queue.branch, queue.base, queue.started); err != nil {
+		return whole, fmt.Errorf("wake check states waiting for the repository base: %w", err)
+	}
 	stage = "base moves"
 	if prior != "" && queue.base != prior {
 		whole, baseMoved = true, true

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -42,21 +44,19 @@ import (
 // the gate then passes. In cases 4, 5, 6, 8 and 9 the receipt stays pass, every pass stands (the
 // tester's on its check set at H), no slot is ready and no attempt is added. Case 8 merges a main
 // whose change conflicts with the reported commit and resolves it by hand. Case 9b merges a main
-// newer than the recorded base_sha: GitHub's branch head is ahead of the record, so nothing is
-// decided, the return answers held, and the settler leaves a retry mark for when the record
-// catches up.
+// newer than the recorded base_sha. The settler leaves the decision open until the base moves.
 //
 // Red controls (approval-commit dir): rc0 returnUncarriedTaskHeads does nothing (the stale rows
 // and case 9b fail); rc0w the settler does not call it (the stale rows fail before the direct
-// call, and case 9b finds no retry mark); rc1 an APPROVED
+// call, and case 9b makes no branch read); rc1 an APPROVED
 // write-access review at the head keeps the pass (case 1 fails); rc2 a dismissal or a request for
 // changes at the head returns the delivery (cases 5 and 6 fail); rc3 a pull request off the
 // default branch returns the delivery (case 4 fails); rc4 every moved head counts as ordinary
 // (cases 8 and 9 fail); rc5 only a commit with a step trailer counts (no event commit has one,
 // so the stale rows fail, and so does every row of TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock); rc6
 // every two-parent merge counts as a forward merge of main (cases 11 and 12 fail); rc7 the read
-// against a recorded base behind the branch is trusted (case 9b fails); rc9 a held return leaves
-// no retry mark (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
+// against a recorded base behind the branch is trusted (case 9b fails); rc9 the held issue is
+// never owed when the base moves (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
 // fail).
 func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T) {
 	t.Parallel()
@@ -162,22 +162,58 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			if moved != r.reported && c.name != "case4_base_branch_change" {
 				r.readHead(t, moved, "main")
 			}
+			before := r.branchReads.Load()
 			r.Settle(t)
 			if c.stale {
 				r.requireReturned(t, moved)
 				return
 			}
-			unknown := c.name == "case9b_merge_of_main_newer_than_recorded_base"
-			if unknown && r.retryMarks(t) == 0 {
-				t.Fatalf("the held return at %s left no retry mark for %s", moved, r.f.Issue.Key)
+			if c.name == "case9b_merge_of_main_newer_than_recorded_base" {
+				r.requireHeldBranchWake(t, moved, before)
+				return
 			}
 			held, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
-			if err != nil || held != unknown {
-				t.Fatalf("the direct return at %s answered held=%t, %v; want held=%t", moved, held, err, unknown)
+			if err != nil || held {
+				t.Fatalf("the direct return at %s answered held=%t, %v; want not held", moved, held, err)
 			}
 			r.requireStanding(t, moved, false)
 		})
 	}
+}
+
+func (r *approvalCommitRig) requireHeldBranchWake(t *testing.T, head string, before int32) {
+	t.Helper()
+	r.requireStanding(t, head, false)
+	if got := r.branchReads.Load() - before; got != 1 {
+		t.Fatalf("the first settle made %d branch reads, want 1 to discover the base mismatch", got)
+	}
+	if marks := r.retryMarks(t); marks != 0 {
+		t.Errorf("a held decision left %d timed retry marks, want none", marks)
+	}
+	r.h.Exec(`update check_states_owed set due_at = now() where issue_key = $1 and failures > 0`, r.f.Issue.Key)
+	r.Settle(t)
+	if got := r.branchReads.Load() - before; got != 1 {
+		t.Errorf("the idle settle left %d branch reads, want the original 1", got)
+	}
+	r.h.Exec(`delete from workflow_task_attempt_inputs where issue_key = $1 and not attests`, r.f.Issue.Key)
+	if marks := apitest.MarksOf(t, r.f.Database, r.f.Issue.Key); marks != 0 {
+		t.Errorf("before the base moved there were %d check-state marks, want none", marks)
+	}
+	beforeWake := r.branchReads.Load()
+	payload := fmt.Sprintf(`{"kind":"push","repo":%q,"ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":"false"}`, mergewindowtest.Repo, r.base, r.tip)
+	wrote, err := delivery.RecordWindowEnvelope(t.Context(), r.f.Database.Pool, []string{mergewindowtest.Repo}, payload)
+	if err != nil || !wrote {
+		t.Fatalf("record the default-branch push: wrote=%v, error=%v", wrote, err)
+	}
+	r.base = r.tip
+	r.Settle(t)
+	if got := r.branchReads.Load() - beforeWake; got != 1 {
+		t.Errorf("the base move made %d branch reads, want 1", got)
+	}
+	if decision := r.Decision(t); decision != "pass" {
+		t.Fatalf("the merge of the now-recorded base left the join receipt %q, want pass", decision)
+	}
+	t.Logf("branch reads through idle replay = %d, through base move = %d", beforeWake-before, r.branchReads.Load()-before)
 }
 
 // TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock makes the reads of a return with no lock
@@ -327,6 +363,7 @@ type approvalCommitRig struct {
 	h                                   *mergewindowtest.Harness
 	worktree, base, reported            string
 	forward, tip                        string
+	branchReads                         atomic.Int32
 	gate                                *api.GateReader
 	settler, publisher                  *api.CheckStatesSettlerForTest
 	join, review, test, accept          string
@@ -356,12 +393,13 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 
 	transport := &apitest.JoinedContentGitTransport{Dir: r.worktree, Env: r.h.Origin.Environment(), Compared: make(map[[2]string]int)}
 	deps := (*api.ServerDepsForTest(f.Served))
+	deps.MergeWindowRepos = []string{repo}
 	branches := approvalBranchTransport{next: transport, tip: func() string {
 		if r.tip != "" {
 			return r.tip
 		}
 		return r.base
-	}}
+	}, reads: &r.branchReads}
 	deps.GitHub = r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: branches}))
 	deps.ConflictWorker = r.h.Evaluator.Worker
 	owner, name, _ := strings.Cut(repo, "/")
@@ -417,14 +455,16 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 // approvalBranchTransport answers GitHub's exact branch read of main with the rig's tip (the
 // recorded base unless a case moved main past it) and passes every other request on.
 type approvalBranchTransport struct {
-	next http.RoundTripper
-	tip  func() string
+	next  http.RoundTripper
+	tip   func() string
+	reads *atomic.Int32
 }
 
 func (b approvalBranchTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.Method != http.MethodGet || !strings.HasSuffix(request.URL.Path, "/repos/"+mergewindowtest.Repo+"/git/ref/heads/main") {
 		return b.next.RoundTrip(request)
 	}
+	b.reads.Add(1)
 	answer := httptest.NewRecorder()
 	answer.Header().Set("Content-Type", "application/json")
 	fmt.Fprintf(answer, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, b.tip())
