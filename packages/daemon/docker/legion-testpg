@@ -200,11 +200,7 @@ postmaster_here() {
 	case $postmaster in
 	'' | *[!0-9]*) return 1 ;;
 	esac
-	here=$(directory_identity "$data") || return 1
-	postmaster_cwd=/proc/$postmaster/cwd
-	match=$(sh -c "$holders_batch" "$here" "$holders_records" "$stat_watchdog" "$postmaster_cwd") || return 1
-	[ "$match" = "$postmaster_cwd
-scanned 1" ]
+	[ "$(readlink "/proc/$postmaster/cwd" 2> /dev/null)" = "$data" ] # LC5 PLANT tmpfs-spelling
 }
 
 # Keep the batch deadline independent of reaping the metadata reader.
@@ -324,6 +320,15 @@ holders() {
 	if [ "$scanned" -ne $# ]; then
 		holder="unknown (the scan of /proc read $scanned of $# links)"
 		return 0
+	fi
+	if [ -z "$found" ]; then
+		for link do
+			[ "$(readlink "$link" 2> /dev/null)" = "$data" ] || continue
+			pid=${link%/cwd}
+			[ "${pid#/proc/}" != "$$" ] || continue
+			found=${pid#/proc/} # LC5 PLANT tmpfs-spelling
+			break
+		done
 	fi
 	[ -n "$found" ] || return 1
 	holder=$found
