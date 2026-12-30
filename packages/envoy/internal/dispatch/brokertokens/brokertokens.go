@@ -21,7 +21,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchwire/github"
 )
 
 // The broker's profiles of App 5341240 on cybermonklabs/legion that name dispatch-writer as their
@@ -43,9 +44,8 @@ var Profiles = []string{
 	GITHUB_DISPATCH_CHECKS, GITHUB_MERGE_WINDOW_LABEL,
 }
 
-// Account is the service account whose identity token Dispatch trades: the broker lists it as the
-// one account of the service dispatch-writer.
-const Account = "dispatch-cipher@theorem-agent-infra.iam.gserviceaccount.com"
+// Account is the service account whose identity token Dispatch trades.
+const Account = github.BrokerAccount
 
 // SessionName is the session every trade of Dispatch's names. The broker's entry for a VM service
 // fixes no session, and refuses a machine's trade that names none.

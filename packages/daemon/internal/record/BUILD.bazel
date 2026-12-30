@@ -92,6 +92,7 @@ go_library(
         "run_entries.go",
         "run_retro.go",
         "run_waits.go",
+        "selected_claims.go",
         "send_fault.go",
         "settled_heads.go",
         "slot_binding.go",

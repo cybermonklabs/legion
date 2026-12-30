@@ -8,10 +8,10 @@
  	"fmt"
  	"log/slog"
 +	"slices"
- 	"strings"
  	"time"
  
-@@ -378,7 +379,11 @@
+ 	"github.com/nats-io/jwt/v2"
+@@ -408,7 +409,11 @@
  }
  
  func guard(account string, d Decision) *Refusal {

@@ -96,7 +96,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// writes wherever a token that names no project may. A request may name no project or only
 	// projects of the entry, and one naming any other is refused. It writes under the session the
 	// entry fixes; an entry that fixes none requires the pod to name its own session, which a
-	// registration (BROKER_POD_REGISTRARS) may choose for it. Beside one bare issuer URL in
+	// registration (BROKER_POD_REGISTRARS) may choose for it. An entry may fix several sessions, its
+	// session field listing them joined by ">", which no session name holds, such as
+	// system:serviceaccount:example-ns:example-probe=public=example-probe>example-probe-sender: each
+	// request then names one session of the list and its token writes under that one, and a request
+	// naming any other session or none is refused with 400 invalid_request. A broker of a build
+	// older than the list refuses to start on such an entry. Beside one bare issuer URL in
 	// BROKER_K8S_OIDC_ISSUER, the session is everything after an entry's second "=" and the entry
 	// takes that issuer with no issuer field. Where BROKER_K8S_OIDC_ISSUER holds named entries, an
 	// entry names its issuers in a fourth "="-separated field, after its session field (empty for
@@ -110,7 +115,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// name is refused with 400 invalid_request. Refused at start, naming the setting and the entry:
 	// an entry not of that form, with a blank account or, beside named issuers, an empty issuer
 	// field; an account that is not system:serviceaccount:<namespace>:<name>, or is a namespace's
-	// default account; an account listed twice; projects of any other spelling; an account
+	// default account; an account listed twice; a list of sessions with an empty name or one name
+	// twice; projects of any other spelling; an account
 	// BROKER_EXCHANGE_ACCOUNTS or BROKER_EXCHANGE_READ_ACCOUNTS lists too, since one account has one
 	// answer; and an account BROKER_POD_OPERATORS maps to a person. The broker refuses to boot,
 	// naming this setting and BROKER_EXCHANGE_K8S_ISSUER, for an entry that names an issuer
@@ -470,7 +476,7 @@ func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIss
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, AccountEntry{Account: fields[0], Project: fields[1], Person: fields[2], Session: fields[3], Issuers: taken})
+		entries = append(entries, AccountEntry{Account: fields[0], Project: fields[1], Person: fields[2], Session: exchange.FixedSessions(fields[3]), Issuers: taken})
 	}
 	return entries, nil
 }
@@ -540,7 +546,7 @@ func parseJobAccounts(setting, value string, issuers, exchangeTakes []oidc.Named
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, AccountEntry{Account: entry.Account, Job: entry.Job, Session: entry.Session, Issuers: taken})
+		entries = append(entries, AccountEntry{Account: entry.Account, Job: entry.Job, Session: exchange.FixedSessions(entry.Session), Issuers: taken})
 	}
 	return entries, nil
 }

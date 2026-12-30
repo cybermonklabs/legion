@@ -1,0 +1,45 @@
+package projectaccess
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
+
+	"github.com/sjawhar/envoy/internal/login/people/rights"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
+
+// ClassifyMember is a person's kind by Dispatch's answer for their address (Client.MemberKind). Dispatch
+// answers MemberNone for everybody it has no row for, so then only an address on one of the configured
+// Workspace domains is a colleague's.
+func ClassifyMember(kind, address string, workspace []string) (rights.Member, error) {
+	switch kind {
+	case MemberFull:
+		return rights.MemberFull, nil
+	case MemberRestricted:
+		return rights.MemberLimited, nil
+	case MemberNone:
+		if onWorkspace(address, workspace) {
+			return rights.MemberFull, nil
+		}
+		return rights.MemberLimited, nil
+	case "":
+		return rights.MemberUnknown, fmt.Errorf("projectaccess: no member kind is known for %s", address)
+	default:
+		return rights.MemberUnknown, fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, kind, address)
+	}
+}
+
+func onWorkspace(address string, workspace []string) bool {
+	local, domain, found := strings.Cut(address, "@")
+	if !found || local == "" || strings.ContainsAny(local, "<>(),;:\\\"[]") ||
+		strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") ||
+		strings.ContainsFunc(address, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return false
+	}
+	ascii, err := idna.Lookup.ToASCII(domain)
+	return err == nil && oidc.IsDomainName(ascii) && slices.Contains(workspace, ascii)
+}

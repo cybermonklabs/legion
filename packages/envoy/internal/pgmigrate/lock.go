@@ -522,13 +522,13 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // All eight settings are transaction-local: they end with tx, and they apply
 // whatever the connection's session carries, a setting an earlier migration left on a pooled
 // connection by a SET or through stored code that called set_config, a connection option or a
-// database default. A setting the migration's own statements change takes effect only after
-// Postgres has read the text, since Postgres reads a migration's whole text before it runs the
-// first statement.
+// database default. PostgreSQL reads each batch of SQL before running any of its statements.
 //
-// Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
-// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Where that
-// changed lock_timeout, Exec then sets it back to l's Timeout.
+// A leading LOCK TABLE ... IN ACCESS SHARE MODE NOWAIT runs before the inferred first locks,
+// so a migration can fence a source whose TRUNCATE trigger locks a table that preflight needs.
+// The first locks (takeFirstLocks) are SHARE UPDATE EXCLUSIVE on the tables inferred from the
+// remaining SQL, under l's firstLockTimeout. Where that changed lock_timeout, Exec then sets it
+// back to l's Timeout.
 // It runs the migration's statements while a watch reads what tx's backend waits for, at the
 // ticks of l's Clock (watch). Once they have run without an error, Exec pins tx again. Stored code
 // that the migration ran can change a setting for the rest of tx, as set_config(name, value, true)
@@ -539,12 +539,10 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // but a runner takes that lock.
 //
 // A migration that declares its own statement bound (Migration.StatementTimeout) runs its
-// statements under that bound instead of l's StatementTimeout. Exec sets it transaction-local
-// after its first Pin and first lock, around the migration's statements alone. Its second Pin
-// restores l's StatementTimeout for the runner's statements after them. All these settings
-// end with tx, leaving the connection's session bound unchanged. A statement that outlasts the
-// bound in force fails the migration with Postgres's SQLSTATE 57014, prefixed with the migration's
-// file name.
+// statements under that bound instead of l's StatementTimeout. It applies to the leading
+// ACCESS SHARE fence and the remaining statements. Preflight and the runner's statements
+// after the migration use l's StatementTimeout. All these settings end with tx. A statement
+// that outlasts the bound in force fails with Postgres's SQLSTATE 57014 and the migration's name.
 //
 // signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
 // own connection signs in as the pool's new connections do. A pool that signs in with a token
@@ -582,14 +580,27 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
+	if end := leadingAccessShareNowait(migration.SQL); end != 0 {
+		if err := setDeclaredStatementTimeout(ctx, tx, migration); err != nil {
+			return err
+		}
+		fence := migration
+		fence.SQL = migration.SQL[:end]
+		if err := l.execWatched(ctx, tx.Conn(), fence, signIn, nil); err != nil {
+			return err
+		}
+		if migration.StatementTimeout > 0 {
+			if err := l.Pin(ctx, tx); err != nil {
+				return fmt.Errorf("migration %s: after its leading lock: %w", migration.Name, err)
+			}
+		}
+		migration.SQL = migration.SQL[end:]
+	}
 	if err := l.takeFirstLocks(ctx, tx, migration, signIn); err != nil {
 		return err
 	}
-	if migration.StatementTimeout > 0 {
-		declared, args := setConfig(true, []setting{{"statement_timeout", millisecondsSetting(migration.StatementTimeout)}})
-		if _, err := tx.Exec(ctx, declared, args...); err != nil {
-			return fmt.Errorf("migration %s: set its declared statement_timeout: %w", migration.Name, err)
-		}
+	if err := setDeclaredStatementTimeout(ctx, tx, migration); err != nil {
+		return err
 	}
 	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
 		return err
@@ -600,8 +611,51 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	return nil
 }
 
+func setDeclaredStatementTimeout(ctx context.Context, tx pgx.Tx, migration Migration) error {
+	if migration.StatementTimeout == 0 {
+		return nil
+	}
+	declared, args := setConfig(true, []setting{{"statement_timeout", millisecondsSetting(migration.StatementTimeout)}})
+	if _, err := tx.Exec(ctx, declared, args...); err != nil {
+		return fmt.Errorf("migration %s: set its declared statement_timeout: %w", migration.Name, err)
+	}
+	return nil
+}
+
+func leadingAccessShareNowait(sql string) int {
+	r := headReader{sql: sql}
+	end := len(sql)
+	_ = scanSQL(sql, func(token sqlToken) error {
+		switch {
+		case token.kind == sqlSpace || token.kind == sqlComment:
+			return nil
+		case token.kind == sqlOther && sql[token.start:token.end] == ";":
+			if len(r.tokens) == 0 {
+				return nil
+			}
+			end = token.end
+			return errFirstStatement
+		}
+		r.tokens = append(r.tokens, token)
+		if len(r.tokens) == 1 && !r.peekKeyword("lock") {
+			return errFirstStatement
+		}
+		return nil
+	})
+	mode := [...]string{"in", "access", "share", "mode", "nowait"}
+	modeStart := len(r.tokens) - len(mode)
+	if modeStart <= 2 || !r.keyword("lock") || !r.keyword("table") {
+		return 0
+	}
+	r.at = modeStart
+	if r.keywords(mode[:]...) != nil {
+		return 0
+	}
+	return end
+}
+
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	tables, err := FirstLockTables(ctx, tx, migration.SQL)
+	tables, err := firstLockTables(ctx, tx, migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}

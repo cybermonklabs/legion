@@ -11,6 +11,7 @@ import (
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -23,6 +24,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.agentinput.cut":     {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":          {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":           {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
+		"notifications.envoy.list.>":             {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
 		"notifications.envoy.fanout.>":           {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
 		"notifications.envoy.authority.>":        {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
 		"notifications.envoy.deadletter.*.*":     {"notifications.envoy.deadletter.s.c"},
@@ -130,6 +132,21 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 	}
 
+	for _, name := range []string{"Host", "ListenerHost", "WebhookListenerHost"} {
+		conn, _ := intakeSeedConnection(t, server.URL(), seeds[name])
+		heard, err := conn.SubscribeSync("notifications.>")
+		require.NoError(t, err)
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+		for _, subject := range []string{"notifications.envoy.list.s", "notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
+			require.NoError(t, writer.Publish(subject, []byte(name)))
+		}
+		for _, subject := range []string{"notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
+			message, err := heard.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err, "%s hears %s", name, subject)
+			require.Equal(t, subject, message.Subject, "what %s hears", name)
+		}
+	}
+
 	samples := map[string][]string{
 		"notifications.envoy.mailbox.>":         {"notifications.envoy.mailbox.hold.barrier"},
 		"notifications.envoy.kept.fence.>":      {fence},
@@ -141,10 +158,10 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, row := range earlyFamilyRows() {
 		candidates := slices.Concat(samples[row.deny], subjects[row.deny])
 		for _, name := range row.writers {
-			if strings.HasPrefix(name, "kind:") || strings.HasPrefix(name, "static:") {
+			grant, ok := exported[name]
+			if !ok && (strings.HasPrefix(name, "kind:") || strings.HasPrefix(name, "static:")) {
 				continue
 			}
-			grant, ok := exported[name]
 			require.True(t, ok, "%s names %s, which Builders() lacks", row.capture, name)
 			index := slices.IndexFunc(candidates, func(subject string) bool {
 				return natsserver.SubjectMatchesFilter(subject, row.capture) && slices.ContainsFunc(grant.Publish, func(allow string) bool {
@@ -159,6 +176,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 			var options []nats.Option
 			if strings.HasPrefix(name, "Operator") {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+			} else if name == "kind:"+natsgrant.KindBrokerWake {
+				options = append(options, nats.CustomInboxPrefix(bus.BrokerWakeInbox))
 			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])

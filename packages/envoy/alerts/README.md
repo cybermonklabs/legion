@@ -1,7 +1,6 @@
 # Alert rules
 
 `delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series and on the delivery probe's series.
-`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes each series.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -34,7 +33,6 @@ The file is one YAML document.
 `alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, a parameter's `reason` is empty, or an `owner` string is explicitly empty or whitespace-only, and a file with anything after its one document.
 
 Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
-A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.
 
 ## The render
 
@@ -56,16 +54,29 @@ The render with the production values is committed beside the file as `delivery.
 
 The table gives each expression for reading; the rules file holds its exact text.
 
-The probe sends each path every 15 seconds and judges an overdue message by its own clock, so a receipt that arrives before 60 seconds never fires `envoy_probe_delivery_overdue`, whatever the phase of the scrape.
-With a scrape of at most 10 seconds and an evaluation every 30 seconds, a stop of delivery on one path or on both fires within 15 + 60 + 10 + 30 = 115 seconds.
-`envoy_probe_stopped` compares each path's last send time with the time of the evaluation, and fires within 120 + 30 = 150 seconds of a stop just after a send, whether the probe's process still runs or has ended.
-Neither probe rule has a `for`, since a wait there would add to these bounds.
+## The probe's rules
 
-The stopped-probe rule selects `{path=~"direct|role"}` in both of its selectors, the two paths the probe sends.
-The probe's series take their `path` label from a fixed list, and a fixed list always holds `other` (`internal/metrics`), so the probe also serves `envoy_probe_last_send_timestamp_seconds{path="other"}` at 0 from its start, a series no send ever moves.
-Read with no selector, that series is a last send at the epoch, more than 120 s before any evaluation, and the rule would fire for `other` however well both real paths send.
-The selector in the absent clause keeps that zero-valued series from counting as a probe that is present.
-The other probe rule needs no selector: `other`'s overdue counter stays at 0, so its increase is never above 0.
+### envoy_probe_delivery_overdue
+
+The alert's `path` says what had no receipt: `direct`, a message to the probe's session, or `role`, a message to its role.
+The probe counts only a message the listener accepted, so a listener that is down or refuses the probe's sends fires `envoy_probe_stopped` and never this rule.
+It can fire while other sessions get their messages: the probe takes its messages over one hub connection of its own, so a fault of that connection fires it on both paths.
+`role` alone fires where the listener lost the probe's role claim: a role message then finds no holder until the probe's next heartbeat, at most 90 seconds later, claims the role again.
+A receipt that came late counts as one that never came, and the alert closes 2 minutes after the last such message.
+Look first at the probe's standard output: an `overdue` line names the message, and a later `receipt` line of the same `id` shows a delay and not a loss.
+Then look at the probe's log on standard error for `the listener lost the role claim`, for a registration that was refused or not answered, and for its hub connection.
+If the probe's log shows none of these, look at the listener's log at the message's `sent_at`.
+
+### envoy_probe_stopped
+
+The alert's `path` is the one whose last accepted send is more than 2 minutes old; an alert with no `path` means that no scrape of the last 10 minutes holds the series.
+The rule also fires while the probe is deployed for the first time, and closes once the listener has accepted a send on each path.
+Only an accepted send moves the series, so a listener that is down or refuses the probe's sends fires it although the probe runs.
+A probe that cannot start fires it: the process exits 1 where a session's first trade at the broker fails, or where it cannot connect to the hub.
+A scrape that fails for 2 minutes fires it although the probe sends.
+Look first at whether the probe's pod runs; the last line of an ended probe on standard error names why it ended.
+If the pod runs, each `send` line on its standard output has the send's `result`, with the listener's answer or the failure in `detail`.
+If those sends are `accepted`, look at the scrape.
 
 ## The rule tests
 

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A pod role reruns a failure the code did not cause once, and never closes and reopens a pull request or flips it to draft and back to restart CI.
+time: 2026-12-30T03:59:26Z
+custom:
+  Issue: INFRA-6469

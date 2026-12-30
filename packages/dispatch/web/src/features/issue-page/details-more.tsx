@@ -22,7 +22,7 @@ import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
-import { unsubscribeFailure } from "../issue/unsubscribe-words";
+import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { focusIsLoose, isPageMainFocus } from "../shell/roving";
@@ -202,7 +202,7 @@ const PeopleRows = memo(function PeopleRows({
             onRetry={() => {
               if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.retry();
             }}
-            refused={subscribers.unsubscribe.isPending}
+            refused={subscribers.unsubscribe.isPending ? UNSUBSCRIBE_SENDING : undefined}
             {...writeRetry}
           />
         )}

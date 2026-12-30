@@ -165,6 +165,7 @@ Name one or more models, or use `--all`.
 Use `--depth ci` or `--depth deep` to choose a manifest profile.
 Both profiles use `ci` inputs. The `deep` profile also uses `deep` inputs.
 Use `--depth sim --seed S --samples N` to run only `simulate` on Quint models.
+Keep the seeds of separate runs `2^40` apart: the generator counts on from the seed with each draw, so runs whose seeds lie side by side soon go through the same orders.
 With `--all --depth sim`, the runner selects only Quint models.
 Set `--steps K` to override the model's `ci` step count. Without that count, the default is 20.
 The CI leg passes `--enforce-limit` to apply each model's limit separately.
@@ -230,7 +231,7 @@ Ordinary Go tests of different packages run side by side, up to `--jobs`, and th
 The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
 An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
 By default each check invokes `go test` in that tree.
-The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
+The Bazel stall-notice, role-epoch, base delivery-promise, dispatch-fence and airlock targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
 A Go fault of a Quint model that the `faults` object of that declaration (`MODELS_GO_TEST_BINARY`) names runs the executable the object gives it in the same way, in the checkout's package directory rather than a patched tree, so its patch reaches the run only through that executable's build; other patched and fuzz tests, a test whose tags are not the declaration's `tags`, and the tests of a linked Lean model, use the source build.
 The object maps each such fault's name to its executable's path relative to `TEST_SRCDIR`, and the runner refuses, with `NORESULT` for each Go test its `go-tests` stage checks, whatever that test's tags, fuzz target or `run`, a declaration that does not decode as JSON into its fields, a name that is no fault of a property a Go test of the declared package checks, a path that is absolute or leaves `TEST_SRCDIR`, an object that leaves out such a fault, and an object in a declaration whose model, module and package name no Go test of the model it runs.

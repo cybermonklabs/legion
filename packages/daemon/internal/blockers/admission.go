@@ -78,10 +78,10 @@ func showStoppedQueue(ctx context.Context, tx pgx.Tx, store record.Store, projec
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
-		judged.Block.Waiting = append(judged.Block.Waiting, key)
-		if waits := Unfinished(rows, key); len(waits) > 0 {
-			judged.Block.Blocked = append(judged.Block.Blocked, record.BlockedIssue{Issue: key, BlockedBy: waits})
+	for _, issue := range stopped {
+		judged.Block.Waiting = append(judged.Block.Waiting, issue.Key)
+		if waits := shownLinks(rows, issue, judged.Facts); len(waits) > 0 {
+			judged.Block.Blocked = append(judged.Block.Blocked, record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
 		}
 	}
 	slices.SortFunc(judged.Block.Blocked, func(a, b record.BlockedIssue) int { return strings.Compare(a.Issue, b.Issue) })
@@ -107,7 +107,7 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 			Active:    active,
 			Waiting:   waiting,
 			Trees:     slices.Sorted(maps.Keys(live)),
-			Blocked:   Blocked(rows, issues, line, facts),
+			Blocked:   ShownBlocked(rows, issues, slots, line, facts),
 			Held:      record.HeldList(issues, slots, line, dropped, facts),
 			Rank:      admissionRank(facts, waiting),
 		},

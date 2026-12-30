@@ -2,7 +2,7 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-parts=(query-graph coverage wrappers names duplicate-runs builds-and-resources)
+parts=(query-graph coverage wrappers names)
 group=${1-all}
 if [ "$#" -gt 1 ]; then
   echo "usage: ${0##*/} [PART]" >&2
@@ -176,7 +176,7 @@ check_names() {
 rule() {
   local IFS=$'\t' field
   local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
-    "${RULE_GOTAGS-}" "${RULE_GC_GOOPTS-}" "${RULE_X_DEFS-}" "${RULE_SERVICES-}" "$@")
+    "${RULE_GOTAGS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -195,7 +195,7 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, env, test, service, binaries, gotags, gc_goopts, x_defs, services, label, kind, race, tags, data, *args = (
+    sources, env, test, service, binaries, gotags, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
@@ -210,12 +210,9 @@ for line in sys.stdin:
     for name, text in (("test", test), ("service", service)):
         if text:
             attributes.append({"name": name, "stringValue": text})
-    for name, text in (("binaries", binaries), ("gotags", gotags), ("gc_goopts", gc_goopts), ("services", services)):
+    for name, text in (("binaries", binaries), ("gotags", gotags)):
         if text:
             attributes.append({"name": name, "stringListValue": text.split(",")})
-    if x_defs:
-        key, _, value = x_defs.partition("=")
-        attributes.append({"name": "x_defs", "stringDictValue": [{"key": key, "value": value}]})
     print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -225,24 +222,6 @@ part() {
   shift 3
   rule "$pkg:$name" sh_test - "deadline:1800" "$pkg:${name}_inner" 1800 "\$(rootpath :${name}_inner)" -test.run "$run" "$@"
   rule "$pkg:${name}_inner" go_test "$race" "ci-inner,manual" "$pkg:all_files" -test.run "$run" "$@"
-}
-
-service_part() {
-  local name=$1 services=$2
-  shift 2
-  RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:$name" service_test - - "$pkg:${name}_inner" "$@"
-  rule "$pkg:${name}_run" sh_binary - ci-service-inner "$pkg:${name}_inner"
-  rule "$pkg:${name}_inner" go_test on "ci-inner,manual" "$pkg:all_files" "$@"
-}
-
-timed_service_part() {
-  local name=$1 services=$2
-  shift 2
-  RULE_SERVICE="$pkg:${name}_service" rule "$pkg:$name" timed_service_test - - "$pkg:${name}_service,$pkg:${name}_inner" \
-    900 "\$(rootpath :${name}_service)" "$@"
-  RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:${name}_service" service_test_binary - ci-service-inner "$pkg:${name}_inner" "$@"
-  rule "$pkg:${name}_run" sh_binary - ci-service-inner "$pkg:${name}_inner"
-  rule "$pkg:${name}_inner" go_test on "ci-inner,manual" "$pkg:all_files" "$@"
 }
 
 defaults() {
@@ -288,8 +267,8 @@ graph() {
     rule "$pkg:daemon_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$service_run"
     RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner" \
       900 '$(rootpath :daemon_timed_test_service)' -test.run "$timed_run"
-    RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test - manual "$pkg:daemon_timed_test_inner" -test.run "$timed_run"
-    rule "$pkg:daemon_timed_test_run" sh_test - manual "$pkg:daemon_timed_test_inner"
+    RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner" -test.run "$timed_run"
+    rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$pkg:daemon_timed_test_inner"
     rule "$pkg:daemon_timed_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$timed_run"
     RULE_TEST="$pkg:daemon_tagged_service_test_run" rule "$pkg:daemon_tagged_service_test" service_test - - \
       "$pkg:daemon_tagged_service_test_inner" --tagged '$(rootpath //tools/tagged-tests)' \
@@ -312,7 +291,11 @@ if [[ $group == all || $group == query-graph ]]; then
 echo "case: shard inventory does not count as another Go test runner"
 defaults
 extra="$(RULE_SRCS='//bazel/go:shard-partition-check.sh' rule "$pkg:daemon_shards_test" \
-  sh_test - - "$pkg:daemon_test_inner" "\$(rootpath :daemon_test_inner)" 8)"$'\n'
+  sh_test - - "$pkg:daemon_test_inner" '$(rootpath :daemon_test_inner)' 8)
+$(RULE_SRCS='//bazel/tools:with-tools.sh' \
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
+  rule "$pkg:daemon_wrapped_shards_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" '$(rootpath :daemon_test_inner)' 8)"$'\n'
 run_check shard_inventory
 check "the shard inventory is not a second Go test target" "$(is "$status:$out" '0:')"
 status=0
@@ -323,10 +306,36 @@ from go_name_lists import go_tests
 
 graph, package = sys.argv[1:]
 targets = go_tests(graph)
-print(package + ":daemon_test" in targets, package + ":daemon_shards_test" in targets)
+print(*(f"{package}:{name}" in targets for name in (
+    "daemon_test", "daemon_tools_test", "daemon_shards_test", "daemon_wrapped_shards_test",
+)))
 PY
 ) || status=$?
-check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
+check "the execution wrappers are present and both shard inventories are excluded" "$(is "$status:$out" '0:True True False False')"
+
+echo "case: holding the shard checker does not exclude a Go test runner"
+extra="$(RULE_SRCS='//bazel/go:wrapper.sh' \
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
+  rule "$pkg:daemon_holds_checker_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" '$(rootpath :daemon_test_inner)' -test.skip "$skip")
+$(RULE_SRCS='//bazel/tools:with-tools.sh' \
+  RULE_ENV="LEGION_WRAPPED_TEST=$tools_inner" \
+  rule "$pkg:daemon_tools_holds_checker_test" sh_test - - \
+  "$pkg:daemon_tools_test_inner,//bazel/tools:go,//bazel/go:shard-partition-check.sh" -test.run "$tools_run")"$'\n'
+graph "$work/held_checker.jsonl"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/held_checker.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import go_tests
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+print(*(targets.get(f"{package}:{name}_holds_checker_test") == targets[f"{package}:{name}_test"]
+        for name in ("daemon", "daemon_tools")))
+PY
+) || status=$?
+check "both runners keep the same Go test when they hold the shard checker" "$(is "$status:$out" '0:True True')"
 
 echo "case: a wrapper's --test names the one test its inner runs, unless the inner's own -test.run replaces it"
 inner='$(rootpath :daemon_test_inner)'
@@ -1124,10 +1133,13 @@ run_check outside
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 extra="$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
+$(rule //tools/lint:ghost_test "${ghost[@]}")
 "
-run_check rig_alone
+run_check inside
 check "the rig's test without its collector is a target, which fails naming it" \
   "$(contains "$out" "^$pkg:daemon_rig_test: its -test.run names TestGhostTarget")"
+check "a test under //tools is a target, which fails naming it" \
+  "$(contains "$out" "^//tools/lint:ghost_test: its -test.run names TestGhostTarget")"
 extra=
 
 echo "case: a service test a rig collector holds takes its runner out with it"
@@ -1186,6 +1198,35 @@ check "the failure produces no build-tag flags" "$(is "$out" "")"
 expected="refusing-go: tool dist list
 go_build_tags.py: in $root/packages/daemon, go tool dist list ... exited 7; its standard error is above"
 check "Go's diagnostic precedes the helper's explanation" "$(is "$(cat "$work/refusing-go.err")" "$expected")"
+
+echo "case: --covers names each file that only another choice of tags builds, and each tag of no file"
+covered="$work/covered"
+mkdir -p "$covered"
+printf 'module example.com/covered\n\ngo 1.21\n' > "$covered/go.mod"
+printf 'package covered\n' > "$covered/plain.go"
+printf '//go:build smoke\n\npackage covered\n' > "$covered/smoke.go"
+printf '//go:build smoke && live\n\npackage covered\n' > "$covered/both.go"
+printf '//go:build !smoke\n\npackage covered\n' > "$covered/without.go"
+printf '//go:build linux && live\n\npackage covered\n' > "$covered/elsewhere.go"
+covers() { # <set>...: sets status and out
+  status=0
+  out=$("$python_bin" "$script_dir/go_build_tags.py" "$covered" darwin arm64 --covers "$@" 2>&1) || status=$?
+}
+covers "" live,smoke
+check "sets that build every file pass, though no set builds linux's on darwin" "$(is "$status" 0)"
+covers "" smoke
+check "a set less one tag fails" "$(is "$status" 1)"
+check "names the file, its tags and the sets that do cover" "$(is "$out" \
+  "go_build_tags.py: no tag set of this vet builds $covered/both.go, whose build constraint names live, smoke
+go_build_tags.py: these tag sets cover the module's files:
+  live,smoke
+  live")"
+covers live,smoke
+check "names the file that only the set without a tag builds" \
+  "$(contains "$out" "^go_build_tags.py: no tag set of this vet builds $covered/without.go, whose build constraint names smoke")"
+covers "" live,smoke,typo
+check "a tag that no file names fails" "$(is "$status" 1)"
+check "names that tag" "$(contains "$out" "^go_build_tags.py: this vet's tag sets name typo, which no build constraint of the module names")"
 
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults
@@ -1318,6 +1359,66 @@ check "a part cannot cover its own subtest skip: exits 1" "$(is "$status" 1)"
 check "names only the part's own uncovered subtest skip" \
   "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestA/two")" '1:true')"
 
+echo "case: a test that several targets of one build run is no fault"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$'
+extra="$(part daemon_group2_test on '^(TestA)$$')"$'\n'
+run_check run_by_three
+check "the race wrapper and two race parts that all run TestA: exits 0" "$(is "$status:$out" '0:')"
+extra=
+
+echo "case: rule 4 takes a skipped subtest as covered by the part that runs that subtest alone"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]3$$/^abort$$'
+group1_run='^TestA$$/^2[.]15[.]3$$/^release$$'
+extra="$(part daemon_group2_test on '^TestA$$/^2[.]15[.]3$$/^abort$$')"$'\n'
+run_check disjoint_subtests
+check "different literal subtests cover their listed skips" "$(is "$status:$out" '0:')"
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]4$$/^release$$'
+extra=
+run_check disjoint_subtest_versions
+check "one leaf name under two literal parents is two subtests, and a part that runs one leaves the other: exits 1" \
+  "$(is "$status" 1)"
+check "names only the subtest no part runs" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA/2.15.4/release,")" '1:true')"
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$'
+group1_run="'^TestA\$\$/^2\\.15\\.3\$\$'"
+run_check escaped_dot
+check "a dot written [.] in the skip and \\. in the part's -test.run is one literal name" "$(is "$status:$out" '0:')"
+defaults
+skip='^(TestA|TestPackOne|TestPackTwo)$$'
+group1_run='^TestA$$'
+group1_skip='^TestA$$/^two$$'
+extra="$(part daemon_group2_test on '^TestA$$/^two$$')"$'\n'
+run_check skip_partition_pass
+check "whole test minus two beside two alone passes" "$(is "$status:$out" '0:')"
+extra=
+defaults
+group1_run='^TestA$$/^one$$'
+group1_skip='^TestA$$/^one$$'
+run_check skipped_subtest_part
+check "a part that skips its selected subtest cannot cover the parent's skip" "$(is "$status" 1)"
+check "names the parent that no remaining part runs" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA, which no other Go test target")"
+check "the part cannot cover its own skip either" \
+  "$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestA/one, which no other Go test target")"
+check "both orphan skips are reported" "$(is "$(grep -c . <<<"$out")" 2)"
+
+echo "case: rule 4 takes no subtest as covered by a pattern that is no exact name"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^release$$'
+group1_run='^TestA$$/^rel'
+run_check pattern_no_cover
+check "a part running TestA/^rel does not cover a skip of TestA/release: exits 1" "$(is "$status" 1)"
+check "names only the uncovered subtest" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA/release,")" '1:true')"
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^rel'
+group1_skip='^TestA$$/^release$$'
+run_check pattern_part_skipped
+check "a part running TestA/^rel without TestA/release does not cover a skip of TestA/^rel: exits 1" "$(is "$status" 1)"
+check "names the pattern as it is written and the part's own skip" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA/\^rel,"):$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestA/release,")" '2:true:true')"
+
 echo "case: rule 4 counts a part's run of a name its own -test.skip takes as no run"
 defaults
 skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
@@ -1341,13 +1442,18 @@ run_check norace
 check "exits 1" "$(is "$status" 1)"
 check "names the test and the race builds of its package; the tagged wrapper covers none of it" \
   "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build (\`//go:build !race\`, or its body reads raceEnabled), the race build of $pkg:daemon_group1_test, $pkg:daemon_norace_test, $pkg:daemon_test runs the package, and no plain target runs it")"
-check "rule 5 reads no second run of the !race test in the race builds, which compile none of it" \
-  "$(is "$(grep -c . <<<"$out")" 1)"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
 defaults
 norace_run='^TestPlainOnly$$/^one$$'
 run_check norace_subtest
 check "a plain part running only one subtest fails rule 3: exits 1" "$(is "$status" 1)"
 check "names the !race test not run whole" "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build")"
+defaults
+norace_skip='^TestPlainOnly$$'
+run_check norace_whole_skip
+check "a plain part that names the !race test and skips it does not run it: exits 1" "$(is "$status" 1)"
+check "names the test under rule 3 and the part's skip under rule 4" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build"):$(contains "$out" "^$pkg:daemon_norace_test: its -test.skip takes TestPlainOnly,")" '2:true:true')"
 defaults
 norace_skip='^TestPlainOnly$$/^one$$'
 extra="$(part daemon_race_plain_sub_test on '^TestPlainOnly$$/^one$$')"$'\n'
@@ -1359,6 +1465,24 @@ extra="$(part daemon_plain_sub_test auto '^TestPlainOnly$$/^one$$')"$'\n'
 run_check norace_skip_plain_cover
 check "a plain part covers the !race subtest skip: exits 0" "$(is "$status:$out" '0:')"
 extra=
+
+echo "case: the tests of a build are those its race setting and its gotags compile"
+printf '//go:build race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceOnly(t *testing.T) {}\n' \
+  > "$root/$dir/race_only_test.go"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 python3 - "$dir" <<'PY'
+import sys
+
+from go_name_lists import built_tests
+
+builds = [(sys.argv[1], gotags, race) for gotags, race in (((), False), ((), True), (("smoke",), True))]
+tests = built_tests(set(builds))
+print(*(",".join(sorted(tests[build] & {"TestA", "TestPlainOnly", "TestRaceOnly", "TestSmoke"})) for build in builds))
+PY
+) || status=$?
+check "a plain, a race and a tagged race build each hold their own tests" \
+  "$(is "$status:$out" '0:TestA,TestPlainOnly TestA,TestRaceOnly TestA,TestRaceOnly,TestSmoke')"
+rm "$root/$dir/race_only_test.go"
 
 for constraint in '!race && testhooks' 'linux && !race && testhooks'; do
   echo "case: $constraint declares a test that only its plain testhooks part covers"
@@ -1436,6 +1560,15 @@ check "exits 1" "$(is "$status" 1)"
 check "names the wrapper, its inner and both forms" \
   "$(contains "$out" "^$pkg:daemon_tools_test: its data holds the inner test $pkg:daemon_tools_test_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST")"
 
+echo "case: a wrapper that holds another package's inner runs that package's tests"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+extra="$(rule //packages/daemon/scripts:daemon_b_test sh_test - - "$pkg:daemon_smoke_test_inner" \
+  "\$(rootpath $pkg:daemon_smoke_test_inner)" -test.run '^(TestB)$$')"$'\n'
+run_check foreign_inner
+check "its run of TestB covers the race wrapper's skip of it" "$(is "$status:$out" '0:')"
+extra=
+
 echo "case: an untimed service wrapper's list is checked under the public label"
 defaults
 service_run='^(TestGone)$$'
@@ -1444,6 +1577,19 @@ check "exits 1" "$(is "$status" 1)"
 check "names the public service target" \
   "$(contains "$out" "^$pkg:daemon_service_test: its -test.run names TestGone, which no _test.go file of $dir")"
 check "does not name its internal run" "$(is "$(contains "$out" "daemon_service_test_run:")" false)"
+
+echo "case: a service test with no deadline, whose runner is an sh_binary, has its skip held to the parts"
+defaults
+extra="$(RULE_TEST="$pkg:daemon_skip_service_test_run" rule "$pkg:daemon_skip_service_test" service_test - - \
+  "$pkg:daemon_skip_service_test_inner" '$(rootpath :daemon_skip_service_test_inner)' -test.skip '^(TestB)$$')
+$(rule "$pkg:daemon_skip_service_test_run" sh_binary - ci-service-inner "$pkg:daemon_skip_service_test_inner")
+$(rule "$pkg:daemon_skip_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.skip '^(TestB)$$')
+"
+run_check service_skip
+check "exits 1" "$(is "$status" 1)"
+check "names only the skipped test no part runs, under the public label" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_skip_service_test: its -test.skip takes TestB, which no other Go test target of $dir runs")" '1:true')"
+extra=
 
 echo "case: a timed service wrapper's list is checked under the public label"
 defaults
@@ -1476,6 +1622,66 @@ norace_run="'^TestPlainOnly\$\$'"
 service_run="'^TestD\$\$'"
 run_check quoted_plain_and_service
 check "quoted plain go_test and service_test selectors pass" "$(is "$status:$out" '0:')"
+
+echo "case: a # in a selector is part of a subtest's name, quoted in a skip and unquoted in the parts that cover it"
+defaults
+skip="'^(TestPackOne|TestPackTwo)\$\$|^TestA\$\$/^(a#c|a#d)\$\$'"
+group1_run="'^TestA\$\$/'^a#c\$\$"
+extra="$(part daemon_group2_test on "'^TestA\$\$/'^a#d\$\$")"$'\n'
+run_check hash_not_comment
+check "an unquoted # inside a tokenized selector is literal, not a comment" "$(is "$status:$out" '0:')"
+extra=
+
+echo "case: each telemetry container part reserves 1,500 MB or more on its public target"
+telemetry_dir=packages/envoy/internal/dispatch/telemetry
+telemetry_pkg="//$telemetry_dir"
+mkdir -p "$root/$telemetry_dir"
+printf 'module example.com/envoy\n\ngo 1.21\n' > "$root/packages/envoy/go.mod"
+printf 'package telemetry\n\nimport "testing"\n\nfunc TestOneRecord(t *testing.T) {}\n\nfunc TestAnother(t *testing.T) {}\n\nfunc TestNoLoss(t *testing.T) {}\n' \
+  > "$root/$telemetry_dir/telemetry_test.go"
+telemetry_part() {
+  local name=$1 tags=$2 run=$3 inner_tags=${4:-ci-inner,manual}
+  RULE_SERVICE="$telemetry_pkg:${name}_service" rule "$telemetry_pkg:$name" timed_service_test - "$tags" \
+    "$telemetry_pkg:${name}_service,$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_service)" -test.run "$run"
+  RULE_TEST="$telemetry_pkg:${name}_run" rule "$telemetry_pkg:${name}_service" service_test - "manual,ci-service-inner" \
+    "$telemetry_pkg:${name}_inner" -test.run "$run"
+  rule "$telemetry_pkg:${name}_run" sh_test - "manual,ci-service-inner" "$telemetry_pkg:${name}_inner"
+  rule "$telemetry_pkg:${name}_inner" go_test auto "$inner_tags" \
+    "$telemetry_pkg:all_files" -test.run "$run"
+}
+defaults
+extra="$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
+run_check telemetry_no_parts
+check "an empty set of telemetry container parts exits 1" "$(is "$status" 1)"
+check "the error names the missing parts" "$(contains "$out" "$telemetry_pkg: no container parts were found")"
+extra=$(
+  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
+  telemetry_part telemetry_containers_1_test 'block-network' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500'
+)$'\n'
+run_check telemetry_missing_memory
+check "a reservation on the inner, but not the public part, exits 1" "$(is "$status" 1)"
+check "the error names the unreserved public part" \
+  "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
+check "the reserved part is not named" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=$(
+  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
+  telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1499' '^(TestAnother)$$'
+)$'\n'
+run_check telemetry_small_memory
+check "a smaller reservation exits 1" "$(is "$status" 1)"
+check "the error names the part with the smaller reservation" \
+  "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
+extra=$(
+  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
+  telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$'
+  telemetry_part telemetry_containers_no_loss_test 'block-network,resources:memory:3000' '^(TestNoLoss)$$'
+  rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files"
+)$'\n'
+run_check telemetry_reserved
+check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+extra=
+rm -r "$root/packages/envoy"
 
 fi
 
@@ -1663,16 +1869,13 @@ extra=
 
 echo "case: a filter written ^(?:A|B)$ is read name by name"
 defaults
-extra="$(rule "$pkg:daemon_bare_group_test" go_test auto - "$pkg:all_files" -test.run '^(?:TestB|TestGoneBare)$$')
-$(rule "$pkg:daemon_bare_twin_test" go_test auto - "$pkg:all_files" -test.run '^(TestB)$$')
-"
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+extra="$(rule "$pkg:daemon_bare_group_test" go_test auto - "$pkg:all_files" -test.run '^(?:TestB|TestGoneBare)$$')"$'\n'
 run_check bare_group
 check "exits 1" "$(is "$status" 1)"
 check "names the one name no test file declares, without the ?:" \
   "$(contains "$out" "^$pkg:daemon_bare_group_test: its -test.run names TestGoneBare, which no _test.go file of $dir")"
-check "holds the other name against a target that runs it too" \
-  "$(contains "$out" "TestB is in the -test.run of both $pkg:daemon_bare_group_test and $pkg:daemon_bare_twin_test")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
+check "names nothing else, since the other name covers the race wrapper's skip of it" "$(is "$(grep -c . <<<"$out")" 1)"
 
 echo "case: a filter this check cannot read is refused by its target, and only the other packages are checked"
 other=packages/daemon/internal/other
@@ -2065,493 +2268,6 @@ check "the control: with a declared name, only the refusal stands" "$(is "$statu
 check "names the refusal and nothing else" \
   "$(is "$(grep -c . <<<"$out")" 1)"
 rm "$root/$dir/test_groups.bzl" "$root/$dir/existing_test.go"
-
-fi
-
-if [[ $group == all || $group == duplicate-runs ]]; then
-
-echo "case: rule 5 fails naming a test a race part runs that the race wrapper's skip does not take"
-defaults
-skip='^(TestPackOne|TestPackTwo)$$'
-run_check skip_dropped
-check "exits 1" "$(is "$status" 1)"
-check "names the wrapper, the test and the part that runs it" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA, which $pkg:daemon_group1_test runs by its -test.run in the same build, so CI runs it in both")"
-check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
-
-echo "case: rule 5 fails naming a test two race parts both run"
-defaults
-extra="$(part daemon_group2_test on '^(TestA)$$')
-"
-run_check two_parts
-check "exits 1" "$(is "$status" 1)"
-check "names the test and both parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test, which run it in the same build, so CI runs it twice")"
-check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
-skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
-extra="$(part daemon_group2_test on '^(TestB)$$')
-"
-run_check two_parts_control
-check "the control: exits 0 once the second part runs TestB, which the wrapper skips" "$(is "$status" 0)"
-check "the control says nothing" "$(is "$out" "")"
-
-echo "case: rule 5 distinguishes disjoint subtests and skip splits without overlooking overlapping selections"
-defaults
-skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]3$$/^abort$$'
-group1_run='^TestA$$/^2[.]15[.]3$$/^release$$'
-extra="$(part daemon_group2_test on '^TestA$$/^2[.]15[.]3$$/^abort$$')"$'\n'
-run_check disjoint_subtests
-check "different literal subtests cover their listed skips without duplicate work" "$(is "$status:$out" '0:')"
-skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]4$$/^release$$'
-extra="$(part daemon_group2_test on '^TestA$$/^2[.]15[.]4$$/^release$$')"$'\n'
-run_check disjoint_subtest_versions
-check "a different literal parent also separates equal leaf names" "$(is "$status:$out" '0:')"
-skip="'^(TestPackOne|TestPackTwo)\$\$|^TestA\$\$/'^a#c\$\$'|^TestA\$\$/'^a#d\$\$"
-group1_run="'^TestA\$\$/'^a#c\$\$"
-extra="$(part daemon_group2_test on "'^TestA\$\$/'^a#d\$\$")"$'\n'
-run_check hash_not_comment
-check "an unquoted # inside a tokenized selector is literal, not a comment" "$(is "$status:$out" '0:')"
-defaults
-skip='^(TestA|TestPackOne|TestPackTwo)$$'
-group1_run='^TestA$$'
-group1_skip='^TestA$$/^two$$'
-extra="$(part daemon_group2_test on '^TestA$$/^two$$')"$'\n'
-run_check skip_partition_pass
-check "whole test minus two beside two alone passes" "$(is "$status:$out" '0:')"
-extra="$(part daemon_group2_test on '^TestA$$/^(one|two)$$')"$'\n'
-run_check skip_partition_overlap_list
-check "whole test minus two beside (one|two) fails: exits 1" "$(is "$status" 1)"
-check "names both overlapping parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
-extra="$(part daemon_group2_test on '^TestA$$' -test.skip '^TestA$$/^one$$')"$'\n'
-run_check skip_partition_overlap_both
-check "whole test minus two beside whole test minus one fails: exits 1" "$(is "$status" 1)"
-check "names both overlapping parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
-defaults
-group1_run='^TestA$$/^two$$'
-extra="$(part daemon_group2_test on '^TestA$$' -test.skip '^TestA$$/^two$$')"$'\n'
-run_check skip_partition_second
-check "two alone beside whole test minus two passes, whichever part skips" "$(is "$status:$out" '0:')"
-defaults
-skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^(one|two|three)$$'
-group1_run='^TestA$$/^(one|two)$$'
-extra="$(part daemon_group2_test on '^TestA$$/^(two|three)$$')"$'\n'
-run_check overlap_subtest_lists
-check "two subtest lists sharing two fail: exits 1" "$(is "$status" 1)"
-check "names both overlapping parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
-defaults
-skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]3$$/^abort$$'
-group1_run='^TestA$$/^2[.]15[.]3$$/^release$$'
-for selection in \
-  "'^TestA\$\$/^2\\.15\\.3\$\$/^release\$\$'" \
-  '^TestA$$/^2[.]15[.]3$$/^(release|abort)$$' \
-  '^TestA$$/^2[.]15[.]3$$/^rel' \
-  '^TestA$$/^2[.]15[.]3$$' \
-  '^TestA$$'; do
-  extra="$(part daemon_group2_test on "$selection")"$'\n'
-  run_check overlapping_subtests
-  check "$selection overlaps the first part: exits 1" "$(is "$status" 1)"
-  check "names both overlapping public parts" \
-    "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
-done
-extra=
-defaults
-skip='^(TestPackOne|TestPackTwo)$$'
-group1_run='^TestA$$/^2[.]15[.]3$$/^release$$'
-run_check unskipped_subtest_parent
-check "a subtest part still requires the whole runner to skip its subtest" "$(is "$status" 1)"
-check "names the unskipped subtest and the public part" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA/2.15.3/release, which $pkg:daemon_group1_test runs")"
-skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^one$$'
-group1_run='^TestA$$/^one$$|^TestA$$/^two$$'
-run_check partial_runner_skip
-check "a runner skipping only one of a part's two subtests fails: exits 1" "$(is "$status" 1)"
-check "names only the unskipped subtest" \
-  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA/two, which $pkg:daemon_group1_test runs")" '1:true')"
-skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^one$$|^TestA$$'
-group1_run='^TestA$$'
-run_check skip_order_body_not_skipped
-check "a subtest skip placed before a whole-test skip leaves the body running in Go: exits 1" "$(is "$status" 1)"
-check "names the unskipped whole test" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA, which $pkg:daemon_group1_test runs")"
-defaults
-group1_run='^TestA$$/^one$$'
-group1_skip='^TestA$$/^one$$'
-run_check skipped_subtest_part
-check "a part that skips its selected subtest cannot cover the parent's skip" "$(is "$status" 1)"
-check "names the parent that no remaining part runs" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA, which no other Go test target")"
-check "the part cannot cover its own skip either" \
-  "$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestA/one, which no other Go test target")"
-check "both orphan skips are reported" "$(is "$(grep -c . <<<"$out")" 2)"
-
-echo "case: rule 5 reads a run by what it does, not by how its flags and gotags are written"
-defaults
-extra="$(part daemon_group2_test on '^(TestA)$$' -test.count=1)"$'\n'
-run_check count_one
-check "a part with -test.count=1, go test's default, runs as daemon_group1_test does: exits 1" "$(is "$status" 1)"
-check "names both parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
-extra="$(part daemon_group2_test on '^(TestA)$$' -test.fuzz=)"$'\n'
-run_check fuzz_none
-check "a part whose -test.fuzz is empty fuzzes nothing: exits 1" "$(is "$status" 1)"
-check "names both parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
-extra="$(part daemon_group2_test on '^(TestA)$$' -test.cpu=)"$'\n'
-run_check cpu_none
-check "a part whose -test.cpu is empty runs on go test's default: exits 1" "$(is "$status" 1)"
-check "names both parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
-printf '//go:build alpha && beta\n\npackage daemon\n' > "$root/$dir/alpha_beta.go"
-extra=$(
-  RULE_GOTAGS=alpha,beta part daemon_ab_test on '^(TestA)$$'
-  RULE_GOTAGS=beta,alpha part daemon_ba_test on '^(TestA)$$'
-)$'\n'
-run_check gotags_order
-check "two parts whose gotags differ only in their order: exits 1" "$(is "$status" 1)"
-check "names those two parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_ab_test and $pkg:daemon_ba_test")"
-check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
-extra=
-rm "$root/$dir/alpha_beta.go"
-
-echo "case: a flattened configured tag list and its default branch are the same build"
-for tag in testhooks smoke; do printf '//go:build %s\n\npackage daemon\n' "$tag" > "$root/$dir/${tag}_only.go"; done
-extra=$(
-  RULE_GOTAGS=testhooks,smoke,testhooks part daemon_configured_test on '^(TestA)$$'
-  RULE_GOTAGS=testhooks part daemon_default_test on '^(TestA)$$'
-)$'\n'
-run_check configured_default
-check "the two parts both run TestA: exits 1" "$(is "$status" 1)"
-check "names the configured and explicit-default parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_configured_test and $pkg:daemon_default_test")"
-check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
-extra=$(
-  RULE_GOTAGS=testhooks,smoke,testhooks part daemon_configured_test on '^(TestA)$$'
-  RULE_GOTAGS=testhooks,smoke part daemon_default_test on '^(TestA)$$'
-)$'\n'
-run_check configured_feature
-check "the control: a real feature tag makes a different build: exits 0" "$(is "$status" 0)"
-check "the control says nothing" "$(is "$out" "")"
-extra=
-rm "$root/$dir/testhooks_only.go" "$root/$dir/smoke_only.go"
-
-echo "case: rule 5 holds a skip that hands one part its tests to every part of its build"
-defaults
-extra="$(part daemon_check_states_test on '^(TestB)$$')"$'\n'
-run_check check_states_part
-check "exits 1 while the skip takes the group's TestA and not the check-states part's TestB" "$(is "$status" 1)"
-check "names TestB and the check-states part" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestB, which $pkg:daemon_check_states_test runs by its -test.run in the same build")"
-check "names nothing of the part whose test the skip takes" "$(is "$(grep -c . <<<"$out")" 1)"
-skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
-run_check check_states_part_skipped
-check "exits 0 once the skip takes TestB too" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra=
-
-echo "case: rule 5 exempts only TestRegistryMoves across the three registry map targets"
-reg_dir=tools/moves/registry
-reg_pkg="//$reg_dir"
-mkdir -p "$root/$reg_dir"
-printf 'module example.com/tools\n\ngo 1.21\n' > "$root/tools/go.mod"
-printf 'package registry_test\n\nimport "testing"\n\nfunc TestRegistryMoves(t *testing.T) {}\n\nfunc TestOrdinary(t *testing.T) {}\n\nfunc TestFold(t *testing.T) {}\n\nfunc TestFormat(t *testing.T) {}\n\nfunc TestFixture(t *testing.T) {}\n' \
-  > "$root/$reg_dir/registry_test.go"
-registry_rules() {
-  rule "$reg_pkg:registry_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.skip "$1"
-  rule "$reg_pkg:registry_fold_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.run "$2"
-  rule "$reg_pkg:registry_format_test" sh_test - "deadline:60" "$reg_pkg:registry_test_inner" 60 '$(rootpath :registry_test_inner)' -test.run "$3"
-  rule "$reg_pkg:registry_fixtures_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.run "$4"
-  rule "$reg_pkg:registry_test_inner" go_test auto "ci-inner,manual" "$reg_pkg:all_files"
-}
-defaults
-extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestFixture)$$')"$'\n'
-run_check registry_map_targets_ok
-check "three map targets sharing TestRegistryMoves with disjoint fixtures: exits 0" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestRegistryMoves|TestFixture)$$')"$'\n'
-run_check registry_fixtures_moves_refused
-check "registry_fixtures_test running TestRegistryMoves: exits 1" "$(is "$status" 1)"
-check "refuses registry_test vs registry_fixtures_test" \
-  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_fixtures_test runs by its -test.run in the same build")"
-check "refuses registry_fixtures_test vs registry_fold_test" \
-  "$(contains "$out" "^//$reg_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fixtures_test and $reg_pkg:registry_fold_test")"
-check "refuses registry_fixtures_test vs registry_format_test" \
-  "$(contains "$out" "^//$reg_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fixtures_test and $reg_pkg:registry_format_test")"
-check "names those three pairs and nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
-extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat|TestFold)$$' '^(TestFixture)$$')"$'\n'
-run_check registry_other_test_duplicated
-check "another test duplicated across registry_fold_test and registry_format_test: exits 1" "$(is "$status" 1)"
-check "names TestFold on both parts" \
-  "$(contains "$out" "^//$reg_dir: TestFold is in the -test.run of both $reg_pkg:registry_fold_test and $reg_pkg:registry_format_test")"
-check "names no other finding" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(registry_rules '^(TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestFixture)$$')"$'\n'
-run_check registry_other_test_unskipped
-check "another test missing from registry_test skip: exits 1" "$(is "$status" 1)"
-check "names registry_test skip missing TestFold" \
-  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestFold, which $reg_pkg:registry_fold_test runs by its -test.run in the same build")"
-check "names no other finding" "$(is "$(grep -c . <<<"$out")" 1)"
-foreign_dir=tools/foreign
-foreign_inner="//$foreign_dir:registry_test_inner"
-mkdir -p "$root/$foreign_dir"
-cp "$root/$reg_dir/registry_test.go" "$root/$foreign_dir/registry_test.go"
-extra=$(
-  rule "$reg_pkg:registry_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
-    -test.skip '^(TestFold|TestFormat|TestFixture)$$'
-  rule "$reg_pkg:registry_fold_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
-    -test.run '^(TestRegistryMoves|TestFold)$$'
-  rule "$reg_pkg:registry_format_test" sh_test - "deadline:60" "$foreign_inner" 60 "\$(rootpath $foreign_inner)" \
-    -test.run '^(TestRegistryMoves|TestFormat)$$'
-  rule "$reg_pkg:registry_fixtures_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
-    -test.run '^(TestFixture)$$'
-  rule "$foreign_inner" go_test auto "ci-inner,manual" "//$foreign_dir:all_files"
-)$'\n'
-run_check registry_labels_foreign_inner
-check "approved registry labels wrapping another package are not exempt: exits 1" "$(is "$status" 1)"
-check "names registry_test skip missing the foreign fold part's TestRegistryMoves" \
-  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_fold_test runs by its -test.run in the same build")"
-check "names registry_test skip missing the foreign format part's TestRegistryMoves" \
-  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_format_test runs by its -test.run in the same build")"
-check "names the foreign package and both registry parts" \
-  "$(contains "$out" "^//$foreign_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fold_test and $reg_pkg:registry_format_test")"
-check "names all three foreign-package duplicates and nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
-
-rm -rf "$root/tools"
-printf 'package daemon\n\nimport "testing"\n\nfunc TestRegistryMoves(t *testing.T) {}\n' > "$root/$dir/other_pkg_moves_test.go"
-defaults
-extra=$(
-  part daemon_group2_test on '^(TestRegistryMoves)$$'
-  part daemon_group3_test on '^(TestRegistryMoves)$$'
-)$'\n'
-run_check other_pkg_registry_moves
-check "TestRegistryMoves in another package is not exempt: exits 1" "$(is "$status" 1)"
-check "names both parts in the other package" \
-  "$(contains "$out" "^//$dir: TestRegistryMoves is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
-check "names the wrapper skip in the other package" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestRegistryMoves, which $pkg:daemon_group2_test runs by its -test.run in the same build")"
-rm "$root/$dir/other_pkg_moves_test.go"
-extra=
-
-echo "case: rule 5 reads a test on two servers of one package as two runs only where each part starts one the other does not"
-two_servers() {
-  extra="$(timed_service_part daemon_pg17_test "$1" -test.run '^(TestB)$$'; service_part daemon_pg18_test "$2" -test.run '^(TestB)$$')"$'\n'
-}
-both_run_it="^//$dir: TestB is in the -test.run of both $pkg:daemon_pg17_test and $pkg:daemon_pg18_test, which run it in the same build"
-defaults
-skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
-two_servers //bazel/postgres:server17 //bazel/postgres:server
-run_check other_server
-check "exits 0 while one part starts PostgreSQL 17 and the other PostgreSQL 18" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-two_servers //bazel/postgres:server //bazel/postgres:server
-run_check same_server
-check "exits 1 where both parts start one server" "$(is "$status" 1)"
-check "names the test and both parts" "$(contains "$out" "$both_run_it")"
-two_servers //bazel/postgres:server //bazel/nats:server
-run_check server_of_another_package
-check "exits 1 where one part starts PostgreSQL and the other NATS" "$(is "$status" 1)"
-check "names the test and both parts" "$(contains "$out" "$both_run_it")"
-two_servers //bazel/postgres:server17,//bazel/nats:server //bazel/postgres:server
-run_check other_server_and_nats
-check "exits 0 where the part on PostgreSQL 17 starts NATS too" "$(is "$status" 0)"
-two_servers //bazel/postgres:server //bazel/postgres:server,//bazel/nats:server
-run_check added_server
-check "exits 1 where one part only adds a server to the other's" "$(is "$status" 1)"
-check "names the test and both parts" "$(contains "$out" "$both_run_it")"
-check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
-
-echo "case: rule 5 holds a skip to a part's tests whatever server the part starts"
-defaults
-skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
-whole_and_part() {
-  extra="$(timed_service_part daemon_pg17_test //bazel/postgres:server17 -test.run '^(TestB)$$'; service_part daemon_pg18_test //bazel/postgres:server -test.skip "$1")"$'\n'
-}
-whole_and_part '^(TestA|TestPackOne|TestPackTwo)$$'
-run_check skip_other_server
-check "exits 1 while the skip does not take the part's TestB" "$(is "$status" 1)"
-check "names the target, the test and the part" \
-  "$(contains "$out" "^$pkg:daemon_pg18_test: its -test.skip does not take TestB, which $pkg:daemon_pg17_test runs by its -test.run in the same build")"
-check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
-whole_and_part "$skip"
-run_check skip_other_server_control
-check "the control: exits 0 once the skip takes TestB" "$(is "$status" 0)"
-check "the control says nothing" "$(is "$out" "")"
-extra=
-
-fi
-
-if [[ $group == all || $group == builds-and-resources ]]; then
-
-echo "case: rule 5 reads a part of another build or run shape as a run of its own"
-printf '//go:build basebuild\n\npackage daemon\n' > "$root/$dir/basebuild.go"
-defaults
-other_builds() {
-  printf '%s\n' "$(RULE_GC_GOOPTS="$1" part daemon_noinline_test on '^(TestA)$$')" \
-    "$(RULE_GOTAGS=basebuild part daemon_basebuild_test on '^(TestA)$$')" \
-    "$(RULE_X_DEFS=example.com/daemon.order=stamped part daemon_stamped_test on '^(TestA)$$')" \
-    "$(part daemon_ten_runs_test on '^(TestA)$$' -test.count=10)" \
-    "$(part daemon_plain_a_test auto '^(TestA)$$')"
-}
-extra="$(other_builds -l)"$'\n'
-run_check other_builds
-check "exits 0 while five parts run TestA again, each in a build or run shape of its own" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra="$(other_builds '')"$'\n'
-run_check other_builds_control
-check "the control: exits 1 once the part without inlining builds as daemon_group1_test does" "$(is "$status" 1)"
-check "the control names that part and daemon_group1_test" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_noinline_test, which run it in the same build")"
-check "the control names no other part" "$(is "$(grep -c . <<<"$out")" 1)"
-extra=
-rm "$root/$dir/basebuild.go"
-
-echo "case: rule 5 reads the tests each build compiles"
-printf '//go:build race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceTwin(t *testing.T) {}\n' \
-  > "$root/$dir/twin_race_test.go"
-printf '//go:build !race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceTwin(t *testing.T) {}\n' \
-  > "$root/$dir/twin_norace_test.go"
-defaults
-skip='^(TestA|TestRaceTwin|TestPackOne|TestPackTwo)$$'
-extra=$(
-  part daemon_twin_plain_test auto '^(TestRaceTwin)$$'
-  part daemon_group2_test on '^(TestRaceTwin)$$'
-  part daemon_group3_test on '^(TestRaceTwin)$$'
-)$'\n'
-run_check race_twin
-check "two race parts that name the race file's twin: exits 1" "$(is "$status" 1)"
-check "names the two race parts" \
-  "$(contains "$out" "^//$dir: TestRaceTwin is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-rm "$root/$dir/twin_race_test.go" "$root/$dir/twin_norace_test.go"
-defaults
-smoke_parts() {
-  printf '%s\n' "$(RULE_GOTAGS="$1" part daemon_group2_test on '^(TestSmoke)$$')" \
-    "$(RULE_GOTAGS="$1" part daemon_group3_test on '^(TestSmoke)$$')"
-}
-extra="$(smoke_parts '')"$'\n'
-run_check smoke_untagged
-check "two untagged parts that name the smoke file's test, which neither build compiles: exits 0" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra="$(smoke_parts smoke)"$'\n'
-run_check smoke_tagged
-check "the control: exits 1 once both parts build with the smoke tag" "$(is "$status" 1)"
-check "the control names the two parts" \
-  "$(contains "$out" "^//$dir: TestSmoke is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
-extra=
-
-echo "case: rule 5 compares a target with every other, whatever its tag is called, unless the tag changes the program"
-mkdir -p "$root/packages/daemon/internal/held"
-printf 'package held\n\nconst Name = "held"\n' > "$root/packages/daemon/internal/held/held.go"
-printf 'package daemon\n\nimport "example.com/daemon/internal/held"\n\nvar Name = held.Name\n' > "$root/$dir/daemon.go"
-tagged_a() {
-  defaults
-  extra="$(RULE_GOTAGS="$1" part daemon_other_tag_test on '^(TestA)$$')"$'\n'
-  run_check "$2"
-}
-tagged_file() {
-  printf '//go:build %s\n\npackage %s\n%s' "$1" "$2" "${4-}" > "$root/packages/daemon/internal/$3"
-}
-twice="^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_other_tag_test"
-tagged_file later daemon daemon/later_test.go $'\nimport "testing"\n\nfunc TestLater(t *testing.T) {}\n'
-for tag in later named_by_no_file; do
-  tagged_a "$tag" "tag_$tag"
-  check "a part with the tag $tag, which changes no file of the program, names an untagged part's test: exits 1" "$(is "$status" 1)"
-  check "$tag: names those two parts and nothing else" "$(is "$(grep -c . <<<"$out"):$(contains "$out" "$twice")" 1:true)"
-done
-extra="$(RULE_GOTAGS=later part daemon_other_tag_test on '^(TestB)$$')"$'\n'
-run_check tag_unskipped
-check "a part with such a tag that names a test the untagged runner does not skip: exits 1" "$(is "$status" 1)"
-check "names the runner and the part" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestB, which $pkg:daemon_other_tag_test runs by its -test.run in the same build")"
-extra="$(RULE_GOTAGS=later part daemon_other_tag_test on '^(TestLater)$$')"$'\n'
-run_check tag_own_test
-check "a part that names a test only its tag's build compiles: exits 0" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-while read -r change constraint package file; do
-  tagged_file "$constraint" "$package" "$file"
-  tagged_a later "tag_changes_$change"
-  check "the tag $change: another program, so exits 0" "$(is "$status:$out" 0:)"
-  rm "$root/packages/daemon/internal/$file"
-done <<'CHANGES'
-adds_a_file_to_the_package later daemon daemon/later.go
-adds_a_file_to_an_import later held held/later.go
-takes_a_file_out_of_an_import !later held held/plain.go
-takes_a_test_file_out !later daemon daemon/plain_test.go
-CHANGES
-tagged_file '!later' held held/plain_test.go
-tagged_a later tag_test_of_an_import
-check "a test file of an import is in no program of this package: exits 1" "$(is "$status" 1)"
-check "names the two parts" "$(contains "$out" "$twice")"
-tagged_file other daemon daemon/other.go
-for tags in later,other other,later; do
-  tagged_a "$tags" "tags_${tags/,/_}"
-  check "the tags $tags, one of which changes the program: exits 0" "$(is "$status:$out" 0:)"
-done
-extra="$(RULE_GOTAGS=later,other part daemon_other_tag_test on '^(TestA)$$')"$'\n'"$(RULE_GOTAGS=other part daemon_third_test on '^(TestA)$$')"$'\n'
-run_check tags_same_program
-check "the tag that changes nothing leaves a part with both tags in the build of the other tag: exits 1" "$(is "$status" 1)"
-check "names those two parts and nothing else" \
-  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_other_tag_test and $pkg:daemon_third_test")" 1:true)"
-tagged_file 'one || two' daemon daemon/either.go
-extra="$(RULE_GOTAGS=one part daemon_other_tag_test on '^(TestA)$$')"$'\n'"$(RULE_GOTAGS=two part daemon_third_test on '^(TestA)$$')"$'\n'
-run_check tags_same_change
-check "two tags that add one and the same file make one build: exits 1" "$(is "$status" 1)"
-check "names those two parts and nothing else" \
-  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_other_tag_test and $pkg:daemon_third_test")" 1:true)"
-rm -r "$root/packages/daemon/internal/held" "$root/$dir/daemon.go" "$root/$dir/later_test.go" "$root/$dir/other.go" "$root/$dir/either.go"
-extra=
-
-echo "case: each telemetry container part reserves 1,500 MB or more on its public target"
-telemetry_dir=packages/envoy/internal/dispatch/telemetry
-telemetry_pkg="//$telemetry_dir"
-mkdir -p "$root/$telemetry_dir"
-printf 'module example.com/envoy\n\ngo 1.21\n' > "$root/packages/envoy/go.mod"
-printf 'package telemetry\n\nimport "testing"\n\nfunc TestOneRecord(t *testing.T) {}\n\nfunc TestAnother(t *testing.T) {}\n\nfunc TestNoLoss(t *testing.T) {}\n' \
-  > "$root/$telemetry_dir/telemetry_test.go"
-telemetry_part() {
-  local name=$1 tags=$2 run=$3 inner_tags=${4:-ci-inner,manual}
-  RULE_SERVICE="$telemetry_pkg:${name}_service" rule "$telemetry_pkg:$name" timed_service_test - "$tags" \
-    "$telemetry_pkg:${name}_service,$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_service)" -test.run "$run"
-  RULE_TEST="$telemetry_pkg:${name}_run" rule "$telemetry_pkg:${name}_service" service_test - "manual,ci-service-inner" \
-    "$telemetry_pkg:${name}_inner" -test.run "$run"
-  rule "$telemetry_pkg:${name}_run" sh_test - "manual,ci-service-inner" "$telemetry_pkg:${name}_inner"
-  rule "$telemetry_pkg:${name}_inner" go_test auto "$inner_tags" \
-    "$telemetry_pkg:all_files" -test.run "$run"
-}
-defaults
-extra="$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
-run_check telemetry_no_parts
-check "an empty set of telemetry container parts exits 1" "$(is "$status" 1)"
-check "the error names the missing parts" "$(contains "$out" "$telemetry_pkg: no container parts were found")"
-extra=$(
-  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
-  telemetry_part telemetry_containers_1_test 'block-network' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500'
-)$'\n'
-run_check telemetry_missing_memory
-check "a reservation on the inner, but not the public part, exits 1" "$(is "$status" 1)"
-check "the error names the unreserved public part" \
-  "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
-check "the reserved part is not named" "$(is "$(grep -c . <<<"$out")" 1)"
-extra=$(
-  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
-  telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1499' '^(TestAnother)$$'
-)$'\n'
-run_check telemetry_small_memory
-check "a smaller reservation exits 1" "$(is "$status" 1)"
-check "the error names the part with the smaller reservation" \
-  "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
-extra=$(
-  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
-  telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$'
-  telemetry_part telemetry_containers_no_loss_test 'block-network,resources:memory:3000' '^(TestNoLoss)$$'
-  rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files"
-)$'\n'
-run_check telemetry_reserved
-check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"
-check "the control says nothing" "$(is "$out" "")"
-extra=
 
 fi
 
