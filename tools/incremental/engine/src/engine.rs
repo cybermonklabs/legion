@@ -22,6 +22,7 @@ use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found,
 };
+use crate::views::ViewNo;
 use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
@@ -1721,34 +1722,62 @@ impl<'a> Engine<'a> {
         self.reads.count_compared()
     }
 
-    /// Those of these units, each of which ran in this run while others were still to end, whose record has an answer of the
-    /// plug-in to a question of its own that is another one now, or that it does not give now. The run of a unit can say such
-    /// an answer itself. Then nobody asked the plug-in for it, and nothing says on what it rests: neither the order of the
-    /// units counts it, nor [`Engine::sees_another`]. So the plug-in is asked now, once for all of these. An answer that says
-    /// on what it rests is known to both from then on, and is not asked for again.
+    /// Those of these units, each of which has a result while others did something after it was decided, that rest on an answer
+    /// of the plug-in that is another one now, or that it does not give now, each with one such answer. The run of a unit can
+    /// say such an answer itself, and nobody asked the plug-in for it then. A unit can be kept or put back by an answer of which
+    /// the plug-in does not say on what it rests. Neither the order of the units counts such an answer, nor
+    /// [`Engine::sees_another`]. So the plug-in is asked now, once for all of these. An answer that says on what it rests is
+    /// known to both from then on, and is not asked for again. But where that is no path, as an output by its name or all that
+    /// this run made, neither sees that it changed, so it counts as one without. What a unit saw in part is compared here too.
     ///
-    /// What the run itself did not know is not asked: the next run runs the unit for that, whatever is said now. Where
+    /// Of a unit that ran, only questions of the plug-in's own count: whether it may be kept, and what it would ask, is for the
+    /// next run. What the run itself did not know is not asked: the next run runs the unit for that, whatever is said now. Where
     /// `is_asked`, what [`Engine::flush`] just asked for serves, since only the store was written after that.
     pub fn answered_otherwise(&mut self, units: &[Unit], is_asked: bool) -> Result<BTreeMap<String, Why>> {
         let facts = &self.store.facts;
+        let askers = units.iter().map(|unit| unit.asker.as_deref().map(|asker| self.today.asker(asker)));
+        let askers: Vec<Option<AskerNo>> = askers.collect();
+        let has_no_path = |question| {
+            matches!(facts.questions.get(question), Question::Output(..) | Question::View(_) | Question::Made(()))
+        };
         let mut open = Vec::new();
-        for unit in units {
-            let asker = unit.asker.as_deref().map(|asker| self.today.asker(asker));
-            let Some(record) = self.of_last(&unit.unit) else { continue };
+        let (mut lists, mut by_list) = (BTreeMap::<ViewNo, Vec<NoteNo>>::new(), Vec::new());
+        let mut of_askers: Map<Option<AskerNo>, Grounds> = Map::default();
+        for (unit, asker) in units.iter().zip(askers) {
+            let grounds = of_askers.entry(asker).or_insert_with(|| self.today.layered_grounds(facts, asker));
+            let of_run = self.ran_in_this(&unit.unit).map(|(_, record)| record);
+            let used = self.used(&unit.unit).filter(|_| of_run.is_none());
+            let is_used = used.is_some();
+            let Some(record) = of_run.or(used).or_else(|| self.of_last(&unit.unit).cloned()) else { continue };
+            // What it saw in part is in no question of its record, so nothing else compares that, whatever it is. Many units see
+            // the same list.
+            let sight = self.held.get(&unit.unit).map(|held| &held.sight);
+            if let Some(sight) = sight.filter(|sight| !sight.loose.is_empty())
+                && let Some(list) = sight.view.flatten()
+            {
+                lists.entry(list).or_insert_with(|| sight.loose.clone());
+                by_list.push((unit, list));
+            }
             let stands = record.standpoint.filter(|note| unit.standpoint.as_ref() == Some(facts.question(*note)));
-            let is_open = |note: &NoteNo| {
+            let mut is_open = |note: &NoteNo| {
                 let Note { question, answer, .. } = facts.notes.get(*note);
-                *answer != Answer::Unknown
-                    && matches!(facts.questions.get(*question), Question::Own(..))
-                    && !self.today.is_grounded(asker, *question)
+                let is_asked = match facts.questions.get(*question) {
+                    Question::Own(..) => true,
+                    Question::MayKeep(_) | Question::Asks(_) => is_used,
+                    _ => false,
+                };
+                is_asked
+                    && *answer != Answer::Unknown
+                    && (!self.today.is_grounded(asker, *question) || grounds.have(*question, has_no_path))
             };
             let notes = record.notes.iter().flat_map(|list| list.iter()).filter(|note| is_open(note));
             open.extend(notes.map(|note| (unit, asker, stands, *note)));
         }
-        if open.is_empty() || self.plugin.is_none() {
+        if open.is_empty() && lists.is_empty() || self.plugin.is_none() {
             return Ok(BTreeMap::new());
         }
-        let notes = open.iter().flat_map(|(.., stands, note)| stands.iter().chain([note]));
+        let notes =
+            open.iter().flat_map(|(.., stands, note)| stands.iter().chain([note])).chain(lists.values().flatten());
         let all: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
         self.begin_looks()?;
         if !is_asked {
@@ -1766,6 +1795,13 @@ impl<'a> Engine<'a> {
                 _ => otherwise.push((unit, asker, note)),
             }
         }
+        let is_same =
+            |note: &NoteNo| matches!(self.state(self.store.facts.notes.get(*note)), State::Holds | State::SameForAll);
+        let others: BTreeMap<ViewNo, NoteNo> = lists
+            .iter()
+            .filter_map(|(list, notes)| Some((*list, *notes.iter().find(|note| !is_same(note))?)))
+            .collect();
+        otherwise.extend(by_list.into_iter().filter_map(|(unit, list)| Some((unit, None, *others.get(&list)?))));
         let mut asks: BTreeMap<AskerNo, BTreeSet<QuestionNo>> = BTreeMap::new();
         for (_, asker, note) in &of_askers {
             asks.entry(*asker).or_default().insert(self.store.facts.notes.get(*note).question);

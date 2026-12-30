@@ -199,9 +199,11 @@ Your program lives until the engine ends, so it can keep workers warm between re
   Standard error then says once `<unit>: its record is not used: …` or what changed, and that the next run starts the unit.
   What a unit wrote itself never starts it again, and neither does a directory in which another unit made something.
 
-- An answer that the run gives to one of your own questions counts until the end of the whole run.
-  Where other units ended after this one, the engine asks your program that question before the run ends, unless you said on what the answer rests.
-  Where you give another answer then, or do not know, the next run starts the unit, and this one says so.
+- An answer of yours counts until the end of the whole run, whether the run of a unit gave it or the unit was kept or put back by it.
+  Where other units ended after this one was decided, the engine asks your program that question again before the run ends, unless you said on which files and directories all of the answer rests.
+  It asks for all units together, and each question once.
+  Where you give another answer then, or do not know, a unit that did not run in this run is decided again, so it runs in it.
+  One that ran is started by the next run, and this one says so.
 
 - Something can come and go again while the unit runs, and the engine then finds the same as before.
   Where it cannot rule that out, only an answer that the run gives makes a record that is used.

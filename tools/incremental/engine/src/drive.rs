@@ -426,6 +426,8 @@ struct Settled {
     settled: usize,
     /// How many had one when the last of this one and of those that it made got it.
     with_made: usize,
+    /// How many had one when this one last ran or was put back in this pass, itself included. `None` where it did neither.
+    did: Option<usize>,
 }
 
 struct Drive<'a, 'b> {
@@ -654,18 +656,18 @@ impl<'a, 'b> Drive<'a, 'b> {
         Ok(reads.iter().all(|(unit, others)| others.iter().all(|other| is_before(unit, other))))
     }
 
-    /// The units that ran, and of which the plug-in says something else now than their run did
+    /// The units that have a result, and of which the plug-in says something else now than when they ran or were kept
     /// ([`Engine::answered_otherwise`]). Only where another one did something after it was decided can that be. Such a unit is
-    /// decided again: where the answer rests on what another one made it starts again, and else the run says that the next one
-    /// starts it.
+    /// decided again, so one that did not run does. One that ran starts again where the answer rests on what another one made,
+    /// and once at most. Else the run says that the next one starts it.
     fn answered_otherwise(&mut self, is_asked: bool) -> Result<BTreeMap<String, Why>> {
-        let did = |one: &&Settled| one.end.did_something();
-        let mut ends: Vec<usize> = self.settled.values().filter(did).map(|one| one.settled).collect();
+        let mut ends: Vec<usize> = self.settled.values().filter_map(|one| one.did).collect();
         ends.sort_unstable();
-        let is_open = |(unit, one): &(&String, &Settled)| {
-            // Its own end is one of those after its decision.
+        let is_open = |(_, one): &(&String, &Settled)| {
             let after = ends.len() - ends.partition_point(|end| *end <= one.decided);
-            matches!(one.end, End::Ran(..)) && after > 1 && !self.twice.contains(*unit)
+            // Its own end can be one of those. Where it was decided again after that and kept, it is not.
+            let itself = usize::from(one.did.is_some_and(|did| did > one.decided));
+            one.end.is_good() && after > itself
         };
         let open = self.settled.iter().filter(is_open).filter_map(|(unit, _)| self.plan.unit(unit).cloned());
         let open: Vec<Unit> = open.collect();
@@ -747,7 +749,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                     && self.held_late.insert(unit.unit.clone());
                 if !self.twice.contains(&unit.unit) && (is_otherwise || is_again) {
                     let why = if is_otherwise {
-                        "the plug-in, which answers otherwise now than its run saw".to_owned()
+                        "the plug-in, which answers otherwise now than it did for it".to_owned()
                     } else {
                         let late: Vec<&str> = late.iter().copied().collect();
                         format!("{}, which wrote where it reads after it was decided", late.join(", "))
@@ -965,18 +967,18 @@ impl<'a, 'b> Drive<'a, 'b> {
             End::Ran(..) => drop(self.failed.remove(&unit.unit)),
             _ => {}
         }
-        let one = match (self.settled.remove(&unit.unit), end) {
+        let before = self.settled.remove(&unit.unit);
+        let did = (end.did_something() && !stays).then_some(self.count);
+        let did = did.or_else(|| before.as_ref()?.did);
+        let one = match (before, end) {
             (Some(before), End::Kept(_)) if before.end.is_good() => Settled { decided, ..before },
-            (Some(before), End::Failed(..)) if stays && matches!(before.end, End::Failed(..)) => {
-                Settled { decided, ..before }
-            }
             (_, end) => {
                 for maker in self.plan.makers(&unit.unit) {
                     if let Some(maker) = self.settled.get_mut(maker) {
                         maker.with_made = self.count;
                     }
                 }
-                Settled { end, decided, settled: self.count, with_made: self.count }
+                Settled { end, decided, settled: self.count, with_made: self.count, did }
             }
         };
         self.settled.insert(unit.unit.clone(), one);
