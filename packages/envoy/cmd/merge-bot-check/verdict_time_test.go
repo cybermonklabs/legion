@@ -122,7 +122,8 @@ func TestVerdictTimeReplayLabelsFrom(t *testing.T) {
 		{"same spelling", "2026-12-08T00:00:00Z", 0, "PASS: verdict-time"},
 		{"same instant", "2026-12-08T01:00:00+01:00", 0, "PASS: verdict-time"},
 		{"different instant", "2026-12-08T01:00:01+01:00", 3, `UNKNOWN: --labels-from="2026-12-08T01:00:01+01:00" differs from recorded "2026-12-08T00:00:00Z"`},
-		{"explicitly empty", "", 2, "--labels-from"},
+		{"explicitly empty against recorded cutoff", "", 3, `UNKNOWN: --labels-from="" differs from recorded "2026-12-08T00:00:00Z"`},
+		{"malformed time", "not-a-time", 2, "--labels-from"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, output := runVerdict(t, "--from-file", record, "--labels-from", tc.value)
@@ -134,6 +135,24 @@ func TestVerdictTimeReplayLabelsFrom(t *testing.T) {
 			wantVerdict(t, tc.name, code, output, tc.code, tc.want)
 		})
 	}
+}
+
+func TestVerdictTimeReplayWithoutLabelsFrom(t *testing.T) {
+	t.Parallel()
+	fixture := verdictRecordWithLabelCoverage(t, "pass")
+	data, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "record.json")
+	if err := os.WriteFile(record, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, output := runVerdict(t, "--from-file", record)
+	wantVerdict(t, "omitted cutoff", code, output, 0, "PASS: verdict-time")
+	code, output = runVerdict(t, "--from-file", record, "--labels-from=")
+	t.Logf("exit %d: %s", code, output)
+	wantVerdict(t, "explicitly unset cutoff", code, output, 0, "PASS: verdict-time")
 }
 
 func TestVerdictTimeReplayInvalidSelectors(t *testing.T) {

@@ -144,11 +144,15 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	}{
 		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "cybermonklabs/legion"`},
 		{"run", []string{"--run", "100"}, 3, `UNKNOWN: --run "100" differs from the recorded run "51271110132"`},
-		{"run_zero", []string{"--run=0"}, 3, `UNKNOWN: --run "0" differs from the recorded run "51271110132"`},
+		{"run_zero", []string{"--run=0"}, 2, "--run must be a positive workflow run ID"},
+		{"run_negative", []string{"--run=-1"}, 2, "--run must be a positive workflow run ID"},
 		{"attempt", []string{"--attempt", "2"}, 3, `UNKNOWN: --attempt "2" differs from the recorded attempt "1"`},
-		{"attempt_zero", []string{"--attempt=0"}, 3, `UNKNOWN: --attempt "0" differs from the recorded attempt "1"`},
+		{"attempt_zero", []string{"--attempt=0"}, 2, "--attempt must be a positive run attempt number"},
+		{"attempt_negative", []string{"--attempt=-1"}, 2, "--attempt must be a positive run attempt number"},
 		{"members", []string{"--members", "12270@" + incidentMember}, 3, `UNKNOWN: --members "12270@` + incidentMember + `" differs from the recorded members "12269@` + incidentMember + `"`},
-		{"members_empty", []string{"--members="}, 3, `UNKNOWN: --members "" with recorded members "12269@` + incidentMember + `"`},
+		{"members_zero", []string{"--members", "0@" + incidentMember}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
+		{"members_negative", []string{"--members", "-1@" + incidentMember}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
+		{"members_empty", []string{"--members="}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
 		{"matching", []string{"--repo", "CYBERMONKLABS/LEGION", "--run", "51271110132", "--attempt", "1", "--members", "12269@" + incidentMember}, 0, "PASS: cause"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

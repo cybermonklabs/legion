@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func stagingCommand() subcommand {
@@ -30,7 +30,7 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		fs.StringVar(&o.buildStep, "build-step", "", "exact work step for a historical staging window without a recorded work step")
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
-		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as "+conflicts.GitHubStagingRefs+"; refuses --run and --sha")
+		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window of pushes under refs/heads/<prefix> in GitHub's repository activity, such as staging/ (refuses --run and --sha)")
 		fs.StringVar(&o.since, "since", "", "with --ref-prefix, the window's start, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "with --ref-prefix, the window's end, RFC 3339, after --since")
 		botFlags(fs, o)
@@ -257,6 +257,16 @@ func stagingCacheMatches(name string, singleJob bool) bool {
 	return strings.HasPrefix(name, cacheArtifact)
 }
 
+func stagingJobCountError(r *stagingRecord) error {
+	switch {
+	case r.JobsTotal == nil:
+		return fmt.Errorf("run %d's attempt-1 jobs record no total_count, so the list may be partial", r.Run.ID)
+	case *r.JobsTotal != len(r.Jobs):
+		return fmt.Errorf("run %d's attempt-1 jobs list %d of their total_count %d", r.Run.ID, len(r.Jobs), *r.JobsTotal)
+	}
+	return nil
+}
+
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
 	bot := suppliedBot(o)
 	r.Actions, r.ForbidJob, r.Bot = o.actions, o.forbidJob, &bot
@@ -303,8 +313,11 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		}
 	}
 	var err error
-	r.Jobs, err = c.jobs(ctx, o.repo, o.run)
+	r.Jobs, r.JobsTotal, err = c.windowJobs(ctx, o.repo, o.run)
 	if err != nil {
+		return err
+	}
+	if err := stagingJobCountError(r); err != nil {
 		return err
 	}
 	if len(r.Jobs) == 0 {
@@ -360,8 +373,14 @@ func checkStaging(r *stagingRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
-	if len(r.Jobs) == 0 {
+	countErr := stagingJobCountError(r)
+	switch {
+	case r.JobsTotal != nil && countErr != nil:
+		out.unread("%v", countErr)
+	case len(r.Jobs) == 0:
 		out.unread("run %d enumerated no attempt-1 jobs", r.Run.ID)
+	}
+	if len(r.Jobs) == 0 {
 		return out
 	}
 	expected := r.ExpectedSHA
@@ -490,7 +509,11 @@ func splitStagingCacheJobs(out *result, r *stagingRecord, buildStep string) (map
 		return nil, false
 	}
 	expected := map[string]string{}
-	complete := true
+	countErr := stagingJobCountError(r)
+	if r.JobsTotal == nil {
+		out.unread("%v", countErr)
+	}
+	complete := countErr == nil
 	for _, j := range r.Jobs {
 		name, err := splitStagingCacheArtifact(j, buildStep)
 		if err != nil {
@@ -511,8 +534,18 @@ func splitStagingCacheArtifact(j job, buildStep string) (string, error) {
 		return "", errors.New("records no steps")
 	}
 	var work *runStep
-	for i := range j.Steps {
-		step := &j.Steps[i]
+	steps := slices.Clone(j.Steps)
+	slices.SortFunc(steps, func(a, b runStep) int { return cmp.Compare(a.Number, b.Number) })
+	for i := range steps {
+		step := &steps[i]
+		switch {
+		case step.Number <= 0:
+			return "", fmt.Errorf("records no positive number for step %q", step.Name)
+		case i > 0 && step.Number == steps[i-1].Number:
+			return "", fmt.Errorf("repeats step number %d", step.Number)
+		case step.Number != i+1:
+			return "", fmt.Errorf("is missing step number %d before recorded step %d", i+1, step.Number)
+		}
 		switch step.Name {
 		case "":
 			return "", errors.New("records a step with no name")

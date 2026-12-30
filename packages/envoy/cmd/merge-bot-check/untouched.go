@@ -39,7 +39,8 @@ func untouchedCommand() subcommand {
 	}
 	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
 		return validateReplayArguments(fs,
-			replayArgument{"run", o.run != 0, "be a positive workflow run ID"},
+			replayArgument{"run", o.run > 0, "be a positive workflow run ID"},
+			replayArgument{"self", o.self > 0, "be a positive check run ID"},
 			replayArgument{"base", o.base != "", "name a comparison base"},
 			replayArgument{"head", o.head != "", "name the tested commit"},
 		)
@@ -122,7 +123,10 @@ type runJob struct {
 }
 
 type runStep struct {
-	Name       string  `json:"name"`
+	Name string `json:"name"`
+	// Number is GitHub's step number. A gap in a job's numbers means a step is missing from the
+	// record, which a step list alone cannot show.
+	Number     int     `json:"number,omitempty"`
 	Status     string  `json:"status"`
 	Conclusion *string `json:"conclusion"`
 }

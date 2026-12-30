@@ -33,6 +33,20 @@ func causeCommand() subcommand {
 		o.members, err = parseCauseMembers(fs.Lookup("members").Value.String())
 		return err
 	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if err := validateReplayArguments(fs,
+			replayArgument{"run", o.run > 0, "be a positive workflow run ID"},
+			replayArgument{"attempt", o.attempt > 0, "be a positive run attempt number"},
+		); err != nil {
+			return err
+		}
+		if !suppliedFlag(fs, "members") {
+			return nil
+		}
+		var err error
+		o.members, err = parseCauseMembers(fs.Lookup("members").Value.String())
+		return err
+	}
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*causeRecord)
 		if o.fromFile != "" {
@@ -59,7 +73,7 @@ func parseCauseMembers(value string) ([]causeMember, error) {
 		n, head, found := strings.Cut(word, "@")
 		number, err := strconv.Atoi(n)
 		if !found || err != nil || number <= 0 || len(head) != 40 || strings.Trim(head, "0123456789abcdef") != "" || seen[number] {
-			return nil, fmt.Errorf("--members must list distinct pull requests as number@full-commit-SHA")
+			return nil, errors.New("--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers")
 		}
 		seen[number] = true
 		members = append(members, causeMember{number, head})
@@ -93,10 +107,7 @@ func prepareCauseSelectors(r *causeRecord, o options, fs *flag.FlagSet) error {
 		return nil
 	}
 	supplied := fs.Lookup("members").Value.String()
-	members, err := parseCauseMembers(supplied)
-	if err != nil {
-		return fmt.Errorf("--members %q with recorded members %q: %w", supplied, r.Members, err)
-	}
+	members := o.members
 	if r.Members == "" {
 		if len(r.Changes) != 0 {
 			recordedNumbers := make([]int, len(r.Changes))
@@ -129,9 +140,6 @@ func replayNumberSelector[T int | int64](recorded *T, supplied T, fs *flag.FlagS
 		return nil
 	}
 	if *recorded == 0 {
-		if supplied <= 0 {
-			return fmt.Errorf("--%s %q must be positive", name, strconv.FormatInt(int64(supplied), 10))
-		}
 		*recorded = supplied
 		return nil
 	}

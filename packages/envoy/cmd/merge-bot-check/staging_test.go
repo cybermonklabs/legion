@@ -92,11 +92,12 @@ func stagingVariantWithSteps(t *testing.T, name string) string {
 	if name == "synthetic-pass" {
 		return filepath.Join("testdata", "staging", "synthetic-pass.json")
 	}
-	steps := map[int64][]runStep{9: {ranStep("Check title", "success")}}
+	steps := map[int64][]runStep{9: {firstStagingStep("Check title")}}
 	for _, j := range readFixture[stagingRecord](t, "staging", "synthetic-pass").Jobs {
 		steps[j.ID] = j.Steps
 	}
 	r := readFixture[stagingRecord](t, "staging", name)
+	r.JobsTotal = new(len(r.Jobs))
 	for i := range r.Jobs {
 		j := &r.Jobs[i]
 		j.Steps = steps[j.ID]
@@ -168,6 +169,10 @@ func TestStagingReplayRejectsUnsupportedOrInvalidSelectors(t *testing.T) {
 	}
 }
 
+func firstStagingStep(name string) runStep {
+	return runStep{Name: name, Status: "completed", Conclusion: new("success"), Number: 1}
+}
+
 func TestStagingSplitCacheCoversEachLeg(t *testing.T) {
 	const x86 = "bazel-bep-test-x86_64-1"
 	const armEmpty = "bazel-bep-test-arm64-2"
@@ -184,12 +189,14 @@ func TestStagingSplitCacheCoversEachLeg(t *testing.T) {
 		{"job present without its empty marker", armEmpty, "", job{}, 3, "no " + armEmpty + " artifact for job test-arm64 (2)"},
 		{"unrelated artifact cannot fill the gap", x86, "bazel-bep-unrelated-1", job{}, 3, "no " + x86 + " artifact for job test-x86_64 (1)"},
 		{"unmatched artifact beside a complete set", "", "bazel-bep-unrelated-1", job{}, 3, "artifact bazel-bep-unrelated-1 has no matching split Bazel job"},
-		{"another named leg without its artifact", "", "", job{ID: 501, Name: "test-linux (3)", Steps: []runStep{ranStep("Build and test", "success")}}, 3,
+		{"another named leg without its artifact", "", "", job{ID: 501, Name: "test-linux (3)", Steps: []runStep{firstStagingStep("Build and test")}}, 3,
 			"no bazel-bep-test-linux-3 artifact for job test-linux (3)"},
-		{"renamed leg without its artifact", "", "", job{ID: 501, Name: "Test Linux (3)", Steps: []runStep{ranStep("Build and test", "success")}}, 3,
+		{"renamed leg without its artifact", "", "", job{ID: 501, Name: "Test Linux (3)", Steps: []runStep{firstStagingStep("Build and test")}}, 3,
 			`job "Test Linux (3)" (501) ran "Build and test", but its artifact name cannot be determined`},
 		{"job without steps", "", "", job{ID: 501, Name: "Test Linux"}, 3, `job "Test Linux" (501) records no steps`},
-		{"job with a matrix name and no work step", "", "", job{ID: 501, Name: "lint (3)", Steps: []runStep{ranStep("Check formatting", "success")}}, 0, "PASS: staging"},
+		{"job with a matrix name and no work step", "", "", job{ID: 501, Name: "lint (3)", Steps: []runStep{firstStagingStep("Check formatting")}}, 0, "PASS: staging"},
+		{"job named lint ran the work step", "", "", job{ID: 501, Name: "lint (1)", Steps: []runStep{firstStagingStep("Build and test")}}, 3,
+			"no bazel-bep-lint-1 artifact for job lint (1)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
@@ -223,6 +230,83 @@ func TestStagingSplitCacheCoversEachLeg(t *testing.T) {
 	}
 }
 
+func TestStagingReplayRejectsIncompleteSplitJobEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]any, []any, map[string]any)
+		want string
+	}{
+		{"missing work step and artifact", func(_ map[string]any, _ []any, leg map[string]any) {
+			steps := leg["steps"].([]any)
+			leg["steps"] = []any{steps[0], steps[2]}
+		}, `run 101's job "test-x86_64 (1)" (8) is missing step number 2 before recorded step 3`},
+		{"missing job and artifact", func(record map[string]any, jobs []any, _ map[string]any) {
+			record["jobs"] = jobs[:6]
+		}, "run 101's attempt-1 jobs list 6 of their total_count 7"},
+		{"no jobs returned despite a reported count", func(record map[string]any, jobs []any, _ map[string]any) {
+			record["jobs"] = jobs[:0]
+		}, "run 101's attempt-1 jobs list 0 of their total_count 7"},
+		{"missing total count", func(record map[string]any, _ []any, leg map[string]any) {
+			delete(record, "jobs_total_count")
+			leg["steps"] = []any{map[string]any{"name": "Check formatting", "number": 1, "status": "completed", "conclusion": "success"}}
+		}, "run 101's attempt-1 jobs record no total_count, so the list may be partial"},
+		{"missing step number", func(_ map[string]any, _ []any, leg map[string]any) {
+			step := leg["steps"].([]any)[0].(map[string]any)
+			delete(step, "number")
+			leg["steps"] = []any{step}
+		}, `run 101's job "test-x86_64 (1)" (8) records no positive number for step "Set up job"`},
+		{"duplicate step number", func(_ map[string]any, _ []any, leg map[string]any) {
+			steps := leg["steps"].([]any)
+			step := steps[2].(map[string]any)
+			step["number"] = 1
+			leg["steps"] = []any{steps[0], step}
+		}, `run 101's job "test-x86_64 (1)" (8) repeats step number 1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := recordedJSON(t, "testdata/staging/synthetic-pass.json")
+			jobs := record["jobs"].([]any)
+			leg := jobs[len(jobs)-1].(map[string]any)
+			caches := record["caches"].(map[string]any)
+			if len(jobs) != 7 || record["jobs_total_count"] != float64(7) ||
+				leg["name"] != "test-x86_64 (1)" || caches["bazel-bep-test-x86_64-1"] == nil {
+				t.Fatal("the control requires seven jobs and the last leg's artifact")
+			}
+			tc.edit(record, jobs, leg)
+			delete(caches, "bazel-bep-test-x86_64-1")
+			b, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "staging.json")
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+			want := "UNKNOWN: " + tc.want + "\n"
+			if code != 3 || stdout.Len() != 0 || stderr.String() != want {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want exit 3 and %q", code, &stdout, &stderr, want)
+			}
+			t.Logf("exit %d, stderr %q", code, &stderr)
+		})
+	}
+}
+
+func TestStagingHelpUsesGenericRefPrefixExample(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"staging", "--help"}, &stdout, &stderr)
+	for line := range strings.SplitSeq(stderr.String(), "\n") {
+		if strings.Contains(line, "pushes under refs/heads/<prefix>") {
+			if code != 0 || !strings.Contains(line, "such as staging/") || strings.Contains(line, "automation/merge-bot/") {
+				t.Fatalf("exit %d, help %q, want a generic staging/ example", code, strings.TrimSpace(line))
+			}
+			t.Logf("exit %d, help %q", code, strings.TrimSpace(line))
+			return
+		}
+	}
+	t.Fatalf("exit %d, help has no ref-prefix description: %s", code, &stderr)
+}
+
 func TestStagingRejectsExtraJobsWhenOnlyTheSingleJobIsConfigured(t *testing.T) {
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	r.Actions.SingleJob = r.Actions.VerdictJob
@@ -242,6 +326,7 @@ func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 	verdict := r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == "ci-ok" })]
 	verdict.Name = "ci"
 	r.Jobs = []job{verdict}
+	r.JobsTotal = nil
 	cache := r.Caches["bazel-bep-test-arm64-1"]
 	cache.Invocations[0].BEPComplete = true
 	r.Caches = map[string]stagingCache{"bazel-bep": cache}

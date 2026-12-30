@@ -179,14 +179,33 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	if len(collected.Jobs) != 7 {
 		t.Fatalf("record holds %d jobs, want all 7", len(collected.Jobs))
 	}
-	wantSteps := []string{"Select affected targets", "Check file names", "Judge jobs", "Run Go tests", "Build and test", "Build and test", "Build and test"}
+	raw := recordedJSON(t, record)
+	if got := raw["jobs_total_count"]; got != float64(7) {
+		t.Errorf("recorded jobs_total_count = %v, want GitHub's 7", got)
+	}
+	rawJobs := raw["jobs"].([]any)
+	wantSteps := [][]string{
+		{"Select affected targets"}, {"Check file names"}, {"Judge jobs"}, {"Run Go tests"},
+		{"Build and test"}, {"Build and test"}, {"Set up job", "Build and test", "Complete job"},
+	}
 	for i, j := range collected.Jobs {
-		if len(j.Steps) != 1 || j.Steps[0].Name != wantSteps[i] || j.Steps[0].Status != "completed" ||
-			j.Steps[0].Conclusion == nil || *j.Steps[0].Conclusion != "success" {
-			t.Fatalf("recorded job %d steps = %+v, want the completed %q step", j.ID, j.Steps, wantSteps[i])
+		if len(j.Steps) != len(wantSteps[i]) {
+			t.Fatalf("recorded job %d steps = %+v, want %q", j.ID, j.Steps, wantSteps[i])
+		}
+		rawSteps := rawJobs[i].(map[string]any)["steps"].([]any)
+		for k, step := range j.Steps {
+			if step.Name != wantSteps[i][k] || step.Status != "completed" ||
+				step.Conclusion == nil || *step.Conclusion != "success" {
+				t.Errorf("recorded job %d step %d = %+v, want completed %q", j.ID, k+1, step, wantSteps[i][k])
+			}
+			if got := rawSteps[k].(map[string]any)["number"]; got != float64(k+1) {
+				t.Errorf("recorded job %d step %q number = %v, want %d", j.ID, step.Name, got, k+1)
+			}
 		}
 	}
-	t.Log("recorded the completed steps of all 7 attempt-1 jobs")
+	if !t.Failed() {
+		t.Log("recorded total_count 7 and every step number for all 7 attempt-1 jobs")
+	}
 	if len(collected.Caches) != len(fixture.Caches) || collected.LatestAttempt != fixture.LatestAttempt {
 		t.Fatalf("record holds %d cache artifacts at latest attempt %d, want %d at %d: %v", len(collected.Caches), collected.LatestAttempt, len(fixture.Caches), fixture.LatestAttempt, collected.Caches)
 	}
@@ -205,6 +224,44 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+}
+
+func TestStagingLiveRecordsIncompleteAttemptJobList(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	handler := stagingLiveHandler(t, fixture)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/runs/101/attempts/1/jobs" {
+			handler(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"total_count": 7, "jobs": fixture.Jobs[:6]}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "partial.json")
+	args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--repo", "acme/widgets",
+		"--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", path}
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), append(args, legionBotFlags()...), &stdout, &stderr)
+	if code != 3 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "total_count") {
+		t.Fatalf("live exit %d, stdout %q, stderr %q, want UNKNOWN naming total_count", code, &stdout, &stderr)
+	}
+	t.Logf("live exit %d, stderr %q", code, &stderr)
+	record := recordedJSON(t, path)
+	if got := record["jobs_total_count"]; got != float64(7) {
+		t.Errorf("recorded jobs_total_count = %v, want GitHub's 7", got)
+	}
+	if jobs, ok := record["jobs"].([]any); !ok || len(jobs) != 6 {
+		t.Errorf("recorded %d jobs, want the 6 GitHub returned", len(jobs))
+	}
+	liveDiagnostic := stderr.String()
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+	if code != 3 || stdout.Len() != 0 || stderr.String() != liveDiagnostic {
+		t.Errorf("replay exit %d, stdout %q, stderr %q, want exit 3 and %q", code, &stdout, &stderr, liveDiagnostic)
 	}
 }
 

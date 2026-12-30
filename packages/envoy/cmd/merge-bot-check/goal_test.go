@@ -374,6 +374,79 @@ func TestGoalReplaySelectors(t *testing.T) {
 	})
 }
 
+func TestGoalReplayVerifiesJobMinutesFile(t *testing.T) {
+	legacy := goalWeekRecord(t)
+	legacy.JobMinutes = goalJobMinutesFor(legacy, nil)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var same bytes.Buffer
+	if err := json.Indent(&same, legacy.JobMinutes, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	different := goalJobMinutesFor(legacy, func(doc *goalJobMinutesDoc) {
+		doc.Windows[1].JobMinutes = new(int64(901))
+	})
+	for name, content := range map[string][]byte{" ": same.Bytes(), "different.json": different, "invalid.json": []byte("{")} {
+		if err := os.WriteFile(name, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, path, want string
+		code             int
+		hasMinutes       bool
+	}{
+		{"different contents", "different.json", `--job-minutes-file="different.json" differs from job_minutes in --from-file="record.json"`, 3, true},
+		{"missing file", "missing.json", "--job-minutes-file missing.json cannot be read", 3, true},
+		{"invalid JSON", "invalid.json", "--job-minutes-file invalid.json is not JSON", 3, true},
+		{"one-space filename", " ", "runner job-minutes, the window: 900 over 30 runs", 0, true},
+		{"no embedded minutes", "missing.json", "runner job-minutes, the window: UNKNOWN (no --job-minutes-file was given)", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := *legacy
+			if !tc.hasMinutes {
+				record.JobMinutes = nil
+			}
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile("record.json", data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			saved := filepath.Join(t.TempDir(), "saved.json")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"goal", "--from-file", "record.json", "--job-minutes-file", tc.path, "--record", saved}, &stdout, &stderr)
+			g := goalReplay{code: code, stdout: stdout.String(), stderr: stderr.String()}
+			t.Logf("exit %d: %s", code, g.report())
+			if code != 2 {
+				data, err := os.ReadFile(saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var replayed goalRecord
+				if err := json.Unmarshal(data, &replayed); err != nil {
+					t.Fatal(err)
+				}
+				var wantPath string
+				if tc.code == 0 {
+					wantPath = tc.path
+				}
+				if replayed.JobMinutesFile != wantPath {
+					t.Errorf("saved job_minutes_file = %q, want %q", replayed.JobMinutesFile, wantPath)
+				}
+				if !bytes.Equal(replayed.JobMinutes, record.JobMinutes) {
+					var compact bytes.Buffer
+					if err := json.Compact(&compact, replayed.JobMinutes); err != nil || !bytes.Equal(compact.Bytes(), record.JobMinutes) {
+						t.Errorf("saved job_minutes changed: %s", replayed.JobMinutes)
+					}
+				}
+			}
+			checkGoalReplay(t, g, fixtureCase{tc.name, tc.code, tc.want})
+		})
+	}
+}
+
 func TestGoalReplayCacheSelectors(t *testing.T) {
 	t.Parallel()
 	record := goalWeekRecord(t)

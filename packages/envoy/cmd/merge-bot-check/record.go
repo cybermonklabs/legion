@@ -134,8 +134,11 @@ type stagingRecord struct {
 	Run           workflowRun             `json:"run"`
 	LatestAttempt int                     `json:"latest_attempt"`
 	Jobs          []job                   `json:"jobs"`
-	Caches        map[string]stagingCache `json:"caches"`
-	Window        *stagingWindowRecord    `json:"-"`
+	// JobsTotal is GitHub's own total_count of the attempt's jobs. Without it a job missing from
+	// the record and a job that never ran read the same, so a split leg could vanish unseen.
+	JobsTotal *int                    `json:"jobs_total_count,omitempty"`
+	Caches    map[string]stagingCache `json:"caches"`
+	Window    *stagingWindowRecord    `json:"-"`
 }
 
 type pullRequest struct {

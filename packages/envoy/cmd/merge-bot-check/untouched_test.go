@@ -126,8 +126,10 @@ func TestUntouchedRejectsConflictingReplaySelectors(t *testing.T) {
 		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "acme/widgets"`},
 		{"run", []string{"--run", "101"}, 3, `UNKNOWN: --run "101" differs from the recorded run "100"`},
 		{"run_zero", []string{"--run=0"}, 2, "--run must be a positive workflow run ID"},
+		{"run_negative", []string{"--run=-1"}, 2, "--run must be a positive workflow run ID"},
 		{"self", []string{"--self", "11"}, 3, `UNKNOWN: --self "11" differs from the recorded self "1"`},
-		{"self_zero", []string{"--self=0"}, 3, `UNKNOWN: --self "0" differs from the recorded self "1"`},
+		{"self_zero", []string{"--self=0"}, 2, "--self must be a positive check run ID"},
+		{"self_negative", []string{"--self=-1"}, 2, "--self must be a positive check run ID"},
 		{"base", []string{"--base", "other-base"}, 3, `UNKNOWN: --base "other-base" differs from the recorded base "base"`},
 		{"base_empty", []string{"--base="}, 2, "--base must name a comparison base"},
 		{"head", []string{"--head", "HEAD"}, 3, `UNKNOWN: --head "HEAD" differs from the recorded head "head"`},
@@ -159,13 +161,13 @@ func TestUntouchedFillsMissingReplaySelectors(t *testing.T) {
 		code  int
 		want  string
 	}{
-		{"legacy", []string{"--run=100", "--base=base", "--head=head"}, 0, "every failed target of run 100 is one the group's change from base does not reach"},
+		{"legacy", []string{"--run=100", "--self=1", "--base=base", "--head=head"}, 0, "every failed target of run 100 is one the group's change from base does not reach"},
 		{"run_zero", []string{"--run=0", "--base=base"}, 2, "--run must be a positive workflow run ID"},
 		{"head_empty", []string{"--head=", "--base=base"}, 2, "--head must name the tested commit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := untouchedFixture()
-			r.Run, r.Change.Base, r.Change.Head = 0, "", ""
+			r.Run, r.Self, r.Change.Base, r.Change.Head = 0, 0, "", ""
 			code, text := runUntouched(t, r, tc.flags...)
 			t.Logf("exit %d\n%s", code, text)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)

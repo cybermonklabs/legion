@@ -23,7 +23,7 @@ func verdictTimeCommand() subcommand {
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 		fs.StringVar(&o.verdictTime.Branch, "branch", "", "branch the bot merges into, without refs/heads/; required for a live run")
 		fs.Int64Var(&o.verdictTime.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that posts the bot check and writes the "+heldLabel+" label; required for a live run")
-		fs.StringVar(&o.verdictTime.LabelsFrom, "labels-from", "", "RFC 3339 time from which this Dispatch serves the label-write journal; a day that ended at or before it expects no label write, a later day whose labels route answers 404 is UNKNOWN, and without this setting so is any day whose route answers 404")
+		fs.StringVar(&o.verdictTime.LabelsFrom, "labels-from", "", "RFC 3339 time from which this Dispatch serves the label-write journal, or empty for no cutoff. A day that ended at or before the cutoff expects no label write. A 404 from the labels route gives UNKNOWN for a later day or when the cutoff is unset.")
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
@@ -32,11 +32,12 @@ func verdictTimeCommand() subcommand {
 		return o.verdictTime.validate()
 	}
 	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		_, labelsFromErr := o.verdictTime.labelsFrom()
 		return validateReplayArguments(fs,
 			replayArgument{"day", validReplayTime(o.day, time.DateOnly), "be YYYY-MM-DD"},
 			replayArgument{"branch", validBranch(o.verdictTime.Branch) == nil, "name a GitHub branch without refs/heads/"},
 			replayArgument{"merge-bot-app-id", o.verdictTime.MergeBotAppID > 0, "be a positive GitHub App ID"},
-			replayArgument{"labels-from", validReplayTime(o.verdictTime.LabelsFrom, time.RFC3339), "be an RFC 3339 time"},
+			replayArgument{"labels-from", labelsFromErr == nil, "be empty or an RFC 3339 time"},
 		)
 	}
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {

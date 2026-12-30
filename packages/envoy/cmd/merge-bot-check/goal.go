@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,7 +69,7 @@ func goalCommand() subcommand {
 			replayArgument{"branch", validBranch(o.branch) == nil, "name a GitHub branch without refs/heads/"},
 			replayArgument{"bot-login", validBotLogin(o.botLogin) == nil, "name the GitHub bot user"},
 			replayArgument{"main-record-workflow", strings.TrimSpace(o.mainRecordWorkflow) != "", "name the workflow that publishes main records"},
-			replayArgument{"job-minutes-file", strings.TrimSpace(o.jobMinutesFile) != "", "name the job-minutes file"},
+			replayArgument{"job-minutes-file", o.jobMinutesFile != "", "name the job-minutes file"},
 			replayArgument{"main-cache-workflow", isWorkflowFilename(o.mainCacheWorkflow), "be a .yml or .yaml filename under .github/workflows"},
 			replayArgument{"main-cache-job", strings.TrimSpace(o.mainCacheJob) != "", "name the main-branch evidence job"},
 		)
@@ -235,6 +237,36 @@ func goalReadJobMinutes(path string) (json.RawMessage, string) {
 		return nil, fmt.Sprintf("--job-minutes-file %s is not JSON", path)
 	}
 	return b, ""
+}
+
+func verifyGoalJobMinutesSource(embedded json.RawMessage, path, recordPath string) error {
+	if len(embedded) == 0 {
+		return nil
+	}
+	decode := func(raw json.RawMessage) (any, error) {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		return readStrictJSONValue(decoder, nil, "")
+	}
+	recorded, err := decode(embedded)
+	if err != nil {
+		return fmt.Errorf("job_minutes in --from-file=%q cannot be verified: %w", recordPath, err)
+	}
+	if recorded == nil {
+		return nil
+	}
+	raw, reason := goalReadJobMinutes(path)
+	if reason != "" {
+		return errors.New(reason)
+	}
+	supplied, err := decode(raw)
+	if err != nil {
+		return fmt.Errorf("--job-minutes-file=%q cannot be verified: %w", path, err)
+	}
+	if !reflect.DeepEqual(supplied, recorded) {
+		return fmt.Errorf("--job-minutes-file=%q differs from job_minutes in --from-file=%q", path, recordPath)
+	}
+	return nil
 }
 
 func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
@@ -996,6 +1028,11 @@ func (r *goalRecord) matchWindowFlags(o options, fs *flag.FlagSet) error {
 	} {
 		if suppliedFlag(fs, selector.flag) && selector.supplied != selector.recorded {
 			return fmt.Errorf("--%s=%q differs from recorded %q", selector.flag, selector.supplied, selector.recorded)
+		}
+	}
+	if suppliedFlag(fs, "job-minutes-file") && r.JobMinutesFile == "" {
+		if err := verifyGoalJobMinutesSource(r.JobMinutes, o.jobMinutesFile, o.fromFile); err != nil {
+			return err
 		}
 	}
 	for _, selector := range []struct {
