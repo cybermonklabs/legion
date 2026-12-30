@@ -382,22 +382,17 @@ type StagingCooldown struct {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N           int
-	Ref         string
-	Reason      string
-	IntendedAt  time.Time
-	SentAt      time.Time
-	CompletedAt time.Time
-	Run         int64
-	HasRetry    bool
-	Retry       []RetryPair
-	BaseRuns    []BaseRun
-	// TimedOut is the jobs of this push's run that GitHub ended at their time limit, as the jobs
-	// read that confirmed it named them when the bot stored the run's end.
-	TimedOut []string
-	// Cancelled is the work the bot stored as lost in this push's run, in name order, and
-	// CancelReason the reason of the push it chose to send after it. The newest push of a staging
-	// in flight with Cancelled set is a recovery that stopped before its next push or its end.
+	N            int
+	Ref          string
+	Reason       string
+	IntendedAt   time.Time
+	SentAt       time.Time
+	CompletedAt  time.Time
+	Run          int64
+	HasRetry     bool
+	Retry        []RetryPair
+	BaseRuns     []BaseRun
+	TimedOut     []string
 	Cancelled    []string
 	CancelReason string
 }

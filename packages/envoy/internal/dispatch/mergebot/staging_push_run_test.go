@@ -294,8 +294,6 @@ func TestStagingPushRunCancelledRunWithTimedOutJobSplits(t *testing.T) {
 	requirePushRunUnknownSplit(t, r)
 }
 
-// timeoutReadOnce is GitHub's job list confirming a job's timeout at the first read alone: a later
-// read cannot read the job's annotations, so the job reads cancelled.
 type timeoutReadOnce struct {
 	mergebot.StagingReads
 	read bool

@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// bindingBeforeTheNextPush is a second pod that read the newest push before the bot stored its
-// lost work: as the bot intends the next push, that pod binds run, which GitHub now lists, to the
-// push it read.
 type bindingBeforeTheNextPush struct {
 	mergebot.StagingStore
 	run          int64
@@ -81,7 +78,6 @@ func TestMergeBotStagingResumesAnOutsideCancelAfterAStoredCause(t *testing.T) {
 	}
 }
 
-// failedTargetsRefusedOnce is GitHub refusing a run's failure evidence at the first read alone.
 type failedTargetsRefusedOnce struct {
 	mergebot.StagingReads
 	refused bool

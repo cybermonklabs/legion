@@ -399,8 +399,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	if len(push.Cancelled) > 0 {
-		// The bot stored this push's lost work and stopped before the next push or the end: it
-		// finishes that recovery from the stored work and reason, with no read of GitHub.
 		return b.cancelStaging(ctx, s, push, push.Cancelled, push.CancelReason)
 	}
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
@@ -412,11 +410,6 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			}
 		}
 	}
-	// GitHub ended the run with no result (spec R5): no job of it blames a member, and an
-	// unreadable job list or failure evidence does not hold its next push. The push stores when
-	// its run ended and not how, so the bot stores no completion for such an end: it acts on the
-	// end in the step that sees it, and the recovery is the first record of it. A stop before
-	// that write leaves the push as it was, with no completion to start the verdict budget.
 	noResult := completionErr == nil && pushRun.ID != 0 && pushRun.Completed && noResultRun(pushRun.Conclusion)
 	actOnEnd := noResult
 	if push.Run == 0 {
@@ -457,15 +450,10 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}
 	for i, job := range jobs {
 		if slices.Contains(push.TimedOut, job.Name) && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
-			// A read that cannot read the job's annotations shows the timeout the bot stored as
-			// a cancel.
 			jobs[i].Conclusion = string(cievidence.ConclusionTimedOut)
 		}
 	}
 	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
-		// GitHub cancels a job at its time limit and then ends the run cancelled: a confirmed
-		// timeout there is failed test work, so the run is a result. Its end is stored with the
-		// jobs that timed out, which a later read that cannot confirm them still reads so.
 		noResult = false
 		if push.CompletedAt.IsZero() {
 			var timedOut []string
@@ -661,8 +649,6 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	}
 	ended := slices.ContainsFunc(slices.Collect(maps.Values(counts)), func(count int) bool { return count >= CancelLimit })
 	if reason == PushOutsideCancel {
-		// Each push sent again after a lost run is one end with no result (spec R5), whatever
-		// work named it, so the third such end stops the staging when no one work was lost thrice.
 		lost := 1
 		for _, p := range s.Pushes {
 			if p.N <= push.N && p.Reason == PushOutsideCancel {
