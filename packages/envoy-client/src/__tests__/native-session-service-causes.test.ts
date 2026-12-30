@@ -1,7 +1,6 @@
-import { expect, test } from "bun:test";
+import { test } from "bun:test";
 import { A, B, C } from "../../test/native/session-mail/bench";
-import type { ServiceOrderEvent } from "../../test/native/session-mail/service-order-events";
-import { replayServiceOrder } from "../../test/native/session-mail/service-order-search";
+import { type CleanOrder, findsNothing } from "../../test/native/session-mail/service-order-judged";
 import {
   add,
   beat,
@@ -16,7 +15,7 @@ import {
   time,
 } from "../../test/native/session-mail/service-order-words";
 
-const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
+const ORDERS: CleanOrder[] = [
   {
     name: "a renewed list still copies once its older entry comes back into a log that had come back empty",
     events: [
@@ -257,11 +256,37 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
       message(49),
     ],
   },
+  {
+    name: "a whole list goes in at the number of a base whose list has ended by its age, and that nobody names any more",
+    events: [
+      list(),
+      list(),
+      add(B),
+      restore(0, ["log", "mailboxes", "fanout"], ["mailboxes", "fanout"], 50),
+      time(66),
+      mail(),
+      second,
+      time(66),
+      add(C, 1),
+      list(1),
+    ],
+  },
+  {
+    name: "a whole list goes in at the number of a base whose list has ended by its age, while an older one is named as lost",
+    events: [
+      list(),
+      list(),
+      checkpoint(11),
+      remove(A),
+      second,
+      restore(11, ["log", "mailboxes", "fanout"], ["mailboxes"], 50),
+      time(66),
+      list(),
+      time(66),
+      add(C, 1),
+      list(1),
+    ],
+  },
 ];
 
-test.each(ORDERS)("$name", async ({ events }) => {
-  expect(await replayServiceOrder(events, "fanout-events")).toMatchObject({
-    findings: [],
-    invalid: false,
-  });
-});
+test.each(ORDERS)("$name", findsNothing);

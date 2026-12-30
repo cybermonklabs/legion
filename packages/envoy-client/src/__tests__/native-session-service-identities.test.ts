@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { A, B, bench, SESSION } from "../../test/native/session-mail/bench";
+import { A, B, bench, HOUR, SESSION } from "../../test/native/session-mail/bench";
 
 const hex = /^[0-9a-f]{32}$/;
 
@@ -31,7 +31,19 @@ test("another write at an equal base number changes the answer without applying 
     base: { ...first, write: "f".repeat(32) },
     remove: [A],
   });
-  expect(answer).toMatchObject({ status: "changed", list: first });
+  expect(answer).toEqual(expect.objectContaining({ status: "changed", list: first }));
+});
+
+test("another write at the number in force is a loss, also once the log has let that number go by its age", async () => {
+  const { service, program, pass } = bench();
+  const first = await program.signIn();
+  await pass(6 * HOUR);
+  await program.page();
+  await pass(66 * HOUR);
+  const answer = await program.list({ start: false, base: { ...first, write: "c".repeat(32) } });
+  const [gap] = service.gaps(SESSION);
+  expect(gap).toMatchObject({ kind: "lost", open_start: true });
+  expect(answer).toEqual(expect.objectContaining({ status: "changed", list: first, gap }));
 });
 
 test("a retained lower base proves its loss by write even after newer lists were stored", async () => {
@@ -39,7 +51,7 @@ test("a retained lower base proves its loss by write even after newer lists were
   const first = await program.signIn();
   const second = (await program.stored({ start: false, base: first, add: [B] })).list;
   const answer = await program.list({ start: false, base: { ...first, write: "e".repeat(32) } });
-  expect(answer).toMatchObject({ status: "changed", list: second });
+  expect(answer).toEqual(expect.objectContaining({ status: "changed", list: second }));
   expect(service.gaps(SESSION)).toHaveLength(1);
 });
 
@@ -72,10 +84,9 @@ test("a surviving lower base adds no gap and an unreadable one waits without cha
   const { service, program } = bench();
   const first = await program.signIn();
   const next = (await program.stored({ start: false, base: first, add: [B] })).list;
-  expect(await program.list({ start: false, base: first })).toMatchObject({
-    status: "changed",
-    list: next,
-  });
+  expect(await program.list({ start: false, base: first })).toEqual(
+    expect.objectContaining({ status: "changed", list: next })
+  );
   expect(service.gaps(SESSION)).toEqual([]);
   service.settings.unreadableLog = [first.list_seq];
   expect(await program.list({ start: false, base: first })).toEqual({
@@ -110,6 +121,7 @@ test("the previous log identity's recovery boundary proves a base without readin
 test("a loss below the first retained log number cannot be proved", async () => {
   const { program, pass } = bench();
   const first = await program.signIn();
+  await program.stored({ start: false, base: first, add: [B] });
   for (let hour = 0; hour < 73; hour += 1) {
     await pass(3_600_000);
     await program.beat();
