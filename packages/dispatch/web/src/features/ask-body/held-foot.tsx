@@ -32,15 +32,7 @@ export function ReplySent({ className }: { className: string }): ReactNode {
   );
 }
 
-export function HeldFoot({
-  children,
-  conversation,
-  held,
-}: {
-  children: ReactNode;
-  conversation?: ReactNode;
-  held: boolean;
-}): ReactNode {
+export function HeldFoot({ children, held }: { children: ReactNode; held: boolean }): ReactNode {
   const slot = useContext(HeldFootSlot);
   const holds = held && slot !== null;
   const [foot, setFoot] = useState<HTMLDivElement | null>(null);
@@ -49,24 +41,24 @@ export function HeldFoot({
   if (!holds) {
     return (
       <div>
-        <InHeldFoot value={false}>
-          {conversation}
-          {children}
-        </InHeldFoot>
+        <InHeldFoot value={false}>{children}</InHeldFoot>
       </div>
     );
   }
   const footBox = (
     <div className="border-page-hair border-t bg-page-pane" data-held-foot="" ref={setFoot}>
-      <InHeldFoot value={true}>
-        {conversation}
-        {children === null || children === undefined ? null : (
-          <div className="px-4 py-3 max-md:px-3" data-held-foot-box="">
-            {children}
-          </div>
-        )}
-      </InHeldFoot>
+      <InHeldFoot value={true}>{children}</InHeldFoot>
     </div>
   );
   return createPortal(footBox, slot);
+}
+
+export function HeldFootBox({ children }: { children: ReactNode }): ReactNode {
+  const inFoot = useInHeldFoot();
+  if (!inFoot || children === null || children === undefined) return children;
+  return (
+    <div className="px-4 py-3 max-md:px-3" data-held-foot-box="">
+      {children}
+    </div>
+  );
 }

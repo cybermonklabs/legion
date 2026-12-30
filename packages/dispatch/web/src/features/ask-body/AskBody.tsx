@@ -96,7 +96,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
-import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
+import { HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
@@ -1053,8 +1053,9 @@ export function AskBody({
   );
   const footThread = inFoot ? thread : undefined;
   const heldForm = framed ? (
-    <HeldFoot conversation={footThread} held={holdsFoot} key="answer">
-      {answerForm}
+    <HeldFoot held={holdsFoot} key="answer">
+      {footThread}
+      <HeldFootBox>{answerForm}</HeldFootBox>
     </HeldFoot>
   ) : (
     answerForm

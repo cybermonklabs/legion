@@ -43,6 +43,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
 }: {
   readonly actions: (state: AskAnswerActions<Name>) => ReactNode;
   readonly draft: string;
+  // biome-ignore lint/plugin/free-element-prop: main's field render prop, which draws the answer's text box; it now also takes the refusal reasons, which the pane's foot draws in the box's head row
   readonly field: (props: AskAnswerFieldProps, reasons?: ReactNode) => ReactNode;
   readonly keySends?: Name;
   readonly onDraftChange: (text: string) => void;

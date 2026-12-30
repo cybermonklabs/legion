@@ -55,7 +55,7 @@ import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { AskFrame } from "../ask-body/AskCompletionCard";
 import { AskAvatar, BYLINE_NAME } from "../ask-body/ask-agent";
-import { HeldFoot, usePaneHoldsFoot } from "../ask-body/held-foot";
+import { HeldFoot, HeldFootBox, usePaneHoldsFoot } from "../ask-body/held-foot";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
@@ -347,29 +347,25 @@ function ThreadTurns({
     return (
       <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
         {root === undefined ? null : turnView(root)}
-        <HeldFoot
-          conversation={
-            newest === undefined ? null : (
-              <FootConversation
-                count={replies.length}
-                key={threadId}
-                newest={{
-                  author: newest.author,
-                  body: newest.body,
-                  created_at: newest.created_at,
-                  id: newest.id,
-                  tree: newest.tree,
-                }}
-                unread={unread.has(newest.id)}
-              >
-                {fold}
-                {shown.length === 0 ? null : <div className="space-y-4">{shown.map(turnView)}</div>}
-              </FootConversation>
-            )
-          }
-          held
-        >
-          {composer}
+        <HeldFoot held>
+          {newest === undefined ? null : (
+            <FootConversation
+              count={replies.length}
+              key={threadId}
+              newest={{
+                author: newest.author,
+                body: newest.body,
+                created_at: newest.created_at,
+                id: newest.id,
+                tree: newest.tree,
+              }}
+              unread={unread.has(newest.id)}
+            >
+              {fold}
+              {shown.length === 0 ? null : <div className="space-y-4">{shown.map(turnView)}</div>}
+            </FootConversation>
+          )}
+          <HeldFootBox>{composer}</HeldFootBox>
         </HeldFoot>
       </div>
     );

@@ -27,6 +27,7 @@ import { useDraftUpload } from "../artifacts/ArtifactUpload";
 import { AskAvatar } from "../ask-body/ask-agent";
 import {
   HeldFoot,
+  HeldFootBox,
   ReplySent,
   useInHeldFoot,
   usePaneHoldsFoot,
@@ -619,8 +620,9 @@ export function AskThread({
     return inFoot ? (
       conversation
     ) : (
-      <HeldFoot conversation={conversation} held>
-        {composer}
+      <HeldFoot held>
+        {conversation}
+        <HeldFootBox>{composer}</HeldFootBox>
       </HeldFoot>
     );
   }

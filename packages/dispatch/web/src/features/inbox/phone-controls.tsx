@@ -85,6 +85,7 @@ function ItemStep({
   const refused = go === undefined;
   const name = shape === "next" ? "Next item" : "Previous item";
   return (
+    // biome-ignore lint/plugin/native-control: a step press in its caller's look, the phone's 44 px control (phoneControl) or the pane head's ghost control (dsGhostControl); the design IconButton takes no className and has no previous shape
     <button
       aria-describedby={refused ? reasonId : undefined}
       aria-disabled={refused || undefined}

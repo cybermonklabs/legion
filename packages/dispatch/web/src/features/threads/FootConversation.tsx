@@ -211,6 +211,7 @@ export function FootConversation({
           {children}
         </div>
       ) : null}
+      {/* biome-ignore lint/plugin/native-control: the conversation's line, one full-width row with the newest reply's writer, age and words, the count and the chevron; the design's buttons take no className and draw a control's box, so none can draw this row */}
       <button
         aria-controls={open ? areaId : undefined}
         aria-expanded={open}

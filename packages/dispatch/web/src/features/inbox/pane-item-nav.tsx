@@ -138,6 +138,7 @@ function ListToggle({ hidden, onToggle }: { hidden: boolean; onToggle: () => voi
   const tooltips = useTooltips();
   const name = hidden ? "Show the list" : "Hide the list";
   return (
+    // biome-ignore lint/plugin/native-control: the pane head's ghost control (dsGhostControl: 28 px tall, 36 px on a coarse pointer), drawn as the head's other controls are, with its own list shape; the design IconButton draws a bordered square sized by the window's width, takes no className and has no list shape
     <button
       aria-label={name}
       className={dsGhostControl}
