@@ -218,8 +218,12 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 						t.Errorf("the terminal judgement changed the filter to %v, want %v", got, beforeFilter)
 					}
 				}
-				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
-					t.Errorf("the terminal judgement left projects %v, want [INFRA]", got)
+				wantProjects := []string{"INFRA", "PRIV"}
+				if consumer {
+					wantProjects = []string{"INFRA"}
+				}
+				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, wantProjects) {
+					t.Errorf("the terminal judgement left projects %v, want %v: the refused token's, or those of the claim that wrote the bare entry since", got, wantProjects)
 				}
 				wantEffects := int64(0)
 				if consumer {
@@ -293,7 +297,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			topics := []string{stored, public}
-			rig, token, _ := registeredUnder(t, consumer, []string{"INFRA", "PRIV"}, topics...)
+			rig, token, _ := registeredUnder(t, consumer, []string{"INFRA"}, topics...)
 			counted, held := heldMetrics(t, rig.sessionConsumerRig)
 			beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
 			known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
@@ -331,7 +335,13 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				t.Fatalf("UNKNOWN: the leader holds entry %+v, want a session that is not gone, consumer %t", entry, consumer)
 			}
 			deleteRow(t, rig)
+			requireCacheMiss := func(when string) {
+				if _, err := rig.deps.sessions.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Errorf("the session cache holds the session %s: %v", when, err)
+				}
+			}
 			runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+				requireCacheMiss("when the refusal judges its interest row")
 				generation := rig.deps.consumers.registrations.begin(sessionID)
 				rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
 			})
@@ -484,6 +494,33 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, request)
 				requireStatus(t, answer, http.StatusForbidden, "the refused registration after the late row loss")
+				if state == "unopened" {
+					if lost.Load() {
+						t.Error("the refusal whose key no known-session store judged read the interest row from its leader")
+					}
+					if got := held(); got != 0 {
+						t.Errorf("the unjudged refusal left %d held consumers, want 0", got)
+					}
+					if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
+						t.Errorf("the unjudged refusal counted %d missing-row holds, want 0", got)
+					}
+					if _, found := b.deps.consumers.rowsHeld.held(sessionID); found {
+						t.Error("the unjudged refusal put the session in the held set")
+					}
+					if got := filters(t, a); !slices.Equal(got, beforeFilter) {
+						t.Errorf("the unjudged refusal changed the filter from %v to %v", beforeFilter, got)
+					}
+					if after := leaderEntry(t, a, sessionID); !slices.Equal(after.Projects, []string{"INFRA", "PRIV"}) || after.CredentialAt != beforeEntry.CredentialAt {
+						t.Errorf("the unjudged refusal left projects %v (credential at %d), want [INFRA PRIV] (credential at %d): an unjudged key changes nothing", after.Projects, after.CredentialAt, beforeEntry.CredentialAt)
+					}
+					if _, err := interests.Get(sessionID); err != nil {
+						t.Errorf("the unjudged refusal lost the interest row: %v", err)
+					}
+					if head, err := known.Get(sessionID); err != nil || head.Revision() != beforeRecord.Revision() {
+						t.Errorf("the unjudged refusal changed known revision %d: %v", beforeRecord.Revision(), err)
+					}
+					return
+				}
 				if !lost.Load() {
 					t.Fatal("the ordered deletion never followed the initial leader read")
 				}
@@ -716,8 +753,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		if got := held(); got != 0 {
 			t.Errorf("after the refusal while only a copy missed the row the listener serves %d sessions held, want 0", got)
 		}
-		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
-			t.Errorf("after the refusal while only a copy missed the row %s's entry names %v, want [INFRA PRIV]: the leader holds the row, so nothing is narrowed", sessionID, got)
+		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+			t.Errorf("after the refusal while only a copy missed the row %s's entry names %v, want the refused token's [INFRA]", sessionID, got)
 		}
 	}
 	t.Run("copy_misses_the_row_consumer", func(t *testing.T) {
@@ -904,8 +941,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		if got := recorded(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
 			t.Errorf("the restored row's known-session topics are %v, want the refused topic removed and the public topic kept", got)
 		}
-		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
-			t.Errorf("the restored row caused an entry narrowing to %v, want [INFRA PRIV]", got)
+		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+			t.Errorf("after the refusal over the restored row the entry names %v, want the refused token's [INFRA]", got)
 		}
 		if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
 			t.Errorf("the restored row counted %d held rebuilds, want 0", got)
@@ -1048,8 +1085,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				if got := recorded(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
 					t.Errorf("the repaired record names %v, want the refused topic gone and the public topic kept", got)
 				}
-				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
-					t.Errorf("the successful repair narrowed projects to %v, want [INFRA PRIV]", got)
+				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+					t.Errorf("after the repaired refusal the entry names %v, want the refused token's [INFRA]", got)
 				}
 				if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
 					t.Errorf("the successful repair counted %d holds, want 0", got)
@@ -1067,8 +1104,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		deleteRow(t, rig)
 		rig.harness.sessionClock.Advance(session.LiveWindow + session.GoneHorizon + time.Minute)
 		requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the registration of a gone session refused over its missing row")
-		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
-			t.Errorf("after the refusal of the gone session its entry names %v, want [INFRA PRIV]: a gone session holds nothing", got)
+		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+			t.Errorf("after the refusal of the gone session its entry names %v, want the refused token's [INFRA]", got)
 		}
 		if got := recorded(t, rig); !slices.Equal(got, before) {
 			t.Errorf("after the refusal of the gone session its known-session record names %v, want the %v it had", got, before)
@@ -1263,9 +1300,9 @@ func TestAPrivateCleanupFailureStillHoldsALostRowAndWithholdsPrivateFrames(t *te
 					t.Errorf("the failed cleanup changed the consumer filter: %v -> %v", beforeFilter, after)
 				}
 				after := leaderEntry(t, a, target)
-				wantProjects, wantHeld := []string{"INFRA", "PRIV"}, int64(0)
+				wantProjects, wantHeld := []string{"INFRA"}, int64(0)
 				if lateLoss {
-					wantProjects, wantHeld = []string{"INFRA"}, 1
+					wantHeld = 1
 					if _, _, err := a.deps.registry.RefreshAtLeader(testwait.Context(t), target); !errors.Is(err, natsgo.ErrKeyNotFound) {
 						t.Fatalf("the leader no longer confirms the interest row absent: %v", err)
 					}
@@ -1318,23 +1355,15 @@ func TestAPrivateCleanupFailureStillHoldsALostRowAndWithholdsPrivateFrames(t *te
 					entry, err := a.deps.sessions.Get(target)
 					return err == nil && slices.Equal(entry.Projects, after.Projects) && entry.CredentialRecorded() == after.CredentialRecorded()
 				})
-				wantPrivate := framePass
-				if lateLoss {
-					wantPrivate = frameDrop
-				}
-				if got := a.relays.privateWithholds(target, bus.SessionMessage{Subject: privateTopic}); got.action != wantPrivate {
-					t.Errorf("the independent relay judges PRIV as %v (%q), want %v", got.action, got.reason, wantPrivate)
+				if got := a.relays.privateWithholds(target, bus.SessionMessage{Subject: privateTopic}); got.action != frameDrop {
+					t.Errorf("the independent relay judges PRIV as %v (%q), want drop: the refusal narrowed the session to the refused token's projects", got.action, got.reason)
 				}
 				if got := a.relays.privateWithholds(target, bus.SessionMessage{Subject: publicTopic}); got.action != framePass {
 					t.Errorf("the independent relay judges PUB as %v (%q), want pass", got.action, got.reason)
 				}
-				privateFrame := publishPrivate("after")
+				publishPrivate("after")
 				marker, _ = a.storeEvent(t, publicTopic)
-				if lateLoss {
-					standIn.noneBefore(t, marker)
-				} else {
-					requireFrames(t, standIn.receive(t, 2), privateFrame, marker)
-				}
+				standIn.noneBefore(t, marker)
 			})
 		}
 	}

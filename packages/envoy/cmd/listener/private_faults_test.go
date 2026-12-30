@@ -719,54 +719,6 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 	}
 }
 
-// A refusal over a row the bucket holds leaves the session's recorded projects as they were, as
-// main does: it removes the refused topics from the row and the consumer's filter, and the entry's
-// projects wait for the session's next admitted registration. A session registered with a token
-// naming INFRA and PRIV, whose registration with a token naming INFRA alone asks for a PRIV topic
-// and is refused, keeps [INFRA PRIV] on its entry, and a PRIV frame on its own agent subject still
-// passes another listener's relay; the refusal's line names no narrowing, and nothing is held.
-func TestARefusalOverAStoredRowLeavesTheRecordedProjects(t *testing.T) {
-	t.Parallel()
-	const sessionID = "ses_refused_row_stored"
-	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
-	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
-	rig := newPrivateRig(t)
-	rig.relays.setOwned(false)
-	logs := &logtest.Buffer{}
-	rig.harness.config.logger = logging.NewWithWriter("test", logs)
-	rig.rebuildRoutes()
-	_, held := heldMetrics(t, rig.sessionConsumerRig)
-	rig.makePrivate(t, "PRIV")
-	requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "INFRA", "PRIV"), sessionID, stored, public), http.StatusOK, "the registration of the token naming PRIV")
-	before := leaderEntry(t, rig, sessionID)
-	requireStatus(t, rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"), http.StatusForbidden,
-		"the registration of the token naming INFRA alone, asking for a PRIV topic")
-	after := leaderEntry(t, rig, sessionID)
-	if !slices.Equal(after.Projects, before.Projects) || after.CredentialAt != before.CredentialAt {
-		t.Errorf("after the refusal over the stored row %s's entry names %v (credential at %d), want %v (credential at %d) as before it", sessionID, after.Projects, after.CredentialAt, before.Projects, before.CredentialAt)
-	}
-	other, err := session.OpenSessionRegistry(t.Context(), rig.harness.client.Conn, session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the other listener's session registry: %v", err)
-	}
-	t.Cleanup(other.StopWatch)
-	testwait.Until(t, "the other listener's cache to hold "+sessionID+"'s entry (the last read is the projects it holds)", func() ([]string, bool) {
-		entry, err := other.Get(sessionID)
-		return entry.Projects, err == nil
-	})
-	relay := &sessionRelays{sessions: other, delivery: &sessionDelivery{}, private: rig.private}
-	own := contracts.LegacyAgentSubject(sessionID)
-	if got := relay.privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: []byte(`{"topic":"` + stored + `"}`)}); got.action != framePass {
-		t.Errorf("after the refusal over the stored row the other listener's relay answers %v (%q) for a PRIV frame on the session's own agent subject, want a pass", got.action, got.reason)
-	}
-	if got := held(); got != 0 {
-		t.Errorf("after the refusal over the stored row the listener serves %d sessions held, want 0", got)
-	}
-	if strings.Contains(logs.String(), "narrowed_projects") {
-		t.Errorf("the refusal over the stored row logs a narrowing: %s", logs.String())
-	}
-}
-
 // A refusal over a missing row answers only once its narrowing of the session's entry has ended, so
 // the session's own next registration, which its client sends after the answer, lands after it: a
 // narrowing whose write the session bucket refuses (a message limit below the entry's size) answers
@@ -796,21 +748,9 @@ func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
 	if err := interests.Delete(sessionID); err != nil {
 		t.Fatalf("delete %s's interest row: %v", sessionID, err)
 	}
-	limit := func(size int32) {
-		t.Helper()
-		info, err := js.StreamInfo("KV_" + bus.SessionBucket)
-		if err != nil {
-			t.Fatalf("read the session bucket's stream: %v", err)
-		}
-		config := info.Config
-		config.MaxMsgSize = size
-		if _, err := js.UpdateStream(&config); err != nil {
-			t.Fatalf("set the session bucket's message limit to %d: %v", size, err)
-		}
-	}
-	limit(64)
+	restore := limitMessageSize(t, rig.relayRig, "KV_"+bus.SessionBucket, 64)
 	refused := rig.subscribe(t, narrow, sessionID, asking)
-	limit(-1)
+	restore()
 	requireStatus(t, refused, http.StatusServiceUnavailable, "the refusal whose narrowing the session bucket refused")
 	if !strings.Contains(refused.Body.String(), registrationRepairFailed) || !strings.Contains(logs.String(), `"step":"narrow the session's recorded projects"`) {
 		t.Errorf("the refusal whose narrowing failed answered %s, logging %s; want %s at the narrowing's step", refused.Body.String(), logs.String(), registrationRepairFailed)

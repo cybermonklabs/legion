@@ -243,14 +243,56 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 }
 
 func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
+	judged, err := s.judgeRegistration(ctx, sessionID, principal, beforeClear)
+	if err != nil || !judged.clears {
+		return judged.admission, err
+	}
+	cleared, err := s.clearPrincipal(ctx, judged.watcher, sessionID, judged.admission.admitted, sent)
+	if err != nil {
+		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, judged.admission.admitted.kv) {
+			return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
+		}
+		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
+	}
+	judged.admission.revision, judged.admission.admitted, judged.admission.clearTried = cleared.revision, cleared, true
+	return judged.admission, nil
+}
+
+// JudgeRegistration answers no error where AdmitRegistration would admit a registration of sessionID
+// by principal, by the same read of the leader's record and the same question to beforeClear, and
+// beforeClear's error where it refuses. It writes nothing: a registration that is refused for
+// another reason is judged by it before anything of the session changes.
+//
+// Where the record names no principal, it answers the time the server stored that record at. A
+// registration of another principal clears it before it writes the session's entry and names its own
+// after, and the cleared record keeps the key of the one before. So this judgement still passes a
+// registration with that key, while an entry stored after that time is of a newer registration or
+// role claim.
+func (s *KnownSessions) JudgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (unnamedSince time.Time, err error) {
+	judged, err := s.judgeRegistration(ctx, sessionID, principal, beforeClear)
+	if err != nil || judged.named {
+		return time.Time{}, err
+	}
+	return judged.admission.admitted.storedAt, nil
+}
+
+type judgedRegistration struct {
+	watcher   *kvwatch.Watcher
+	admission Admission
+	named     bool
+	clears    bool
+}
+
+func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (judgedRegistration, error) {
 	if s == nil || sessionID == "" {
-		return Admission{}, nil
+		return judgedRegistration{}, nil
 	}
 	watcher := s.watch()
 	if watcher == nil {
-		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
+		return judgedRegistration{admission: Admission{notOpen: true}}, ErrKnownSessionsUnavailable
 	}
 	_, streamCreated := watcher.StreamHandle()
+	judged := judgedRegistration{watcher: watcher}
 	var held knownHeld
 	var err error
 	for attempt := 1; ; attempt++ {
@@ -259,7 +301,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 			break
 		}
 		if attempt == knownKeepAttempts {
-			return Admission{}, (Admission{revision: held.revision}).writtenSince(sessionID)
+			return judgedRegistration{}, (Admission{revision: held.revision}).writtenSince(sessionID)
 		}
 	}
 	switch {
@@ -268,36 +310,29 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	case errors.Is(err, kvchunk.ErrDamaged):
 	case err != nil:
 		if knownBucketGone(ctx, held.kv) {
-			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
+			return judgedRegistration{admission: Admission{notOpen: true}}, ErrKnownSessionsUnavailable
 		}
-		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
+		return judgedRegistration{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	admission := Admission{revision: held.revision, streamCreated: streamCreated, admitted: held}
+	judged.admission = Admission{revision: held.revision, streamCreated: streamCreated, admitted: held}
+	judged.named = held.record.PrincipalRecorded
+	judged.clears = judged.named && held.record.Principal != principal
 	holder := held.record.keyHolder()
 	keyedUnrecorded := !held.record.PrincipalRecorded && held.record.KeyThumbprint != ""
 	othersKey := held.record.PrincipalRecorded && held.record.KeyThumbprint != "" && holder != held.record.Principal
-	if !keyedUnrecorded && !othersKey && (!held.record.PrincipalRecorded || held.record.Principal == principal) {
-		admission.holds = held.record.PrincipalRecorded && !held.damaged
-		return admission, nil
+	if !keyedUnrecorded && !othersKey && !judged.clears {
+		judged.admission.holds = held.record.PrincipalRecorded && !held.damaged
+		return judged, nil
 	}
 	if beforeClear != nil {
-		if err := beforeClear(admission); err != nil {
-			return Admission{}, err
+		if err := beforeClear(judged.admission); err != nil {
+			return judgedRegistration{}, err
 		}
 	}
-	if keyedUnrecorded || held.record.Principal == principal {
-		admission.holds, admission.clearTried = held.record.PrincipalRecorded && !held.damaged, true
-		return admission, nil
+	if !judged.clears {
+		judged.admission.holds, judged.admission.clearTried = held.record.PrincipalRecorded && !held.damaged, true
 	}
-	cleared, err := s.clearPrincipal(ctx, watcher, sessionID, held, sent)
-	if err != nil {
-		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, held.kv) {
-			return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
-		}
-		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
-	}
-	admission.revision, admission.admitted, admission.clearTried = cleared.revision, cleared, true
-	return admission, nil
+	return judged, nil
 }
 
 func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, admitted knownHeld, sent kvchunk.Sent) (knownHeld, error) {

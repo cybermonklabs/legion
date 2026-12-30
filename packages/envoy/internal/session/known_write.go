@@ -148,6 +148,7 @@ type knownHeld struct {
 	rowTopics    []string
 	created      time.Time
 	origin       uint64
+	storedAt     time.Time
 	unreadAt     uint64
 	unreadTopics bool
 }
@@ -175,13 +176,13 @@ func (s *KnownSessions) readHeld(ctx context.Context, watcher *kvwatch.Watcher, 
 	}
 	read, err := readStored(ctx, held, sessionID, stored)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return knownHeld{kv: held.kv, epoch: held.epoch, revision: stored.Revision}, nil
+		return knownHeld{kv: held.kv, epoch: held.epoch, revision: stored.Revision, storedAt: stored.Created}, nil
 	}
 	return read, err
 }
 
 func readStored(ctx context.Context, copied knownHeld, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
-	held := knownHeld{kv: copied.kv, epoch: copied.epoch, revision: stored.Revision, origin: stored.Revision}
+	held := knownHeld{kv: copied.kv, epoch: copied.epoch, revision: stored.Revision, origin: stored.Revision, storedAt: stored.Created}
 	if stored.Kind != bus.LeaderPut {
 		return held, nil
 	}
