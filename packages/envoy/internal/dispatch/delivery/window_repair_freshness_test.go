@@ -902,20 +902,57 @@ func TestAnUnansweredRepairReadIsLeftFailed(t *testing.T) {
 // TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair: during a rollout the release before this
 // one still applies pull request events, and on each open one whose mergeable answer it lacks it
 // upserts a repair with reason "mergeable" that replaces the reason of the row already there and
-// adds a microsecond to its owed time (the statement here is its own). The row keeps no other
-// field, so this release cannot tell a repair it owes under that reason from one of the release
-// before; it owes every row whatever its reason. A row owed past the bound makes its pull request
-// unread (mergewindow.PullRequest.ReadOwedSince), and the repair pass reads it and ends it with
-// whatever GitHub answers.
+// adds a microsecond to its owed time (older is its statement). Nothing owes that answer any more:
+// a row only the release before wrote makes no pull request unread, owes no read and stays for
+// that release, also where the repair pass reads its pull request for another cause. Its write
+// over a repair this release owes keeps the read owed from that repair's time, so #7 is unread
+// past the bound, and the pass reads #7 and ends the repair. A repair this release owes over a row
+// only the release before wrote is owed from its own time, with its own reason.
 //
-// Fails where this release passes over "mergeable" rows: #7 owes no read, the pass makes no
-// direct read, and the repair stays owed, so a repair this release owes is hidden.
+// Fails where this release owes every row whatever wrote it (the release before's own row makes
+// #7 unread, and the pass reads and ends it), where it tells the rows apart by their reason (the
+// release before's write hides this release's repair), or where a new repair keeps the older
+// row's time and reason (#7 is unread at once).
 func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 	t.Parallel()
+	const older = `insert into merge_window_repairs (repo, number, reason, owed_at)
+		values ('acme/widgets', 7, 'mergeable', clock_timestamp() - $1::interval)
+		on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond',
+			reason = case when excluded.reason = 'mergeable' then excluded.reason else merge_window_repairs.reason end`
+	type write = func(context.Context, *WindowReconcile) error
+	past := mergewindow.GitHubReadBound + time.Minute
+	olderWrite := func(age time.Duration) write {
+		return func(ctx context.Context, r *WindowReconcile) error {
+			_, err := r.pool.Exec(ctx, older, age)
+			return err
+		}
+	}
+	oweMarker := func(ctx context.Context, r *WindowReconcile) error {
+		return oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMarker)
+	}
+	agePastTheBound := func(ctx context.Context, r *WindowReconcile) error {
+		_, err := r.pool.Exec(ctx, `update merge_window_repairs set owed_at = clock_timestamp() - $1::interval
+			where repo = 'acme/widgets' and number = 7`, past)
+		return err
+	}
+	markStateUnread := func(ctx context.Context, r *WindowReconcile) error {
+		_, err := r.pool.Exec(ctx, `update pull_request_window_facts set unread = array_append(unread, $1)
+			where repo = 'acme/widgets' and number = 7`, mergewindow.UnreadState)
+		return err
+	}
 	for _, tc := range []struct {
-		name  string
-		prior string
-	}{{"over this release's repair", windowRepairMarker}, {"the release before's own row", "mergeable"}} {
+		name   string
+		writes []write
+		unread bool
+		reason string
+		reads  int
+		left   []int
+	}{
+		{"the release before's write over this release's repair", []write{oweMarker, agePastTheBound, olderWrite(0)}, true, "mergeable", 1, nil},
+		{"the release before's own row", []write{olderWrite(past), olderWrite(0)}, false, "mergeable", 0, []int{7}},
+		{"this release's repair over the release before's row", []write{olderWrite(past), oweMarker}, false, windowRepairMarker, 1, nil},
+		{"the release before's row of a pull request read for another cause", []write{olderWrite(past), markStateUnread}, false, "mergeable", 1, []int{7}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -927,15 +964,19 @@ func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 			fake.mu.Lock()
 			fake.direct[7] = windowTestPull(7, "main")
 			fake.mu.Unlock()
-			if _, err := r.pool.Exec(ctx, `insert into merge_window_repairs (repo, number, reason, owed_at)
-				values ('acme/widgets', 7, $2, clock_timestamp() - $1::interval)`, mergewindow.GitHubReadBound+time.Minute, tc.prior); err != nil {
+			for _, write := range tc.writes {
+				if err := write(ctx, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var owedAt time.Time
+			var reason string
+			if err := r.pool.QueryRow(ctx, `select owed_at, reason from merge_window_repairs
+				where repo = 'acme/widgets' and number = 7`).Scan(&owedAt, &reason); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.pool.Exec(ctx, `insert into merge_window_repairs (repo, number, reason, owed_at)
-				values ('acme/widgets', 7, 'mergeable', clock_timestamp())
-				on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond',
-					reason = case when excluded.reason = 'mergeable' then excluded.reason else merge_window_repairs.reason end`); err != nil {
-				t.Fatal(err)
+			if reason != tc.reason {
+				t.Errorf("#7's repair row has the reason %q, want %q", reason, tc.reason)
 			}
 			s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
 			if err != nil {
@@ -945,18 +986,21 @@ func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("#7 is not in the snapshot: %+v", s.PullRequests)
 			}
-			if s.PullRequests[i].ReadOwedSince == nil {
-				t.Errorf("#7 owes no read, want the read owed past the bound")
+			switch since := s.PullRequests[i].ReadOwedSince; {
+			case tc.unread && (since == nil || !since.Equal(owedAt)):
+				t.Errorf("#7 owes a read since %v, want since its repair's time %v, past the bound", since, owedAt)
+			case !tc.unread && since != nil:
+				t.Errorf("#7 owes a read since %v (its repair row's time is %v), want none", since, owedAt)
 			}
 			before := windowGitHubReadsOf(fake).direct
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the repair pass: %v", err)
 			}
-			if direct := windowGitHubReadsOf(fake).direct - before; direct != 1 {
-				t.Errorf("the repair pass made %d direct reads, want 1", direct)
+			if direct := windowGitHubReadsOf(fake).direct - before; direct != tc.reads {
+				t.Errorf("the repair pass made %d direct reads, want %d", direct, tc.reads)
 			}
-			if owed := windowOwed(t, ctx, r.pool); len(owed) != 0 {
-				t.Errorf("after the repair pass the repairs of %v are owed, want none", owed)
+			if left := windowOwed(t, ctx, r.pool); !slices.Equal(left, tc.left) {
+				t.Errorf("after the repair pass the repair rows of %v are left, want %v", left, tc.left)
 			}
 		})
 	}
