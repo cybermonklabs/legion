@@ -715,8 +715,12 @@ go_test(
     name = "apitest_test",
     size = "small",  # keep
     timeout = "short",  # keep
-    srcs = ["references_access_scalars_test.go"],
+    srcs = [
+        "broker_token_test.go",
+        "references_access_scalars_test.go",
+    ],
     embed = [":apitest"],
+    deps = ["//packages/envoy/internal/testwait"],
 )
 
 # keep

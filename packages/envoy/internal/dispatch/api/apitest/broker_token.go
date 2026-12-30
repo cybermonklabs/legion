@@ -174,14 +174,20 @@ func (stubBrokerDeadlineExceeded) Timeout() bool { return true }
 
 func (stubBrokerDeadlineExceeded) Unwrap() error { return context.DeadlineExceeded }
 
-func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
-	arm := func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+func stubBrokerArm(t testing.TB) ciphertoken.WaitArm {
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 		deadline, bounded := testwait.GiveUpAt(t)
 		if !bounded {
 			return context.WithCancel(ctx)
 		}
+		if own := time.Now().Add(bound); own.After(deadline) {
+			deadline = own
+		}
 		return context.WithDeadlineCause(ctx, deadline, stubBrokerDeadlineExceeded{})
 	}
+}
+
+func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
 			BrokerURL:         broker.Server.URL,
@@ -192,7 +198,7 @@ func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
-			WaitArm:           arm,
+			WaitArm:           stubBrokerArm(t),
 			ServesDeploys:     true,
 		}
 		for _, option := range options {

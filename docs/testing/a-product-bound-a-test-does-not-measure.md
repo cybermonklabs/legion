@@ -35,7 +35,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `ciphertest.NewRig`'s doc names each bound it moves to the test's give-up.
 
 - Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when a verifier built in a test asks that test's stub broker (`ciphertokentest.StubBroker`).
-  `StubBrokerTokens` in `internal/dispatch/api/apitest` uses the same cutoff and reports when that cutoff ends introspection.
+  `StubBrokerTokens` in `internal/dispatch/api/apitest` ends each introspection at the later of its own 5 s and the test's give-up.
+  At the give-up alone, each request with a broker token that a slow run sends after it would get 503 `BROKER_UNAVAILABLE` from a stub broker that answers.
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 
