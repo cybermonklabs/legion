@@ -761,7 +761,7 @@ func readRequiredCredentials(creds ...credentialFile) error {
 func runContinuationCost(args []string) error {
 	fs := newCommandFlagSet("continuation-cost", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback: the stack's, or the Job's own server's")
-	pgFile := fs.String("pg-file", "", "file holding the direct Postgres URL of the database Dispatch serves, read as its owner")
+	pgFile := fs.String("pg-file", "", "file holding the direct Postgres URL of the database Dispatch serves, read as its owner. SIGKILL or a database outage can prevent restoration of the autovacuum settings; the run must use a disposable database")
 	tokenFile := fs.String("token-file", "", "file holding the measured caller's bearer, a personal agent token")
 	caller := fs.String("caller", "", "the measured caller's login, under whose access SQL counts each list")
 	project := fs.String("project", "", "the project of the project's list, which the caller must see")

@@ -137,7 +137,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 			return runtime.GitIdentity{Name: string(app)}, nil
 		}}
 	custom := planRoleOn(selected, record.PlanRole{Role: "builder", Type: "implementation", Model: "omp-example", Prompt: "Build the task."})
-	s, err := openSupervision(ctx, cfg, logger, p, st, nil, roleApps(custom), custom, nil, 0, nil, nil)
+	s, err := openSupervision(ctx, cfg, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 		changed.CodexIssues = []string{legacy}
 		p.stream = "unix://" + filepath.Join(cfg.StateDir, "removed-key.sock")
 		p.release = &projectRelease{}
-		reopened, err := openSupervision(ctx, changed, logger, p, st, nil, roleApps(custom), custom, nil, 0, nil, nil)
+		reopened, err := openSupervision(ctx, changed, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1497,4 +1497,13 @@ func testScopedCodexResumeTask(t *testing.T, role claim.Role, at phase.Phase, ru
 	if got := strings.Count(r.logs.String(), `"rule":"`+rule+`"`); got != len(r.claims) {
 		t.Errorf("claims/task logged %d %s answers, want %d", got, rule, len(r.claims))
 	}
+}
+
+func liveClaimsOf(t *testing.T, st *store.Store, project string) []supervise.Claim {
+	t.Helper()
+	claims, err := st.LiveClaims(t.Context(), project)
+	if err != nil {
+		t.Fatalf("read the live claims: %v", err)
+	}
+	return claims
 }
