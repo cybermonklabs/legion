@@ -1585,7 +1585,10 @@ sh_test rule //pkg/new:moved
     def test_migration_checks_already_selected_by_the_package_run_once(self):
         self.check_migration_selection(change_envoy=True)
 
-    def check_migration_selection(self, *, change_envoy):
+    def test_the_docs_site_checks_run_only_with_the_build_service(self):
+        self.check_migration_selection(change_envoy=False, build_service='false')
+
+    def check_migration_selection(self, *, change_envoy, build_service='true'):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
         store = 'packages/envoy/internal/cipher/store'
         migration = f'{store}/migrations/0037_pod_carry_launcher.up.sql'
@@ -1610,13 +1613,16 @@ sh_test rule //pkg/new:moved
         result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
                                 env=dict(self.env, LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='',
                                          LEGION_PLAN_RESULT='success', LEGION_PART_RESULT='skipped',
+                                         LEGION_BUILD_SERVICE=build_service,
                                          RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'),
                                          LEGION_BASE_SHA=self.base, TESTED_SHA=head))
         self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("${{ secrets.BUILD_SERVICE != '' }}", select['env']['LEGION_BUILD_SERVICE'])
         labels = (runner / 'affected-targets.txt').read_text().splitlines()
-        for target in ('//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations',
-                       '//docs/site:typecheck', '//docs/site:build', f'//{store}:store_test'):
-            self.assertEqual(1, labels.count(target), (target, labels))
+        docs = 1 if build_service == 'true' else 0
+        for target, count in (('//packages/envoy:edited_migrations', 1), ('//packages/envoy:squawk_migrations', 1),
+                              ('//docs/site:typecheck', docs), ('//docs/site:build', docs), (f'//{store}:store_test', 1)):
+            self.assertEqual(count, labels.count(target), (target, labels))
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())

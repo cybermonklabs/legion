@@ -507,6 +507,9 @@ jobs:
         if: >-
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
+        env:
+          # Only whether the secret is set, never its value.
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
@@ -524,11 +527,13 @@ jobs:
             selected="$RUNNER_TEMP/affected-targets.txt"
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
-              # The docs site's checks read sources from most of the repository, which its own package does not
-              # hold, so every pull request runs them. With the build service, its cache returns an earlier result
-              # when no input changed.
-              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' \
-                '//docs/site:typecheck' '//docs/site:build' >> "$selected"
+              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
+              # The docs site's checks read sources from most of the repository, which their own package
+              # does not hold, so every pull request runs them, but only with the build service: its cache
+              # holds their inputs. On the runner alone the build of those inputs adds about 530 s.
+              if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
+                printf '%s\n' '//docs/site:typecheck' '//docs/site:build' >> "$selected"
+              fi
               LC_ALL=C sort -u -o "$selected" "$selected"
             fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
@@ -803,7 +808,7 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            # The required selection holds small tests and //docs/site:build, which is medium.
+            # The required selection holds small tests and, with the build service, //docs/site:build, which is medium.
             if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); test_sizes=small,medium; fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
