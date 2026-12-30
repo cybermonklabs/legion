@@ -1547,9 +1547,8 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake`,
-  `legion issue confirm-pod-release` and `legion issue pod-release-records` from an operator's
-  shell. Make one long random string in a file only you can read:
+  `legion project` and `legion intake` from an operator's shell.
+  Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -2480,24 +2479,18 @@ The exceptions are a root that Dispatch closed as verified, where a person's `to
 
 ## Confirm the release of a pod no reader can read
 
-These two commands read the records of an issue pod whose workspace no reader can read, and
-record a person's confirmation that its workspace may go.
-[A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
-says when the daemon keeps such a pod, what its notice and its records hold, what ends the hold,
-when to confirm, what each refusal means, and what ends a confirmation. Read it before you
-confirm. [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
-says how to find such a pod.
+Legion no longer asks for or records a person's confirmation that a pod no reader can read may go, and nothing replaces it.
+The two `legion issue` commands that read a pod's release records and recorded that confirmation are removed, and `legion issue` has no command left under it.
+Their four daemon routes answer `404`, and `legion state --json` no longer has the `podReleaseRecords` key (daemon API contract entry `20261228072956_round-and-close-read-nothing`).
 
-```sh
-legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
-legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its work is pushed, so the pod may go' \
-  --confirmed-by '<person>' --source 'dispatch://WIDGETS-12/ask/<id>' \
-  --config legion.yaml --operator-token-file operator-token
-```
-
-`--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
-without it the record names `operator`. `--source` is the reference to that word, such as the
-answered ask.
+The daemon keeps no pod because no reader can read its workspace.
+It reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
+When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod unless a hold stands, such as a paused project or a role in a turn.
+That close ends the issue's sessions and deletes the issue's Sandbox, and the pod and its disk go with it.
+`legion project release` still reads each pod, and it also deletes a pod whose read failed or could not be made (`deleted_read_refused` or `deleted_unread`).
+So work that only the pod's disk holds goes with the pod.
+If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow.
+[A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to find out what keeps a pod.
 
 ## Replay or discard a message the intake gave up
 
