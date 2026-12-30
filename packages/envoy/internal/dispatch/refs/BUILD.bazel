@@ -125,6 +125,7 @@ go_test(
         "ask_answer_cases_test.go",
         "ask_block_held_test.go",
         "ask_blocks_test.go",
+        "ask_event_keys_test.go",
         "author_private_reads_test.go",
         "backlink_comment_blocks_cost_test.go",
         "backlink_comment_cost_test.go",
