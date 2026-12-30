@@ -528,7 +528,7 @@ The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForwa
 The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
 Every restart of a session's consumer (`bus.SessionConsumers.RestartAtFloor`) sends again every message that awaits an ack.
 Most restarts keep the consumer and have the server put those messages back (`keepAtFloor`).
-A few delete it and create it again after its ack floor.
+A few delete it and create it again after its ack floor: the doc comments of `bus.SessionConsumers.RestartAtFloor` and its two variants name when, and `sessionRelays.restart` chooses the variant.
 Such a restart also sends again a frame the session answered `done` out of order above one it is still holding:
 the server cannot move the floor past a frame still unacked, so the frames acked after it are above the floor and come again.
 Every repeat carries the message's own event id, and the client's dedupe writes it once
