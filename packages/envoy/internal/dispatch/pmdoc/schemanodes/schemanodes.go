@@ -101,7 +101,7 @@ func read(ctx context.Context, q store.Queryer, version int, options []graphstor
 	if err != nil {
 		return pmdoc.BlockSchema{}, err
 	}
-	attributeNodesRead()
+	afterAttributeNodesReadForTest()
 	supertags, err := graphstore.NodesOfKind[SupertagAttributes](ctx, q, KindSupertag, options...)
 	if err != nil {
 		return pmdoc.BlockSchema{}, err

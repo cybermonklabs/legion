@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -567,7 +568,7 @@ func TestATargetIDIsShownInTheSpellingItsRouteReads(t *testing.T) {
 	for given, want := range map[string]string{id: id, digits: id, strings.ToUpper(id): id, "{" + id + "}": id, "urn:uuid:" + id: id,
 		"urn:uuid:" + digits: "urn:uuid:" + digits, id[:13]: id[:13]} {
 		for _, kind := range []string{"ask", "comment", "message"} {
-			if sent := api.CommandCallOfForTest("dispatch_edit_"+kind, map[string]any{kind: given}); api.CommandCallTextForTest(&sent, kind) != want {
+			if sent := api.CommandCallOfForTest("dispatch_edit_"+kind, goingtools.Arguments{kind: goingtools.ArgumentString(given)}); api.CommandCallTextForTest(&sent, kind) != want {
 				t.Errorf("the %s %q is sent as %q, want %s", kind, given, api.CommandCallTextForTest(&sent, kind), want)
 			}
 		}
@@ -586,7 +587,7 @@ func TestTheLinksOfAnUpdateTakeTimeThatGrowsWithTheirNumber(t *testing.T) {
 		for index := range links {
 			links[index] = fmt.Sprintf("https://a.b/%05d", index)
 		}
-		arguments := map[string]any{"issue": apitest.CapabilityTitled, "external_links": links}
+		arguments := apitest.GoingArguments(t, map[string]any{"issue": apitest.CapabilityTitled, "external_links": links})
 		return cputest.Again(func() { api.CommandCallOfForTest("dispatch_issue_update", arguments) })
 	}
 	growth, small, large := cputest.Growth(3, scale, read(full/scale), read(full))

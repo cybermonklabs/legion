@@ -1,0 +1,32 @@
+kind: Fixed
+body: |-
+  The daemon reads commit-id widths from `commitid.HexLength` across repository cache verification,
+  review object reads, virtual workspace mount checks, leakguard promisor failure matching and
+  shimwire error truncation, and uses `commitid.Valid` across workspace and shimwire merged-head
+  checks. Pure core treats a 64-zero branch deletion push as no code on its way without adding any
+  import outside core.
+
+  A virtual workspace on a SHA-256 origin falls back to an ordinary checkout before fetching virtual
+  history or mounting the workspace. A tmux clone reads the origin's HEAD first and lists all refs only if
+  HEAD names no object format, under the shared clone credentials, scrubbing and deadline. It
+  names `--object-hash` for non-SHA-1 repositories and keeps the plain clone command for SHA-1 and
+  empty origins. Repository cache refreshes succeed when an origin switches object format,
+  leakguard avoids a needless warning when pushing to a public non-fork from a SHA-256 clone,
+  and origin notes accept GitHub's service announcement and use the repository's object format.
+  Provisioning, fetch, virtual registration and cache errors scrub plain and encoded Basic
+  credentials without hiding the failure.
+
+  `store.Store.MergedHeads` now returns only confirmed own-repository merge snapshots and confirmed
+  merged pull request heads in either SHA-1 or SHA-256 format, rejecting all-zero ids and omitting
+  unconfirmed rows, linked repositories, missing repository identities, next-change starts, queued
+  starts and pending deliveries. Workspace reads ignore merged heads of another object format before
+  slot accounting and Git traversal, and sandbox first-read paths retry an older reader at most once
+  without 64-digit heads only on its exact merged-head-width refusal in the read's own result frame.
+  A refusal that also reports work is malformed and never retried. Fallback reads retain the heads
+  actually sent and the same read budget. Current daemon code sets
+  neither `merge_head_confirmed` nor `head_confirmed`, so existing unconfirmed squash-merge heads no
+  longer suppress work in project releases: a release may ask roles to push and report
+  `deleted_lost` while still deleting the pod under existing deletion policy.
+time: 2026-12-29T16:00:00Z
+custom:
+  Issue: INFRA-9239
