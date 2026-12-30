@@ -102,6 +102,10 @@ export function useRequestDocuments(
   });
 }
 
+export function requestAwaitsDecision(documents: readonly RequestDocument[]): boolean {
+  return documents.some(({ state }) => state !== "approved");
+}
+
 function awaitsReview(documents: readonly RequestDocument[]): boolean {
   return documents.some(({ state }) => state === "awaiting" || state === "failed");
 }

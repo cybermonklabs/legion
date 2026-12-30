@@ -1179,7 +1179,9 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {approvalFoot !== undefined || options === null ? null : (
+      {approvalFoot !== undefined ||
+      options === null ||
+      (framed && isApproval && !approvalAwaits) ? null : (
         <div className="mt-3" ref={optionsBox}>
           {options}
         </div>
