@@ -5,7 +5,7 @@
 # A change to MODULE.bazel does where a statement changes that Bazel-diff cannot follow, and a change
 # to a module include does whole.
 #
-# Each case commits one change in a miniature repository and runs the real script there. That
+# Each case commits one change in a miniature repository and runs the selector there. That
 # repository holds the real setup-bazel action and workflows, so a case fails here when one of their
 # steps gains a call whose row the script cannot find or step_rows does not list.
 #
@@ -65,9 +65,55 @@ git -C "$work" add -A
 git -C "$work" commit -q -m base
 base=$(git -C "$work" rev-parse HEAD)
 
+coproc selector {
+  cd "$work"
+  exec python3 -B -c '
+import runpy
+import sys
+from functools import cache
+
+script = sys.argv[1]
+main = runpy.run_path(script)["main"]
+selector = main.__globals__
+git = selector["git"]
+
+@cache
+def read_blob(oid):
+    return git("cat-file", "blob", oid)
+
+def fixture_git(*args):
+    if len(args) == 3 and args[:2] == ("cat-file", "blob"):
+        return read_blob(args[2])
+    return git(*args)
+
+selector["git"] = fixture_git
+selector["read_config"] = cache(selector["read_config"])
+selector["shell_scripts"] = cache(selector["shell_scripts"])
+for request in sys.stdin:
+    base, head = request.split()
+    sys.argv = [script, "shared", base, head]
+    main()
+    sys.stdout.write("\0")
+    sys.stdout.flush()
+' "$script"
+}
+selector_pid=$selector_PID
+selector_request=${selector[1]}
+selector_result=${selector[0]}
+exec {request_fd}>&"$selector_request" {result_fd}<&"$selector_result"
+exec {selector_request}>&- {selector_result}<&-
+
 shared_since_base() {
+  local head result
   git -C "$work" commit -q -am change
-  (cd "$work" && python3 -B "$script" shared "$base" HEAD)
+  if [[ ${1:-} == cli ]]; then
+    (cd "$work" && python3 -B "$script" shared "$base" HEAD)
+  else
+    head=$(git -C "$work" rev-parse HEAD)
+    printf '%s %s\n' "$base" "$head" >&"$request_fd"
+    IFS= read -r -d '' result <&"$result_fd"
+    printf '%s' "$result"
+  fi
   git -C "$work" reset -q --hard "$base"
 }
 
@@ -92,46 +138,53 @@ shared_with() {
   git -C "$work" reset -q --hard HEAD^
 }
 
+check_shared() {
+  local description=$1 expected=$2 actual
+  shift 2
+  actual=$("$@")
+  check "$description" "$(is "$actual" "$expected")"
+}
+
 echo "case: a change to ci.yaml"
-check "names ci.yaml" "$(is "$(shared_after ci.yaml)" .github/workflows/ci.yaml)"
+check_shared "names ci.yaml" .github/workflows/ci.yaml shared_after ci.yaml
 
 echo "case: a change to ci-full.yaml"
-check "names ci-full.yaml" "$(is "$(shared_after ci-full.yaml)" .github/workflows/ci-full.yaml)"
+check_shared "names ci-full.yaml" .github/workflows/ci-full.yaml shared_after ci-full.yaml
 
 echo "case: a change to main-cache.yaml"
-check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/workflows/main-cache.yaml)"
+check_shared "names main-cache.yaml" .github/workflows/main-cache.yaml shared_after main-cache.yaml
 
 echo "case: a change to a workflow that runs no Bazel test"
-check "names nothing" "$(is "$(shared_after docs-site.yaml)" "")"
+check_shared "names nothing" "" shared_after docs-site.yaml
 
 echo "case: tool pins that the job's own steps do not read"
-check "a comment names nothing" "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "")"
-check "the digest of a tool that tests run names nothing" \
-  "$(is "$(shared_after_pins '/name: jj$/{n;s/a/b/}')" "")"
+check_shared "a comment names nothing" "" shared_after_pins 's/# Jujutsu/# jj/'
+check_shared "the digest of a tool that tests run names nothing" "" \
+  shared_after_pins '/name: jj$/{n;s/a/b/}'
 for row in "${retired_rows[@]}"; do
-  check "the digest of retired $row names nothing" \
-    "$(is "$(shared_after_pins "/name: $row\$/{n;s/a/b/}")" "")"
+  check_shared "the digest of retired $row names nothing" "" \
+    shared_after_pins "/name: $row\$/{n;s/a/b/}"
 done
-check "a new row that nobody reads names nothing" \
-  "$(is "$(shared_after_pins 's/^tools:$/&\n  - name: nobody\n    digest: aaaa/')" "")"
-check "a deleted download without a second source names nothing" \
-  "$(is "$(shared_after_pins '/gitleaks/,+1d')" "")"
+check_shared "a new row that nobody reads names nothing" "" \
+  shared_after_pins 's/^tools:$/&\n  - name: nobody\n    digest: aaaa/'
+check_shared "a deleted download without a second source names nothing" "" \
+  shared_after_pins '/gitleaks/,+1d'
 
 echo "case: tool pins that the job's own steps read"
 for row in "${step_rows[@]}"; do
-  check "the digest of $row names the pins" \
-    "$(is "$(shared_after_pins "/name: $row\$/{n;s/a/b/}")" "$pins")"
+  check_shared "the digest of $row names the pins" "$pins" \
+    shared_after_pins "/name: $row\$/{n;s/a/b/}"
 done
-check "the digest of a row that a shared script fetches names the pins" \
-  "$(is "$(shared_after_pins '/name: docker$/{n;s/a/b/}')" "$pins")"
-check "the digest of a row that a shared script names through a variable names the pins" \
-  "$(is "$(shared_after_pins '/name: compose$/{n;s/a/b/}')" "$pins")"
-check "another registry names the pins" "$(is "$(shared_after_pins 's/example/other/')" "$pins")"
-check "a new top-level key names the pins" "$(is "$(shared_after_pins '1i mirror: example.com')" "$pins")"
+check_shared "the digest of a row that a shared script fetches names the pins" "$pins" \
+  shared_after_pins '/name: docker$/{n;s/a/b/}'
+check_shared "the digest of a row that a shared script names through a variable names the pins" "$pins" \
+  shared_after_pins '/name: compose$/{n;s/a/b/}'
+check_shared "another registry names the pins" "$pins" shared_after_pins 's/example/other/'
+check_shared "a new top-level key names the pins" "$pins" shared_after_pins '1i mirror: example.com'
 
 echo "case: calls whose row the script finds"
 found() {
-  check "$1" "$(is "$(shared_with "$helper" "${@:3}")" "$2")"
+  check_shared "$1" "$2" shared_with "$helper" "${@:3}"
 }
 found "a literal in quotes" "$pins" "ci_tools_fetch 'compose' \"\$1\""
 found "a variable in braces" "$pins" 'tool="compose"' 'digest=$(ci_tools_digest "${tool}")'
@@ -140,8 +193,8 @@ found "a call in a comment names nothing" "" '# ci_tools_fetch reads compose' 'c
 
 echo "case: a call whose row the script cannot find, after one whose row it can"
 lost() {
-  check "$1 selects every target" \
-    "$(is "$(shared_with "$helper" 'ci_tools_fetch docker "$1"' "${@:2}")" "//...")"
+  check_shared "$1 selects every target" "//..." \
+    shared_with "$helper" 'ci_tools_fetch docker "$1"' "${@:2}"
 }
 lost "a variable that the script never sets" 'ci_tools_fetch "$tool" "$2"'
 lost "a variable that is also set to no literal" 'tool=docker' '[ -z "$3" ] || tool=$3' 'ci_tools_fetch "$tool" "$2"'
@@ -154,23 +207,23 @@ lost "a row that the pins do not hold" 'ci_tools_fetch podman "$2"'
 
 echo "case: a variable of a step, whose workflow or another step sets it"
 step=.github/actions/setup-bazel/step.yml
-check "in the environment of the step" "$(is "$(shared_with "$step" 'runs:' '  steps:' \
-  '    - env: {tool: compose}' '      run: "[ -z $1 ] || tool=docker; ci_tools_fetch $tool $2"')" "//...")"
-check "in another step" "$(is "$(shared_with "$step" 'runs:' '  steps:' \
-  '    - run: tool=docker' '    - run: ci_tools_fetch $tool $2')" "//...")"
+check_shared "in the environment of the step" "//..." shared_with "$step" 'runs:' '  steps:' \
+  '    - env: {tool: compose}' '      run: "[ -z $1 ] || tool=docker; ci_tools_fetch $tool $2"'
+check_shared "in another step" "//..." shared_with "$step" 'runs:' '  steps:' \
+  '    - run: tool=docker' '    - run: ci_tools_fetch $tool $2'
 
 echo "case: tool pins that the script cannot read"
 sed -i 's/ci_tools_/pins_/' "$work/$helper" "$work"/.github/{workflows/{ci,main-cache}.yaml,actions/setup-bazel/action.yml}
-check "steps without a call of the reader select every target" \
-  "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "//...")"
+check_shared "steps without a call of the reader select every target" "//..." \
+  shared_after_pins 's/# Jujutsu/# jj/'
 git -C "$work" reset -q --hard "$base"
-check "a deleted bazel row selects every target" "$(is "$(shared_after_pins '/name: bazel$/,+1d')" "//...")"
-check "a broken file selects every target" "$(is "$(shared_after_pins 's/^tools:/tools: [/')" "//...")"
-check "a tool without a name selects every target" "$(is "$(shared_after_pins 's/name: jj/id: jj/')" "//...")"
-check "a second row of one name selects every target" \
-  "$(is "$(shared_after_pins 's/name: jj/name: bazel/')" "//...")"
+check_shared "a deleted bazel row selects every target" "//..." shared_after_pins '/name: bazel$/,+1d'
+check_shared "a broken file selects every target" "//..." shared_after_pins 's/^tools:/tools: [/'
+check_shared "a tool without a name selects every target" "//..." shared_after_pins 's/name: jj/id: jj/'
+check_shared "a second row of one name selects every target" "//..." \
+  shared_after_pins 's/name: jj/name: bazel/'
 
-# shared_after_module <file> <sed expression>: what an edit of the file names, where the module
+# shared_after_module <file> <sed expression> [cli]: what an edit of the file names, where the module
 # below, its include and a .bazelrc have held these lines since before the change.
 shared_after_module() {
   local base
@@ -217,18 +270,18 @@ STARLARK
   git -C "$work" commit -q -m module
   base=$(git -C "$work" rev-parse HEAD)
   sed -i "$2" "$work/$1"
-  shared_since_base
+  shared_since_base "${3:-}"
   git -C "$work" reset -q --hard HEAD^
 }
 
 # narrowed <check> <sed expression>: an edit of MODULE.bazel that Bazel-diff follows names nothing.
 narrowed() {
-  check "$1 names nothing" "$(is "$(shared_after_module MODULE.bazel "$2")" "")"
+  check_shared "$1 names nothing" "" shared_after_module MODULE.bazel "$2"
 }
 
 # whole <check> <sed expression>: an edit of MODULE.bazel that Bazel-diff cannot follow names it.
 whole() {
-  check "$1 names MODULE.bazel" "$(is "$(shared_after_module MODULE.bazel "$2")" MODULE.bazel)"
+  check_shared "$1 names MODULE.bazel" MODULE.bazel shared_after_module MODULE.bazel "$2"
 }
 
 echo "case: MODULE.bazel statements that only define or import repositories"
@@ -253,9 +306,11 @@ whole "a repository rule's call without a literal name" '$a change_base(name = N
 whole "a statement the script cannot read" '$a GO_VERSION = "1.25"'
 
 echo "case: a module include and a module that does not parse"
-check "an edit of the include names the include" \
-  "$(is "$(shared_after_module bazel/tools/tools.MODULE.bazel 's|/tool"|/tool2"|')" bazel/tools/tools.MODULE.bazel)"
-check "a module that does not parse selects every target" \
-  "$(is "$(shared_after_module MODULE.bazel 's/^module(/module((/')" "//...")"
+check_shared "an edit of the include names the include" bazel/tools/tools.MODULE.bazel \
+  shared_after_module bazel/tools/tools.MODULE.bazel 's|/tool"|/tool2"|'
+check_shared "a module that does not parse selects every target" "//..." \
+  shared_after_module MODULE.bazel 's/^module(/module((/' cli
 
+exec {request_fd}>&- {result_fd}<&-
+wait "$selector_pid"
 summary "ci-selection-inputs.py shared"
