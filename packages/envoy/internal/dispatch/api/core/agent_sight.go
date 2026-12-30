@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// AgentSight is what one caller may be told of the agents that an answer names. Its zero value tells
-// of no agent, and so does it of an agent that it was not asked about.
+// AgentSight is what one caller may be told of the agents that an answer names. Its zero value hides
+// every agent, and each value hides an agent that it was not asked about.
 type AgentSight struct {
 	everyone bool
 	reads    map[string]bool
