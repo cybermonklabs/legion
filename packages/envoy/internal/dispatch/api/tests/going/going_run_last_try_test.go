@@ -312,3 +312,43 @@ func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {
 	}
 	w.Unchanged(t, before)
 }
+
+func TestAFinalCallThatEndsOnItsOwnLimitWithinItsShareStoresTheChangeAsFailed(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	before := w.Issues(t)
+	w.LastTryOf(t, path)
+	planner, run := w.PlannerClaims(t, 0)
+	callTime := 2 * time.Second
+	*core.AgentListenerCallTimeForTest(planner) = callTime
+	gate, err := w.Db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.WithoutCancel(ctx))
+	if _, err := gate.Exec(ctx, `set local idle_in_transaction_session_timeout = '60s'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.LockGoingWrites(ctx, gate, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	core.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+	took := time.Since(started)
+	var held bool
+	if err := gate.QueryRow(ctx, `select exists(select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted)`).Scan(&held); err != nil || !held {
+		t.Fatalf("the hold of the run's writes ended while the planner ran: held=%t (%v)", held, err)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if took > 15*callTime {
+		t.Fatalf("the last try took %s, want its calls to end on their own limit of %s, long before the change's share", took, callTime)
+	}
+	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || row.Reason != core.GoingRowUnwrittenWordsForTest {
+		t.Fatalf("a final call that ended on its own limit within its share left the change %s %q, want failed %q", row.State, row.Reason, core.GoingRowUnwrittenWordsForTest)
+	}
+	w.Unchanged(t, before)
+}

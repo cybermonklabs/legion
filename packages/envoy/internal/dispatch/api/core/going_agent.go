@@ -57,6 +57,7 @@ type AgentListener struct {
 	decisionTime time.Duration
 	rowTime      time.Duration
 	runTime      time.Duration
+	callTime     time.Duration
 	triesRowOnce bool
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]

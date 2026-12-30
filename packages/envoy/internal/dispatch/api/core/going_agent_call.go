@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,7 +43,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 			refusal = goingAgentRefusal(agentwire.CodeCallPanicked, "the server recovered a panic while running the call")
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, GoingCallTime)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(a.callTime, GoingCallTime))
 	defer cancel()
 	woken, unregister := a.S.GoingRunEvents.Wait(request.Run)
 	defer unregister()

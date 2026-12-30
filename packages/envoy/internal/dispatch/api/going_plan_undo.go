@@ -507,10 +507,10 @@ func (s *server) keepRefusedGoingUndo(ctx context.Context, id, login string, sig
 	if _, _, err := goingrun.LockOwned(ctx, tx, id, login); err != nil {
 		return err
 	}
-	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
+	if err := goingplan.KeepReversal(ctx, tx, id, l, kept, reason); err != nil {
 		return err
 	}
-	if err := goingplan.KeepReversal(ctx, tx, id, l, kept, reason); err != nil {
+	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

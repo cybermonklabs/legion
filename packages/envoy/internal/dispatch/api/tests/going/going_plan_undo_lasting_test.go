@@ -3,10 +3,13 @@
 package going_test
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -15,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func undoLineOf(t *testing.T, undone goingplan.Undo, row int) goingplan.UndoLine {
@@ -183,5 +187,89 @@ func TestAnUndoWhoseSignInEndsKeepsNoChangeAndRunsAgainAfterASignIn(t *testing.T
 				apitest.E4IssueTitle(t, again.Alice, older, "", "Original harbour work")
 			})
 		}
+	}
+}
+
+func TestAnUndoWhoseSignInEndsWhileItStoresALastingRefusalKeepsNoChange(t *testing.T) {
+	t.Parallel()
+	for _, signIn := range []struct {
+		name  string
+		ended bool
+	}{
+		{"signed_out_while_the_store_waits", true},
+		{"signed_in_throughout", false},
+	} {
+		t.Run(signIn.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, w := t.Context(), testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			path := w.CarryOutAll(t, "rename the ferry work", apitest.E4Rename(t, issue, "Renamed ferry work"))
+			run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
+			reversals := func() int {
+				t.Helper()
+				var n int
+				if err := w.Db.Pool.QueryRow(ctx, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, run).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			routes := *api.ServerGoingWritesForTest(w.Server)
+			w.AnswerWritesTo(issue, apicode.ParentStatusConflict.Status(), core.ErrorBodyForTest{Code: apicode.ParentStatusConflict.Name(), Error: "the write was refused"})
+			apitest.SeedExec(t, w.Db, "a store of a reversal that waits for a lock",
+				`create function hold_reversal() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(927418); return new; end $$`)
+			apitest.SeedExec(t, w.Db, "each store of a reversal waits for that lock",
+				`create trigger hold_reversal before update of reversal on going_plan_landings for each row when (new.reversal is not null) execute function hold_reversal()`)
+			gate, err := w.Db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gate.Rollback(context.WithoutCancel(ctx))
+			var holder int
+			if err := gate.QueryRow(ctx, `select pg_backend_pid() from (select pg_advisory_xact_lock(927418)) held`).Scan(&holder); err != nil {
+				t.Fatal(err)
+			}
+			var res *httptest.ResponseRecorder
+			answered := make(chan struct{})
+			go func() {
+				defer close(answered)
+				res = apitest.ReverseCommand(w.Alice, path)
+			}()
+			testwait.Until(t, "the Undo's store of the refusal to wait for the lock", func() (int, bool) {
+				var n int
+				err := w.Db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+					where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, holder).Scan(&n)
+				return n, err == nil && n > 0
+			})
+			if signIn.ended {
+				signOut, stop := context.WithTimeout(ctx, 2*time.Second)
+				defer stop()
+				if tag, err := w.Db.Pool.Exec(signOut, `update user_sessions set generation = generation + 1 where login = $1`, apitest.CommandWitnessAlice); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("alice signs out while the Undo's store waits: %s (%v)", tag, err)
+				}
+			}
+			if n := reversals(); n != 0 {
+				t.Fatalf("the run holds %d reversals while the Undo's store waits, want none", n)
+			}
+			if err := gate.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the Undo to answer", answered)
+			if !signIn.ended {
+				if n := reversals(); res.Code != http.StatusOK || n != 1 {
+					t.Fatalf("the Undo of a person signed in throughout answers HTTP %d %s and keeps %d reversals, want 200 and 1", res.Code, res.Body, n)
+				}
+				return
+			}
+			if code, told := testserver.RefusalOf(t, res); res.Code != http.StatusConflict || code != apicode.GoingPlanChanged.Name() || told != "your sign-in ended" {
+				t.Errorf("the Undo whose sign-in ended while it stored answers HTTP %d %s, want 409 %s that says the sign-in ended", res.Code, res.Body, apicode.GoingPlanChanged.Name())
+			}
+			if n := reversals(); n != 0 {
+				t.Errorf("the Undo whose sign-in ended while it stored keeps %d reversals, want none", n)
+			}
+			*api.ServerGoingWritesForTest(w.Server) = routes
+			again := testserver.NewCookieCommandWitness(t, w.Db, false)
+			requireUndoField(t, undoLineOf(t, again.Undo(t, path, http.StatusOK), 0), "title", true, "reversed")
+			apitest.E4IssueTitle(t, again.Alice, issue, "", "Original ferry work")
+		})
 	}
 }

@@ -978,7 +978,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `store.TurnLimits` can refuse a request that has committed nothing, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
   A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile.
-  The row then tries again, except on the change planner's last try of a run: there a row that is still refused when its share of the run's time ends is stored as `failed`, with the refusal as its reason, and the later rows still run.
+  The row then tries again, except on the change planner's last try of a run: there a row that is still refused when its final call ends, with its share of the run's time or at `core.GoingCallTime`, is stored as `failed`, with the refusal as its reason, and the later rows still run.
   No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
