@@ -123,7 +123,7 @@ func (startup *startupState) configureRuntime() {
 	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
-	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
+	answerer, changeWriter, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
 		startup.exitBoot()
@@ -188,6 +188,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	if answerer != nil {
 		built.Answerer = answerer
+		built.ChangeWriter = changeWriter
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
 	}
 	if boot.PodView.Enabled() {

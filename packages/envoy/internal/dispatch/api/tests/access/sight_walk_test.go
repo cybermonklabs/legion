@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -189,7 +190,7 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	var seenChild, reportIssue string
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
 		seedHiddenReads(t, tour, f)
@@ -212,14 +213,22 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	markers := f.HiddenMarkers()
-	routes := api.ServerRoutesForTest(f.Rig.Served)
+	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
-	if len(routes) != mounted {
-		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
-	}
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = route.Method + " " + route.Pattern
+	}
+	mine := map[string]bool{}
+	// No part is dealt a composed route that the server's list lacks, so every part counts it as missed.
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+		name := apptest.RouteName(route)
+		return (mine[name] || !slices.Contains(names, name)) &&
+			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
+				sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true))
+	})
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
 	}
 	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
@@ -228,7 +237,6 @@ func holdSightWalkPart(t *testing.T) {
 	if problems := sightDealShape(dealt, names, routes); len(problems) != 0 {
 		t.Fatalf("the shape of the deal: %s", strings.Join(problems, "; "))
 	}
-	mine := map[string]bool{}
 	for _, name := range dealt[part] {
 		mine[name] = true
 	}
@@ -292,6 +300,7 @@ func holdSightWalkPart(t *testing.T) {
 			for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
 				if answersEveryBrowserItsRule(route) {
 					response := f.Serve(route, call, login)
+					visits.Add(route)
 					if !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, login,
 							response.Code, response.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller))
@@ -314,6 +323,7 @@ func holdSightWalkPart(t *testing.T) {
 					continue
 				}
 				response := f.Serve(route, call, login)
+				visits.Add(route)
 				if route.Sight == core.SightUntilPrivateForTest && !refused {
 					if testserver.RefusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,

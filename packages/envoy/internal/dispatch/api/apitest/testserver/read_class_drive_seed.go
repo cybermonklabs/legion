@@ -41,6 +41,7 @@ import (
 
 type DriveWorld struct {
 	Rig                                                *BrokerTokenRig
+	Rows                                               *http.ServeMux
 	Raw                                                *store.Store
 	Tracer                                             *apitest.PoolStatements
 	Github                                             *DriveGitHub
@@ -69,14 +70,19 @@ func (w *DriveWorld) Fill(t *testing.T, target string) string {
 
 func NewDriveRig(t *testing.T) *DriveWorld {
 	t.Helper()
+	return NewDriveRigServing(t, nil)
+}
+
+func NewDriveRigServing(t *testing.T, register RegisterServer) *DriveWorld {
+	t.Helper()
 	raw := storetest.Open(t)
-	world := NewDriveRigOn(t, raw, apitest.NewDriveKeys(t), 1, true)
+	world := NewDriveRigOn(t, raw, apitest.NewDriveKeys(t), 1, true, register)
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	world.MintTokens(t)
 	return world
 }
 
-func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, samples int, trace bool) *DriveWorld {
+func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, samples int, trace bool, register RegisterServer) *DriveWorld {
 	t.Helper()
 	world := &DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &DriveGitHub{}, Values: map[string]string{}, Entries: clocktest.New(time.Now())}
 	key, err := x509.ParseECPrivateKey(keys.Caller)
@@ -103,6 +109,7 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 	}
 	githubBase := world.Github.Serve(t)
 	world.Rig = NewBrokerTokenRigOn(t, TestServerOptions{
+		Register:              register,
 		Store:                 raw,
 		Tracer:                tracer,
 		TestHooks:             true,
@@ -119,6 +126,7 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		DashboardAssets:       HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:              StampedCIStamps{},
 	})
+	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
 	(*api.ServerReadWorkersForTest(world.Rig.Served)) = &duty.Work{}
 	world.Tracer.WaitWork = world.WaitReadWork
 	return world
