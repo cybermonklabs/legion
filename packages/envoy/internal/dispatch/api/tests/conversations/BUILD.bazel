@@ -24,6 +24,7 @@ go_test(
         "agents_test.go",
         "attribute_text_trees_test.go",
         "broadcast_repeat_test.go",
+        "broadcast_request_key_test.go",
         "broadcasts_test.go",
         "comment_actions_id_input_test.go",
         "comment_address_bound_test.go",
