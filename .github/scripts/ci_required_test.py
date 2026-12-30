@@ -521,6 +521,7 @@ class NativeVetTest(RequiredFixture):
 
 class WorkspaceInputsTest(RequiredFixture):
     def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
+        # go.work comes last: once it is deleted, a root go.mod selects the guard of the one module.
         inputs = ('go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile', 'go.work')
         self.write('go.work')
@@ -560,16 +561,17 @@ class RootModuleTest(RequiredFixture):
     VETS = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
             '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live',
             '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+    NATIVE = ['scripts/nats-census', 'scripts/nats-census', 'tools', 'tools']
+    MODULES = ('packages/daemon', 'packages/envoy', 'packages/envoy/infra', 'scripts/nats-census', 'tools')
     ROWS = 'source file //:BUILD.bazel\n'
+    SCRIPTS = 'source file //scripts:BUILD\n'
 
     def setUp(self):
         super().setUp()
-        for module in ('packages/daemon', 'packages/envoy', 'packages/envoy/infra', 'tools'):
+        for module in self.MODULES:
             self.write(f'{module}/go.mod')
             self.write(f'{module}/main.go')
         self.write('go.work')
-        self.write('scripts/nats-census/go.mod')
-        self.write('scripts/nats-census/main.go')
         for path in ('docs/testdata/one.go', 'scripts/e2e/lib/auth.go',
                      'packages/envoy-client/test/fixtures/ci-report/case.go',
                      'packages/pi-legion/scripts/skill-scenarios/one/main.go'):
@@ -578,8 +580,7 @@ class RootModuleTest(RequiredFixture):
         self.env['WORKSPACE_GUARD_SIZE'] = 'small'
 
     def fold(self):
-        for path in ('go.work', 'packages/daemon/go.mod', 'packages/envoy/go.mod', 'packages/envoy/infra/go.mod',
-                     'tools/go.mod'):
+        for path in ('go.work', *(f'{module}/go.mod' for module in self.MODULES)):
             (self.root / path).unlink()
         self.write('go.mod')
         self.write('go.sum')
@@ -588,21 +589,25 @@ class RootModuleTest(RequiredFixture):
         self.fold()
         self.base = self.commit()
 
-    def selected(self, head):
-        self.comparison(self.ROWS)
+    def native_vets(self, log):
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [line.split(' ')[0].removeprefix(f'{self.root}/') for line in lines]
+
+    def selected(self, head, rows):
+        self.comparison(rows)
         log = self.stub_go()
-        result = self.select(head, self.ROWS)
-        calls = [line.split(' ')[0].removeprefix(f'{self.root}/') for line in log.read_text().splitlines()] if log.exists() else []
-        return result.stdout.splitlines(), calls
+        return self.select(head, rows).stdout.splitlines(), self.native_vets(log)
 
     def test_the_pull_request_that_folds_the_modules_vets_each_tree(self):
         self.fold()
-        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], ['tools', 'tools']), self.selected(self.commit()))
+        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
+                         self.selected(self.commit(), self.ROWS + self.SCRIPTS))
 
     def test_a_dependency_change_vets_every_tree_of_the_root_module(self):
         self.folded()
         self.write('go.sum', 'raised')
-        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], ['tools', 'tools']), self.selected(self.commit()))
+        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
+                         self.selected(self.commit(), self.ROWS))
 
     def test_a_change_vets_only_its_own_tree_of_the_root_module(self):
         self.folded()
@@ -612,20 +617,40 @@ class RootModuleTest(RequiredFixture):
                                     ('packages/envoy/main.go', self.VETS[4:], []),
                                     ('scripts/nats-census/main.go', [], ['scripts/nats-census', 'scripts/nats-census']),
                                     ('scripts/e2e/lib/auth.go', [], []),
-                                    ('README.md', [], [])):
+                                    ('docs/folder.go/README.md', [], [])):
             with self.subTest(path=path):
                 self.base = self.git('rev-parse', 'HEAD')
                 self.git('-C', str(comparison), 'checkout', '-q', '--detach', self.base)
                 self.write(path, 'changed')
                 self.git('add', path)
                 self.git('commit', '-qm', 'fixture')
-                rows = 'source file //scripts:BUILD\n' if path.startswith('scripts/') else self.ROWS
+                rows = self.SCRIPTS if path.startswith('scripts/') else self.ROWS
                 self.results(rows, path=comparison / 'results')
                 log.write_text('')
                 result = self.select(self.git('rev-parse', 'HEAD'), rows)
                 self.assertEqual(labels, result.stdout.splitlines())
-                self.assertEqual(calls, [line.split(' ')[0].removeprefix(f'{self.root}/')
-                                         for line in log.read_text().splitlines()])
+                self.assertEqual(calls, self.native_vets(log))
+
+    def refuse_new_modules(self):
+        comparison = self.comparison(self.ROWS)
+        log = self.stub_go()
+        for module, rows in (('scripts', self.SCRIPTS), ('docs', self.ROWS)):
+            with self.subTest(module=module):
+                self.write(f'{module}/go.mod')
+                self.git('add', f'{module}/go.mod')
+                self.git('commit', '-qm', 'fixture')
+                self.results(rows, path=comparison / 'results')
+                result = self.select(self.git('rev-parse', 'HEAD'), rows, fails=True)
+                self.assertIn(f'{module!r} needs vet coverage in the base selector first', result.stderr)
+                self.assertFalse(log.exists())
+            self.git('reset', '-q', '--hard', self.base)
+
+    def test_a_new_module_of_the_workspace_cannot_hide_the_trees_below_it(self):
+        self.refuse_new_modules()
+
+    def test_a_new_module_cannot_take_trees_out_of_the_root_module(self):
+        self.folded()
+        self.refuse_new_modules()
 
     def test_a_new_go_tree_of_the_root_module_needs_vet_coverage_first(self):
         self.folded()

@@ -23,13 +23,12 @@ NATIVE_VETS = {
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
-# Trees of a module at the repository's root whose Go files no vet here reads: fixtures, single-file programs, and
-# programs that //bazel/go:nogo vets where Bazel compiles them.
+# Trees of a module at the repository's root whose Go files no vet here reads.
 ROOT_WITHOUT_VETS = {
-    'bazel',
-    'packages/envoy-client/test/fixtures',
-    'packages/pi-legion/scripts/skill-scenarios',
-    'scripts/e2e/lib',
+    'bazel',  # //bazel/go:nogo vets its programs where Bazel compiles them
+    'packages/envoy-client/test/fixtures',  # packages with planted failures, whose reports are the fixtures
+    'packages/pi-legion/scripts/skill-scenarios',  # programs that a scenario builds in a repository it prepares
+    'scripts/e2e/lib',  # single-file programs that a live test builds in another tree
 }
 
 CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
@@ -157,20 +156,15 @@ def vet_status_pipe():
     return descriptor
 
 
-def unvetted_go_file(module, paths):
-    """A Go file of the module that lies in no tree with a vet or a go.mod of its own."""
-    prefix = f'{module}/' if module else ''
-    for path in paths:
-        if not path.startswith(prefix) or not path.endswith('.go'):
-            continue
-        for parent in PurePosixPath(path).parents:
-            tree = parent.as_posix() if parent.parts else ''
-            if tree == module:
-                return path
-            if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
-                    or f'{tree}/go.mod' in paths):
-                break
-    return None
+def has_no_vet(path, paths):
+    """Whether a Go file of the module at the repository's root lies in no tree with a vet, a reason to have none, or a
+    go.mod of its own."""
+    for parent in PurePosixPath(path).parents[:-1]:
+        tree = parent.as_posix()
+        if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
+                or f'{tree}/go.mod' in paths):
+            return False
+    return True
 
 
 def vet_native_modules(modules, paths, status_pipe):
@@ -179,11 +173,15 @@ def vet_native_modules(modules, paths, status_pipe):
         if module in VETS or module == 'packages/daemon/stockgit' or 'testdata' in directory.parts:
             continue
         if module not in NATIVE_VETS:
-            if path := unvetted_go_file(module, paths):
-                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {path}')
+            prefix = f'{module}/' if module else ''
+            files = [path for path in paths if path.startswith(prefix) and path.endswith('.go')]
+            if not module and root_module(paths):
+                files = [path for path in files if paths[path] != '040000' and has_no_vet(path, paths)]
+            if files:
+                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {files[0]}')
             continue
         manifest = directory / 'go.mod'
-        if str(manifest) not in paths and 'go.mod' in paths:
+        if str(manifest) not in paths and root_module(paths):
             manifest = Path('go.mod')
         for part in (*reversed(directory.parents), directory, manifest, manifest.with_name('go.sum')):
             if part.is_symlink():
