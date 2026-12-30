@@ -257,12 +257,22 @@ type goodbye struct {
 	open    <-chan struct{}
 }
 
-func (s *Session) farewell(ctx context.Context, d time.Duration) {
+func (s *Session) farewell(ctx context.Context, share time.Duration) {
+	s.mu.Lock()
+	now := s.clock.Now()
+	if by := now.Add(share); by.Before(s.endsBy) {
+		s.endsBy = by
+	}
+	d := s.endsBy.Sub(now)
+	s.mu.Unlock()
 	var tries sync.WaitGroup
 	defer tries.Wait()
-	bound, cancel := s.clock.WithTimeout(ctx, d)
+	bound, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer context.AfterFunc(s.ctx, cancel)()
+	tries.Go(func() {
+		s.within(bound, &s.endsBy, nil)
+		cancel()
+	})
 	answers := make(chan goodbye)
 	for {
 		s.sending.Lock()

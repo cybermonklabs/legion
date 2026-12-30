@@ -123,6 +123,7 @@ type Session struct {
 	ending      bool
 	rolesUntil  time.Time
 	endsBy      time.Time
+	shortened   chan struct{}
 	back        chan struct{}
 	finished    map[*holder]bool
 	allDone     chan struct{}
@@ -155,7 +156,7 @@ func Start(cfg Config) (*Session, error) {
 	}
 	s := &Session{
 		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), said: make(chan struct{}, 1),
-		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}), back: make(chan struct{}, 1),
+		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}), shortened: make(chan struct{}, 1), back: make(chan struct{}, 1),
 		repairs: map[string]bool{},
 	}
 	if s.clock == nil {
@@ -530,38 +531,51 @@ func (s *Session) roleEnded(h *holder) {
 // It ends in Close, so no method of the host may call it, and one that does not return holds it up beyond every
 // bound.
 //
-// A second End waits for the first one, or cuts it off by its own ctx.
+// A second End waits for the first one, or cuts it off when its own ctx is cancelled. A sooner deadline of its
+// ctx shortens the first one, and the goodbye keeps its share of what is left. A later one changes nothing.
 func (s *Session) End(ctx context.Context) {
-	wait, farewell := s.times.End, s.times.Farewell
+	now, wait, farewell := s.clock.Now(), s.times.End, s.times.Farewell
 	if by, ok := ctx.Deadline(); ok {
-		left := by.Sub(s.clock.Now())
+		left := by.Sub(now)
 		farewell = min(farewell, left/2)
 		wait = min(wait, left-farewell)
 	}
-	until := s.clock.Now().Add(wait)
+	until, by := now.Add(wait), now.Add(wait+farewell)
 	s.mu.Lock()
 	first := !s.ending
-	if first {
-		s.ending, s.rolesUntil, s.endsBy = true, until, until.Add(farewell)
+	shorter := !first && by.Before(s.endsBy)
+	if first || shorter {
+		if first || until.Before(s.rolesUntil) {
+			s.rolesUntil = until
+		}
+		s.ending, s.endsBy, until = true, by, s.rolesUntil
 	}
 	none := len(s.roles) == 0
 	s.mu.Unlock()
 	defer s.Close()
+	if first || shorter {
+		for _, h := range s.holders() {
+			h.post(func() { h.finish(until, wait+farewell) })
+		}
+	}
 	if !first {
+		if shorter {
+			select {
+			case s.shortened <- struct{}{}:
+			default:
+			}
+		}
 		select {
 		case <-ctx.Done():
 		case <-s.ctx.Done():
 		}
 		return
 	}
-	for _, h := range s.holders() {
-		h.post(func() { h.finish(until, wait+farewell) })
-	}
 	if !none {
-		s.within(ctx, wait, s.allDone)
+		s.within(ctx, &s.rolesUntil, s.allDone)
 		s.waitForAConnection(ctx)
 	}
-	s.farewell(ctx, min(farewell, s.endsBy.Sub(s.clock.Now())))
+	s.farewell(ctx, farewell)
 }
 
 func (s *Session) waitForAConnection(ctx context.Context) {
@@ -574,24 +588,27 @@ func (s *Session) waitForAConnection(ctx context.Context) {
 	default:
 	}
 	if down {
-		s.within(ctx, s.endsBy.Sub(s.clock.Now()), s.back)
+		s.within(ctx, &s.endsBy, s.back)
 	}
-	s.mu.Lock()
-	left := s.rolesUntil.Sub(s.clock.Now())
-	s.mu.Unlock()
-	if left > 0 {
-		s.within(ctx, left, s.allDone)
-	}
+	s.within(ctx, &s.rolesUntil, s.allDone)
 }
 
-func (s *Session) within(ctx context.Context, d time.Duration, done <-chan struct{}) {
-	timer := s.clock.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C():
-	case <-ctx.Done():
-	case <-s.ctx.Done():
+func (s *Session) within(ctx context.Context, bound *time.Time, done <-chan struct{}) {
+	for {
+		s.mu.Lock()
+		timer := s.clock.NewTimerAt(*bound)
+		s.mu.Unlock()
+		select {
+		case <-s.shortened:
+			timer.Stop()
+			continue
+		case <-done:
+		case <-timer.C():
+		case <-ctx.Done():
+		case <-s.ctx.Done():
+		}
+		timer.Stop()
+		return
 	}
 }
 
