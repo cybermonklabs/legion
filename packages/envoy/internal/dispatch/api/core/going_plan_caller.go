@@ -517,7 +517,7 @@ func (s *Server) ServeGoingReversal(ctx context.Context, caller ResolvedCaller, 
 		if busy == 0 {
 			return answer, nil
 		}
-		if err := s.Clock().Sleep(ctx, busy); err != nil {
+		if err := s.Clock().Sleep(context.WithoutCancel(ctx), busy); err != nil {
 			return answer, err
 		}
 	}
