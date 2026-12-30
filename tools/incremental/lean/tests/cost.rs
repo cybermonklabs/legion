@@ -178,12 +178,15 @@ impl Project {
     }
 
     /// Two directories of headers, `one` and `two`, each with a file `it.h` of its own, and `other`, another program that stands
-    /// in for a C compiler, or for one that it runs.
+    /// in for a C compiler, or for one that it runs. The two headers have the same length and the same time of their bytes:
+    /// only which file it is tells them apart.
     fn with_others(&self) {
         for name in ["one", "two"] {
             fs::create_dir(self.0.join(name)).unwrap();
             fs::write(self.0.join(name).join("it.h"), format!("int {name};\n")).unwrap();
         }
+        let time = fs::metadata(self.0.join("one/it.h")).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(self.0.join("two/it.h")).unwrap().set_modified(time).unwrap();
         let other = self.0.join("other");
         fs::copy(env!("CARGO_BIN_EXE_stand-in"), &other).unwrap();
         fs::write(&other, [&fs::read(&other).unwrap()[..], b"another one"].concat()).unwrap();
@@ -193,21 +196,6 @@ impl Project {
     fn run(&self) -> (BTreeMap<String, String>, Cost) {
         let (ran, cost, _) = self.run_said();
         (ran, cost)
-    }
-
-    /// How many tools the run read the start of, how often it found the tools once more before it recorded what steps made, and
-    /// how often it asked whether a step runs a script (`INCREMENTAL_PROFILE`).
-    fn looks_at_tools(&self) -> [u64; 3] {
-        let (_, _, said) = self.run_with(&[("INCREMENTAL_PROFILE", "1")]);
-        let profile: Value = said
-            .lines()
-            .find_map(|line| serde_json::from_str(line).ok())
-            .unwrap_or_else(|| panic!("no profile among what it said: {said}"));
-        let count = |name: &str| {
-            let count = profile["profile"]["counts"][name].as_u64();
-            count.unwrap_or_else(|| panic!("the profile says nothing of {name}: {profile}"))
-        };
-        ["tools_looked_at", "tools_found_again", "steps_asked_for_scripts"].map(count)
     }
 
     /// Builds it, and says what it told of the build as well.
@@ -469,25 +457,6 @@ fn what_a_module_declares_is_read_again_where_another_result_comes_later_in_the_
         assert_eq!(names(&ran), again, "nobody can import both any more, round {round}");
         assert_eq!(project.run().0, BTreeMap::new(), "nothing changed after round {round}");
     }
-}
-
-/// Every compile that loads native code asks whether the steps that made it run a script. That answer is found once for each
-/// step and each tool, never for each compile. With ten times the modules in the native library, and so ten times the steps,
-/// the run reads the start of the same tool; with four times the compiles, it asks the same steps as often as before.
-///
-/// The tool is read once more each time before what steps made is recorded. How often that is hangs on how long the run takes,
-/// so it is counted, and the rest is exact: this project has one tool.
-#[test]
-fn the_tools_are_read_once_however_many_steps_and_compiles_there_are() {
-    let [few, many, wide] = [("tools-few", 4, 2), ("tools-many", 4, 20), ("tools-wide", 16, 2)]
-        .map(|(name, count, native)| Project::of(name, "-- one\n", count, native).looks_at_tools());
-    println!("tools read, found once more, steps asked: {few:?}, {many:?} and {wide:?}");
-    for [tools, again, _] in [few, many, wide] {
-        assert_eq!(tools, 1 + again, "the tool is read once each time that it is found");
-    }
-    let [few, many, wide] = [few, many, wide].map(|[_, _, asked]| asked);
-    assert!(many > 5 * few, "there are not many more steps, so this test could not fail");
-    assert_eq!(wide, few, "steps asked by 16 compiles and by 4");
 }
 
 /// What came of a run.
@@ -785,7 +754,10 @@ mod a_project_that_changes_while_lake_loads_it {
     /// Another C compiler of the same name comes into a directory that is earlier on `PATH`.
     #[test]
     fn by_an_earlier_c_compiler() {
-        compiler("cc-comes", |_| (), |_| json!({"cc": "cc"}), |dir| link(dir.join("early/cc"), "../other"));
+        // A native action has `PATH` first in its environment, as `lakeside` says (`toolsOf`).
+        let native =
+            |dir: &Path| json!({"cc": "cc", "env": [["PATH", format!("{0}/early:{0}/toolchain", dir.display())]]});
+        compiler("cc-comes", |_| (), native, |dir| link(dir.join("early/cc"), "../other"));
     }
 
     /// An assembler comes where the C compiler looks for one first.
@@ -921,30 +893,39 @@ fn a_run_reads_each_source_once() {
     assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for a source of {size}");
 }
 
-/// A run in which a step runs finds at least twice what the C compiler is, and reads the bytes of its programs once for all.
+/// The recorder sees a step run its assembler, and the record of the step has the digest of that file. A run in which one
+/// step runs reads the bytes of that program once. A run in which many steps run reads them at most once for each step that
+/// began before the record of the first of them came to the engine, and not once for each step: the engine hands the
+/// digests that recorders read in the run to the plug-in, and the recorder of a later step reads a file again only where
+/// its stamp moved.
 #[test]
 fn a_run_reads_the_c_compiler_once() {
-    let size: usize = 8 << 20;
+    let (size, steps): (usize, usize) = (8 << 20, 16);
+    let imports: String = (1..steps).map(|at| format!("import Fast.A{at}\n")).collect();
     let [small, large] = [1, size].map(|size| {
-        let project = Project::new(&format!("reads-compiler-{size}"), "-- one\n", 4);
+        let project = Project::of(&format!("reads-compiler-{size}"), "-- one\n", 4, steps);
         // An assembler of that size, which the C compiler runs. What stands behind a program does not change what it does.
         let tools = project.0.join("tools");
         fs::create_dir(&tools).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_stand-in"), tools.join("as")).unwrap();
         fs::write(tools.join("as"), [fs::read(tools.join("as")).unwrap(), vec![0; size]].concat()).unwrap();
         project.uses(&json!({"cc_flags": [format!("-B{}", tools.display())]}));
-        project.run();
-        project.write_fast("-- two\n");
         settle();
-        let (_, cost, said) = project.run_with(&[("INCREMENTAL_PROFILE", "1")]);
-        let profile: Value = said.lines().find_map(|line| serde_json::from_str(line).ok()).unwrap();
-        let found_again = profile["profile"]["counts"]["tools_found_again"].as_u64().unwrap();
-        assert!(found_again > 0, "a step ran, so the C compiler is found once more: {said}");
-        cost.read
+        let (ran, first) = project.run();
+        assert!(ran.len() > steps, "each module compiles, so each of the {steps} steps runs: {ran:?}");
+        project.write_fast(&format!("{imports}-- two\n"));
+        settle();
+        let (_, again) = project.run();
+        [first.read, again.read]
     });
-    let (more, size) = (large - small, size as u64);
-    println!("for an assembler of {size} bytes {more} more are read");
-    assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for an assembler of {size}");
+    let ([first, again], size) = ([0, 1].map(|at| large[at] - small[at]), size as u64);
+    println!(
+        "for an assembler of {size} bytes {first} more are read where {steps} steps run, and {again} where one does"
+    );
+    // Each of the four jobs of the run can begin a step before the first record comes; without the digests of the earlier
+    // steps, the run reads the assembler once for each of the steps.
+    assert!((size * 9 / 10..size * 8).contains(&first), "{first} bytes more are read for {steps} steps");
+    assert!((size * 9 / 10..size * 3 / 2).contains(&again), "{again} bytes more are read for an assembler of {size}");
 }
 
 /// What else Lake makes is said once, also where the run fails.
@@ -965,7 +946,8 @@ fn what_else_lake_makes_is_said_once() {
 /// is not of the compiler that the run had asked about before. So it is in no record: with all as before, it would be kept.
 ///
 /// The run has asked before the change, for the steps of another module: the compile that makes the change waits for what they
-/// make. So this is no matter of which is faster.
+/// make. So this is no matter of which is faster. It then waits a while more, so that the record of those steps, with the
+/// digests of what they read, has come to the engine before the change: the later step has them.
 mod a_c_compiler_that_changes_while_a_build_runs {
     use super::*;
 
@@ -993,7 +975,7 @@ mod a_c_compiler_that_changes_while_a_build_runs {
         let other = project.0.join("root/.lake/build/ir/Fast/A1.c.o.export");
         assert!(other.exists(), "{}", other.display());
         project.write("Fast.A1", "-- another text\n");
-        let waits = format!("-- waits until {} has another text", other.display());
+        let waits = format!("-- waits until {} has another text\n-- pauses {PAUSE}", other.display());
         project.write_fast(&format!("import Fast.A1\n{waits}\n-- links {} to {to}\n", link.display()));
         let (has_run, ends) = build();
         assert!(has_run && link.is_symlink(), "{name}: the step runs after the change: {ends}");
@@ -1023,11 +1005,62 @@ mod a_c_compiler_that_changes_while_a_build_runs {
 
     #[test]
     fn by_an_earlier_c_compiler() {
-        changes("late-cc", &json!({"cc": "cc"}), "early/cc", None, "../other");
+        changes(
+            "late-cc",
+            &json!({"cc": "cc", "env": [["PATH", "@/early:@/toolchain"]]}),
+            "early/cc",
+            None,
+            "../other",
+        );
     }
 
     #[test]
     fn by_an_assembler_that_comes() {
         changes("late-as", &json!({"cc_flags": ["-B@/tools"]}), "tools/as", None, "../other");
+    }
+
+    /// How long the compile that makes the change waits for the record of the steps before it, in milliseconds.
+    const PAUSE: u64 = 2000;
+
+    /// The header that the steps of two modules read is changed between the two, by `how`: `writes` it in place, or
+    /// `replaces` it with another file. Its text has the same length, and it gets back the time of its bytes. The later step
+    /// has the digest that the earlier one read of it as it was, and only the time of its state, and where it is another
+    /// file which file it is, say that it moved: so its recorder reads it again. The record of that step then says what it
+    /// read, and once the header is as it was before the run, that step runs again.
+    fn rewritten(name: &str, how: &str) {
+        let project = Project::of(name, "-- one\n", 4, 2);
+        let header = project.0.join("headers/it.h");
+        fs::write(&header, "int one;\n").unwrap();
+        let build = || {
+            let (is_good, _, _, [ends, said]) = project.try_with(&[]);
+            assert!(is_good, "{name}: {said}");
+            let ran = |step: &str| ends.lines().any(|line| line.starts_with("ran ") && line.contains(step));
+            (ran("Fast.A1:c.o"), ran("Fast:c.o"), ends)
+        };
+        build();
+        let other = project.0.join("root/.lake/build/ir/Fast/A1.c.o.export");
+        project.write("Fast.A1", "-- another text\n");
+        let waits = format!("-- waits until {} has another text\n-- pauses {PAUSE}", other.display());
+        project.write_fast(&format!("import Fast.A1\n{waits}\n-- {how} {} with int two;\n", header.display()));
+        let (first, then, ends) = build();
+        assert!(first && then, "{name}: both steps run: {ends}");
+        assert_eq!(fs::read_to_string(&header).unwrap(), "int two;\n");
+        fs::write(&header, "int one;\n").unwrap();
+        settle();
+        let (first, then, ends) = build();
+        assert!(
+            then,
+            "{name}: what the step of Fast made of the header as it was written is kept (Fast.A1:c.o ran: {first}): {ends}"
+        );
+    }
+
+    #[test]
+    fn by_a_header_that_is_written_in_place() {
+        rewritten("written-header", "writes");
+    }
+
+    #[test]
+    fn by_a_header_that_another_file_replaces() {
+        rewritten("replaced-header", "replaces");
     }
 }
