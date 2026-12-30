@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -141,4 +143,56 @@ func TestARepeatedVerifiedCloseReadsGitHubOnce(t *testing.T) {
 	if records, closed := rig.CloseRecords(t), rig.Events(t, "issue.closed"); records != 1 || closed != 1 {
 		t.Fatalf("%d close answers and %d issue.closed events are stored, want one of each", records, closed)
 	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAStatesReasonAnInstallOvertakesIsJudgedAgain(t *testing.T) {
+	const reason = ":::ask{#q-reason}\nA newly waiting question.\n:::\n"
+	put := func(t *testing.T, handler http.Handler, issue string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue), map[string]any{"state": "in_progress", "reason": reason}, "alice")
+	}
+	t.Run("a reason that the installed schema refuses", func(t *testing.T) {
+		waiting := pmdoctest.BothWaitingSchema("poll")
+		pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
+		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+		issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "A reason refused", "Plain spec.").Key
+		before := apitest.CountRows(t, database, `select count(*) from events where issue_key = $1`, issue)
+		checks := apitest.InstallAtDirectCommit(t, waiting)
+		response := put(t, handler, issue)
+		docs.OnTransactionSchemaCheckForTest(nil)
+		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "DECISION_BLOCK_IN_BODY" {
+			t.Fatalf("the state write = %d %s, want the installed schema's refusal of its reason", response.Code, response.Body.String())
+		}
+		if *checks == 0 {
+			t.Fatal("the state write reached no commit, so no install overtook it")
+		}
+		messages := apitest.CountRows(t, database, `select count(*) from messages where issue_key = $1`, issue)
+		if after := apitest.CountRows(t, database, `select count(*) from events where issue_key = $1`, issue); messages != 0 || after != before {
+			t.Fatalf("the refused state write left %d messages and %d events, want none and %d", messages, after, before)
+		}
+	})
+	t.Run("a reason that the installed schema takes", func(t *testing.T) {
+		ordinary := pmdoctest.WaitingCopySchema("poll")
+		pmdoctest.UseBlockSchema(t, pmdoctest.BothWaitingSchema("poll"))
+		tour := testserver.NewRouteTour(t)
+		issue := tour.Issue(t).Key
+		attempts := 0
+		*api.ServerDecodedWriteSteppedForTest(tour.Served) = func() {
+			if attempts++; attempts == 1 {
+				if err := pmdoc.Install(ordinary); err != nil {
+					t.Errorf("install the schema whose ask waits on nobody: %v", err)
+				}
+			}
+		}
+		response := put(t, tour.Handler, issue)
+		*api.ServerDecodedWriteSteppedForTest(tour.Served) = nil
+		requireIssueStateAnswer(t, response, issue, "in_progress")
+		if attempts != 2 {
+			t.Fatalf("the state write was judged %d times, want 2", attempts)
+		}
+		if stored := apitest.CountRows(t, tour.Database, `select count(*) from messages where issue_key = $1 and body like '%A newly waiting question.%'`, issue); stored != 1 {
+			t.Fatalf("%d messages hold the reason, want 1", stored)
+		}
+	})
 }

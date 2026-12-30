@@ -811,7 +811,7 @@ func (s *Service) reindexScope(ctx context.Context, doc string) (overtaken bool,
 		if source.Kind != "artifact" {
 			_, err := s.reindexScopeSource(ctx, source.Kind, source.ID)
 			switch {
-			case errors.Is(err, refs.ErrSchemaOvertaken):
+			case errors.Is(err, errIndexSchemaOvertaken):
 				overtaken = true
 			case err != nil:
 				return false, err
@@ -842,7 +842,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		indexed, liveAhead, err := s.indexOwedDocumentAttempt(ctx, document, settle)
 		return result{indexed: indexed, liveAhead: liveAhead}, err
 	})
-	if errors.Is(err, refs.ErrSchemaOvertaken) {
+	if errors.Is(err, errIndexSchemaOvertaken) {
 		return false, false, nil
 	}
 	return made.indexed, made.liveAhead, err
@@ -852,7 +852,6 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 	if document.version == 0 {
 		return false, false, nil
 	}
-	schema := pmdoc.ServedSchema()
 	read, markdown, blocks, hasState, err := s.stampedText(ctx, document.id)
 	var unreadable error
 	switch {
@@ -944,9 +943,6 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		if err := s.afterBlockIndexWrite(document.id); err != nil {
 			return false, false, err
 		}
-	}
-	if s.overtaken(document.id, schema) {
-		return false, false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err

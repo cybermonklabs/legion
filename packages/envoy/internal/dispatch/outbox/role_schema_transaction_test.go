@@ -53,7 +53,7 @@ func TestASystemCommentSchemaRetryRepeatsItsWholeHolderTransaction(t *testing.T)
 		if _, err := tx.Exec(ctx, `insert into schema_holder_probe values ($1)`, attempts); err != nil {
 			return holderWrite{}, err
 		}
-		commit, err := deps.QueueUndelivered(ctx, tx, schemaProbeEnd(event))
+		commit, err := deps.Undelivered.Queue(ctx, tx, schemaProbeEnd(event))
 		return holderWrite{commitComment: commit}, err
 	})
 	if err != nil {
@@ -95,7 +95,7 @@ func TestTwoSchemaMovesLeaveTheSystemCommentAndHolderWritesUncommitted(t *testin
 		if _, err := tx.Exec(ctx, `insert into schema_holder_probe values (1)`); err != nil {
 			return holderWrite{}, err
 		}
-		commit, err := deps.QueueUndelivered(ctx, tx, schemaProbeEnd(event))
+		commit, err := deps.Undelivered.Queue(ctx, tx, schemaProbeEnd(event))
 		return holderWrite{commitComment: commit}, err
 	})
 	if !errors.Is(err, docs.ErrSchemaChangedDuringWrite) {

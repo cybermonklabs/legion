@@ -102,13 +102,10 @@ type holderWrite struct {
 }
 
 func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
-	if deps.QueueUndelivered == nil {
+	if deps.Undelivered == nil {
 		return inHolderTransactionUnderSchema(ctx, deps, instance, write)
 	}
-	if deps.UnderWriteSchema == nil || deps.FenceWriteSchema == nil {
-		return errors.New("the undelivered-comment writer requires its owning schema transaction boundary")
-	}
-	return deps.UnderWriteSchema(ctx, func(ctx context.Context) error {
+	return deps.Undelivered.UnderSchema(ctx, func(ctx context.Context) error {
 		return inHolderTransactionUnderSchema(ctx, deps, instance, write)
 	})
 }
@@ -119,8 +116,8 @@ func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uui
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if deps.QueueUndelivered != nil {
-		tx = deps.FenceWriteSchema(ctx, tx)
+	if deps.Undelivered != nil {
+		tx = deps.Undelivered.Fence(ctx, tx)
 	}
 	if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
 		return err
@@ -179,7 +176,7 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, end undeliveredC
 			"event_id", end.eventID, "role", end.role, "keeps", end.keeps, "reason", end.known.Why)
 		return nil, nil
 	}
-	return deps.QueueUndelivered(ctx, tx, rolesend.End{Role: end.role, Known: end.known, EventID: end.eventID, FirstKept: firstKept})
+	return deps.Undelivered.Queue(ctx, tx, rolesend.End{Role: end.role, Known: end.known, EventID: end.eventID, FirstKept: firstKept})
 }
 
 type expiredCopy struct {

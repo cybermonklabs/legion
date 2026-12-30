@@ -1181,7 +1181,9 @@ func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert b
 	t.Helper()
 	step := NewDecisionStep(issue.database, "", nil)
 	step.UseDocuments(issue.service)
-	result, err := step.restoreIssue(context.Background(), "DOC-1", work, convert, false)
+	result, err := step.restoreIssueSnapshot(context.Background(), "DOC-1", &decisionRestoreWork{
+		service: step, schema: pmdoc.ServedSchema(), work: work, byIssue: map[string][]graphcensus.RestoreWork{"DOC-1": work},
+	}, convert, false)
 	if err != nil {
 		t.Fatalf("the third phase on DOC-1 answered %v", err)
 	}

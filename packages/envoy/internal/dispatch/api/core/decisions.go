@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,14 +21,6 @@ import (
 )
 
 func (s *Server) WriteDecisionKeep(
-	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
-) (model.DecisionKeep, error) {
-	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.DecisionKeep, error) {
-		return s.writeDecisionKeepAttempt(ctx, actor, document, decision, onNode)
-	})
-}
-
-func (s *Server) writeDecisionKeepAttempt(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
 ) (model.DecisionKeep, error) {
 	tx, err := s.Begin(ctx)

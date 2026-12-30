@@ -46,7 +46,7 @@ func TestBackgroundItemIndexesCheckTheSchemaAtTheirActualCommit(t *testing.T) {
 			testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
 			indexed, err := run()
 			if kind == "scope" {
-				if err != refs.ErrSchemaOvertaken {
+				if err != errIndexSchemaOvertaken {
 					t.Fatalf("scope refusal=%v, want deferred work", err)
 				}
 			} else if err != nil {

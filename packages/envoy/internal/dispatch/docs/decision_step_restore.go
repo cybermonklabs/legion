@@ -141,15 +141,6 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 	return pass, nil
 }
 
-// kept for one release: decisions-step
-func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
-	snapshot := decisionRestoreWork{
-		service: s, schema: pmdoc.ServedSchema(), work: work,
-		byIssue: map[string][]graphcensus.RestoreWork{issue: work},
-	}
-	return s.restoreIssueSnapshot(ctx, issue, &snapshot, convert, dryRun)
-}
-
 type decisionRestoreWork struct {
 	service *DecisionStep
 	schema  pmdoc.Schema
