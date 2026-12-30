@@ -18,8 +18,9 @@
 // No test sees whether the person has a terminal: both of its outputs are one pipe, as under go test. The engine notes for each
 // test whether there is one, unless it is told to accept that. Without the word, what ran in a Job runs again at a terminal.
 //
-// Each test runs in a process of its own, so its result is that of the test alone, and nothing that another
-// test did is behind it. In one process with others a test can find what they left: a variable, a value that the
+// Each test of a recorded run has a process of its own, so its result is that of the test alone, and nothing that another
+// test did is behind it. Where nobody records, nothing is kept, and the tests of a package share a process as under go test.
+// In one process with others a test can find what they left: a variable, a value that the
 // standard library keeps, a file, the environment. -together runs the tests of a package in one process, and says
 // that somebody has shown that none of them changes the result of another one.
 //
