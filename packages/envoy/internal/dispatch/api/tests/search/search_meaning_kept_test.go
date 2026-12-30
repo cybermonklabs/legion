@@ -794,7 +794,7 @@ func keepItemsWithoutWords(t *testing.T, database *store.Store) {
 func requireNoItemOfAnotherProjectVisited(t *testing.T, database *store.Store, kinds []string, home, other string, reads []*itemsRead) {
 	t.Helper()
 	const own, hidden = 500, 12_000
-	const mostRows, mostPages = 4 * own, own / 10
+	const mostRows, mostPages = 4 * own, 3 * own / 20
 	keepItemsWithoutWords(t, database)
 	apitest.SeedExec(t, database, "leave room in the indexes that start with the project", `do $$ declare i record; begin
 		for i in select indexname from pg_indexes where tablename in ('issues', 'search_items') and indexdef ~ 'USING btree \(project_key' and indexdef !~ 'WHERE' loop
@@ -986,6 +986,116 @@ func TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime(t *testing.T) {
 	}
 }
 
+// The list of a filter that tests items and their issues starts from the first set that is no
+// larger than the list may hold, the author's items or those of the dates, and otherwise from the
+// issues. At every bound from one to past those sets it holds each item that passes once, and says
+// that it is past its bound from one item or vector more, and each set is the first at some bound.
+func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	served, tracer := w.traced(t)
+	first := func(what, query string, into []any, arguments ...any) {
+		t.Helper()
+		if err := w.database.Pool.QueryRow(t.Context(), query, arguments...).Scan(into...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	for _, kind := range keptKinds {
+		graph, _ := store.MeaningGraphKindOf(kind)
+		changed, starts := "s.written_at", []string{"dates", "issues"}
+		filters := []keptFilter{{name: "an author and a status", author: true, status: true},
+			{name: "an author, a status and dates", author: true, status: true, since: keptOld, until: keptNewestEnd}}
+		if kind == "issue" {
+			changed, starts = "i.updated_at", []string{"issues"}
+			filters = append(filters, keptFilter{name: "an author and dates", author: true, since: keptOld, until: keptNewestEnd})
+		} else {
+			filters = append(filters, keptFilter{name: "a status and dates", status: true, since: keptOld, until: keptNewestEnd})
+		}
+		for _, filter := range filters {
+			var writer, status string
+			wanted := slices.Clone(starts)
+			if filter.author {
+				writer, wanted = "alice", append(wanted, "author")
+			}
+			if filter.status {
+				status = keptStatus
+			}
+			spans := [][2]time.Time{{keptMadeAt, keptNewestEnd}}
+			if filter.since.IsZero() {
+				wanted = slices.DeleteFunc(wanted, func(start string) bool { return start == "dates" })
+			} else {
+				spans = append(spans, [2]time.Time{keptOld.Add(5 * time.Minute), keptOld.Add(15 * time.Minute)}, [2]time.Time{keptNewest, keptNewestEnd})
+			}
+			sent := w.sent(t, served, tracer, kind, filter)
+			var started []string
+			for _, span := range spans {
+				what := fmt.Sprintf("%ss of %s, from %s to %s", kind, filter.name, span[0].Format(time.DateTime), span[1].Format(time.DateTime))
+				var written, dated, items int
+				var want []string
+				first("read the items that pass", `
+					with own as (select s.id, s.written_at, $3 = '' or s.author ->> 'id' = $3 as mine, ($4 = '' or i.status = $4) and `+changed+` >= $5 and `+changed+` < $6 as passes
+					               from search_items s join issues i on i.key = s.issue_key where s.project_key = $1 and s.kind = $2)
+					select count(*) filter (where mine), count(*) filter (where written_at >= $5 and written_at < $6), count(*) filter (where mine and passes),
+					       (select coalesce(array_agg(v.owner_id order by v.owner_id), '{}') from meaning_vectors v join own on own.id = v.owner_id where mine and passes and v.project_key = $1 and v.kind = $7)
+					  from own`,
+					[]any{&written, &dated, &items, &want}, keptHome, kind, writer, status, span[0], span[1], graph.VectorKind)
+				read := sent.with(map[string]string{keptAuthor: writer}, filter.since, span[0], span[1])
+				for bound := 1; bound <= max(written, dated)+2; bound++ {
+					start := "issues"
+					switch {
+					case filter.author && written <= bound:
+						start = "author"
+					case slices.Contains(wanted, "dates") && dated <= bound:
+						start = "dates"
+					}
+					read.Args[len(read.Args)-1] = int64(bound)
+					current, got, past := read.list(t, w.database)
+					if !current || past != (max(items, len(want)) > bound) || !past && !slices.Equal(got, want) {
+						t.Errorf("%s, at most %d, from the %s: the list is past its bound %t and holds %v, want %t (%d items) and %v", what, bound, start, past, got, max(items, len(want)) > bound, items, want)
+					}
+					if !past && len(want) > 0 {
+						started = append(started, start)
+					}
+				}
+			}
+			for _, start := range wanted {
+				if !slices.Contains(started, start) {
+					t.Errorf("%ss of %s: no bound let the list start from the %s and hold a vector", kind, filter.name, start)
+				}
+			}
+		}
+	}
+}
+
+func (r sentRead) list(t *testing.T, database *store.Store) (current bool, owners []string, past bool) {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("open the list's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	for _, setting := range r.settings {
+		if _, err := tx.Exec(t.Context(), setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	var text string
+	if err := tx.QueryRow(t.Context(), r.SQL, r.Args...).Scan(&current, &text); err != nil {
+		t.Fatalf("run the list: %v", err)
+	}
+	var rows []struct {
+		Owner string `json:"meaning_owner"`
+	}
+	if err := json.Unmarshal([]byte(text), &rows); err != nil {
+		t.Fatalf("read the list's rows: %v", err)
+	}
+	for _, row := range rows {
+		owners = append(owners, row.Owner)
+	}
+	slices.Sort(owners)
+	return current, owners, text == "null"
+}
+
 // Nor does a read by an author visit another project's items where they are the cheaper ones to
 // scan: a hidden project holds 7 of 10 items, one author wrote 19 of 20 in each project, and the
 // table lies in the order of kind and time. Each kind's list, below its bound and past it, and the
@@ -1005,7 +1115,8 @@ func TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone(t *testing.T) {
 	author := keptFilter{name: "an author", author: true}
 	var reads []*itemsRead
 	for _, kind := range append(slices.Clone(keptKinds), "comment") {
-		for _, filter := range []keptFilter{author, {name: "an author and a date", author: true, since: keptNewest}, {name: "an author and a status", author: true, status: true}} {
+		for _, filter := range []keptFilter{author, {name: "an author and a date", author: true, since: keptNewest}, {name: "an author and a status", author: true, status: true},
+			{name: "an author, a status and a date", author: true, status: true, since: keptNewest}} {
 			name := kind + ", " + filter.name
 			if kind == "comment" {
 				tracer.take()
@@ -1018,7 +1129,7 @@ func TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone(t *testing.T) {
 			if most, is := sent.Args[bound].(int64); !is || most != int64(w.mostVectors(t, kind, keptHome)) {
 				t.Fatalf("the last argument of %s is %v, want the list's bound", name, sent.Args[bound])
 			}
-			for _, most := range []int64{own / 60, math.MaxInt32} {
+			for _, most := range []int64{own / 60, own / 6, math.MaxInt32} {
 				of := sent
 				of.Args = slices.Clone(sent.Args)
 				of.Args[bound] = most

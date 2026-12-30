@@ -87,36 +87,47 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project, most st
 	if ofIssues {
 		issues, dates = append(issues, written("i.updated_at")...), nil
 	}
-	leadIssues := len(issues) > 0
-	issues = append([]string{"i.project_key = " + project}, issues...)
-	perIssue := func(more ...string) string {
-		items := []string{"s.project_key = " + project, "s.kind = " + kind, "s.issue_key = i.key"}
-		for _, test := range slices.Concat(when(meaningFilterAuthor, meaningItemsAuthorTest), dates) {
-			items = append(items, meaningVectorTestNeutral(test))
+	ofAuthor, neutral := when(meaningFilterAuthor, meaningItemsAuthorTest), func(tests ...string) []string {
+		out := make([]string, len(tests))
+		for at, test := range tests {
+			out[at] = meaningVectorTestNeutral(test)
 		}
-		return "select s.id, " + meaningListedIssueFromHeap + "\n    from issues i cross join q\n    cross join lateral (select s.id from search_items s where " +
-			strings.Join(items, " and ") + " offset 0) s" + where(slices.Concat(more, issues)...)
+		return out
 	}
+	byAuthor, byDate := meaningItemsOfAuthor(project, kind), meaningItemsWritten(filters, project, kind)+"\n   order by "+meaningItemsWrittenOrder
+	inProject := append([]string{"i.project_key = " + project}, issues...)
 	switch {
-	case filters&meaningFilterAuthor != 0 && leadIssues:
-		mine := a.arm.name + "_kept_of_author"
-		count := "(select count(*) from " + mine + ")"
-		return "with " + mine + " as materialized (\n    select s.id, s.issue_key, s.written_at\n      from search_items s, q" + where(meaningItemsOfAuthor(project, kind)) +
-			"\n     limit " + most + " + 1\n  )\n  select s.id, i.not_from_an_index_alone\n    from " + mine + " s cross join q\n    cross join lateral (select " + meaningListedIssueFromHeap +
-			" from issues i where " + strings.Join(append([]string{"i.key = s.issue_key"}, issues...), " and ") + " offset 0) i" +
-			where(append([]string{count + " <= " + most}, dates...)...) + "\n  union all\n  " + perIssue(count+" > "+most)
-	case filters&meaningFilterAuthor != 0:
-		tests := []string{meaningItemsOfAuthor(project, kind)}
-		for _, test := range dates {
-			tests = append(tests, meaningVectorTestNeutral(test))
-		}
-		return "select s.id\n    from search_items s, q" + where(tests...)
-	case ofIssues:
-		return "select i.key as id, " + meaningListedIssueFromHeap + "\n    from issues i, q" + where(issues...)
-	case leadIssues:
-		return perIssue()
+	case ofIssues && len(ofAuthor) == 0:
+		return "select i.key as id, " + meaningListedIssueFromHeap + "\n    from issues i, q" + where(inProject...)
+	case len(issues) == 0 && len(ofAuthor) > 0:
+		return "select s.id\n    from search_items s, q" + where(append([]string{byAuthor}, neutral(dates...)...)...)
+	case len(issues) == 0:
+		return "select s.id\n    from search_items s, q" + where(byDate)
 	}
-	return "select s.id\n    from search_items s, q" + where(meaningItemsWritten(filters, project, kind)) + "\n   order by " + meaningItemsWrittenOrder
+	var lists, reads, past []string
+	lead := func(name, items string, tests []string) {
+		name = a.arm.name + name
+		count := "(select count(*) from " + name + ")"
+		lists = append(lists, name+" as materialized (\n    select s.id, s.issue_key, s.author, s.written_at\n      from search_items s, q"+
+			where(append(slices.Clone(past), items)...)+"\n     limit "+most+" + 1\n  )")
+		reads = append(reads, "select s.id, i.not_from_an_index_alone\n    from "+name+" s cross join q\n    cross join lateral (select "+meaningListedIssueFromHeap+
+			" from issues i where "+strings.Join(append([]string{"i.key = s.issue_key"}, inProject...), " and ")+" offset 0) i"+
+			where(slices.Concat(past, []string{count + " <= " + most}, tests)...))
+		past = append(past, count+" > "+most)
+	}
+	if len(ofAuthor) > 0 {
+		lead("_kept_of_author", byAuthor, dates)
+	}
+	if len(dates) > 0 {
+		lead("_kept_written", byDate, ofAuthor)
+	}
+	items := append([]string{"s.project_key = " + project, "s.kind = " + kind, "s.issue_key = i.key"}, neutral(slices.Concat(ofAuthor, dates)...)...)
+	reads = append(reads, "select s.id, "+meaningListedIssueFromHeap+"\n    from issues i cross join q\n    cross join lateral (select s.id from search_items s where "+
+		strings.Join(items, " and ")+" offset 0) s"+where(slices.Concat(past, inProject)...))
+	if len(lists) == 0 {
+		return reads[0]
+	}
+	return "with " + strings.Join(lists, ",\n  ") + "\n  " + strings.Join(reads, "\n  union all\n  ")
 }
 
 const meaningItemsAuthorTest = "(s." + store.FilteredPassAuthorIDSQL + ") = q.author_filter"
