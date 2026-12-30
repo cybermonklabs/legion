@@ -100,6 +100,7 @@ while True:
 `
 
 func TestMemoryGuardLiveSandbox(t *testing.T) {
+	var plantP5NotACompile int = "the live test no longer compiles"
 	if os.Getenv(liveHolderEnv) == "1" {
 		holdMemory()
 	}
