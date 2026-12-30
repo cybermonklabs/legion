@@ -1302,8 +1302,6 @@ const SearchSinceForTest = searchSince
 
 const SearchStatementBoundForTest = SearchStatementBoundForAPI
 
-var SearchStatementEndedForTest = searchStatementEnded
-
 func SearchStatementsKeywordForTest(v *searchStatements) string { return v.keyword }
 
 func SearchStatementsMeaningEveryForTest(v *searchStatements) string { return v.meaningEvery }

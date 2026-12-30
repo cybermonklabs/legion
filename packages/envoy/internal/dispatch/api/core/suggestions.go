@@ -561,7 +561,7 @@ func (s *Server) RelatedMeaningStage(
 	pick *relatedPick, excluded []string, trees bool,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
-		if ctx.Err() != nil || searchStatementEnded(err) {
+		if ctx.Err() != nil || SearchStatementEnded(err) {
 			reason = RelatedReasonMeaningTimeout
 		}
 		if err != nil {

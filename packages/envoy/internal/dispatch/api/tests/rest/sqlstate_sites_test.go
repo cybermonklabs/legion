@@ -95,8 +95,8 @@ func TestSearchStatementEndedReadsA57014WhoeverCancelled(t *testing.T) {
 		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := core.SearchStatementEndedForTest(tt.err); got != tt.want {
-				t.Errorf("searchStatementEnded(%v) = %v, want %v", tt.err, got, tt.want)
+			if got := core.SearchStatementEnded(tt.err); got != tt.want {
+				t.Errorf("SearchStatementEnded(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}

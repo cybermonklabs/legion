@@ -519,7 +519,7 @@ func (l *leaveAsTheStatementEnds) TraceQueryStart(ctx context.Context, _ *pgx.Co
 }
 
 func (l *leaveAsTheStatementEnds) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if leave, ok := ctx.Value(leaveKey{}).(context.CancelFunc); ok && core.SearchStatementEndedForTest(data.Err) {
+	if leave, ok := ctx.Value(leaveKey{}).(context.CancelFunc); ok && core.SearchStatementEnded(data.Err) {
 		l.left.Store(true)
 		leave()
 	}
@@ -1380,7 +1380,7 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 	answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, apitest.AliceSearch(t.Context(), "/api/v1/search", "q="+apitest.HedgeQuery))
 	events := w.Trace.Recorded()[mark:]
 	meaningStarted, meaningEnded := statementTraceAt(events, meaning, false), statementTraceAt(events, meaning, true)
-	if meaningStarted < 0 || meaningEnded < 0 || !core.SearchStatementEndedForTest(events[meaningEnded].Err) {
+	if meaningStarted < 0 || meaningEnded < 0 || !core.SearchStatementEnded(events[meaningEnded].Err) {
 		release()
 		t.Fatalf("the search's meaning statement did not run until its bound ended it: %+v", events)
 	}

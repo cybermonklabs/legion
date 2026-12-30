@@ -256,7 +256,7 @@ func (w *numericSnapshotWorld) requireBranch(t *testing.T, arm numericSnapshotAr
 	}
 	meaningStarted, meaningEnded := statementTraceAt(events, w.meaning, false), statementTraceAt(events, w.meaning, true)
 	if arm.timeout {
-		if meaningEnded < meaningStarted || !core.SearchStatementEndedForTest(events[meaningEnded].Err) {
+		if meaningEnded < meaningStarted || !core.SearchStatementEnded(events[meaningEnded].Err) {
 			t.Fatalf("branch %s did not end its meaning statement at its bound: %+v", arm.name, events)
 		}
 		if arm.hedge {
