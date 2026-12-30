@@ -63,14 +63,24 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 
 	var got Handoff
 	var raw []byte
-	second := first.deliveredAgain(2)
-	if !deliverHandoff(context.Background(), second, run, func(_ context.Context, h Handoff, published []byte) (bool, error) {
+	recorded := func(_ context.Context, h Handoff, published []byte) (bool, error) {
 		got, raw = h, published
 		return false, nil
-	}) {
+	}
+	accept := refuseFailureDeletes(t, pool)
+	second := first.deliveredAgain(2)
+	if deliverHandoff(context.Background(), second, run, recorded) {
+		t.Fatal("a hand-off left its consumer while the store kept its open failure")
+	}
+	if acks, terms, naks := second.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+		t.Fatalf("a hand-off whose open failure the store kept asked %d acks, %d terms and naks %v, want one nak", acks, terms, naks)
+	}
+	accept()
+	third := first.deliveredAgain(3)
+	if !deliverHandoff(context.Background(), third, run, recorded) {
 		t.Fatal("a hand-off the loop recorded did not leave its consumer")
 	}
-	if acks, terms, naks := second.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
+	if acks, terms, naks := third.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
 		t.Fatalf("a recorded hand-off asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
 	}
 	if got.TargetSession != "ses_tester" || got.Envelope.SourceSession != "ses_asker" || string(raw) != string(data) {
