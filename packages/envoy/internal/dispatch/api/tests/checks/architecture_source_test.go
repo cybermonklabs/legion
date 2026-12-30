@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -893,5 +895,52 @@ func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 		join architecture_snapshots s on s.id = c.snapshot_id where c.project_key = 'CORE'
 	`).Scan(&owned); err != nil || owned != shaRelease {
 		t.Fatalf("components owned by snapshot %q err %v, want %s", owned, err, shaRelease)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAChangeOfASourceWaitsForItsSyncWithoutTheProject(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct {
+		name, method string
+		body         any
+		want         int
+	}{
+		{name: "a put", method: http.MethodPut, body: map[string]string{"branch": "main"}, want: http.StatusOK},
+		{name: "the removal", method: http.MethodDelete, want: http.StatusNoContent},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+			apitest.CreateTestProject(t, handler, "CORE")
+			testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+			ctx := testwait.Context(t)
+			importing, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the sync: %v", err)
+			}
+			defer func() { _ = importing.Rollback(context.Background()) }()
+			if _, err := importing.Exec(ctx, `select 1 from architecture_sources where project_key = 'CORE' order by id for update`); err != nil {
+				t.Fatalf("lock the source as its sync does: %v", err)
+			}
+			answered := apitest.ServeRequest(t, handler, change.method, apitest.SourcePath("CORE", "legion/arch"), change.body, "alice")
+			testwait.Until(t, change.name+" to wait for the source", func() (string, bool) {
+				atLock, err := storetest.CountLockWaits(ctx, database, "%")
+				if err != nil {
+					t.Fatalf("count the waits at a lock: %v", err)
+				}
+				inMemory := database.Pool.WritersInMemoryForTest()
+				return fmt.Sprintf("%d wait at a lock and %d in memory", atLock, inMemory), atLock+inMemory > 0
+			})
+			if err := store.LockOwner(ctx, importing, store.ProjectOwner("CORE")); err != nil {
+				t.Fatalf("the sync, which has the source, takes the project: %v", err)
+			}
+			if err := importing.Commit(ctx); err != nil {
+				t.Fatalf("commit the sync: %v", err)
+			}
+			if response := apitest.AwaitResponse(t, answered); response.Code != change.want {
+				t.Errorf("%s answered %d %s after the sync, want %d", change.name, response.Code, response.Body.String(), change.want)
+			}
+		})
 	}
 }
