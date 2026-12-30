@@ -211,6 +211,14 @@ func TestCommandBarPlansCarriesOutAndReversesAChange(t *testing.T) {
 	path := w.ask(t, goingRunInput{Words: "set " + issue + " to P1 and file a beacon test under it", Line: "do"})
 	plan := w.reaches(t, path, "waiting").Plan
 	w.unchanged(t, before)
+	var tokens int
+	if err := w.db.Pool.QueryRow(t.Context(), `select coalesce((budget_used->>'tokens')::int, 0) from going_runs where id = $1::uuid`,
+		strings.TrimPrefix(path, commandBarRuns+"/")).Scan(&tokens); err != nil {
+		t.Fatal(err)
+	}
+	if tokens < 7 {
+		t.Fatalf("after its plan was parked the run counts %d tokens, want at least the 7 its titles took", tokens)
+	}
 	if plan == nil || len(plan.Rows) != 2 || plan.Titles[issue] != "Original ferry work" {
 		t.Fatalf("plan = %+v, want the new priority and the new issue, with the issue's title", plan)
 	}
