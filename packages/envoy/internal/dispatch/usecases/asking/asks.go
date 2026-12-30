@@ -48,13 +48,6 @@ type Server interface {
 	// RefuseDeletedScope refuses a write to an ask that belongs to a deleted document or quotes one.
 	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
 
-	// PlaceUnder reads, under the owner's lock that the transaction holds, the node of the issue's
-	// conversation tree that a new ask names as the node it is written under, or else the node that
-	// the row its responds_to names stands right under, with that row; and with after, or else with
-	// responds_to, the place key of the new ask askID, made at at, among the nodes right under that
-	// node. It refuses an address that names no node of the issue that the reader may read, an after
-	// that names no node right under it, and a responds_to that names no ask or comment right under
-	// it, each in the same words whatever the cause.
 	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
 
 	// Quote anchors a new ask on the text that it quotes.
@@ -125,9 +118,7 @@ type Written struct {
 	People []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
 	Advice *displaymodel.WriteAdvice
-	// Under is the canonical dispatch:// address of the node of the issue's conversation tree that a
-	// new ask was written under, or "".
-	Under string
+	Under  string
 }
 
 func (a *Asks) withDocuments(

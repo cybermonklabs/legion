@@ -276,8 +276,6 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	}
 	switch op.Op {
 	case OpSettle, OpUnsettle, OpDelete, OpRestore:
-		// These four write the node's state alone and read no words, place, serves, informed_by or
-		// fields: a write that names one believes something was written that was not.
 		if op.Text != "" || op.Under != "" || op.After != "" || op.Serves != nil || op.InformedBy != nil || op.Fields != nil {
 			return key, refuse(apicode.NodeOperationInput,
 				"%s takes node and revision alone: it writes the state of the node, and reads no text, under, after, serves, informed_by or fields", op.Op)

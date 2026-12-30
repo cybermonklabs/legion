@@ -159,9 +159,6 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 	parent, ok := b.treeNode(under)
 	comment := key.kind == graphstore.KindComment
 	switch {
-	// A move writes one part_of and no reply_to, so under an ask or a comment the post keeps its
-	// own thread, wakes nobody and moves out again. A comment written under one by the comment
-	// route is a reply: that is another act, and another relation.
 	case ok && comment && parent.kind == graphstore.KindMessage:
 		return nodeKey{}, refuse(apicode.UnderInput,
 			"under names the message %s, and a comment cannot stand under a message: move the comment under the issue, an ask, a comment, a requirement or a check", under)

@@ -17,15 +17,10 @@ import (
 
 var RespondsToRefusal = apicode.Refusal{Condition: apicode.RespondsToNamesNoSibling, Code: apicode.UnderInput}
 
-// respondsTo is the ask or comment of an issue that a new ask or comment responds to
-// (graphstore.TupleRespondsTo), and the node of the conversation tree it stands right under
-// (issuetree.ConversationParentSQL): the issue itself for a root, its address parentAddress.
 type respondsTo struct {
 	kind, id                            string
 	parentKind, parentID, parentAddress string
-	// what and address are the new row ("the comment", "the ask") and the responds_to it sent, for the
-	// refusal.
-	what, issue, address string
+	what, issue, address                string
 }
 
 func (r *respondsTo) tuples(kind, id string, who model.Actor, at time.Time) []graphstore.Tuple {
@@ -47,8 +42,6 @@ func (r *respondsTo) refuseUnder(under string) error {
 	return nil
 }
 
-// respondsToRefused is the one refusal of a responds_to, whatever its cause, so that it tells
-// nothing of a row the writer may not read.
 func respondsToRefused(what, issue, address string) error {
 	return Errorf(apicode.UnderInput,
 		"responds_to %[3]s names no ask or comment of %[2]s that you can read and that stands right under the node %[1]s "+
@@ -57,10 +50,6 @@ func respondsToRefused(what, issue, address string) error {
 			"comment does not count", what, issue, address)
 }
 
-// readRespondsTo reads the row that address names, the ask or comment of issue that a new ask or
-// comment (what) responds to, with the node it stands right under: an ask or a comment of the
-// issue that reader may read and that is not deleted, under a node reader may read too. Any other
-// address is 400 UNDER_INPUT.
 func readRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor, issue string, address *string, what string) (*respondsTo, error) {
 	if address == nil {
 		return nil, nil
@@ -100,9 +89,6 @@ func readRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor, is
 	return named, nil
 }
 
-// placeKey is the place key that stands the new node kind/id, made at at, right after the row's
-// branch among the nodes beside it: after the last of them that responds to the row, or to a node
-// that does, or right after the row where none does.
 func (r *respondsTo) placeKey(ctx context.Context, q store.Queryer, kind, id string, at time.Time) (string, error) {
 	siblings, err := graphstore.Siblings(ctx, q, r.parentKind, r.parentID)
 	if err != nil {
@@ -143,9 +129,6 @@ func (r *respondsTo) placeKey(ctx context.Context, q store.Queryer, kind, id str
 	return key, nil
 }
 
-// treeTuples is the tuples that place the new ask or comment kind/id, made at at, among the nodes
-// under under: its place key right after the node after names (afterKey), or, without after,
-// after the branch of the row responds names (placeKey); and its link to that row.
 func treeTuples(
 	ctx context.Context, q store.Queryer, who model.Actor, issue, under string, after *string, responds *respondsTo,
 	kind, id string, at time.Time,

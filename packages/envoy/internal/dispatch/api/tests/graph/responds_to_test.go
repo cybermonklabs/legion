@@ -61,7 +61,6 @@ func (f underFixture) conversation(t *testing.T, login string) map[string]displa
 	return nodes
 }
 
-// placesUnder is the order of the nodes of want under the node under names, by their places.
 func (f underFixture) placesUnder(t *testing.T, under string, want ...string) []string {
 	t.Helper()
 	kind, id := treeKeyOf(f.issue, under)
@@ -328,10 +327,6 @@ func TestRespondsToDeliversAsTheSameWriteWithItsUnder(t *testing.T) {
 	}
 }
 
-// hiddenParent is an ask and a comment that every reader of the issue reads, which alice writes
-// under a comment she keeps for herself (testserver.SeedAuthorOnlyComment), a root of the issue's
-// tree: bob reads the two rows, and never the comment they stand under. The comment is seeded: no
-// route writes a comment reserved for its author.
 type hiddenParent struct {
 	parent, ask, comment string
 	parentID             string

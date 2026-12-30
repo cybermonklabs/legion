@@ -35,8 +35,7 @@ type New struct {
 	Anchor   *model.Anchor
 	Approval *model.AskApproval
 	Block    *Block
-	// Under is the node of the issue's conversation tree that the ask is written under, or nil.
-	Under *Under
+	Under    *Under
 
 	// Project is whose people may see the ask in the graph. Without one, the ask's owner says who.
 	Project string

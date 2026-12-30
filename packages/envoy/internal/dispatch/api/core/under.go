@@ -54,7 +54,6 @@ func (s *Server) underReader(w http.ResponseWriter, r *http.Request) (model.Acto
 	return reader, true
 }
 
-// underReaderOf is the reader whose sight judges the node that a write names in under.
 func (s *Server) underReaderOf(ctx context.Context, caller model.Actor) (model.Actor, error) {
 	reader, err := s.GraphReader(ctx, caller)
 	if err != nil {
@@ -63,9 +62,6 @@ func (s *Server) underReaderOf(ctx context.Context, caller model.Actor) (model.A
 	return reader.Reader(), nil
 }
 
-// commentRespondsToInput refuses a responds_to that the owner or another member of the input leaves
-// no place for: a comment on a document stands in no tree, and an anchor, a reply_to, an ask_id, a
-// reply_to_block or a suggestion already says where the comment stands.
 func commentRespondsToInput(owner Owner, input CommentInput) error {
 	if input.RespondsTo == nil {
 		return nil
@@ -89,10 +85,6 @@ func commentRespondsToInput(owner Owner, input CommentInput) error {
 	return nil
 }
 
-// commentRespondsTo reads the row the comment's responds_to names, on the pool, so that a comment
-// that sends no under takes the node that row stands right under as its under, and so a reply to
-// that node's ask or comment, before its deliveries are resolved. The write reads the row again
-// under its lock (readRespondsTo).
 func (s *Server) commentRespondsTo(ctx context.Context, reader model.Actor, owner Owner, input CommentInput) (CommentInput, error) {
 	if input.RespondsTo == nil {
 		return input, nil
@@ -244,10 +236,6 @@ func underParent(under string) (kind, id string) {
 	return kind, id
 }
 
-// afterKey is the place key of the node kind/id among the nodes that stand right under the node
-// under names, right after the node after names, or "" where after is nil and the node stands at
-// the time it was made. An after that names neither under's node nor a node right under it that
-// every reader of the issue sees is 400 UNDER_INPUT.
 func afterKey(ctx context.Context, q store.Queryer, issue, under string, after *string, kind, id string, at time.Time) (string, error) {
 	if after == nil {
 		return "", nil

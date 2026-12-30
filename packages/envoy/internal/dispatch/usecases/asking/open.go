@@ -18,8 +18,7 @@ type NewAsk struct {
 	Multiple                bool
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
-	// Under is the node of the issue's conversation tree that the ask is written under, or nil.
-	Under *Under
+	Under                   *Under
 }
 
 // Under is the dispatch:// address that a new ask names as the node it is written under, or "" where

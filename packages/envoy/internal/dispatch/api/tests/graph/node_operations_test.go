@@ -1176,8 +1176,6 @@ func TestASettleUnsettleDeleteOrRestoreNamingWordsAPlaceServesOrFieldsIsRefused(
 				http.StatusBadRequest, "NODE_OPERATION_INPUT")
 		}
 	}
-	// The settle carries the revision the proposal was written at, so it is taken only where the
-	// refused writes left the node as it stood.
 	settled := rig.write("alice settles it with node and revision alone", "alice", nodeOp("settle", proposal))[0]
 	if settled.State != graphstore.StateSettled {
 		t.Errorf("a settle of node and revision alone answers %+v, want it settled", settled)

@@ -133,9 +133,6 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	return opened, offered(opened.Ask, committed), true
 }
 
-// refuseUnderBeside refuses an under or a responds_to that the owner or another member of the input
-// leaves no place for: an ask on a document stands in no tree, and an anchor already says where the
-// ask stands.
 func refuseUnderBeside(owner Owner, input CreateAskInput) error {
 	member := "under"
 	if input.Under == nil {

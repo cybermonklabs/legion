@@ -316,7 +316,6 @@ func TestARootCommentMovesUnderAnAskOrACommentAsAPlaceAndNotAsAReply(t *testing.
 		t.Errorf("under a comment the move gave it the thread columns %v, want none", got)
 	}
 
-	// A chain of a place and a reply together: the comment's own reply is beneath it.
 	rig.refused("move the comment under its own reply", rig.send("alice", moveOp(root, reply)),
 		http.StatusConflict, "NODE_UNDER_ITSELF")
 

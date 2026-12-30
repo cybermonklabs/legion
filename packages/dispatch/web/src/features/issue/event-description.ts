@@ -135,10 +135,6 @@ function countedKinds(kinds: readonly string[]): string {
     : `${counted.slice(0, -1).join(", ")} and ${counted.at(-1)}`;
 }
 
-// nodeChangeSentence says what one node.changed did, as a phrase that starts with its verb: one
-// node gives its act, its kind and the first words of its text where the payload carries them (an
-// open page's stream carries the address and the act alone); several give each act once, in the
-// order the write named them, with how many nodes of each kind it took.
 export function nodeChangeSentence(
   payload: NodeChangedEventPayload | NodeChangedPageEventPayload
 ): string {

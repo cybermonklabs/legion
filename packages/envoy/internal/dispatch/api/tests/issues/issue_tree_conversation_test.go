@@ -207,8 +207,6 @@ func (c cvSeed) restate(kind, id, state string, by model.Actor, at time.Time) {
 	}}, nil)
 }
 
-// goneUnguarded makes a node gone by its writer by, past the graph-store guard, as a row an earlier
-// release wrote.
 func (c cvSeed) goneUnguarded(kind, id string, by model.Actor, at time.Time) {
 	c.t.Helper()
 	who, err := json.Marshal(by)
@@ -1207,8 +1205,6 @@ func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing
 		select 'requirement', gone.id, 'state', 'value', 'gone', $2, $3::jsonb, 0, true from gone`, ids["unproven"], cvAt(13), cvAgent)
 	c.restate("requirement", ids["own"], graphstore.StateGone, person, cvAt(14))
 	c.restate("requirement", ids["own-bare"], graphstore.StateGone, person, cvAt(14))
-	// The graph-store guard refuses these deletes to a credential without approve, so they are
-	// seeded as a release before the guard wrote them, which the read still has to mark.
 	c.goneUnguarded("requirement", ids["acted"], acting, cvAt(15))
 	c.goneUnguarded("requirement", ids["tokened"], token, cvAt(16))
 	c.goneUnguarded("requirement", ids["barred"], bar, cvAt(17))
