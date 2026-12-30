@@ -524,7 +524,7 @@ function ApprovalBody({
           <div data-inbox-approval-content="">
             <ApprovalDocumentFloor per={ask.id} settled={pickLanded || pickFailed}>
               {onPhone && documents.length > 1 ? (
-                <div className="mb-3 flex flex-wrap empty:hidden">
+                <div className="mb-3 flex flex-wrap">
                   <RequestAwaits documents={documents} />
                 </div>
               ) : null}

@@ -9,6 +9,7 @@ import { dsControlBox } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { StripMeasure } from "../../components/strip-text";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -172,7 +173,14 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
     firstWaiting ??= document;
     waitingCount++;
   }
-  if (firstWaiting === undefined) return null;
+  if (firstWaiting === undefined) {
+    return (
+      <span
+        aria-hidden="true"
+        className={`${approvalPillClassName("awaiting", "compact")} invisible`}
+      />
+    );
+  }
   const only = waitingCount === 1;
   const label = only
     ? `${documentWord(firstWaiting.name)} v${firstWaiting.version}`
@@ -189,6 +197,10 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
   );
 }
 
+const DOCUMENT_NAME =
+  "inline-flex items-center font-medium touch-floor:min-h-11 touch-floor:min-w-11";
+const WIDEST_STATE_WORDS = [APPROVAL_REQUEST_WORDS.awaiting, "Changes requested"] as const;
+
 export function RequestDocumentList({
   documents,
 }: {
@@ -202,19 +214,26 @@ export function RequestDocumentList({
       {documents.map(({ artifact, state, document }) => (
         <li data-request-document={document.artifact_id} key={document.artifact_id}>
           {artifact === undefined ? (
-            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>
+            <span className={`${DOCUMENT_NAME} ${textSecondaryOnCanvas}`}>{document.name}</span>
           ) : (
             <Link
-              className={`font-medium underline ${linkText} ${linkHoverText}`}
+              className={`${DOCUMENT_NAME} underline ${linkText} ${linkHoverText}`}
               to={buildReferencePath(documentRoute(artifact, document.version))}
             >
               {document.name}
             </Link>
           )}{" "}
           <span className={textMutedOnCanvas}>v{document.version}</span>
-          {documents.length < 2 || state === "pending" || state === "failed" ? null : (
-            <span className={state === "approved" ? successText : textMutedOnCanvas}>
-              {` · ${APPROVAL_REQUEST_WORDS[state]}`}
+          {documents.length < 2 ? null : (
+            <span className="inline-grid whitespace-pre *:col-start-1 *:row-start-1">
+              {WIDEST_STATE_WORDS.map((words) => (
+                <StripMeasure className="" key={words} text={` · ${words}`} />
+              ))}
+              {state === "pending" || state === "failed" ? null : (
+                <span className={state === "approved" ? successText : textMutedOnCanvas}>
+                  {` · ${APPROVAL_REQUEST_WORDS[state]}`}
+                </span>
+              )}
             </span>
           )}
         </li>
