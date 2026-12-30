@@ -74,7 +74,7 @@ func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 	ctx, stop := context.WithCancelCause(process)
 	defer stop(nil)
 	a.hold(run.ID, run.LeaseToken, stop)
-	defer a.forget(run.ID)
+	defer a.forget(run.ID, run.LeaseToken)
 	w := NewWork(a, run)
 	state, err := w.do(ctx)
 	var refused *agentwire.Error

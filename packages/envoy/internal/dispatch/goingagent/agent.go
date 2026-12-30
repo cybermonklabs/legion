@@ -86,13 +86,16 @@ type Agent struct {
 	MemoryLimit uint64
 
 	mu      sync.Mutex
-	held    map[string]*held
+	held    map[attempt]*held
 	stuck   int
 	stopped bool
 }
 
+type attempt struct {
+	run, token string
+}
+
 type held struct {
-	token  string
 	cancel context.CancelCauseFunc
 	by     time.Time
 }
@@ -134,7 +137,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.Instance = uuid.NewString()
 	}
 	a.mu.Lock()
-	a.held = make(map[string]*held)
+	a.held = make(map[attempt]*held)
 	a.mu.Unlock()
 	if _, err := a.Wire.Hello(ctx, agentwire.HelloRequest{Instance: a.Instance}); err != nil {
 		return err
@@ -243,14 +246,14 @@ func (a *Agent) renewable() []agentwire.Lease {
 	defer a.mu.Unlock()
 	now := a.now()
 	leases := make([]agentwire.Lease, 0, len(a.held))
-	for run, lease := range a.held {
+	for at, lease := range a.held {
 		switch {
 		case lease.by.IsZero():
-			leases = append(leases, agentwire.Lease{Run: run, LeaseToken: lease.token})
+			leases = append(leases, agentwire.Lease{Run: at.run, LeaseToken: at.token})
 		case now.After(lease.by):
 			a.stuck++
-			delete(a.held, run)
-			a.log().Error("dispatch: a command-bar run ignored its context", "run", run, "stuck", a.stuck)
+			delete(a.held, at)
+			a.log().Error("dispatch: a command-bar run ignored its context", "run", at.run, "stuck", a.stuck)
 		}
 	}
 	if a.stuck >= stuckLimit && !a.stopped {
@@ -264,28 +267,30 @@ func (a *Agent) hold(run, token string, cancel context.CancelCauseFunc) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.held == nil {
-		a.held = make(map[string]*held)
+		a.held = make(map[attempt]*held)
 	}
-	a.held[run] = &held{token: token, cancel: cancel}
+	a.held[attempt{run: run, token: token}] = &held{cancel: cancel}
 }
 
 func (a *Agent) give(run string, cause error) {
 	a.mu.Lock()
-	lease, holding := a.held[run]
-	given := holding && lease.by.IsZero()
-	if given {
-		lease.by = a.now().Add(stuckGrace)
+	var given []context.CancelCauseFunc
+	for at, lease := range a.held {
+		if at.run == run && lease.by.IsZero() {
+			lease.by = a.now().Add(stuckGrace)
+			given = append(given, lease.cancel)
+		}
 	}
 	a.mu.Unlock()
-	if given {
-		lease.cancel(cause)
+	for _, cancel := range given {
+		cancel(cause)
 	}
 }
 
-func (a *Agent) forget(run string) {
+func (a *Agent) forget(run, token string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.held, run)
+	delete(a.held, attempt{run: run, token: token})
 }
 
 func (a *Agent) health() agentwire.Health {
