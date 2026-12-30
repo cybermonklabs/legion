@@ -386,6 +386,41 @@ fn what_the_plug_in_said_before_is_asked_again() {
     assert_eq!(scratch.read("out.a"), "2");
 }
 
+/// Before units are decided again, everything is looked at anew. Those that came back together are decided together, so what
+/// all of them ask is asked once more, and not once more for each.
+#[test]
+fn units_that_come_back_together_are_decided_again_together() {
+    let times = |names: &[&str]| {
+        let scratch = project();
+        let (times, mut before_the_first_run) = (Cell::new(0), None);
+        let mut came_back = Vec::new();
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(json!({"asks": [own("value", "")], "complete": true})),
+            Question::Own(..) => {
+                times.set(times.get() + 1);
+                found("1")
+            }
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(names.iter().map(|name| unit(name)).collect(), answer, |name| {
+            if !came_back.contains(&name.to_owned()) {
+                came_back.push(name.to_owned());
+                return again(name);
+            }
+            before_the_first_run.get_or_insert(times.get());
+            scratch.write(&format!("out.{name}"), "1");
+            let got = Asked::Got(own("value", ""), Answer::Found("1".to_owned()));
+            with_path(done(name, vec![got]), "text", &format!("out.{name}"))
+        });
+        plugin.takes = names.len();
+        assert_eq!(ran(&scratch.drive(&mut plugin)), names);
+        drop(plugin);
+        before_the_first_run
+    };
+    assert_eq!(times(&["a"]), Some(2));
+    assert_eq!(times(&["a", "b", "c", "d"]), Some(2));
+}
+
 #[test]
 fn use_and_claim_are_words_for_a_host() {
     let words = json!([Use::Keep, Use::PutBack, Claim::Mine, Claim::Again, Claim::Busy, Ended::Again]);

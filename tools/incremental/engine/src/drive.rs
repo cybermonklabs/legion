@@ -445,6 +445,9 @@ struct Drive<'a, 'b> {
     is_beside: bool,
     /// The units that did not run because they have to be decided again. The plug-in holds their claims.
     again: BTreeSet<String>,
+    /// Those of them whose request ended. They are decided together, once all is heard that the plug-in said by then: before
+    /// that everything is looked at anew, which takes as long for one as for many.
+    ended_again: Vec<Listed>,
     /// Whether the profile was told how many units were decided before the first unit started.
     told_first: bool,
     /// How many requests started and how many units were put back in this pass: what can make a round other than the one
@@ -515,6 +518,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             ask_at: Instant::now(),
             is_beside: false,
             again: BTreeSet::new(),
+            ended_again: Vec::new(),
             told_first: false,
             did: 0,
             standstill: Standstill::default(),
@@ -1015,7 +1019,8 @@ impl<'a, 'b> Drive<'a, 'b> {
         {
             self.hear(heard)?;
         }
-        Ok(())
+        let again = std::mem::take(&mut self.ended_again);
+        self.decide_again(again, Use::PutBack)
     }
 
     fn hear(&mut self, heard: Heard) -> Result<()> {
@@ -1041,17 +1046,15 @@ impl<'a, 'b> Drive<'a, 'b> {
             Heard::Done(id) => {
                 let Some(open) = self.open.remove(&id) else { return Ok(()) };
                 let is_again = open.units.iter().any(|(unit, _)| self.again.contains(&unit.unit));
-                let mut again = Vec::new();
                 for (unit, why) in open.units {
                     if self.again.remove(&unit.unit) {
-                        again.push(unit);
+                        self.ended_again.push(unit);
                     } else if open.ended || is_again {
                         self.queue.push((unit, why));
                     } else {
                         self.end(&unit, End::CannotRun("the plug-in ran nothing that it was asked to".to_owned()))?;
                     }
                 }
-                self.decide_again(again, Use::PutBack)?;
             }
         }
         Ok(())
