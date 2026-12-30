@@ -154,7 +154,7 @@ function noticesOf(
   for (const removal of news.takenOff) {
     const { topic, reason } = removal;
     const isOwnEnd = newest.get(topic)?.kind === "unfollow";
-    if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
+    if (saved?.topics.includes(topic) !== false && !isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
       tellRefusal(removal);
   }
   for (const left of news.list?.leavesOut ?? [])
