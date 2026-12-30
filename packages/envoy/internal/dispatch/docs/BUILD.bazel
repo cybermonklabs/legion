@@ -651,6 +651,7 @@ go_test(
         "retired_readers_test.go",
         "retired_restore_test.go",
         "retired_writers_test.go",
+        "returning_page_sync_test.go",
         "room_appends_test.go",
         "room_ask_fence_test.go",
         "room_ask_hooks_test.go",

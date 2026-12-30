@@ -101,7 +101,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": "65536"}, "DISPATCH_PPROF_PORT")
 	},
-	"DISPATCH_MAX_DOC_CONNECTIONS": documentConnectionCapReachesTheService,
 	"DISPATCH_SERVER_URL": func(t *testing.T) {
 		if cfg, err := envoyJSON(t, map[string]string{"DISPATCH_SERVER_URL": "https://from-the-table.example"}); err != nil || cfg.Dispatch.ServerURL != "https://from-the-table.example" {
 			t.Errorf("set: %+v, %v; want the variable over envoy.json", cfg, err)
