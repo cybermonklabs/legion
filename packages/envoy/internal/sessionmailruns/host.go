@@ -365,7 +365,7 @@ func (w *world) decide(o *Outside, c *hostCall) {
 	switch {
 	case c.stale, h.asked[c.name] < offs && !known, c.at.due == "host_not_now":
 		a = NotNow
-	case c.message != nil && c.unread == nil && (c.message.kind == kindNever || c.message.kind == kindNeverLate):
+	case c.message != nil && c.unread == nil && (c.message.kind == kindNever || c.message.kind == kindNeverLate || c.message.isInAnotherMode() && !known):
 		a = Never
 	}
 	if a == NotNow {

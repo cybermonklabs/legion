@@ -282,7 +282,8 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		if lists.open != nil {
 			w.listMayWait = now.Add(aQuarterMore(ownPauses[0]))
 		}
-		if w.mailNoList, w.untilStored, w.noListAt = true, true, now; !w.noList && lists.open == nil {
+		isDue := lists.free && w.untilStored
+		if w.mailNoList, w.untilStored, w.noListAt = true, true, now; !w.noList && lists.open == nil && !isDue {
 			from, until, waits := lists.from, lists.until, lists.open == nil && !lists.from.IsZero()
 			lists.tries, lists.late, lists.least, lists.sent = p.tries, p.late, 0, time.Time{}
 			lists.fails(now)
@@ -354,10 +355,15 @@ func (w *world) judgeUp() {
 	}
 	for key, p := range w.pace {
 		p.open = nil
+		if key == native.SessionCallVerbList {
+			if w.listMayWait = (time.Time{}); w.changedRow > 1 {
+				w.listMayWait = w.changedUntil
+			}
+		}
 		if !p.named || key == callHeartbeat {
 			p.free = true
 		}
-		if key != native.SessionCallVerbList {
+		if key != native.SessionCallVerbList || w.changedRow < 2 {
 			p.least = 0
 		}
 	}

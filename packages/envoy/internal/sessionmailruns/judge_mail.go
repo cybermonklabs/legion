@@ -177,9 +177,24 @@ func (w *world) hearsOther(c call) {
 }
 
 // hearsHowItWent ends the pauses after other_mailbox. After an answer that the library may leave out, it may stay with them.
+// hearsNothingOfIt lengthens the pause after other_mailbox where an answer does not say how the call went, such as one that
+// cannot be read or no_list.
+func (w *world) hearsNothingOfIt(c call) {
+	if r := w.others[c.mailbox()]; r != nil && c.mailbox().box != "" {
+		r.most++
+		r.until = latest(r.until, time.Now().Add(aQuarterMore(ownPauses[min(r.most, len(ownPauses))-1])))
+	}
+}
+
 func (w *world) hearsHowItWent(c call, a answer) {
 	r := w.others[c.mailbox()]
-	if r == nil || a.page == nil && a.places == nil && a.refused == nil {
+	if r == nil {
+		return
+	}
+	if a.page == nil && a.places == nil && a.refused == nil {
+		if a.refusal == nil || a.refusal.Code != native.SessionCallRefusalOtherMailbox {
+			w.hearsNothingOfIt(c)
+		}
 		return
 	}
 	r.from, r.least = time.Time{}, 0
@@ -702,7 +717,7 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 	w.pagedRead = max(w.pagedRead, w.readNumber[c.requestID])
 	for _, copied := range p.Copies {
 		if m := w.byID(copied.MessageID); m != nil && copied.Seq > before {
-			w.brings(m, native.SessionPlace{Seq: copied.Seq, LogID: copied.LogID, LogSeq: copied.LogSeq})
+			w.brings(m, native.SessionPlace{Seq: copied.Seq, LogID: copied.LogID, LogSeq: copied.LogSeq}, false)
 		}
 	}
 	w.saysNumbers(p)
@@ -799,7 +814,9 @@ func (w *world) refusing(m *message) bool {
 	return r != nil && !r.over
 }
 
-func (w *world) brings(m *message, place native.SessionPlace) {
+// brings takes in a copy that counts. A message in a mode that the host does not take is the library's to refuse only where it came live:
+// the record of the host may have finished one that a page brings (version 48).
+func (w *world) brings(m *message, place native.SessionPlace, live bool) {
 	w.reading = slices.DeleteFunc(slices.Clone(w.reading), func(s seen) bool { return s.seq == place.Seq })
 	w.reading = append(w.reading, seen{seq: place.Seq, place: place, message: m})
 	slices.SortFunc(w.reading, func(a, b seen) int { return cmp.Compare(a.seq, b.seq) })
@@ -813,12 +830,14 @@ func (w *world) brings(m *message, place native.SessionPlace) {
 	if w.finished[m.name] != "" || slices.ContainsFunc(w.items, func(i *held) bool { return i.message == m }) {
 		return
 	}
-	if m.silentlyRefused() {
+	if m.silentlyRefused() && (live || !m.isInAnotherMode()) {
 		w.owesRefusal(m, place.Seq)
 		return
 	}
 	w.items = append(w.items, &held{name: m.name, message: m, seq: place.Seq, conn: w.conn})
 }
+
+func (m *message) isInAnotherMode() bool { return m.kind == kindModeOther || m.kind == kindModeNumber }
 
 func (m *message) silentlyRefused() bool {
 	return slices.Contains([]string{kindForeign, kindElsewhere, kindMisshapen, kindLaterOrder, kindModeOther, kindModeNumber}, m.kind)
@@ -1007,7 +1026,7 @@ func (w *world) judgeLive(c *stored, box string) {
 	if w.isOpen(m) {
 		w.cameBack[m.name] = max(w.cameBack[m.name], c.seq)
 	}
-	w.brings(m, w.through)
+	w.brings(m, w.through, true)
 }
 
 func (w *world) judgeRead(c call) {
@@ -1057,7 +1076,7 @@ func (w *world) judgeRead(c call) {
 		w.fail("reach", "%s counts under the mailbox %q, and it is %q", c, c.mail.MailboxID, w.box)
 	case reach > max(w.heard, w.mayReach, mayName):
 		w.fail("reach", "%s is above %d, the highest number that the library has heard of", c, w.heard)
-	case !w.firstPage && c.mail.MailboxID == "" && time.Now().Before(w.afterOther(c.verb)):
+	case c.mail.MailboxID == "" && time.Now().Before(w.afterOther(c.verb)):
 	case reach < w.heard && w.heard > w.number && w.box != "" && !w.stopping:
 		w.fail("reach", "%s is below %d, the highest number that the library has heard of", c, w.heard)
 	}
@@ -1086,7 +1105,7 @@ func (w *world) mayHaveTaken(seq uint64) bool {
 			w.shows(m, at.Seq)
 			delete(w.unread, inBox{box: w.box, name: name})
 			delete(w.mayTake, name)
-			w.brings(m, at)
+			w.brings(m, at, true)
 			return true
 		}
 	}
@@ -1362,7 +1381,7 @@ func (w *world) judgeGiven(c *hostCall, item Item) {
 		w.number, w.through = at.Seq, at
 		w.shows(c.message, at.Seq)
 		delete(w.unread, inBox{box: w.box, name: c.name})
-		w.brings(c.message, at)
+		w.brings(c.message, at, true)
 		i = slices.IndexFunc(w.items, func(x *held) bool { return x.message == c.message })
 	}
 	delete(w.mayTake, c.name)
@@ -1449,7 +1468,7 @@ func (w *world) givenWrongly(c *hostCall) {
 func (w *world) judgeForm(c *hostCall, item Item, x *held) {
 	m := x.message
 	why, refused := w.refusalOf(m)
-	unread := refused && m.kind != kindNever && m.kind != kindNeverLate
+	unread := refused && m.kind != kindNever && m.kind != kindNeverLate && !m.isInAnotherMode()
 	switch {
 	case unread != (item.Unreadable != nil):
 		w.fail("as it is", "the host gets %s, of the kind %s, as readable %v", c.name, m.kind, item.Unreadable == nil)

@@ -86,6 +86,11 @@ func (w *world) mayStand(since time.Time) bool {
 	may := func(at time.Time) bool {
 		return !at.IsZero() && latest(at, w.movesFrom).Sub(since).Abs() <= sinceSlack && time.Since(latest(at, w.movesFrom)) >= silentAfter-sinceSlack
 	}
+	for at, x := range w.unread {
+		if at.box == w.box && may(x.at) {
+			return true
+		}
+	}
 	return may(w.signSince) || slices.ContainsFunc(slices.Collect(maps.Values(w.mayOffSince)), may)
 }
 

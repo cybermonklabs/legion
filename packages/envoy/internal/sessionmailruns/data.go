@@ -217,7 +217,7 @@ var (
 		"request_lost": calls5, "request_late": calls5, "request_twice": calls5,
 		"answer_lost": calls5, "answer_late": calls5, "answer_unreadable": calls5, "answer_unavailable": calls5,
 		"answer_malformed": calls5, "answer_slow": calls5, "answer_unavailable_short": calls5, "mail_part_unreadable": {callHeartbeat},
-		"page_says_more": {native.SessionCallVerbMail}, "page_without_own": {native.SessionCallVerbMail}, "page_below_reach": {native.SessionCallVerbMail}, "page_of_other_mailbox": {native.SessionCallVerbMail},
+		"page_says_more": {native.SessionCallVerbMail}, "page_says_more_of_another": {native.SessionCallVerbMail}, "page_without_own": {native.SessionCallVerbMail}, "page_below_reach": {native.SessionCallVerbMail}, "page_of_other_mailbox": {native.SessionCallVerbMail},
 		"other_mailbox_unasked": {native.SessionCallVerbMail}, "other_mailbox_of_its_own": {native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRefuse},
 		"host_stops": {callGive}, "host_ends": {callGive}, "two_answers": calls5, "two_answers_other_first": calls5,
 		"connection_breaks": calls5, "crash_before_answer": calls5, "crash_after_answer": calls5,
@@ -228,7 +228,7 @@ var (
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
-		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "mail_says_more", "mail_names_none", "answers_late", "servers_differ", "moved_in", "place_stays", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
+		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "changes_find_no_list", "mail_waits", "mail_says_more", "mail_names_none", "answers_late", "servers_differ", "moved_in", "place_stays", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
 	}
 )
 

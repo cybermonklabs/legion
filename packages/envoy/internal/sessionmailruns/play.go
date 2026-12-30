@@ -165,7 +165,7 @@ func (w *world) step(s Step) {
 			w.stores.list.others, w.stores.lacked[""] = true, w.stores.list.ListSeq
 		}
 	case "host_has":
-		w.host.ListWasAsked, w.host.notKnown = s.Mark, s.NotKnown
+		w.host.ListWasAsked, w.host.notKnown = s.Mark || w.out != nil && w.host.ListWasAsked, s.NotKnown
 		if s.NoList {
 			w.host.List = nil
 		}
@@ -212,6 +212,8 @@ func (w *world) step(s Step) {
 		}
 	case "unknown":
 		w.unknownUntil = time.Now().Add(s.For.d())
+	case "changes_find_no_list":
+		w.changesFindNone = time.Now().Add(s.For.d())
 	case "mail_no_list":
 		w.noListUntil = time.Now().Add(s.For.d())
 	case "ask":

@@ -202,7 +202,7 @@ func (w *world) owesEnd() []debt {
 	}
 	if !w.goodbye {
 		out = append(out, debt{key: "goodbye", statement: "stop", text: "the presence does not end within the bound", from: w.endAt.Add(w.endWithin - w.data.World.AnswerAfter.d()), within: time.Millisecond})
-		if w.stopping && quiet && !w.mayHoldTheEnd() {
+		if w.stopping && quiet && !w.mayHoldTheEnd() && !w.paceOf(native.SessionCallVerbReceipt).unfit {
 			out = append(out, debt{key: "goodbye now", statement: "stop", text: "the presence does not end, and nothing is left to wait for", within: atOnce})
 		}
 	}
@@ -291,8 +291,13 @@ func (w *world) notOwn(topics []string) []string {
 
 // mayHoldTheEnd says that the first place of this program still has no answer. The end may wait for it, and need not.
 func (w *world) mayHoldTheEnd() bool {
-	if w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit && !w.regular.After(w.endAt.Add(w.endWithin)) {
+	if w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit {
 		return true
+	}
+	for _, r := range w.refusals {
+		if !r.over && w.paceOf(r.key()).unfit {
+			return true
+		}
 	}
 	_, known := w.place()
 	return known && w.firstPage && !w.knowsPlace && !w.paceOf(native.SessionCallVerbReceipt).unfit

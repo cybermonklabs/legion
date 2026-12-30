@@ -141,6 +141,7 @@
   "wait_before": "the page ends before this message, with a wait, for some seconds",
   "away": "the service answers nothing for some seconds",
   "unknown": "the mail part of a heartbeat is unknown for some seconds",
+  "changes_find_no_list": "for some seconds each change of the list finds that the service has none",
   "mail_no_list": "`mail` says that there is no list for some seconds",
   "mail_says_more": "each page says more, has nothing and reaches no further, for some seconds",
   "moved_in": "a topic of an earlier session is on the list, and `list` names it in `added` until the host has saved the word on it",
@@ -396,6 +397,13 @@
     "mail"
    ],
    "what": "the page says more, and reaches no further: RD3"
+  },
+  {
+   "name": "page_says_more_of_another",
+   "on": [
+    "mail"
+   ],
+   "what": "the page says more, reaches no further in the own mailbox, and names another session's: rule 11"
   },
   {
    "name": "page_without_own",
@@ -1403,6 +1411,90 @@
      "kinds": [
       "plain"
      ]
+    }
+   ]
+  },
+  {
+   "name": "orders and modes come by a page",
+   "why": "NF6, version 48: a mode that the host does not take is the library's to refuse only where the message comes live",
+   "steps": [
+    {
+     "at": 0,
+     "do": "start"
+    },
+    {
+     "at": 2,
+     "do": "live",
+     "works": false
+    },
+    {
+     "at": 3,
+     "do": "store",
+     "kinds": [
+      "plain",
+      "mode_not_taken",
+      "mode_is_a_number",
+      "mode_taken",
+      "foreign_order",
+      "plain"
+     ],
+     "every": 0.2
+    },
+    {
+     "at": 30,
+     "do": "live",
+     "works": true
+    },
+    {
+     "at": 40,
+     "do": "store",
+     "kinds": [
+      "mode_not_taken",
+      "plain"
+     ],
+     "every": 1
+    }
+   ]
+  },
+  {
+   "name": "each change finds no list",
+   "why": "FO3, rule 7: a change that hears no_list again and again goes with growing pauses",
+   "steps": [
+    {
+     "at": 0,
+     "do": "start"
+    },
+    {
+     "at": 1,
+     "do": "other_program",
+     "follow": [
+      "T2"
+     ]
+    },
+    {
+     "at": 3,
+     "do": "changes_find_no_list",
+     "for": 60
+    },
+    {
+     "at": 5,
+     "do": "follow",
+     "topic": "T1"
+    },
+    {
+     "at": 200,
+     "do": "changes_find_no_list",
+     "for": 30
+    },
+    {
+     "at": 201,
+     "do": "unfollow",
+     "topic": "T1"
+    },
+    {
+     "at": 206,
+     "do": "follow",
+     "topic": "T3"
     }
    ]
   },
@@ -8483,6 +8575,36 @@
     },
     {
      "at": 120,
+     "do": "store",
+     "kinds": [
+      "plain"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the mail says that there is no list, and the connection breaks in the pause",
+   "why": "rule 11: a new connection ends the pause after no_list of mail; only those after changed, after a repeated no_list of list and after other_mailbox go on",
+   "steps": [
+    {
+     "at": 0,
+     "do": "start"
+    },
+    {
+     "at": 3,
+     "do": "mail_no_list",
+     "for": 60
+    },
+    {
+     "at": 4,
+     "do": "break"
+    },
+    {
+     "at": 7,
+     "do": "break"
+    },
+    {
+     "at": 80,
      "do": "store",
      "kinds": [
       "plain"

@@ -134,6 +134,10 @@ func (w *world) serve(c call) []byte {
 		if time.Now().Before(w.listWaitsUntil) {
 			return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Refusal: tryAgain(20 * time.Second)}))
 		}
+		if carries := len(c.list.Add)+len(c.list.Remove) > 0; carries && !c.list.Whole && time.Now().Before(w.changesFindNone) {
+			w.stores.restore("lists", "none", false, false)
+			w.losesTheLog()
+		}
 		result, no := w.stores.changeList(c.rights, *c.list)
 		if c.list.Start && result != nil && result.Status == native.SessionListStatusStored {
 			w.madeOn[result.List.ListID] = c.conn
@@ -184,15 +188,18 @@ func (w *world) badMailPart(c call) []byte {
 	return fmt.Appendf(nil, `{"request_id":%q,"result":{"presence":%q},"mail":{"state":"known","mailbox_id":7}}`, c.requestID, native.HeartbeatPresenceStands)
 }
 
-func (w *world) badPage(c call, more bool) []byte {
+func (w *world) badPage(c call, fault string) []byte {
 	if c.mail.MailboxID != "" && c.mail.MailboxID != w.stores.box.id {
 		return w.serve(c)
 	}
-	through := "{}"
+	through, more := "{}", fault != "page_without_own"
 	if more {
 		w.stores.noteLosses()
 		at := w.stores.place(max(c.mail.After[sessionID], w.stores.record.place.Seq))
 		through = fmt.Sprintf(`{%q:{"seq":%d,"log_seq":%d}}`, sessionID, at.Seq, at.LogSeq)
+		if fault == "page_says_more_of_another" {
+			through = fmt.Sprintf(`{%q:{"seq":%d,"log_seq":%d},%q:{"seq":7,"log_seq":%d}}`, sessionID, at.Seq, at.LogSeq, anotherSession, at.LogSeq)
+		}
 	}
 	return fmt.Appendf(nil, `{"request_id":%q,"result":{"mailbox_id":%q,"log_id":%q,"through":%s,"more":%v,"gaps":[],"given_again":[],"copies":[]}}`,
 		c.requestID, w.stores.box.id, w.stores.log.id, through, more)

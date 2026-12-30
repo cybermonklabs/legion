@@ -71,10 +71,12 @@ type Outside struct {
 }
 
 const (
-	sessionID    = "01a2a80a-e8ad-7241-9081-1218b905fe01"
-	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
-	mostCalls    = 2500
-	mostLines    = 40_000
+	sessionID = "01a2a80a-e8ad-7241-9081-1218b905fe01"
+	// anotherSession is a session whose mailbox a page can name beside the own one.
+	anotherSession = "01a2a80a-e8ad-7241-9081-1218b905fe02"
+	otherSession   = "01a2a80a-e8ad-7241-9081-1218b905fdad"
+	mostCalls      = 2500
+	mostLines      = 40_000
 )
 
 type world struct {
@@ -107,18 +109,18 @@ type world struct {
 	ending    bool
 	up        bool
 	// tellsRights is set while the library is being told of new rights: a call that crosses that word states the old ones.
-	tellsRights                                                          bool
-	conn                                                                 int
-	rights                                                               string
-	connRights                                                           string
-	liveWorks                                                            bool
-	slowUntil                                                            time.Time
-	savesSlowUntil                                                       time.Time
-	savesTake                                                            time.Duration
-	slowFor, lateFor                                                     time.Duration
-	lateUntil                                                            time.Time
-	awayUntil, unknownUntil, noListUntil, mailWaitsUntil, listWaitsUntil time.Time
-	longWait                                                             bool
+	tellsRights                                                                           bool
+	conn                                                                                  int
+	rights                                                                                string
+	connRights                                                                            string
+	liveWorks                                                                             bool
+	slowUntil                                                                             time.Time
+	savesSlowUntil                                                                        time.Time
+	savesTake                                                                             time.Duration
+	slowFor, lateFor                                                                      time.Duration
+	lateUntil                                                                             time.Time
+	awayUntil, unknownUntil, changesFindNone, noListUntil, mailWaitsUntil, listWaitsUntil time.Time
+	longWait                                                                              bool
 
 	running
 	judge
@@ -339,8 +341,8 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 		reply(w.unavailable(c, 10*time.Millisecond), served+rest)
 	case "mail_part_unreadable":
 		reply(w.badMailPart(c), served+rest)
-	case "page_says_more", "page_without_own":
-		reply(w.badPage(c, f.due == "page_says_more"), served+rest)
+	case "page_says_more", "page_says_more_of_another", "page_without_own":
+		reply(w.badPage(c, f.due), served+rest)
 	case "page_below_reach":
 		serve(served, func(raw []byte) { reply(w.pageBelowReach(c, raw), rest) })
 	case "page_of_other_mailbox":

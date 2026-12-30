@@ -74,12 +74,16 @@ type listKnown struct {
 	// growing pauses (rule 7).
 	changedRow int
 	// changeInRow says that a call with a change is among them: a sign-in that is stored ends a row of sign-ins alone.
-	changeInRow  bool
-	changedLeast int
-	changedUntil time.Time
-	newestTry    string
-	overtaken    *overtaken
-	givenUp      *overtaken
+	changeInRow bool
+	// noneRow counts the changes that heard no_list. From the second on a change goes again only a pause after the whole list that
+	// follows is stored (rule 7): changesFrom and changesUntil are the ends of that pause.
+	noneRow                   int
+	changesFrom, changesUntil time.Time
+	changedLeast              int
+	changedUntil              time.Time
+	newestTry                 string
+	overtaken                 *overtaken
+	givenUp                   *overtaken
 	// taking are the lists that the save which is out has with it.
 	taking     []*adoption
 	call       int
@@ -235,7 +239,7 @@ func (w *world) judgeWishes(changes []Change) {
 	case !left(true):
 		w.changedLeast = 0
 	}
-	w.afterFollow = true
+	w.afterFollow, w.changesFrom = true, time.Time{}
 	w.check()
 }
 
@@ -289,6 +293,9 @@ func (w *world) judgeList(c call) {
 	restates := w.context != w.rights && !signs && !w.noList
 	if restates && time.Now().Before(w.restateFrom.Add(-clockGrain)) && !w.untilStored && !w.hasOwnWords() && len(w.words) == 0 {
 		w.fail("waits", "%s states the rights again %s before its ten minutes are over", c, w.restateFrom.Sub(time.Now()))
+	}
+	if carries := len(r.Add)+len(r.Remove) > 0; carries && !r.Whole && time.Now().Before(w.changesFrom) {
+		w.fail("waits", "%s goes out %s before the pause after no_list is over", c, w.changesFrom.Sub(time.Now()))
 	}
 	if restates && len(r.Add)+len(r.Remove)+len(r.Saved) > 0 {
 		w.fail("sign-in", "%s carries a change over a list with other rights, and the own rights are not stated", c)
@@ -486,6 +493,9 @@ func (w *world) hearsList(c call, a answer) {
 	case a.list.Status == native.SessionListStatusNoList:
 		w.noList, w.recovers, w.owesStart, w.reconciles, w.pastGaps = true, true, true, false, false
 		w.knowsNamed = false
+		if len(try.request.Add)+len(try.request.Remove) > 0 && !try.request.Whole {
+			w.noneRow++
+		}
 		w.opensLosses(a.list.Lacks)
 		if !w.isNew {
 			w.mark, w.markReady = true, false
@@ -696,6 +706,13 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 		w.changedLeast = 0
 	}
 	w.closeLosses(a)
+	switch {
+	case t.request.Whole && w.noneRow > 1:
+		pause := ownPauses[min(w.noneRow-2, len(ownPauses)-1)]
+		w.changesFrom, w.changesUntil = time.Now().Add(pause), time.Now().Add(aQuarterMore(pause))
+	case !t.request.Whole && len(t.request.Add)+len(t.request.Remove) > 0, !slices.ContainsFunc(w.host.Changes, func(c Change) bool { return !w.settled[c.ID] }):
+		w.noneRow, w.changesFrom, w.changesUntil = 0, time.Time{}, time.Time{}
+	}
 	if w.untilStored {
 		if mail := w.paceOf(native.SessionCallVerbMail); !mail.named && !mail.unfit {
 			mail.from, mail.least = time.Time{}, 0
@@ -1412,7 +1429,7 @@ func (w *world) owesList() []debt {
 	}
 	from := latest(p.until, w.listMayWait)
 	if p.free {
-		from = time.Time{}
+		from = w.listMayWait
 	}
 	switch {
 	case w.noList:
@@ -1433,13 +1450,16 @@ func (w *world) owesList() []debt {
 				continue
 			}
 			if !w.settled[c.ID] {
-				add("wish "+c.Topic, "wish", fmt.Sprintf("no call carries %s of %s", c.ID, w.data.shortTopic(c.Topic)), latest(from, w.laterFor(c.Topic)))
+				add("wish "+c.Topic, "wish", fmt.Sprintf("no call carries %s of %s", c.ID, w.data.shortTopic(c.Topic)), latest(latest(from, w.changesUntil), w.laterFor(c.Topic)))
 			}
 		}
 		for topic := range w.words {
 			if names(w.lastOff, topic) && !w.saves(topic) {
 				add("saved "+topic, "told", fmt.Sprintf("no call says that the host has saved the word on %s", w.data.shortTopic(topic)), from)
 			}
+		}
+		if w.untilStored && w.mailNoList {
+			add("no list", "sign-in", "no list goes out, and mail has said that there is none", from)
 		}
 		if w.context != w.rights {
 			by := w.restateBy
