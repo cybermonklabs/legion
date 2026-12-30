@@ -164,6 +164,26 @@ func TestTheStateSaysThatTheAgentsLastQuestionForATaskIsOpen(t *testing.T) {
 		"the daemon is away":     {func(r *rig) { r.daemon.down = true; waits(r) }, true},
 		"it waits after a start": {func(r *rig) { starts(r); r.daemon.down = true; waits(r) }, true},
 		"it starts after a wait": {func(r *rig) { waits(r); starts(r) }, false},
+		"its turn ends after a may-start": {func(r *rig) {
+			finish := make(chan struct{})
+			pass(time.Second)
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Show()
+				turn.Until(finish)
+				return agentruntest.Outcome{}
+			}
+			r.turn("m2", "Go on.").next()
+			waits(r)
+			starts(r)
+			if r.running() == "" {
+				r.t.Fatal("no turn is open at the may-start, so this row shows nothing")
+			}
+			close(finish)
+			pass(time.Minute)
+			if turn := r.running(); turn != "" {
+				r.t.Fatalf("the turn %s does not end, so this row shows nothing", turn)
+			}
+		}, false},
 		"its command does not take the may-start": {func(r *rig) {
 			r.daemon.answer.Launch = firstLaunch
 			line, err := json.Marshal(launcherwire.StartTaskRequest{ID: uuid.NewString()})
@@ -207,17 +227,22 @@ func TestAQuestionThatTheJournalCannotTakeIsOpenAllTheSame(t *testing.T) {
 		r := start(t)
 		r.turn("m1", "Do it.").next()
 		r.daemon.set(func(d *daemon) { d.answer = agentrun.StartAnswer{Launch: firstLaunch} })
+		pass(time.Second)
+		if turn := r.running(); turn != "" {
+			t.Fatalf("the turn %s has not ended, and its end would carry the question", turn)
+		}
 		back := r.journalAway()
 		defer back()
 		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || !r.daemon.last().WantsTask {
 			t.Fatalf("got the answer %+v and the state %+v, want wait and an open question", answer, r.daemon.last())
 		}
-		back()
 		pass(time.Minute)
+		back()
+		pass(10 * time.Minute)
 		r.daemon.set(func(d *daemon) { d.states = nil })
 		r.dies()
 		if got := r.daemon.last(); got.Conversation == "" || !got.WantsTask {
-			t.Errorf("the disk was back for a minute, and a new launcher says %+v, want an open question", got)
+			t.Errorf("the disk was back for ten minutes, and a new launcher says %+v, want an open question", got)
 		}
 	})
 }
