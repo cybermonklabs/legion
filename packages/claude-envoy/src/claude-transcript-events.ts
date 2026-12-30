@@ -392,6 +392,31 @@ export function carriesTaskNotification(text: string): boolean {
   )
 }
 
+const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/
+
+function teammateEvent(
+  attachment: Record<string, unknown>,
+  base: Pick<AgentStreamEvent, "id" | "role" | "timestamp">,
+): AgentStreamEvent | undefined {
+  const messages = items(attachment["messages"]).flatMap((value) => {
+    const message = fields(value)
+    const text = message?.["text"]
+    if (typeof text !== "string" || text === "") return []
+    const from = message?.["from"]
+    return [{ from: typeof from === "string" && TEAMMATE_NAME.test(from) ? from : "", text }]
+  })
+  if (messages.length === 0) return undefined
+  const senders = [...new Set(messages.map(({ from }) => from).filter((from) => from !== ""))]
+  const words = messages
+    .map(({ from, text }) => (senders.length > 1 && from !== "" ? `${from}: ${text}` : text))
+    .join("\n\n")
+  return {
+    ...base,
+    content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars),
+    origin: `Claude Code teammate${senders.length === 0 ? "" : ` ${senders.join(", ")}`}`,
+  }
+}
+
 export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
   id: string,
@@ -447,6 +472,10 @@ export function readClaudeTranscriptEvent(
     }
   }
   if (isPrivateAttachment(type) || type === "queued_command") return undefined
+  if (type === "teammate_mailbox") {
+    const event = teammateEvent(attachment, { id, role: "event", timestamp: time })
+    if (event !== undefined) return event
+  }
   if (type === "hook_success") {
     const event = attachment["hookEvent"]
     if (
