@@ -178,6 +178,7 @@ go_library(
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/ciphertoken",

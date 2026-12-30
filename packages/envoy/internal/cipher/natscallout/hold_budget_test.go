@@ -200,9 +200,31 @@ func (k keptFullKeeper) KeptMemberKind(ctx context.Context, _ string) (store.Mem
 	return store.MemberKind{Kind: projectaccess.MemberFull, AsOf: k.asOf}, true, nil
 }
 
+// movedClock is a service's clock that runs ahead of the machine's, by which a context's deadline goes.
+type movedClock struct {
+	clock.Clock
+	ahead time.Duration
+}
+
+func (c movedClock) Now() time.Time { return c.Clock.Now().Add(c.ahead) }
+
+func (c movedClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	return c.Clock.WithDeadline(ctx, at.Add(-c.ahead))
+}
+
+func eachServiceClock(t *testing.T, f func(t *testing.T, ahead time.Duration)) {
+	for name, ahead := range map[string]time.Duration{"clock-right": 0, "clock-ahead": time.Minute, "clock-behind": -time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { f(t, ahead) })
+		})
+	}
+}
+
 // timedSignIn is a sign-in at the hub of a person whom Dispatch last answered to be full and not held.
 // The caller says how long each part takes, and decide records when each began, from the sign-in's arrival.
+// The service's clock runs ahead of the machine's by ahead.
 type timedSignIn struct {
+	ahead                                 time.Duration
 	dispatch                              *timedDispatch
 	afterTheGate, holdRow, path, list     time.Duration
 	keptKind                              func(ctx context.Context) error
@@ -223,8 +245,9 @@ func (s *timedSignIn) decide(t *testing.T) *Refusal {
 	released := signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")
 	session := newSession(t, "ses_a", 15*time.Minute)
 	introspect := introspector(session)
+	service := movedClock{clock.Real(), s.ahead}
 	deps := Deps{
-		NativeGrant: fixtureNativeGrant, EachMember: true,
+		Clock: service, Now: service.Now, NativeGrant: fixtureNativeGrant, EachMember: true,
 		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 			answer, err := introspect(ctx, token)
 			if err != nil {
@@ -258,10 +281,10 @@ func (s *timedSignIn) decide(t *testing.T) *Refusal {
 			return "a-list", nil, takes(ctx, s.list)
 		},
 	}
-	deadline := start.Add(decideBudget)
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	deadline := service.Now().Add(decideBudget)
+	ctx, cancel := service.WithDeadline(t.Context(), deadline)
 	defer cancel()
-	_, refused := (&answerer{deps: deps, decide: Decide, clock: clock.Real()}).decideWithin(ctx, deadline)(session.request(t, "nonce"))
+	_, refused := (&answerer{deps: deps, decide: Decide, clock: service}).decideWithin(ctx, deadline)(session.request(t, "nonce"))
 	s.end = time.Since(start)
 	return refused
 }
@@ -277,9 +300,9 @@ func TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget(t *testing.T
 		"hold-row-at-once": 0, "slow-hold-row": 300 * time.Millisecond, "slowest-hold-row": natshold.ReadDeadline - lastMoment,
 	} {
 		t.Run(name+"/kept-kind-at-the-last-moment", func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			eachServiceClock(t, func(t *testing.T, ahead time.Duration) {
 				s := timedSignIn{
-					dispatch: &timedDispatch{}, holdRow: holdRow, path: pathLimit - lastMoment, list: listLimit - lastMoment,
+					ahead: ahead, dispatch: &timedDispatch{}, holdRow: holdRow, path: pathLimit - lastMoment, list: listLimit - lastMoment,
 					keptKind: func(ctx context.Context) error {
 						ends, ok := ctx.Deadline()
 						require.True(t, ok, "the kept kind is read without an end")
@@ -295,8 +318,8 @@ func TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget(t *testing.T
 			})
 		})
 		t.Run(name+"/kept-kind-never", func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s := timedSignIn{dispatch: &timedDispatch{}, holdRow: holdRow, keptKind: func(ctx context.Context) error {
+			eachServiceClock(t, func(t *testing.T, ahead time.Duration) {
+				s := timedSignIn{ahead: ahead, dispatch: &timedDispatch{}, holdRow: holdRow, keptKind: func(ctx context.Context) error {
 					<-ctx.Done()
 					return ctx.Err()
 				}}
@@ -312,10 +335,10 @@ func TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget(t *testing.T
 
 func TestAKeptFullMemberSignsInWhileTheQuestionToDispatchStillWaits(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
+	eachServiceClock(t, func(t *testing.T, ahead time.Duration) {
 		const usual = 5 * time.Millisecond
 		s := timedSignIn{
-			dispatch: &timedDispatch{}, holdRow: usual, path: usual, list: usual,
+			ahead: ahead, dispatch: &timedDispatch{}, holdRow: usual, path: usual, list: usual,
 			keptKind: func(ctx context.Context) error { return takes(ctx, 4*usual) },
 		}
 		require.Nil(t, s.decide(t))

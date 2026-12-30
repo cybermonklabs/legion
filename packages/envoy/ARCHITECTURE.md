@@ -912,7 +912,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `projectaccess.Restricted` and the token exchange ask another question, whether Dispatch restricts the person, and there `none` is no restriction for any address.
   While Dispatch cannot be asked, the hub's sign-in (`projectaccess.Client.MemberKindOrKept`) judges by the kind Dispatch last answered, whichever it is, for less than `projectaccess.KeptAnswerTTL`.
   An answer that no write kept stands there over an older kept one, and without either the sign-in is refused and tried again, never judged as a limited member's.
-  The question to Dispatch and the read of the kept kind share one time (`memberDeadline` in `natscallout`), which never takes from the path's and the list's, so a sign-in with none left is judged only by a kind that the broker still has in memory.
+  The question to Dispatch and the read of the kept kind share one time (`memberLimit` in `natscallout`), which never takes from the path's and the list's, so a sign-in with none left is judged only by a kind that the broker still has in memory.
   Every other reader of the member kind (`MemberKind`) serves a kept full alone.
   Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
   The broker can ask for a kind wherever Dispatch's address for access is set, but the sign-in at the hub (`natscallout.Deps.EachMember`) and the check of a token for a listener ask only where the applied list judges.

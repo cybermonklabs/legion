@@ -2,14 +2,14 @@
 # package: ./internal/cipher/natscallout/
 # must fail: TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget/slowest-hold-row/kept-kind-at-the-last-moment
 # must fail: TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget/slowest-hold-row/kept-kind-never
---- a/packages/envoy/internal/cipher/natscallout/stored_path.go
-+++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -28,7 +28,7 @@
- func memberDeadline(ctx context.Context, now time.Time) time.Time {
- 	ends := now.Add(memberLimit)
- 	if deadline, ok := ctx.Deadline(); ok {
--		if last := deadline.Add(-pathLimit - listLimit); last.Before(ends) {
-+		if last := deadline; last.Before(ends) {
- 			return last
- 		}
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -532,7 +532,7 @@
+ 		return Decision{}, refused
  	}
+ 	if deps.EachMember {
+-		read, cancel := projectaccess.ReadContext(ctx, memberLimit, pathLimit+listLimit)
++		read, cancel := projectaccess.ReadContext(ctx, memberLimit, 0)
+ 		right := sessionpath.RightOf(read, answer, deps.Member)
+ 		cancel()
+ 		if err := right.Known(); err != nil {

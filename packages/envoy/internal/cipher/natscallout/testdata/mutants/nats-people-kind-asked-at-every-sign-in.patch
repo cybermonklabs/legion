@@ -3,12 +3,12 @@
 # must fail: TestOnlyTheAppliedListMakesTheBrokerAskForThePersonsKind
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -530,7 +530,7 @@
+@@ -531,7 +531,7 @@
  	if refused := valid.refusal(deps.clock().Now()); refused != nil {
  		return Decision{}, refused
  	}
 -	if deps.EachMember {
 +	if deps.Member != nil {
- 		read, cancel := deps.clock().WithDeadline(ctx, memberDeadline(ctx, deps.clock().Now()))
+ 		read, cancel := projectaccess.ReadContext(ctx, memberLimit, pathLimit+listLimit)
  		right := sessionpath.RightOf(read, answer, deps.Member)
  		cancel()
