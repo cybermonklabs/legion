@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "openanswer",
+    srcs = ["openanswer.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/openanswer",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/cipher/store/serviceends"],
+)
+
+go_test(
+    name = "openanswer_test",
+    size = "small",
+    srcs = ["openanswer_test.go"],
+    deps = [
+        ":openanswer",
+        "//packages/envoy/internal/cipher/store/serviceends",
+        "@com_github_stretchr_testify//require",
+    ],
+)

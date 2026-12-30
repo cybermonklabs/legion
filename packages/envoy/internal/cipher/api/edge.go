@@ -72,6 +72,7 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	login := deps.MachineLogin.AtEdge()
 	edgeDeps := deps
 	edgeDeps.PublicURL = edge.URL
+	edgeDeps.OpenAnswers = deps.openAnswers()
 	edgeDeps.MachineLogin = login
 	edgeDeps.DeviceLogin = login.LoginDevice
 	if edge.DeviceLogin != nil {
