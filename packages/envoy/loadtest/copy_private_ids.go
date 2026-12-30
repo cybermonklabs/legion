@@ -103,13 +103,7 @@ var copyLogins = map[string]map[string]string{
 // copyOneReader names the tables whose row only the person it names may read, on public content too.
 // So such a row proves no login public, and the id rule replaces a private login in it whatever the
 // row belongs to.
-var copyOneReader = map[string]bool{
-	"answer_agreements":   true,
-	"user_ask_snooze":     true,
-	"user_document_reads": true,
-	"user_issue_state":    true,
-	"user_threads":        true,
-}
+var copyOneReader = map[string]bool{}
 
 // copyLoginProof names, by table, the SQL of the rows that prove each login they hold public: those the
 // server shows to other members because of a visible issue, document, event, comment or graph node. A
