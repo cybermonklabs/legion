@@ -26,12 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 const searchTaskOriginBase = "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
@@ -148,7 +149,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					t.Fatal(err)
 				}
 			}
-			question, truncated := text.HeadUnits16(initial.Question, core.MaxAskInputUnitsForTest)
+			question, truncated := text.HeadUnits16(initial.Question, asking.MaxQuestionUnits)
 			opened := apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 				"question": question, "options": initial.Options,
 			}, "alice")
@@ -190,21 +191,19 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					reworded, model.NewAskEditPrevious(ask), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 			}
 			var authored string
-			if err := database.Pool.QueryRow(t.Context(), `select `+core.AskSearchTextOfForTest("k")+`,
-				jsonb_build_object('question', k.question, 'options', k.options, 'answer', `+asks.NodeAnswerJSONOf("k")+`)::text
-				from asks k where k.id = $1`, id).Scan(&record.RawSource, &authored); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select f.found_text,
+				jsonb_build_object('question', k.question, 'options', k.options, 'answer', `+askrows.NodeAnswerJSONOf("k")+`)::text
+				from asks k join `+askrows.Judged(askrows.ID, askrows.FoundText)+` f on f.id = k.id
+				where k.id = $1`, id).Scan(&record.RawSource, &authored); err != nil {
 				t.Fatal(err)
 			}
 			record.AuthoredAsk = json.RawMessage(authored)
 			if fixture.Before != "" {
-				restorer, ok := api.ServerDepsForTest(served).Docs.(interface {
-					RestoreDecidedWordings(context.Context) (int, int, error)
-				})
-				if !ok {
-					t.Fatal("test server document service has no wording restoration")
-				}
-				if restored, _, err := restorer.RestoreDecidedWordings(t.Context()); err != nil || restored != 1 {
-					t.Fatalf("restore the fixture's decided wording: restored %d, error %v", restored, err)
+				if _, err := database.Pool.Exec(t.Context(), `
+					update asks k set question = e.payload->'previous'->>'question', options = e.payload->'previous'->'options'
+					from events e where k.id = $1 and e.payload->>'id' = k.id::text and e.type = 'ask.edited'
+				`, id); err != nil {
+					t.Fatalf("restore the fixture's decided wording as an older release did, with no event: %v", err)
 				}
 				testserver.AwaitBackgroundWrites(t, served)
 				testserver.SafeHorizon(t, served)

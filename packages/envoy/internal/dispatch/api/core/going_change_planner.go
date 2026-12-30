@@ -210,7 +210,7 @@ func (w *changeWork) readerLost(ctx context.Context) *agentwire.Error {
 	case refusal != nil:
 		return nil
 	}
-	hidden, err := w.a.S.HiddenSources(ctx, goingVisibilityActor(caller.Actor), w.sources.all())
+	hidden, err := w.a.S.HiddenSources(ctx, caller.Actor, w.sources.all())
 	if err != nil && ctx.Err() == nil {
 		w.a.S.Log().Warn("dispatch: read what the person of a command-bar run may see", "run", w.run.ID, "error", err)
 	}
@@ -418,7 +418,7 @@ func changeEnding(err error) (state, reason string) {
 }
 
 func goingEndKnown(code string) bool {
-	_, known := goingEndReason(code)
+	_, known := GoingEndReason(code)
 	return known
 }
 

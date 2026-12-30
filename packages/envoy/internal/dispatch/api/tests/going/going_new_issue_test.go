@@ -127,7 +127,7 @@ func TestARefusedCreateFilesNothingAndTheRunSaysWhy(t *testing.T) {
 
 	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	run := w.Reaches(t, path, "failed")
-	want := core.GoingNewIssueDuplicateForTest + ": " + core.GoingEndWordsForTest[core.GoingNewIssueDuplicateForTest]
+	want := core.GoingNewIssueDuplicateForTest + ": " + core.GoingEndWords[core.GoingNewIssueDuplicateForTest]
 	if run.StopReason == nil || *run.StopReason != want {
 		t.Fatalf("the run's reason is %v, want %q, which Dispatch writes", run.StopReason, want)
 	}
@@ -498,7 +498,7 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject, Block: block}))
 	run := w.Ends(t, path)
-	want := core.GoingNewIssueSourceGoneForTest + ": " + core.GoingEndWordsForTest[core.GoingNewIssueSourceGoneForTest]
+	want := core.GoingNewIssueSourceGoneForTest + ": " + core.GoingEndWords[core.GoingNewIssueSourceGoneForTest]
 	if run.State != "failed" || run.StopReason == nil || *run.StopReason != want {
 		t.Fatalf("the run is %s %v, want it failed with %q", run.State, run.StopReason, want)
 	}

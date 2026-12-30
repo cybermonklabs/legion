@@ -38,7 +38,7 @@ var goingNewIssueFields = []string{"title", "project", "parent", "priority", "la
 type goingFilingFailed struct{ code string }
 
 func (e goingFilingFailed) Error() string {
-	reason, _ := goingEndReason(e.code)
+	reason, _ := GoingEndReason(e.code)
 	return reason
 }
 

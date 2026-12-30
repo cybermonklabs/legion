@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -436,5 +437,29 @@ func TestAnEarlierTurnHoldsEveryReplyOfItsRun(t *testing.T) {
 	}
 	if !strings.Contains(turns[0].Reply, "The first answer.") || !strings.Contains(turns[0].Reply, "The question back.") {
 		t.Errorf("the earlier turn holds %q, want both replies of its run", turns[0].Reply)
+	}
+}
+
+func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{
+		planRejected, historyTooLarge, killedUnended, killedAlone,
+		"CALL_FAILED: " + unmadeChanges(nil), "CALL_FAILED: " + unmadeChanges([]int{0}),
+		"CALL_FAILED: " + unmadeChanges([]int{0, 1}), "CALL_FAILED: " + unmadeChanges([]int{0, 4, 11}),
+		fmt.Sprintf(timeBudgetWords, 90*time.Second, "fast"), fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard"),
+		fmt.Sprintf(timeBudgetWords, 20*time.Minute, "deep"),
+	} {
+		if !DispatchReason(reason) {
+			t.Errorf("DispatchReason(%q) = false, want true", reason)
+		}
+	}
+	for _, reason := range []string{
+		"", "CALL_FAILED: could not read vault", "PLAN_REJECTED: by VAULT-1", "upstream transport failure",
+		"CALL_FAILED: approved changes 1 and VAULT-1 were not made",
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "the vault"),
+	} {
+		if DispatchReason(reason) {
+			t.Errorf("DispatchReason(%q) = true, want false", reason)
+		}
 	}
 }

@@ -3,6 +3,8 @@
 package core
 
 import (
+	"context"
+
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -54,13 +56,24 @@ func ChangeWorkSourcesForTest(v *changeWork) *goingSourceList { return &v.source
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
+var GoingCLIOnlyForTest = GoingCLIOnly
+
+func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
+
+type GoingAnswerItemsFieldsForTest struct {
+	Ctx    context.Context
+	Q      Queryer
+	Reader any
+	Sees   []byte
+}
+
+var GoingBarCallerForTest = GoingBarCaller
+
 const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
 
-var GoingEndReasonForTest = goingEndReason
-
-var GoingEndWordsForTest = goingEndWords
+var GoingEndReasonForTest = GoingEndReason
 
 type GoingFilingFailedFieldsForTest struct {
 	Code string
@@ -74,7 +87,7 @@ const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 const GoingGrantSourceLostForTest = goingGrantSourceLost
 
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
+var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingNewIssueDuplicateForTest = goingNewIssueDuplicate
 
@@ -93,6 +106,8 @@ func GoingReadRowsUnheldForTest(v *goingReadRows) bool { return v.unheld }
 var GoingReadSourcesForTest = goingReadSources
 
 const GoingReplyFrameForTest = GoingReplyFrame
+
+var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
@@ -118,8 +133,6 @@ var GoingSourceListAllForTest = (*goingSourceList).all
 type GoingSourcesForTest = goingSources
 
 var GoingSourcesReadFromForTest = goingSources.readFrom
-
-var GoingVisibilityActorForTest = goingVisibilityActor
 
 func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
 	return &changeWork{a: f.A, run: f.Run}
@@ -156,3 +169,9 @@ func QuestionWorkRunForTest(v *QuestionWork) agentwire.ClaimedRun { return v.run
 const SourceProjectForTest = sourceProject
 
 var WithoutWordsForTest = WithoutWords
+
+func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+var PlanBackendAskForTest = (*PlanBackend).ask
