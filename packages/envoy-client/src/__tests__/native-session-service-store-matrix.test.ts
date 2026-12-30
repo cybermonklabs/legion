@@ -4,6 +4,7 @@ import {
   A,
   B,
   bench,
+  noList,
   type Program,
   SESSION,
   TRY_AGAIN,
@@ -137,7 +138,7 @@ async function prepare(fact: Fact, b: Bench): Promise<Fixture> {
     await program.signIn([A]);
     const earlier = service.moment();
     service.restore({ log: empty.log, records: empty.records });
-    expect(await program.list()).toEqual({ status: "no_list" });
+    expect(await program.list()).toEqual(noList(null));
     await program.stored({ whole: true, add: [B] });
     const page = await program.page();
     await program.receipt({ gaps: page.gaps });
@@ -198,9 +199,7 @@ async function prepare(fact: Fact, b: Bench): Promise<Fixture> {
     service.holdFanout(true);
     expect(
       await program.list({ base: { log_id: first.log_id, list_seq: 9n, write: "f".repeat(32) } })
-    ).toEqual({
-      status: "no_list",
-    });
+    ).toEqual(noList(1));
     const page = await program.page();
     await program.receipt({ gaps: page.gaps });
     return { earlier, probe: floorProbe(b, first.list_id, 9n) };
@@ -286,6 +285,6 @@ test.each(ROWS)("$title", async ({ fact, column, counts }) => {
       expect(record?.gaps).toContainEqual(expect.objectContaining({ open_start: true }));
   }
   if (fact === "whole_wanted.above" && column === "newLog")
-    expect(await b.program.list()).toEqual({ status: "no_list" });
+    expect(await b.program.list()).toEqual(noList(1));
   await probe(counts);
 });

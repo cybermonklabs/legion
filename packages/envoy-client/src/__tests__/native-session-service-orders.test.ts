@@ -5,7 +5,9 @@ import {
   B,
   bench,
   C,
+  HOUR,
   lost,
+  noList,
   openLost,
   Program,
   rightsTo,
@@ -21,7 +23,7 @@ const ORDERS = [
     events:
       "Restore both stores to list 1 with the same ids, grow the log to 2 and send list on base log-1/2. Restore the log alone to list 1, deny ACME-1 with no_right and heartbeat with mail. Grow the log to 2, heartbeat again, then send the whole list ACME-2 on base log-1/2.",
     wants:
-      "The first answer is no_list. The first heartbeat names list 1 with nothing in taken_off, and the log stays at 1; the second names list 3. The whole list names base 2, which is lower now, and is answered changed with list 3: no topic, since ACME-2 stood only in the lost list, and ACME-1 in taken_off.",
+      "The first answer is no_list. The first heartbeat says unknown, since ACME-1 is closed and no list may go in yet, and the log stays at 1; the second names list 3. The whole list names base 2, which is lower now, and is answered changed with list 3: no topic, since ACME-2 stood only in the lost list, and ACME-1 in taken_off.",
     calls:
       "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session. Part 2: If `base` names a lower number, the answer is `changed`, also if the own list was lost before another program stored a newer one, or before the service wrote an older one again above it: nobody can tell that.",
     play: async () => {
@@ -31,12 +33,10 @@ const ORDERS = [
       const { list: base } = await program.stored({ start: false, base: first, add: [B] });
       service.restore({ log, records });
       service.growLog(2n);
-      expect(await program.list({ base })).toEqual({ status: "no_list" });
+      expect(await program.list({ base })).toEqual(noList(1));
       service.restore({ log });
       service.topic(A, { refused: "no_right" });
-      expect(await program.known()).toEqual(
-        expect.objectContaining({ list_seq: 1n, taken_off: new Map() })
-      );
+      expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
       expect(service.moment().log.last).toBe(1n);
       service.growLog(2n);
       expect((await program.known()).list_seq).toBe(3n);
@@ -54,7 +54,7 @@ const ORDERS = [
     events:
       "Restore the empty mailbox as mailbox-2. Before the next call store message 1 at mailbox sequence 1/log-1 sequence 2 and lose both its live frame and the stored copy. Read the page, confirm its gap and read again.",
     wants:
-      "The page has one gap, which names mailbox-2 sequence 1 with since 72 hours before time 1800000000000 and open_start true, no copies, and through sequence 1/log-1 sequence 2. After the receipt no gap is open.",
+      "The page has one gap, which names mailbox-2 sequence 1 with since 144 hours before time 1800000000000 and open_start true, no copies, and through sequence 1/log-1 sequence 2. After the receipt no gap is open.",
     calls:
       "Part 1, gaps: The service notes a gap before it answers, so this is true in the first answer after a loss.",
     play: async () => {
@@ -65,7 +65,7 @@ const ORDERS = [
       store(1);
       service.loseCopy(SESSION, 1n);
       const page = await program.page();
-      expect(page.gaps).toEqual([openLost(0, 1, "mailbox-2")]);
+      expect(page.gaps).toEqual([openLost(-72 * HOUR, 1, "mailbox-2")]);
       expect(page.copies).toEqual([]);
       expect(page.through).toEqual(new Map([[SESSION, at(1, 2)]]));
       await program.receipt({ mailbox_id: "mailbox-2", gaps: page.gaps });
@@ -176,7 +176,7 @@ const ORDERS = [
       const { log } = service.moment();
       await program.stored({ start: false, base: first, add: [B] });
       service.restore({ log, records }, { log: "log-2", records: "records-2" });
-      expect(await program.list()).toEqual({ status: "no_list" });
+      expect(await program.list()).toEqual(noList(1));
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
     },
   },

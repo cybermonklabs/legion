@@ -7,6 +7,7 @@ import {
   C,
   HOUR,
   lost,
+  noList,
   openLost,
   Program,
   rightsTo,
@@ -31,7 +32,7 @@ describe("the list", () => {
     await program.list({ new_session: true });
     service.restore({ log: service.moment().log }, { log: "log-2" });
     await program.stored({ whole: true, new_session: true, add: [A] });
-    expect((await program.page()).gaps).toEqual([lost(-72 * HOUR)]);
+    expect((await program.page()).gaps).toEqual([lost(-144 * HOUR)]);
   });
 
   test("a change stands only on the list in force, and a second whole list is not merged", async () => {
@@ -192,7 +193,7 @@ describe("the list", () => {
     expect((await program.known()).list_seq).toBeNull();
     expect(await program.mail()).toEqual({ code: "no_list" });
     store(1);
-    expect(await program.list({ base: list })).toEqual({ status: "no_list" });
+    expect(await program.list({ base: list })).toEqual(noList(3));
     await program.stored({ whole: true, base: list, add: [B] });
     expect(await program.page()).toMatchObject({ gaps: [], copies: [{ seq: 1n }] });
   });
@@ -259,7 +260,7 @@ describe("the list's implausible base", () => {
         start: false,
         base: { log_id: "log-1", list_seq: 1_000_001n, write: "f".repeat(32) },
       })
-    ).toEqual({ status: "no_list" });
+    ).toEqual(noList(1));
     const other = bench();
     await other.program.signIn();
     expect(
@@ -281,15 +282,11 @@ describe("the list's implausible base", () => {
     service.growLog(2n);
     expect(
       await program.list({ base: { log_id: "log-1", list_seq: 2n, write: "f".repeat(32) } })
-    ).toEqual({
-      status: "no_list",
-    });
+    ).toEqual(noList(1));
     service.growLog(3n);
     expect(
       await program.list({ base: { log_id: "log-1", list_seq: 3n, write: "e".repeat(32) } })
-    ).toEqual({
-      status: "no_list",
-    });
+    ).toEqual(noList(1));
     expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
 });

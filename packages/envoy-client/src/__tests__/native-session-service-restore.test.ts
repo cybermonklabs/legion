@@ -7,6 +7,7 @@ import {
   C,
   digest,
   lost,
+  noList,
   numbers,
   openLost,
   Program,
@@ -90,7 +91,7 @@ describe("a store set back to an earlier moment", () => {
     await program.end(list_id);
     service.restore({ records: earlier.records });
     expect((await program.known()).list_seq).toBeNull();
-    expect(await program.list()).toEqual({ status: "no_list" });
+    expect(await program.list()).toEqual(noList(2));
   });
 
   test("both under their own ids: the older list stays in force until the lost one comes whole", async () => {
@@ -100,12 +101,12 @@ describe("a store set back to an earlier moment", () => {
     const { list: base } = await program.stored({ start: false, base: first, add: [B] });
     service.restore({ log, records });
     expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: false, gaps: true });
-    expect(await program.list({ base })).toEqual({ status: "no_list" });
+    expect(await program.list({ base })).toEqual(noList(1));
     expect((await program.page()).gaps).toEqual([openLost(0)]);
     expect(await program.list({ whole: true, base, add: [A, B] })).toEqual(TRY_AGAIN);
     service.growLog(2n);
-    expect(await program.list({ base })).toEqual({ status: "no_list" });
-    expect(await program.list({ base })).toEqual({ status: "no_list" });
+    expect(await program.list({ base })).toEqual(noList(1));
+    expect(await program.list({ base })).toEqual(noList(1));
     expect(service.gaps(SESSION)).toEqual([openLost(0)]);
     const other = new Program(service, clock, "program-2");
     expect(await other.list()).toMatchObject({ status: "changed", list: { list_seq: 1n } });
@@ -121,7 +122,7 @@ describe("a store set back to an earlier moment", () => {
     const { log, records } = service.moment();
     service.restore({ log, records }, { log: "log-2", records: "records-2" });
     expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 1n, gaps: true });
-    expect(await program.list()).toEqual({ status: "no_list" });
+    expect(await program.list()).toEqual(noList(1));
     expect(await program.list({ base })).toMatchObject({
       status: "stored",
       list: { log_id: "log-2", list_seq: 2n, topics: [A] },
