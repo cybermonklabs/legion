@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	taskRunStartsFillBatch    = 128
-	taskRunStartsFillMargin   = 5 * time.Second
-	taskRunStartsFillReadSize = 16
-	taskRunStartsUnclassified = "unclassified"
+	taskRunStartsFillBatch      = 128
+	taskRunStartsFillMargin     = 5 * time.Second
+	taskRunStartsFillReadSize   = 16
+	taskRunStartsUnclassified   = "unclassified"
+	taskRunStartsNoDeadlineIdle = 5 * time.Minute
 )
 
 const taskRunStartsOwedVersions = `
@@ -305,6 +306,13 @@ func (p *taskRunStartsPass) grow(read int) {
 	}
 }
 
+func (p *taskRunStartsPass) idleLimit() time.Duration {
+	if p.deadline.IsZero() {
+		return taskRunStartsNoDeadlineIdle
+	}
+	return max(0, p.deadline.Sub(p.now()))
+}
+
 func (p *taskRunStartsPass) batch(ctx context.Context) (bool, error) {
 	start := p.cursor
 	for {
@@ -314,6 +322,9 @@ func (p *taskRunStartsPass) batch(ctx context.Context) (bool, error) {
 		var filled int64
 		var recorded []unreadableTaskRunStarts
 		err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+			if err := AllowIdle(ctx, tx, p.idleLimit()); err != nil {
+				return err
+			}
 			var err error
 			if ranOff, err = p.readBatch(ctx, tx, b); err != nil {
 				return err

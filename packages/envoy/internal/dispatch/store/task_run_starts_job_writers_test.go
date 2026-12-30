@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,6 +154,65 @@ func TestADeadlineWhileAPassesFirstReadComputesItsVersionPassesOverThatVersion(t
 	fill, statements, err = clock.pass(t, filler, traced, trace, nil)
 	if got := runStartsTextReads(statements); err != nil || fill.Filled != 1 || fill.Ended || !slices.Equal(got, []runStartsPosition{{other, 1}}) {
 		t.Fatalf("the pass after it returned %+v, %v and read %v; want the other document filled, the version passed over left unread, and no end", fill, err, got)
+	}
+}
+
+func TestABatchThatComputesPastTheIdleLimitOfATransactionStoresItsVersion(t *testing.T) {
+	t.Parallel()
+	const idle = 400 * time.Millisecond
+	for _, row := range []struct {
+		name  string
+		bound time.Duration
+	}{{"in a pass with a deadline", time.Minute}, {"in a pass with no deadline", 0}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db := store.OpenLatestMigratedTestStore(t)
+			slow, later := runStartsDoc(1), runStartsDoc(2)
+			history := []runStartsVersion{runStartsTask("review")}
+			seedRunStartsHistory(t, db, slow, history)
+			seedRunStartsHistory(t, db, later, history)
+			trace := &runStartsTrace{}
+			impatient := storetest.Traced(t, db.Pool, trace, map[string]string{"idle_in_transaction_session_timeout": strconv.FormatInt(idle.Milliseconds(), 10)})
+			computing, computed := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(computed) })
+			t.Cleanup(release)
+			compute := sync.OnceFunc(func() {
+				close(computing)
+				<-computed
+			})
+			var reading uint32
+			trace.watch(func(data pgx.TraceQueryStartData, backend uint32) {
+				if runStartsTextRead.sent(data) {
+					reading = backend
+				}
+			})
+			trace.watchEnds(func(data pgx.TraceQueryEndData, backend uint32) {
+				if reading != 0 && backend == reading && data.CommandTag.String() == "RELEASE" {
+					compute()
+				}
+			})
+			var deadline time.Time
+			if row.bound != 0 {
+				deadline = time.Now().Add(row.bound)
+			}
+			ctx := testwait.Context(t)
+			var fill store.TaskRunStartsFill
+			ended := make(chan error, 1)
+			go func() {
+				var err error
+				fill, err = (&store.TaskRunStartsFiller{}).Fill(ctx, impatient, time.Now, deadline)
+				ended <- err
+			}()
+			testwait.Receive(t, "the pass to read its first text", computing)
+			testwait.Quiet(t, "the pass's end", ended, 3*idle, "the wait is the compute that the batch's transaction sits idle for")
+			release()
+			if err := testwait.Receive(t, "the pass to end once its first version is computed", ended); err != nil || fill.Filled != 2 || !fill.Ended {
+				t.Fatalf("the pass whose first version took %s to compute returned %+v, %v; want that version and the later document filled, and the end", 3*idle, fill, err)
+			}
+			for _, document := range []string{slow, later} {
+				requireRunStarts(t, db, document, history, nil, "after the pass")
+			}
+		})
 	}
 }
 
