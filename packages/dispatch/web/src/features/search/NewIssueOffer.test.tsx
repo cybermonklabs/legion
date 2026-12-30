@@ -109,6 +109,30 @@ test("the run that files the issue names it with its title, and the row then ope
   }
 });
 
+test("while the run still writes the issue's other values, the notice says it is filing, not that it filed", async () => {
+  const bar = openBar();
+
+  try {
+    await pressFile(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      issues: ["DEMO-31"],
+      plan: filing,
+      state: "working",
+    });
+    await give(bar, "run-1", "row", {});
+    expect(screen.getByRole("status").textContent).toContain(
+      "Filing “Write down the sextant rota” DEMO-31…"
+    );
+    expect(screen.queryByTestId("search-new-issue-said")).toBeNull();
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done", undoable: true });
+    await give(bar, "run-1", "end", { issue: "DEMO-31", offers: ["undo"], state: "done" });
+    expect(said()).toContain("Filed “Write down the sextant rota” DEMO-31.");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("the notice of a filed issue offers Undo, and says so once the run closes it", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({
