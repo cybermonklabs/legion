@@ -226,8 +226,8 @@ type grantRelease struct {
 // a person's pod of a role namespace is released nothing meanwhile, since its signed calls are
 // refused (enroll.Service.Lookup). A grant whose requesters tag no longer names the person ends
 // for good (errRequesterNotListed); one whose requesters tag names a group the broker has not
-// read in the last two hours is refused and not ended (policy.ReasonRequesterGroupUnread), and
-// releases again once a read lists the person.
+// read in the last two hours is paused, not ended (RequesterGroupUnread, which the API and the
+// proxy answer 503 ROSTER_UNAVAILABLE), and releases again once a fresh read lists the person.
 //
 // A session whose person Dispatch calls a restricted member (restrictedOperator, asked before
 // anything is re-checked) has its grant ended for good there and then, before any name is
@@ -1375,9 +1375,9 @@ func neededADecision(requested []requestedSecret) func(string) bool {
 // asks again. A name whose requesters tag no longer lists this requester is not live either, and
 // ends the grant for good (errRequesterNotListed): that list is who may ask for the secret at
 // all, so a grant made before it dropped them must not go on releasing while they are off it. A
-// name whose requesters tag names a group not read in the last two hours is not live while it is
-// so, and the grant is not ended (policy.ReasonRequesterGroupUnread): the list may still name the
-// person, and a fresh read says so.
+// name whose requesters tag names a group not read in the last two hours pauses the grant while it
+// is so, and does not end it (RequesterGroupUnread, policy.ReasonRequesterGroupUnread): the list
+// may still name the person, and a fresh read says so.
 // A grant the model judge decided — record.JudgeLogin reads a judge actor off its decidedBy — is
 // held to the name's judge tag instead of to that login, and to the admin tag over both: the
 // secret must not be an administrator's now, and its judge tag must still give the name a judge of
@@ -1400,7 +1400,7 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 		return requesterNotListed(name)
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterGroupUnread:
 		// Paused, not ended: the list may still name this person, which a fresh read will say.
-		return fmt.Errorf("%w: %s's requesters name a group whose members were not read in the last two hours", ErrGrantNotLive, name)
+		return RequesterGroupUnread{Name: name}
 	case projectDeny(d):
 		return projectNotNamed(name)
 	case d.Outcome == policy.Deny:
@@ -2088,8 +2088,9 @@ func liveGrantsLookup(more string) string {
 // Every exact match is a candidate, newest grant first, and each gets those checks in turn. A
 // candidate whose chain fails, or whose group approval has lapsed, is passed over for the next,
 // and logged (GrantChainInvalidMessage, GrantApproverLapsedMessage, at=reuse). A grant a
-// requesters group not read in the last two hours pauses (policy.ReasonRequesterGroupUnread)
-// answers no reusable grant and is not ended, as Values leaves it. A session's next enrollment
+// requesters group not read in the last two hours pauses (policy.ReasonRequesterGroupUnread) is
+// not ended, as Values leaves it, and the reuse answers the pause (RequesterGroupUnread), so Create
+// refuses with it and the session asks again once the group is read. A session's next enrollment
 // adopts its earlier enrollment's live grants (enroll.go, adopt), so a session that moved here
 // from a broker of another BROKER_PUBLIC_URL sharing this
 // database can hold that broker's grant, whose chain fails here ("aud does not match"), and,

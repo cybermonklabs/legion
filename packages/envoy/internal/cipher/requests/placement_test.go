@@ -192,6 +192,13 @@ func TestRoleReaderGrantChecksCurrentPlacementAndGroup(t *testing.T) {
 						!strings.Contains(fmt.Sprint(err), placementReader) || f.grantRevoked(t, grant) {
 						t.Fatalf("AirlockConnection with an unread group = %v; want podperson.ErrRosterUnavailable naming %s, with the grant still live", err, placementReader)
 					}
+					// The release and the proxy's read of the values (stillAllowed) pause the same way.
+					if _, err := m.Values(ctx, grant, enrollment, ReleaseCall{}); !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) || f.grantRevoked(t, grant) {
+						t.Fatalf("Values with an unread group = %v; want podperson.ErrRosterUnavailable, never ErrGrantNotLive, with the grant still live", err)
+					}
+					if _, _, err := m.AirlockValues(ctx, grant); !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) || f.grantRevoked(t, grant) {
+						t.Fatalf("AirlockValues with an unread group = %v; want podperson.ErrRosterUnavailable, never ErrGrantNotLive, with the grant still live", err)
+					}
 					f.directory.Set(approversGroup, groupMember)
 					if conn, err := m.AirlockConnection(ctx, password); err != nil || conn.GrantID != grant {
 						t.Fatalf("AirlockConnection after a fresh group read = %+v, %v; want the original grant", conn, err)

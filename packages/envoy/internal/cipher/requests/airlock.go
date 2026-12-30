@@ -1052,12 +1052,14 @@ func rolePodRosterUnavailable() error {
 	return fmt.Errorf("%w: this grant's session is a person's pod whose roster group has no read two hours old or newer", podperson.ErrRosterUnavailable)
 }
 
-// RequesterGroupUnread is AirlockConnection's refusal of a grant holding Name, a name whose
-// requesters tag names a group the broker has not read in the last two hours
-// (policy.ReasonRequesterGroupUnread). The list may still name the session's person, so the grant
-// is paused and not ended: the refusal is podperson.ErrRosterUnavailable to errors.Is, as
-// rolePodRosterUnavailable's is, and the proxy answers it 503 ROSTER_UNAVAILABLE in its own words,
-// which name Name, so that the command makes the call again; a 503 ends none of the calls the proxy
+// RequesterGroupUnread is the refusal of a grant holding Name, a name whose requesters tag names a
+// group the broker has not read in the last two hours (policy.ReasonRequesterGroupUnread), on every
+// path that checks the grant again: a proxy connection (AirlockConnection, proxyNamesOf), a release
+// and the proxy's read of the values (stillAllowed, through Values and AirlockValues), and a reuse.
+// The list may still name the session's person, so the grant is paused and not ended: the refusal
+// is podperson.ErrRosterUnavailable to errors.Is, as rolePodRosterUnavailable's is. The API answers
+// it 503 ROSTER_UNAVAILABLE, and the proxy answers it 503 ROSTER_UNAVAILABLE in its own words, which
+// name Name, so that the caller makes the call again; a 503 ends none of the calls the proxy
 // carries for the grant. It is never ErrGrantNotLive, which the proxy answers 407 and which ends
 // those calls. A read of an enrollment's other grants (proxyGrantsOfEnrollment) leaves such a grant
 // out, as it leaves out a grant with no name left, rather than refusing the whole enrollment for it.

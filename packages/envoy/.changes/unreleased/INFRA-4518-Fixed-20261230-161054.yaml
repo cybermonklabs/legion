@@ -1,11 +1,13 @@
 kind: Fixed
 body: |-
-  The airlock no longer ends the open calls of a grant while a group that one of its names'
-  requesters tag names has no fresh read. A call of such a grant is refused 503 ROSTER_UNAVAILABLE,
-  in words that name that name and say to try again, and the grant carries calls again once a fresh
-  read lists the person.
-  Before, the airlock answered 407 GRANT_NOT_LIVE, as for a revoked or expired grant, and ended the
-  grant's open calls.
+  The airlock and the release no longer treat a grant as ended while a group that one of its names'
+  requesters tag names has no fresh read. The grant is paused: a proxy call of it, the proxy's
+  reread of its values, its release and an ask that would reuse it are refused 503
+  ROSTER_UNAVAILABLE, which the caller makes again, and the proxy ends none of the grant's open
+  calls. The proxy's answer names the name and says to try again. The grant works again once a
+  fresh read lists the person. Before, the airlock answered 407 GRANT_NOT_LIVE and ended the grant's
+  open calls, and the release answered 403 GRANT_NOT_LIVE, as for a revoked or expired grant. A grant
+  that has really ended is still answered 407 GRANT_NOT_LIVE.
 time: 2026-12-30T16:10:54Z
 custom:
   Issue: INFRA-4518

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -416,10 +418,13 @@ func (f *groupFixture) grantRevoked(t *testing.T, grantID string) bool {
 	return revoked
 }
 
-// TestAStaleRequestersGroupPausesItsGrants: a grant of a secret whose requesters name the group
-// is refused while the group is stale, GRANT_NOT_LIVE, and not revoked, by its release and by an
-// ask that would reuse it; a new ask is denied as the group unread; and the grant releases again
-// once a read lists the person.
+// TestAStaleRequestersGroupPausesItsGrants: a grant of a secret whose requesters name the group,
+// with no requester role, is paused while the group is stale and not revoked: its release, the
+// proxy's read of its values and an ask that would reuse it are each refused with the pause
+// (RequesterGroupUnread, podperson.ErrRosterUnavailable, which the API and the proxy answer 503
+// ROSTER_UNAVAILABLE), never ErrGrantNotLive, whose 407 at the proxy ends the grant's open calls;
+// and the grant releases again once a read lists the person. The named revert: stillAllowed
+// answering the unread group ErrGrantNotLive again.
 // If this test fails because it is brittle, delete it.
 func TestAStaleRequestersGroupPausesItsGrants(t *testing.T) {
 	t.Parallel()
@@ -434,13 +439,18 @@ func TestAStaleRequestersGroupPausesItsGrants(t *testing.T) {
 		t.Fatalf("Values while the group is fresh = %v, want the value", err)
 	}
 	f.directory.MarkStale(approversGroup)
-	if _, err := f.m.Values(ctx, grantID, f.member, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
-		t.Fatalf("Values while the requesters group is stale = %v, want ErrGrantNotLive", err)
+	paused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) || !strings.Contains(fmt.Sprint(err), "LISTED_TOKEN") {
+			t.Fatalf("%s while the requesters group is stale = %v, want the pause naming LISTED_TOKEN (podperson.ErrRosterUnavailable), never ErrGrantNotLive", what, err)
+		}
 	}
-	again := f.ask(t, f.member, f.memberKey, "LISTED_TOKEN")
-	if again.State != "denied" || again.Detail == nil || !strings.Contains(*again.Detail, policy.ReasonRequesterGroupUnread) {
-		t.Fatalf("the member's ask while the group is stale = %+v; want denied %s", again, policy.ReasonRequesterGroupUnread)
-	}
+	_, err := f.m.Values(ctx, grantID, f.member, ReleaseCall{})
+	paused("Values", err)
+	_, _, err = f.m.AirlockValues(ctx, grantID)
+	paused("AirlockValues", err)
+	_, err = f.m.Create(ctx, fixturePrincipal(t, f.m, f.member), signRequest(t, f.m, f.memberKey, "team work", "LISTED_TOKEN"), "")
+	paused("the member's ask that would reuse the grant", err)
 	if f.grantRevoked(t, grantID) {
 		t.Fatal("a stale requesters group revoked the grant; want it paused")
 	}
