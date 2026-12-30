@@ -90,7 +90,8 @@ type member struct {
 	config string
 }
 
-// Start is a hub whose servers all run File(Accounts).
+// Start is a hub whose servers all run File(Accounts). Each has its routes in the order in which a
+// reload puts them: the server sorts that list in place, also while it still connects a route.
 func Start(t testing.TB) *Hub {
 	t.Helper()
 	h := &Hub{Kube: NewKube(t), Limit: time.Minute, t: t}
@@ -164,6 +165,7 @@ func (h *Hub) start(i int, text string) {
 	for j, host := range h.hosts {
 		routes[j] = fmt.Sprintf("%q", "nats-route://"+net.JoinHostPort(host, routePort))
 	}
+	slices.Sort(routes)
 	m := &member{config: filepath.Join(dir, "nats.conf"), head: fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\njetstream { store_dir: %q }\ncluster { name: \"example\", listen: %q, routes: [%s] }\n",
 		Members[i], net.JoinHostPort(h.hosts[i], "-1"), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
 	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
