@@ -278,7 +278,15 @@ func (r *expiryRig) observe(t *testing.T, relays *sessionRelays, ahead time.Dura
 
 func (r *expiryRig) answered(t *testing.T, sequence uint64) {
 	t.Helper()
-	_ = r.relays.settleAnswered(r.sessionID, session.ExpiryKey{StreamID: r.streamID(t), Sequence: sequence})
+	r.writeAnswer(t, session.ExpiryKey{StreamID: r.streamID(t), Sequence: sequence})
+}
+
+func (r *expiryRig) writeAnswer(t testing.TB, key session.ExpiryKey) {
+	t.Helper()
+	r.relays.framesMu.Lock()
+	write := r.relays.writeAnswerLocked(r.sessionID, key, nil)
+	r.relays.framesMu.Unlock()
+	testwait.Receive(t, "the write of the answer to end", write.ended)
 }
 
 // takes lets the session take a message. Until it does, or comes back after a stop, it hears of no further loss.
@@ -1186,6 +1194,7 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 	}
 	later := rig.store(t, topic)
 	start = rig.aged(t, walkedAge)
+	probe.set(func() { probe.after = nil })
 	if place := walk(4); place.Through != later {
 		t.Fatalf("the cycle after the next message left the place at %d, want %d", place.Through, later)
 	}
@@ -1202,12 +1211,12 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 	for _, sessionID := range owing {
 		floorReads += requests[causeInfoSubject(fixedConsumerName(t, sessionID))]
 		reads := requests["leader read "+testnats.KVSubject(bus.KnownSessionBucket, sessionID)]
-		if reads != 1 || written[sessionID] != 1 {
-			t.Errorf("four cycles over two messages owed to %s read its record %d times and wrote it %d times, want once each", sessionID, reads, written[sessionID])
+		if reads != 2 || written[sessionID] != 2 {
+			t.Errorf("four cycles over two messages owed to %s read its record %d times and wrote it %d times, want each once for each message", sessionID, reads, written[sessionID])
 		}
 	}
-	if floorReads != 7 && floorReads != 8 {
-		t.Errorf("the cycles that recorded two, two and one of the five recipients read their floors %d times, want 7 or 8: each cycle reads four floors at once, one of them the reader's in the first or the second", floorReads)
+	if again := floorReads - len(owing); again != 7 && again != 8 {
+		t.Errorf("the cycles that recorded two, two and one of the five recipients read their floors %d times, and the next message once more each, want 7 or 8: each cycle reads four floors at once, one of them the reader's in the first or the second", again)
 	}
 	if floors := requests[causeInfoSubject(fixedConsumerName(t, reader))]; floors != 2 {
 		t.Errorf("four cycles read the floor of %s %d times, want once for the message it had read, whichever cycle met it, and once for the next", reader, floors)
@@ -1282,7 +1291,7 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 		probe.set(func() {
 			probe.beforeSend = func(_, key string) error {
 				if isWalkPlace(key) && reached.CompareAndSwap(false, true) {
-					_ = rig.relays.settleAnswered(rig.sessionID, settled)
+					return callbackStep(t, func(t testing.TB) { rig.writeAnswer(t, settled) })
 				}
 				return nil
 			}

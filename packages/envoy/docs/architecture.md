@@ -1062,6 +1062,8 @@ A receipt is the session's first `received` reply to a frame, or its `done` wher
 The relay keeps in memory, for its whole life, a record of the stored messages it framed to the session and their receipts, keyed by session, stream identity and stored sequence, never by the server's delivery count.
 So a copy it sends again after its own pause or consumer restart, whose `Envoy-Delivered` can be 1, counts no second receipt.
 A `received` or `done` that arrives after a pause or a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
+So does the host's `received` or `done` on a sending that a relay socket withheld, beside the refusal that the socket's answer counts, whichever of the two came first.
+That `received` opens the message's settled record again, since the message can come once more, and the first `done` to any of its copies counts once and settles it.
 The record keeps only a message's newest four forgotten reply tokens, its copies' and the notices' sent in their place (`relayForgottenTokensKept`), since each rewind or restart at the ack floor sends the session its unacknowledged messages again under new tokens: a reply to an older token counts nothing, as a reply to any token the relay does not hold counts nothing.
 No identity is dropped for that bound: a session that wakes answers every copy it read, the newest among them, and that answer counts the receipt or, for a notice, settles the message.
 The in-memory receipt identity bookkeeping writes no NATS state, and no listener keeps receipt state for another listener's relay.
@@ -1283,9 +1285,10 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A listener that runs with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` never walks, and its place age stays 0: it may not read where a session's consumer stands, so mail that the session has read would count as unread (`sessionRelays.walkExpiry`).
   Every other listener's cycle ends with the sessions it runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
   A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since nothing is read for a topic.
+  The walk itself is stricter where the server refuses this listener the read of a position for want of a right (`errExpiryPlaceRefused`): such an answer says nothing of what the session has read, so the place stays, the listener warns, and after the lease another listener walks on.
 
 - **How far behind the walk is:** `envoy_expiry_walk_place_age_seconds` is the age of the oldest message the place has not passed, never the age of the place.
-  Each listener reads that message each cycle, walking or not, and the age grows between the reads.
+  Each listener that may walk reads that message each cycle, also while another one walks, and the age grows between the reads.
   It stays near two thirds of `max_age` or below while the walk keeps up.
   At five sixths of `max_age` (60 of 72 hours), half of what the walk has left, each listener logs one WARN until the age falls below it again.
   It is 0 when the walk has passed every stored message, and on a stream with no age limit.
@@ -1346,7 +1349,13 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
   Delivery and the record read them from the same scope with the same rules (`copyScopeOf`, `privateFrameProjects`, `edgeFrameRules`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
-  A set whose owed message was read, withheld or lost is open: old mail of it can wait that the record does not name.
+  Behind that message it names up to 16 later ones of the set that the walk has passed unread (`session.ExpiryBehindMost`).
+  Where the message is lost, the next of these takes its place on the record.
+  Each of them costs the walk one write of the record, and in each cycle one read of the session's position. The mail behind the last of them costs neither.
+  A set whose owed message was read or withheld is open: old mail of it can wait that the record does not name.
+  It is open after a loss too, except where the record names all that waited behind the lost message.
+  `noted` on the message says that it does, and `noted_from` in the walk's place says since which sequence every walker has written such names.
+  An older listener writes neither and drops both, and then a loss leaves its set open.
   Of an open set the record holds the facts, its place and a time (`session.ExpiryOpenSet`).
   The session has answered each message of the set through the place, or a loss is recorded that stands for it, and no message after the place was stored before that time.
   The rules are functions of the record alone (`internal/session/known_expiry_rule.go`), and the listener feeds them what it has read.
@@ -1390,6 +1399,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Without a stop too, an answer outlasts its relay and what that relay learns of the consumer's floor, for as long as the session's record owes the message (`sessionRelays.leaveAnswersLocked`).
   The listener looks at that record again when a relay of the session starts, learns a later floor or ends here, and forgets each such answer whose message is no longer owed.
   While the known-session store cannot serve, it forgets none of them.
+  An answer that comes only once its relay has ended is kept as well, until the walk's next cycle finds no record that owes it (`sessionRelays.pruneLeftAnswers`).
   A message that the listener refused, or that the session's socket withheld, counts too, but only once the listener's `Ack()` of it has returned no error, and only as long as its relay stands and still remembers it as settled (`sessionRelays.withheldLocked`).
   While the listener holds that acknowledgement back and answers each repeat of the message itself, the message counts too (`sessionRelays.holdsAnswer`).
   A relay that starts again or learns the consumer's floor forgets what lies behind that floor, and an acknowledgement that ends later brings none of it back.
@@ -1397,21 +1407,30 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A message that the listener took to its role's lane, or a CI copy whose message is gone, leaves the record before its acknowledgement (`settleWithheld`).
   Where that write failed, it stays owed while the stream holds it, since it comes again where its acknowledgement was lost.
   Once it has left the stream it counts, as long as that pull stands, whatever floor the relay has learned since (`sessionRelays.takenElsewhere`).
-  Such a message does not count while a running relay here has been handed the message again and waits for its answer (`sessionRelays.answeredExpiry`).
+  Such a message does not count while a running relay here has been handed the message again and waits for its answer (`sessionRelays.answeredExpiry`), nor where the record marks it as shown at a later delivery (below).
   Where that acknowledgement failed or was lost, the server delivers the message again and the session may see it by then.
   So a message that the relay which started last here waits for is owed, unless the session has answered it.
   A stop that finds such a relay ended can therefore tell the session of a message that was withheld, and so can one that was writing its record when the acknowledgement succeeded, where the withholding's own write had failed.
   A repeat of a withholding from memory marks nothing, since the record's write lands before its acknowledgement.
   A message that a relay handed out and that then left the stream is settled for the relay, so nothing counts it twice, but it is no answer (`settledRanges`).
-  Three losses are not told, each of a message that the listener or the socket withheld.
-  In the first two, its relay still stands, and the message has not reached that relay again when the listener asks: a running session's next judgement owes the message once that relay waits for it again.
+  Two losses are not told, each of a message that the listener or the socket withheld.
+  In both, its relay still stands, and the message has not reached that relay again when the listener asks: a running session's next judgement owes the message once that relay waits for it again.
   In the first, the acknowledgement was lost after `Ack()` returned no error.
   In the second, the withholding's own write and its acknowledgement both failed, and the relay's own proof passes the message.
-  In the third, the withholding's own write landed, since it comes before the acknowledgement (`settleWithheld`), the acknowledgement failed, the session was then handed the message, and its relay ended before any judgement: nothing puts the message back on the record.
+
+- **A message that is shown again:** the server takes an acknowledgement of any delivery for the whole message, so a late word about an earlier delivery can end the consumer's wait for a message that the session has been shown since.
+  So before a relay shows a message that was handed out before, it writes on the session's record that the session is owed it, with that delivery as its mark (`ExpiryCandidate.Shown`, `sessionRelays.oweShown`).
+  Mail that comes together shares one write, and mail that is handed out for the first time costs none, except where the walk has passed it with nothing on the record that would tell its loss, or where an earlier consumer can have handed it out.
+  While the record takes no write, that mail and the mail behind it wait.
+  Only the session's answer takes such a message off the record, or a withholding of that delivery or a later one; the consumer's position does not.
+  A withholding speaks for one sending of one delivery: a relay numbers a frame that it sends again in `Envoy-Relay-Sending`, from 2 on, and a socket's withheld answer names the sending.
+  The host's own `received` or `done` outranks a socket's withheld answer to the same sending, whichever comes first.
+  A new consumer cannot tell what the one before it had handed out, so the delete of a consumer keeps the last such sequence in the session's resume record (`handed_out`), and the next create writes it into the consumer's metadata (`envoy.handed_out`).
+  A session that answered a message can be told of it once where the acknowledgement was lost, the message was shown again and it expired with no second answer.
 
 - **What bounds the memory of answers:** a relay's record keeps the answers, the withheld messages and those taken elsewhere beside the done ranges, each as ranges of its own (`settledRanges`).
   The done ranges alone ask for a read of the consumer's floor, and what prunes them prunes the answers and the withheld messages in the same step.
-  Those taken elsewhere stay until the relay's pull ends.
+  One taken elsewhere stays while the session's record owes it, and no longer than the relay's pull.
   The answers that outlast a relay are kept for each session (`leftAnswers`), and only those that its record owes.
   While the known-session store cannot serve, a relay's answers join them unsifted, within the same 256 ranges.
   A message is marked as withheld only while the done ranges hold it.
@@ -1425,6 +1444,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   So the listener reads the position first and the stream's first sequence after it: the other way round, a message that expired between the two reads would count as read.
   The servers also remove a message each on its own clock.
   A position therefore moves a set's place only where the first message after that place had more than 5 s to live (`session.ExpiryFrontMargin`) at the time that the consumer's own server wrote on its answer.
+  The time that the record holds for the place can be an older message's, since neither a heartbeat of the pull nor a saved position says when the mail after it was stored.
+  Where that time is too old to judge by, the listener reads the first message after the place (`session.ExpiryRead.StoredFrom`); where the server does not give it, the place stays and what follows it is still told.
   The listener's clock proves nothing there.
 
 - **When an open set closes:** once the session has caught up, which is where no old message waits for its answer and the position has passed all old mail.
@@ -1436,7 +1457,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
     A clock that is further off the server's closes no set.
   It is not written either where the walk has passed a message that the judgement counts as young and the session has not answered all that the walk has passed (`sessionRelays.writtenExpiry`).
   One listener walks for the sessions of every machine, and one whose clock runs more than an hour ahead takes that over: `leadExpiryWalk` compares its clock with a time that the other listener wrote.
-  It passes mail early and records the first message of a set for all behind it.
+  It passes mail early, and once the session has answered the first message of a set, the open set alone stands for all behind it.
   The walk's saved place names when its last message was stored, so the session's own listener sees that and keeps the set open.
   Two moments stay outside, and both need a clock that is wrong by more than that hour: before the listener's copy has the walk's new place, and on a virtual machine whose clock stood still with its host and is not set right yet.
   The server has dropped the connection of such a machine long before, so its write should not arrive.
@@ -1445,8 +1466,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A source that brings mail with old stamps into the stream would break it, and a set could close over old mail that still waits (`sessionRelays.expiryYoung`).
   On a consumer with one copy the server reports the last delivery as the position, however far it has looked, and a skip over exactly one message of another session is not stored either.
   There a set stays open until later mail moves the position, which can end in a notice that is none, and never in a loss that nobody hears of.
-  With one copy, the default of `ENVOY_NATS_REPLICAS`, a session can be told of such a loss with nothing lost where its last message was over 48 hours old when it answered it, or expired unread.
-  In the first case it is told once, about a day later. In both it is told at most once more at each return after a stop, until it answers a new message.
+  With one copy, the default of `ENVOY_NATS_REPLICAS`, a session can be told of such a loss with nothing lost where its last message was over 48 hours old when it answered it.
+  It is told once, about a day later, and at most once more at each return after a stop, until it answers a new message.
   The same holds after a young last message where the listener starts again within the minute after its answer, since the new relay does not know when that message was stored.
 
 - **What lies before the start of a session's consumer:** nothing hands it out any more, and no answer can show that the session has read it, since a position speaks only for the mail from the consumer's own start on.
@@ -1456,11 +1477,17 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The next notice stands for all of these that the session may read.
   So a session that was told once gets no second notice for mail from before that start, also where a second message there was lost.
   The record names the consumer by the time at which the server made it, so no listener's clock decides whether a notice came before it.
+  A session that comes back is told before it has a relay, so its registration gives the time of the consumer that it has just made.
+  A notice that leaves out mail which the session may not read names no consumer, so that mail is still told if the access comes back.
   While the session has not caught up, all of it stays on the record and is told as it expires.
 
 - **What leaves the stream while a set is open:** where the front passes the set's place before a position has moved it, a message can have expired before it was handed out.
   No message names such a possible loss, so it is recorded under `after:` with the stream's identity, together with the time at which it is due.
+  After the loss of a message behind which nothing else waited, the set is not open, so the messages of others that leave the stream next bring no second notice.
+  Where more of a set waited than the record names, or an older listener wrote the record, one more notice can come for a loss that was told.
   A message that was handed out and expires unanswered is a loss under its own number, and is told at once.
+  So is one that somebody deletes or purges while it waits for its answer, however young it is, once the stream's first sequence is past it (`session.ExpiryProgress.Unanswered`).
+  For a message under 36 hours old only the relay's memory knows that it waits, so where the relay starts again before that, a message that was deleted from the middle of the stream is not told.
 
 - **When a possible loss is told:** once the session has caught up, one hour after the listener found it (`session.ExpiryLossPatience`), or at the session's return after a stop, whichever comes first.
   A later one joins it and keeps its time, so a session that catches up on old mail hears of what the listener cannot prove at most once an hour, and once more when it has caught up.
@@ -1468,6 +1495,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **One notice until the session takes mail:** after a notice the listener records further losses and tells none, until the session answers a message or comes back after a stop.
   What was lost in between is then told once, together.
+  A gap of the stream's front waits in the same way, once the session has confirmed its last notice; beside a notice that it has not confirmed, it is told.
   The first answer after a notice is acknowledged only once the record holds it, and where that write fails the message comes again and the write is tried again.
   An answer settles only its own message: what lies before it can still have left unseen.
 
@@ -1548,7 +1576,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
 
 #### Keyed notices
 
-A session owed a loss is told of it when it registers, on either path, or by the first frame of its relay's run (`sessionRelays.expiryNotice`).
+A session owed a loss is told of it when it registers, on either path, or by the first frame of its relay's run (`sessionRelays.judgeExpiryNotice`).
 Each lost message is judged then by the access the session has, with the rules its frame would have been held to.
 A loss the session may not read stays recorded in silence, and is told if the access comes back; an access that cannot be read holds the notice for the next registration.
 All the losses permitted at once give one notice, and the notice names no subject, time or project.
@@ -1865,7 +1893,7 @@ An overlap between leased pods can last a few seconds after the lease's bucket w
 Both then handle the durable's messages, and both relay.
 A relay start that finds a message awaiting acknowledgement while the other relay's pull request waits makes the session's consumer again at its acknowledgement floor, which ends the other relay's pull.
 So the two can take the consumer from each other, send waiting messages again and change their arrival order.
-The session's bounded delivery ledger drops repeats by message identity.
+The session's plugin drops repeats by message identity.
 
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.

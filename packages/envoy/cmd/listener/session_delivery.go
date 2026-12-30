@@ -59,6 +59,7 @@ type sessionDeliveryOutcome struct {
 	answer        *listenerwire.DeliveryAnswer
 	epoch         string
 	consumerStart uint64
+	consumerMade  time.Time
 	ackFloor      uint64
 	heard         uint64
 	streamFirst   uint64
@@ -822,7 +823,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			startSeq++
 		}
 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
-		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, told) {
+		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, firstSeq, told) {
 			toldResume = &point
 		}
 	}
@@ -936,6 +937,7 @@ func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, star
 		},
 		epoch:         epoch,
 		consumerStart: start.StartSeq,
+		consumerMade:  start.CreatedAt,
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
 		creating:      creating,
