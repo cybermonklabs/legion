@@ -392,7 +392,7 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 		}
 	}
 	logTail, logErr := r.probeLog(ctx, name)
-	return r.judge(name, digest, p.image, finished, logTail, logErr, p.Contract, p.RequireResumeInCWD)
+	return r.judge(name, digest, finished, logTail, logErr, p)
 }
 
 func kubeletFailure(pod *corev1.Pod) string {
@@ -895,7 +895,7 @@ func tailBytes(r io.Reader, keep int) ([]byte, bool, error) {
 
 var undefinedFlag = regexp.MustCompile(`(?:unknown flag|flag provided but not defined): (-\S+)`)
 
-func (r *Runtime) judge(name, digest, image string, pod *corev1.Pod, logTail string, logErr error, contract int, requireResumeInCWD bool) bootprobe.Outcome {
+func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, logErr error, p ImageProbe) bootprobe.Outcome {
 	if why := kubeletFailure(pod); why != "" {
 		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s Failed: %s; the kubelet ended it, not the image — log tail: %s", name, why, logTail)}
 	}
@@ -932,10 +932,10 @@ func (r *Runtime) judge(name, digest, image string, pod *corev1.Pod, logTail str
 	}
 	confirmed, ok := bootprobe.ConfirmedContract(logTail)
 	if !ok {
-		return imageRefusal(digest, "pod %s Succeeded without confirming daemon API contract %d (its legion CLI predates the check) — log tail: %s", name, contract, logTail)
+		return imageRefusal(digest, "pod %s Succeeded without confirming daemon API contract %d (its legion CLI predates the check) — log tail: %s", name, p.Contract, logTail)
 	}
-	if confirmed != contract {
-		return imageRefusal(digest, "pod %s Succeeded but confirmed daemon API contract %d, this daemon requires %d — log tail: %s", name, confirmed, contract, logTail)
+	if confirmed != p.Contract {
+		return imageRefusal(digest, "pod %s Succeeded but confirmed daemon API contract %d, this daemon requires %d — log tail: %s", name, confirmed, p.Contract, logTail)
 	}
 	if mark := bootprobe.AgentModels(logTail); mark != bootprobe.AgentModelsResolved {
 		if mark == "" {
@@ -947,6 +947,10 @@ func (r *Runtime) judge(name, digest, image string, pod *corev1.Pod, logTail str
 	if !bootprobe.ExtensionsDiscovered(logTail) {
 		return imageRefusal(digest, "pod %s Succeeded without the extensions=discovered mark: its legion CLI predates the discovery-on pod lane and its profile links the plugins a pod names explicitly, which a pod of this daemon would load twice — build the image from this daemon's commit — log tail: %s",
 			name, logTail)
+	}
+	if r.probeChecksVirtualWorkspace(p) && !bootprobe.VwsdRunnable(logTail) {
+		return imageRefusal(digest, "pod %s Succeeded without the %s mark: its legion CLI did not confirm it can run %s, which a virtual workspace pod needs — build the image from this daemon's commit — log tail: %s",
+			name, bootprobe.VwsdRunnableMark, VWSDBinary, logTail)
 	}
 	switch mark := bootprobe.Capabilities(logTail); mark {
 	case bootprobe.CapabilitiesAll:
@@ -971,11 +975,11 @@ func (r *Runtime) judge(name, digest, image string, pod *corev1.Pod, logTail str
 	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && sessionID != bootprobe.OmpFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, sessionID), logTail)
 	}
-	if requireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
+	if p.RequireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
 	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail)}
-	r.log.Info("sandbox runtime: the worker image passed its probe", "image", image, "sandbox", name, "model-fallback", report.ModelFallback,
+	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name, "model-fallback", report.ModelFallback,
 		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}
 }
@@ -1055,6 +1059,10 @@ type probeSpec struct {
 
 var probeOwned = map[string]bool{bootprobe.ImageProbeRunVariable: true}
 
+func (r *Runtime) probeChecksVirtualWorkspace(p ImageProbe) bool {
+	return r.sandboxConfig.Virtual != nil && (!p.blockWork || p.image == r.image)
+}
+
 func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) probeSandbox {
 	labels := map[string]string{labelProject: r.project, labelProbe: "image"}
 	providers, providersMounts := r.providers()
@@ -1069,7 +1077,7 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 	if r.testPostgres {
 		command = append(command, "--test-postgres", RoleProbeDir+"/"+launcher.TestPGDirName)
 	}
-	if r.sandboxConfig.Virtual != nil && (!p.blockWork || p.image == r.image) {
+	if r.probeChecksVirtualWorkspace(p) {
 		command = append(command, "--virtual-workspace")
 	}
 	for _, role := range r.launcherRoles() {

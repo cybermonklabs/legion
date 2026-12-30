@@ -134,6 +134,9 @@ const agentModelsMark = "agent-models="
 
 const extensionsMark = "extensions=discovered"
 
+// VwsdRunnableMark appears on the OK line after the virtual workspace executable check passes.
+const VwsdRunnableMark = "vwsd=runnable"
+
 const (
 	CapabilitiesAll            = "checked"
 	CapabilitiesBrowserSkipped = "browser-skipped"
@@ -165,12 +168,16 @@ const (
 	OmpFlagUnread OmpFlagState = "unread"
 )
 
-func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string) string {
+func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string, marks ...string) string {
 	if ompVersion = strings.Join(strings.Fields(ompVersion), "_"); ompVersion == "" {
 		ompVersion = OmpVersionUnread
 	}
-	return fmt.Sprintf("%s (%s) %s%s %s %s%s %s%s %s%s %s%s %s%s %s%s daemon-api-version=%d", OKPrefix, omp, sessionStorageMark, sessionStorage, extensionsMark, agentModelsMark, agentModels,
-		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, resumeInCWDFlagMark, resumeInCWDFlag, contract)
+	extra := ""
+	if len(marks) > 0 {
+		extra = " " + strings.Join(marks, " ")
+	}
+	return fmt.Sprintf("%s (%s) %s%s %s %s%s %s%s %s%s %s%s %s%s %s%s%s daemon-api-version=%d", OKPrefix, omp, sessionStorageMark, sessionStorage, extensionsMark, agentModelsMark, agentModels,
+		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, resumeInCWDFlagMark, resumeInCWDFlag, extra, contract)
 }
 
 type ImageReport struct {
@@ -208,6 +215,11 @@ func Capabilities(output string) string { return markValue(capabilitiesState, ou
 var extensionsDiscovered = markPattern(extensionsMark)
 
 func ExtensionsDiscovered(output string) bool { return extensionsDiscovered.MatchString(output) }
+
+var vwsdRunnable = markPattern(VwsdRunnableMark)
+
+// VwsdRunnable reports whether the image's OK line confirms the executable check.
+func VwsdRunnable(output string) bool { return vwsdRunnable.MatchString(output) }
 
 var modelFallbackState = markPattern(modelFallbackMark)
 

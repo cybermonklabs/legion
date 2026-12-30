@@ -35,8 +35,10 @@ A launch that keeps a live pod reads that label for the workspace the pod was ma
 
 The image of a virtual-mode pod must hold vwsd at `/opt/lattice/bin/vwsd` and lattice's `jj`, whose `jj workspace add` takes `--working-copy`, first on `PATH`.
 Legion's own worker image holds neither; a deployment's worker image copies both in.
-The daemon's boot probe for a deployment with this block runs `legion probe-image --virtual-workspace`.
+The daemon's boot probe passes `--virtual-workspace` to this image's `legion probe-image`.
 It requires `/opt/lattice/bin/vwsd` to be a regular executable file that runs successfully, `jj workspace add --help` to list `--working-copy`, and Oh My Pi to accept `--session-id`.
+The daemon requires `vwsd=runnable` on the probe's success line, so the worker image must carry a Legion that runs and reports the check.
+If vwsd runs until the command budget expires, the daemon retries the probe.
 
 ## Paths
 

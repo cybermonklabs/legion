@@ -108,8 +108,9 @@ Of the launch probes, the boot run makes only the contract probe and the plugin 
 It does not make the `pi.agents` probe, the session-storage probe or the Claude lane: their results depend only on what the image carries, and the build of the image that the daemon runs made all three.
 For a derived image ([Per-deployment toolchains layer on top](per-deployment-toolchains-layer-on-top.md#per-deployment-toolchains-layer-on-top)), that build is the derived image's own build, not the published image's.
 Every check after the launch probes runs as in the image build: the capability table with its `claude-code` row, the read of `retry.modelFallback`, the reads of `omp --version` and `omp --help`, and the roles' overlays.
-Its OK line says `session-storage=skipped`:
+An ordinary boot probe's OK line says `session-storage=skipped`:
 `probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=<state> omp-version=<version> omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>`.
+A [virtual workspace image](a-virtual-workspace.md#the-pod) must also report `vwsd=runnable` before the final `daemon-api-version=<N>` field.
 Any other value of `LEGION_IMAGE_PROBE_RUN` makes the command exit 2 before any check runs, with `legion probe-image: LEGION_IMAGE_PROBE_RUN is "<value>": it takes only boot, which the daemon's probe Sandbox sets, or no value`.
 The variable is the daemon's alone: `CheckPod` refuses the name in `runtime.kubernetes.pod.env` and as a `provider_keys` variable (`packages/daemon/internal/runtime/sandbox/operatorpod.go`).
 A daemon whose build predates the variable sets none, and an image whose `legion` predates it ignores it.

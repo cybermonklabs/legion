@@ -67,8 +67,11 @@ func checkVwsd(ctx context.Context, path string) error {
 		return fmt.Errorf("--virtual-workspace: %s is not executable", path)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, path, "git-credential", "--token-file=unused", "erase")
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
@@ -263,6 +266,8 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		switch {
 		case err != nil && ctx.Err() != nil:
 			noVerdict = append(noVerdict, "virtual workspace: "+err.Error())
+			_, _ = fmt.Fprintln(stderr, bootprobe.NoVerdictLine(noVerdict))
+			return bootprobe.NoVerdictExit
 		case err != nil:
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 			return 1
@@ -347,7 +352,11 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if natsUser != "" {
 		fmt.Fprintln(stdout, bootprobe.NATSUserLine(natsUser))
 	}
-	fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionFlags.SessionID, sessionFlags.ResumeInCWD))
+	var marks []string
+	if f.virtualWorkspace {
+		marks = append(marks, bootprobe.VwsdRunnableMark)
+	}
+	_, _ = fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionFlags.SessionID, sessionFlags.ResumeInCWD, marks...))
 	return 0
 }
 

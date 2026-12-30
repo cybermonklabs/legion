@@ -132,17 +132,21 @@ func TestTheImageProbeHoldsAVirtualPodsOhMyPiToSessionID(t *testing.T) {
 
 func TestProbeImageRequiresVwsdForVirtualWorkspaces(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		virtual bool
-		mode    os.FileMode
-		script  string
-		want    string
+		name     string
+		virtual  bool
+		mode     os.FileMode
+		script   string
+		budget   string
+		wantCode int
+		want     string
 	}{
-		{name: "absent", virtual: true, want: "no such file or directory"},
-		{name: "directory", virtual: true, mode: os.ModeDir | 0o755, want: "is not a regular file"},
-		{name: "non-executable", virtual: true, mode: 0o644, script: "exit 0", want: "is not executable"},
-		{name: "fails to run", virtual: true, mode: 0o755, script: "exit 23", want: "exit status 23"},
-		{name: "times out", virtual: true, mode: 0o755, script: "exec sleep 7", want: "context deadline exceeded"},
+		{name: "absent", virtual: true, wantCode: 1, want: "no such file or directory"},
+		{name: "directory", virtual: true, mode: os.ModeDir | 0o755, wantCode: 1, want: "is not a regular file"},
+		{name: "non-executable", virtual: true, mode: 0o644, script: "exit 0", wantCode: 1, want: "is not executable"},
+		{name: "fails to run", virtual: true, mode: 0o755, script: "exit 23", wantCode: 1, want: "exit status 23"},
+		{name: "times out without a budget", virtual: true, mode: 0o755, script: "exec sleep 7", wantCode: 1, want: "context deadline exceeded"},
+		{name: "runs out of budget", virtual: true, mode: 0o755, script: "exec sleep 30", budget: "8s", wantCode: bootprobe.NoVerdictExit, want: "context deadline exceeded"},
+		{name: "runs slowly within budget", virtual: true, mode: 0o755, script: "exec sleep 6", budget: "20s"},
 		{name: "runs", virtual: true, mode: 0o755, script: "[ \"$*\" = 'git-credential --token-file=unused erase' ]"},
 		{name: "absent without flag"},
 	} {
@@ -168,20 +172,38 @@ func TestProbeImageRequiresVwsdForVirtualWorkspaces(t *testing.T) {
 			if tc.virtual {
 				args = append(args, "--virtual-workspace")
 			}
+			if tc.budget != "" {
+				args = append(args, "--probe-budget", tc.budget)
+			}
 			var stdout, stderr bytes.Buffer
 			cmd := newProbeImageCommand(&stdout, &stderr, path)
 			cmd.SilenceErrors, cmd.SilenceUsage = true, true
 			code := clicmd.Execute(t.Context(), cmd, args)
-			if tc.want == "" {
-				if code != 0 || !strings.Contains(stdout.String(), "probe-image: OK") {
-					t.Fatalf("probe-image = %d, stdout %q, stderr %q, want success", code, stdout.String(), stderr.String())
+			if code != tc.wantCode {
+				t.Fatalf("probe-image = %d, stdout %q, stderr %q, want exit %d", code, stdout.String(), stderr.String(), tc.wantCode)
+			}
+			if tc.wantCode == 0 {
+				if !strings.Contains(stdout.String(), "probe-image: OK") {
+					t.Fatalf("probe-image stdout %q, want a success line", stdout.String())
+				}
+				if marked := strings.Contains(stdout.String(), " vwsd=runnable daemon-api-version="); marked != tc.virtual {
+					t.Fatalf("probe-image stdout %q, want vwsd=runnable on the success line: %t", stdout.String(), tc.virtual)
 				}
 				return
 			}
-			if code != 1 || strings.Contains(stdout.String(), "probe-image: OK") ||
-				!strings.Contains(stderr.String(), "--virtual-workspace:") ||
-				!strings.Contains(stderr.String(), path) || !strings.Contains(stderr.String(), tc.want) {
-				t.Fatalf("probe-image = %d, stdout %q, stderr %q, want refusal naming %s and %q", code, stdout.String(), stderr.String(), path, tc.want)
+			if strings.Contains(stdout.String(), "probe-image: OK") || strings.Contains(stdout.String(), "vwsd=runnable") {
+				t.Fatalf("probe-image stdout %q, emitted success evidence for a failed check", stdout.String())
+			}
+			diagnostic := stderr.String()
+			if tc.wantCode == bootprobe.NoVerdictExit {
+				var ok bool
+				diagnostic, ok = bootprobe.NoVerdict(diagnostic)
+				if !ok {
+					t.Fatalf("probe-image stderr %q, want a no-verdict line", stderr.String())
+				}
+			}
+			if !strings.Contains(diagnostic, "--virtual-workspace:") || !strings.Contains(diagnostic, path) || !strings.Contains(diagnostic, tc.want) {
+				t.Fatalf("probe-image stderr %q, want a virtual-workspace diagnostic naming %s and %q", stderr.String(), path, tc.want)
 			}
 		})
 	}
