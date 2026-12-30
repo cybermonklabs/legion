@@ -26,3 +26,18 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_waiting_items_near_full
+        expr: max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes) > 0.7
+        for: 0s
+        annotations:
+          summary: The waiting-items store has used more than 70 percent of its byte limit.
+      - alert: envoy_waiting_items_old
+        expr: max(envoy_waiting_items_oldest_age_seconds) > 3600
+        for: 0s
+        annotations:
+          summary: The oldest item has been in the waiting-items store for more than an hour.
+      - alert: envoy_waiting_items_unreadable
+        expr: max(envoy_waiting_items_metadata_present) < 1 or absent(envoy_waiting_items_metadata_present)
+        for: 5m
+        annotations:
+          summary: No hub server reports readable waiting-items metadata.

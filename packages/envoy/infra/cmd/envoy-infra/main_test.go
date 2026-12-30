@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -97,7 +100,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, fanout, barrier-read or step-read, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, fanout, waiting-items-metrics, barrier-read or step-read, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -122,6 +125,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
 		"usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>...\n",
 		"usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>\n",
+		"usage: envoy-infra waiting-items-metrics --monitor <http URL> --account <account> --listen <address>",
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> --configmap <name> <census flags>",
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> <census flags>",
 	} {
@@ -351,5 +355,45 @@ func TestGenerateRefusesANullStdout(t *testing.T) {
 				t.Errorf("stderr %q, want %q", stderr.String(), want)
 			}
 		})
+	}
+}
+
+func TestWaitingItemsMetricsCommandServesMetadataOnly(t *testing.T) {
+	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/jsz" || r.URL.Query().Get("streams") != "true" || r.URL.Query().Get("consumers") != "" {
+			t.Errorf("unexpected metadata request: %s", r.URL)
+		}
+		_, _ = io.WriteString(w, `{"now":"2026-12-29T12:00:00Z","account_details":[{"id":"STORE","stream_detail":[{"name":"KV_envoy_waiting_items","config":{"max_bytes":1000},"state":{"messages":1,"bytes":100,"first_ts":"2026-12-29T10:00:00Z"}}]}]}`)
+	}))
+	defer monitor.Close()
+	host, ports, err := testport.LoopbackPorts(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	binary := buildCLI(t, "envoy-infra")
+	process := cmdtest.Start(t, "waiting-items metrics", exec.Command(binary, "waiting-items-metrics", "--monitor", monitor.URL, "--account", "STORE", "--listen", address))
+	text := testwait.Until(t, "the metrics command to serve", func() (string, bool) {
+		response, err := http.Get("http://" + address + "/metrics")
+		if err != nil {
+			return err.Error(), false
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		return string(body), err == nil && response.StatusCode == http.StatusOK
+	})
+	for _, line := range []string{"envoy_waiting_items_messages 1\n", "envoy_waiting_items_bytes 100\n", "envoy_waiting_items_oldest_age_seconds 7200\n"} {
+		if !strings.Contains(text, line) {
+			t.Errorf("metrics lack %q:\n%s", line, text)
+		}
+	}
+	process.Terminate(t)
+	process.WaitExit(t, "SIGTERM")
+	var stderr bytes.Buffer
+	wrong := exec.Command(binary, "waiting-items-metrics", "--monitor", monitor.URL, "--listen", address)
+	wrong.Stderr = &stderr
+	var exit *exec.ExitError
+	if err := wrong.Run(); !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(stderr.String(), "--account") {
+		t.Fatalf("wrong input: %v; stderr %q", err, stderr.String())
 	}
 }
