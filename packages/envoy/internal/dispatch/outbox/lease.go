@@ -87,6 +87,7 @@ var publisherHoldOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Se
 
 type timerClock interface {
 	NewTimer(time.Duration) clock.Timer
+	Sleep(context.Context, time.Duration) error
 	WithTimeout(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	Now() time.Time
 }
@@ -338,12 +339,7 @@ func (o *Outbox) Run(ctx context.Context) {
 		end := o.publish(publishing, hold)
 		o.probeBeforeHold = end == natsLost
 		if end == priorSendsUnread {
-			retry := o.clock.NewTimer(holdRetry)
-			select {
-			case <-publishing.Done():
-			case <-retry.C():
-			}
-			retry.Stop()
+			_ = o.clock.Sleep(publishing, holdRetry)
 		}
 	}
 }

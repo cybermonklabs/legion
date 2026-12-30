@@ -74,6 +74,12 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -554,6 +560,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -929,6 +941,12 @@
     "kind": "dispatch",
     "operation": "stored-publish",
     "subject": "notifications.envoy.takeover.r1.s0.a1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
     "crosses": true
   },
   {

@@ -53,6 +53,11 @@ func Answered(t testing.TB, options ...ConnectOption) []ConnectOption {
 	return bustest.Answered(t, options...)
 }
 
+func Held(t testing.TB, options ...ConnectOption) []ConnectOption {
+	t.Helper()
+	return bustest.Held(t, options...)
+}
+
 func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOption {
 	t.Helper()
 	return bustest.AnsweredOnTheWallClock(t, options...)
@@ -63,6 +68,12 @@ type NoBatches = bustest.NoBatches
 func Close(t testing.TB, client *Client) {
 	t.Helper()
 	bustest.Close(t, client)
+}
+
+// ProvisionKeptNotices is internal/bus/bustest.ProvisionKeptNotices: the kept-notices stream and
+// Dispatch's durable, made from their declared row as the topology Job makes them.
+func ProvisionKeptNotices(js natsgo.JetStreamContext, replicas int) error {
+	return bustest.ProvisionKeptNotices(js, replicas)
 }
 
 // ConnectFixture is internal/bus/bustest.Connect: a connection marked as a fixture's, on which the

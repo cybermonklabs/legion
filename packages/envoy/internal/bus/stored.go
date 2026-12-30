@@ -456,7 +456,10 @@ func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, S
 }
 
 type leaderStreamInfo struct {
-	Total *int `json:"total"`
+	Total  *int `json:"total"`
+	Config struct {
+		Replicas int `json:"num_replicas"`
+	} `json:"config"`
 	State struct {
 		LastSeq  uint64            `json:"last_seq"`
 		LastTime time.Time         `json:"last_ts"`
@@ -500,7 +503,7 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 		eventline.APIErrorCode("Client.leaderStreamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
-	if err := answeredByLeader(info.Cluster); err != nil {
+	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	return info, nil
