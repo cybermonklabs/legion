@@ -1843,7 +1843,7 @@ test.each(["Answer", "Reply"] as const)(
         await refusal.promise.catch(() => undefined);
       });
       expect(await within(form).findByRole("alert")).toHaveTextContent(
-        action === "Answer" ? "Dispatch refused this send." : "Could not post your reply."
+        "Dispatch refused this send."
       );
       await afterFrameAndTasks();
       expect(rowIds()).toEqual([id, next.id]);
@@ -12315,7 +12315,7 @@ test("a thread Reply keeps its focus and remounted refusal, and its pane keeps t
     });
     await waitFor(() =>
       expect(within(shortRow("reply:ask-done")).getByRole("alert")).toHaveTextContent(
-        "Could not post your reply."
+        "Dispatch refused this comment."
       )
     );
     expect(selectedIds()).toEqual(["ask-b"]);
@@ -12323,7 +12323,7 @@ test("a thread Reply keeps its focus and remounted refusal, and its pane keeps t
     await user.click(shortRow("reply:ask-done"));
     await waitFor(() => expect(selectedIds()).toEqual(["reply:ask-done"]));
     const refused = await within(screen.getByTestId("inbox-pane")).findByRole("alert");
-    expect(refused).toHaveTextContent("Could not post your reply.");
+    expect(refused).toHaveTextContent("Dispatch refused this comment.");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
 

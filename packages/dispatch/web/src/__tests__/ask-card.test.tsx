@@ -1388,6 +1388,30 @@ test("a refused question back says Dispatch's own reason, with Retry, and keeps 
   }
 });
 
+test("a refused reply to a settled question says Dispatch's own reason, with Retry, and keeps its words", async () => {
+  const user = userEvent.setup();
+  const createComment = answerIssueComments().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: PROJECT_CLOSED })
+  );
+  const input = answered(ask({ options: [{ label: "Ship" }] }), ["Ship"]);
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await user.click(await view.findByRole("textbox", { name: "Reply" }));
+    await user.paste("Raise it");
+    await user.click(view.getByRole("button", { name: "Reply" }));
+
+    const alert = await view.findByRole("alert");
+    expect(alert).toHaveTextContent(PROJECT_CLOSED);
+    expect(alert).not.toHaveTextContent("Could not post your reply.");
+    expect(view.getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an approval-kind ask names the reason Request changes needs, focuses its field, and says why Answer is dead", async () => {
   const user = userEvent.setup();
   const submitted: AnswerAskInput[] = [];

@@ -1413,7 +1413,7 @@ test.each(["listed", "kept"] as const)(
 function askRefusalKept(pane: HTMLElement): void {
   expect(rowIds()).toEqual([NEXT]);
   expect(screen.getByTestId("inbox-pane")).toBe(pane);
-  expect(within(pane).getByRole("alert").textContent).toContain("Could not post your reply.");
+  expect(within(pane).getByRole("alert").textContent).toContain("Dispatch refused this reply.");
   expect(within(pane).getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
   expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
 }
