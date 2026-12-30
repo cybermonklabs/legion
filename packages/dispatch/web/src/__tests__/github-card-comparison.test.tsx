@@ -489,9 +489,12 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         await at(11_900);
         fake.updatePull(A, 'open');
         act(() => window.dispatchEvent(new Event('focus')));
+        await tick(0);
+        const pull = fake.hits.find((hit) => hit.path === PULL_PATH && hit.at >= started + 11_900);
+        if (!baseline) expect(pull?.at).toBeLessThan(started + 12_000);
         await at(17_000);
         adjacentReads = {
-          pull: fake.hits.find((hit) => hit.path === PULL_PATH && hit.at >= started + 11_900)?.at,
+          pull: pull?.at,
           checks: listReads().find((hit) => hit.at >= started + 11_900)?.at,
         };
         break;
