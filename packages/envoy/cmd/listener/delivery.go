@@ -327,10 +327,6 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			message.finalize(false)
 			return
 		}
-		if strings.HasPrefix(msg.Subject, contracts.PrivatePrefix) {
-			endPrivateEvent(cfg, message, msg.Subject)
-			return
-		}
 		if durableLaneRefused(cfg, message) {
 			return
 		}
@@ -345,6 +341,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 		case durableAcknowledge:
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
+			}
+			if strings.HasPrefix(msg.Subject, contracts.PrivatePrefix) {
+				endPrivateEvent(cfg, message, msg.Subject)
+				return
 			}
 			message.finalize(false)
 			return

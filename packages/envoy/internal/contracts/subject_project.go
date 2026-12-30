@@ -222,6 +222,11 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
 }
 
+func PrivateRecordFilter(topic string) (string, bool) {
+	filter, ends := appendPrivateRecordFilter(nil, nil, topic)
+	return string(filter), len(ends) != 0
+}
+
 func SubjectProject(subject string) (project, repo string, ok bool) {
 	if private, wrapped, isPrivate := SplitPrivate(subject); isPrivate {
 		if strings.HasPrefix(wrapped, DispatchRecordTopicPrefix) {

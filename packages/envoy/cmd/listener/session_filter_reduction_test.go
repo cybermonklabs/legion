@@ -177,8 +177,8 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 }
 
 // TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact holds each filter list a session's
-// follows give: the reduction of the follows as they are, and beside it each own subject that no
-// follow contains.
+// follows give: the reduction of the follows as they are, the private forms of each that reaches
+// Dispatch's events or records, and beside them each own subject that no follow contains.
 func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testing.T) {
 	t.Parallel()
 	const session = "ses_own_forms"

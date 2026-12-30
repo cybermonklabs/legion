@@ -1361,7 +1361,8 @@ role messages through three durable consumers per project.
 - `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
   the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on,
   and the issue events and those two project events of its own project under `private.<project>.`.
-- `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject.
+- `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject,
+  and, with unscoped intake, the wakes of its own project on `private.<project>.notifications.legion.wake`.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
 
