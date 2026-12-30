@@ -1,7 +1,9 @@
 package nativeclient
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +38,7 @@ func (r *followRun) losesTheListAgain() {
 
 func TestFollows_FO5_TheLibrarySavesTheMarkBeforeEitherWayOn(t *testing.T) {
 	t.Parallel()
-	for _, saved := range []followed{{}, savedList(10, topicC)} {
+	for _, saved := range []followRecord{{}, savedList(10, topicC)} {
 		start, next := "list start", "asks the host"
 		if saved.at != nil {
 			start, next = "list start, on l1:10", "list start, whole [c], on l1:10"
@@ -246,7 +248,7 @@ func TestFollows_FO5_TheQuestionToTheHostStands(t *testing.T) {
 		seq  uint64
 	}{
 		"a marked start without a saved list": {func(t *testing.T) *followRun {
-			r := runsWith(t, followed{wasAsked: true})
+			r := runsWith(t, followRecord{wasAsked: true})
 			r.brings("list start")
 			r.hears(changedList("l1", 20))
 			return r
@@ -311,7 +313,7 @@ func TestFollows_FO5_TheQuestionToTheHostStands(t *testing.T) {
 
 func TestFollows_FO5_ANewSessionHasNoMark(t *testing.T) {
 	t.Parallel()
-	r := &followRun{t, newFollows(followSearchLimits(), true, followed{}, nil), boxStart}
+	r := &followRun{t, newFollows(me, followSearchLimits(), true, followRecord{}, nil), boxStart}
 	r.f.connect(true, r.now)
 	r.brings("list start, new")
 	r.hears(noList())
@@ -495,7 +497,7 @@ func TestFollows_LO11_ALowerListWithoutASignInKeepsTheFirstList(t *testing.T) {
 
 func TestFollows_LO10_AnOldLogsCopyKeepsTheFirstList(t *testing.T) {
 	t.Parallel()
-	r := runsWith(t, followed{})
+	r := runsWith(t, followRecord{})
 	r.brings("list start")
 	r.hears(storedList("l2", 6, topicC))
 	r.brings("save l2:6 [c]")
@@ -531,7 +533,7 @@ func TestFollows_LO11_ALowerWholeListKeepsTheFirstList(t *testing.T) {
 
 func TestFollows_FO6_ALaterSaveHoldsUpNoSignIn(t *testing.T) {
 	t.Parallel()
-	r := runsWith(t, followed{wasAsked: true}, markedChange())
+	r := runsWith(t, followRecord{wasAsked: true}, markedChange())
 	r.brings("list start")
 	r.hears(changedList("l1", 12))
 	r.hostGivesTheMarkedFollow()
@@ -544,7 +546,7 @@ func TestFollows_FO6_ALaterSaveHoldsUpNoSignIn(t *testing.T) {
 
 func TestFollows_FO6_ASlowAnswerAndItsRepeatTellOnce(t *testing.T) {
 	t.Parallel()
-	r := runsWith(t, followed{wasAsked: true}, markedChange())
+	r := runsWith(t, followRecord{wasAsked: true}, markedChange())
 	r.brings("list start")
 	slow, answer := r.f.call.number, changedList("l1", 12)
 	r.now = r.now.Add(5 * time.Second)
@@ -587,5 +589,114 @@ func TestFollows_HB5_AFollowInLaterWaitsADayAtMost(t *testing.T) {
 		r.brings("a waits for 23h59m59.999s")
 		r.now = r.now.Add(time.Millisecond)
 		r.brings("list add a, on l1:12")
+	}
+}
+
+func TestFollows_FO5_ASecondLossAnswersNoFollowOfTheFirstWholeList(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, followRecord{})
+	r.brings("list start")
+	r.hears(noList())
+	r.brings("save marked")
+	r.saves()
+	r.brings("asks the host")
+	r.f.hostList([]followChange{hostChange(topicA, false, 40)}, true, r.now)
+	r.brings("list start, whole [a]")
+	r.hears(changedList("l1", 12))
+	r.brings("save l1:12 []", "list start, on l1:12")
+	r.saves()
+	r.hears(noList())
+	r.brings("list start, whole [], on l1:12")
+	r.hears(storedList("l1", 13))
+	r.brings("save l1:13 []", "list add a, on l1:13")
+	r.saves()
+	r.hears(storedList("l1", 14, topicA))
+	r.brings("save l1:14 [a], followed a #40")
+}
+
+func TestFollows_FO6_AMarkedStartAsksTheHostAlsoWhileItsListWaits(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the save fails %t", fails), func(t *testing.T) {
+			t.Parallel()
+			saved := savedList(10, topicC)
+			saved.wasAsked = true
+			r := runsWith(t, saved)
+			r.brings("list start, on l1:10")
+			r.hears(changedList("l1", 11, topicC))
+			r.brings("save l1:11 [c]", "list start, on l1:11")
+			if fails {
+				r.f.isPutOff(r.f.news[0].number, r.now)
+			} else {
+				r.saves()
+			}
+			r.hears(changedList("l2", 15))
+			r.brings("asks the host")
+			r.f.hostList([]followChange{hostChange(topicC, false, 40)}, true, r.now)
+			if fails {
+				r.now = r.now.Add(5 * time.Second)
+				r.brings("save l1:11 [c]")
+				r.saves()
+			}
+			r.brings("save l2:15 [], on c changed_elsewhere")
+			r.saves()
+			r.brings("list start, on l2:15")
+		})
+	}
+}
+
+func TestFollows_FO4_AHeartbeatsRemovalBringsNoTopicBackAfterGone(t *testing.T) {
+	t.Parallel()
+	for _, stay := range []uint64{0, 7} {
+		t.Run(fmt.Sprint("in the stay ", stay), func(t *testing.T) {
+			t.Parallel()
+			r := followsNone(t, stay, topicC, topicB)
+			r.f.next(r.now)
+			r.beats("l2", 5, namesGone(topicC))
+			r.brings("save l1:11 [], " + cGone)
+			r.saves()
+			r.hears(changedIn(stay, 6, topicB))
+			r.brings("save l2:6 [b], on b changed_elsewhere", "list start, on l2:6")
+		})
+	}
+}
+
+func TestFollows_FO5_WhatAWaitingSaveAnswersIsNoChangeAnyMore(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		ends   bool
+		answer native.SessionListResult
+		whole  string
+		says   func(wish string) string
+	}{
+		"a follow that is stored": {false, storedList("l1", 12, topicC, topicA), "[c a]", func(wish string) string { return "save l1:12 [c a], " + wish }},
+		"a follow that is refused": {false, func() native.SessionListResult {
+			a := storedList("l1", 12, topicC)
+			a.Refused = []native.SessionTopicRefusal{{Topic: topicA, Reason: "list_full"}}
+			return a
+		}(), "[c]", func(wish string) string {
+			return "save l1:12 [c], " + strings.Replace(wish, "followed", "list_full", 1)
+		}},
+		"an end that is stored": {true, storedList("l1", 12, topicC), "[c]", func(wish string) string { return "save l1:12 [c], " + wish }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			r.f.listWasAsked = true
+			wish := r.wishes(topicA, run.ends)
+			given := *r.f.pending(topicA)
+			r.f.next(r.now)
+			r.hears(run.answer)
+			r.brings(run.says(wish))
+			r.beats("l1", 0)
+			r.brings("list on l1:12")
+			r.hears(noListIn(7))
+			r.brings("asks the host")
+			r.f.hostList([]followChange{hostChange(topicC, false, 40), given}, true, r.now)
+			r.brings("list start, whole " + run.whole + ", since the move 7, on l1:12")
+			if c := r.f.pending(topicA); c != nil {
+				t.Errorf("%+v waits, and a save that is out answers it", *c)
+			}
+		})
 	}
 }

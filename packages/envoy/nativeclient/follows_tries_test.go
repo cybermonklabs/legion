@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,7 +139,7 @@ func TestFollows_Tries_ANamedWaitOutlivesTheAnswerToAnotherTry(t *testing.T) {
 
 func TestFollows_Tries_TheHostsListWaitsForANamedWait(t *testing.T) {
 	t.Parallel()
-	r := runsWith(t, followed{})
+	r := runsWith(t, followRecord{})
 	r.brings("list start")
 	first := r.f.call.number
 	r.now = r.now.Add(5 * time.Second)
@@ -296,4 +297,281 @@ func TestFollows_Tries_AShortWaitOfTheEarlierTryCutsNoPauseOfTheLaterOne(t *test
 	r.brings()
 	r.now = r.now.Add(time.Millisecond)
 	r.brings("list add a b, on l1:11")
+}
+
+func asksWhileASignInIsOut(t *testing.T) (r *followRun, signIn uint64) {
+	t.Helper()
+	r = signedInWith(t, topicC)
+	r.beats("l1", 9)
+	r.brings("list on l1:11")
+	query := r.f.call.number
+	r.beats("l1", 9, wantsNames)
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list start, on l1:11")
+	signIn = r.f.call.number
+	r.hearsOf(query, changedList("l1", 9, topicC))
+	r.brings("asks the host")
+	return r, signIn
+}
+
+func TestFollows_LO12_NoTryPassesTheQuestionToTheHost(t *testing.T) {
+	t.Parallel()
+	t.Run("the host needs a minute", func(t *testing.T) {
+		t.Parallel()
+		r, _ := asksWhileASignInIsOut(t)
+		for _, pause := range []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second} {
+			r.now = r.now.Add(pause)
+			r.brings()
+			if at := r.f.wake(r.now); !at.IsZero() {
+				t.Fatalf("the library wakes after %s, and only the host can go on", at.Sub(r.now))
+			}
+		}
+		r.f.hostList(nil, true, r.now)
+		r.brings("save l1:9 [c]", "list start, on l1:9")
+	})
+	t.Run("the host answers at once", func(t *testing.T) {
+		t.Parallel()
+		r, _ := asksWhileASignInIsOut(t)
+		r.f.hostList(nil, true, r.now)
+		r.brings("save l1:9 [c]", "list start, on l1:9")
+	})
+	t.Run("the sign-in that is out is stored late", func(t *testing.T) {
+		t.Parallel()
+		r, signIn := asksWhileASignInIsOut(t)
+		r.hearsOf(signIn, storedList("l1", 15, topicC))
+		r.brings()
+		if r.f.mail().reads {
+			t.Error("mail is read, and the host has not answered yet")
+		}
+		r.f.hostList(nil, true, r.now)
+		r.brings("save l1:9 [c]", "list start, on l1:9")
+		r.saves()
+		r.hears(changedList("l1", 15, topicC))
+		r.brings("save l1:15 [c]", "list start, on l1:15")
+	})
+	t.Run("a save holds the next list", func(t *testing.T) {
+		t.Parallel()
+		r, _ := asksWhileASignInIsOut(t)
+		c := hostChangeMarked(topicB, 40)
+		r.f.hostList([]followChange{c}, true, r.now)
+		r.brings("save l1:9 [c], on b changed_elsewhere")
+		r.now = r.now.Add(time.Minute)
+		r.brings()
+		r.saves()
+		r.brings("list start, on l1:9")
+	})
+}
+
+func TestFollows_FO18_TheEndWaitsForASignInThatWasGivenUp(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		passes func(r *followRun, signIn uint64)
+		end    string
+	}{
+		"it is stored": {func(r *followRun, signIn uint64) { r.hearsOf(signIn, storedList("l1", 15, topicC)) }, "list end l1:15"},
+		"its connection breaks": {func(r *followRun, _ uint64) {
+			r.f.disconnect()
+			r.f.connect(false, r.now)
+		}, "list end l1:9"},
+		"its rights are gone": {func(r *followRun, _ uint64) {
+			r.f.disconnect()
+			r.f.renewed("other rights", r.now)
+			r.f.connect(true, r.now)
+		}, "list end l1:9"},
+		"no answer comes": {func(r *followRun, _ uint64) { r.now = r.now.Add(20 * time.Second) }, "list end l1:9"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, signIn := asksWhileASignInIsOut(t)
+			r.f.end(r.now.Add(20 * time.Second))
+			r.brings()
+			run.passes(r, signIn)
+			r.brings(run.end)
+		})
+	}
+}
+
+func TestFollows_FO17_ANewerFollowWaitsForTheTimeInLaterToo(t *testing.T) {
+	t.Parallel()
+	for _, newest := range []bool{false, true} {
+		r := signedInWith(t, topicC)
+		first := r.wishes(topicA, false)
+		r.brings("list add a, on l1:11")
+		r.now = r.now.Add(time.Second)
+		second := r.wishes(topicA, newest)
+		r.hears(inLater(storedList("l1", 12, topicC), topicA))
+		if newest {
+			r.brings("save l1:12 [c]", "list remove a, on l1:12")
+			continue
+		}
+		r.brings("save l1:12 [c]")
+		r.saves()
+		r.now = r.now.Add(30*time.Second - time.Millisecond)
+		r.brings()
+		r.now = r.now.Add(time.Millisecond)
+		r.brings("list add a, on l1:12")
+		r.hears(storedList("l1", 13, topicC, topicA))
+		r.brings("save l1:13 [c a], " + first + ", " + second)
+	}
+}
+
+func TestFollows_FO17_AShortTimeInLaterCountsAsASecond(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	a := inLater(storedList("l1", 12, topicC), topicA)
+	a.Later.RetryAfterMs = 10
+	r.hears(a)
+	r.brings("save l1:12 [c]")
+	r.saves()
+	r.now = r.now.Add(time.Second - time.Millisecond)
+	r.brings()
+	r.now = r.now.Add(time.Millisecond)
+	r.brings("list add a, on l1:12")
+}
+
+func TestFollows_FO7_EndsThatAreTooLongTogetherGoInSeveralCalls(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	var ends []string
+	for n := range 5 {
+		ends = append(ends, r.wishes(fmt.Sprintf("notifications.e%d", n), true))
+	}
+	followed := r.wishes(topicA, false)
+	tooLong := func() { r.isRefused(native.SessionCallRefusalListTooLarge, 0) }
+	r.brings("list add a, remove e0 e1 e2 e3 e4, on l1:11")
+	tooLong()
+	r.brings("list remove e0 e1 e2 e3 e4, on l1:11")
+	tooLong()
+	r.brings("list remove e0 e1, on l1:11")
+	r.hears(storedList("l1", 12, topicC))
+	r.brings("save l1:12 [c], "+strings.Join(ends[:2], ", "), "list remove e2 e3, on l1:12")
+	r.saves()
+	r.hears(storedList("l1", 13, topicC))
+	r.brings("save l1:13 [c], "+strings.Join(ends[2:4], ", "), "list remove e4, on l1:13")
+	r.saves()
+	r.hears(storedList("l1", 14, topicC))
+	r.brings("save l1:14 [c], "+ends[4], "list add a, on l1:14")
+	r.saves()
+	r.hears(storedList("l1", 15, topicC, topicA))
+	r.brings("save l1:15 [c a], " + followed)
+	r.saves()
+	for n := range 3 {
+		r.wishes(fmt.Sprintf("notifications.f%d", n), true)
+	}
+	r.brings("list remove f0 f1 f2, on l1:15")
+}
+
+func TestFollows_FO7_OnlyAFollowThatIsTooLongAloneIsDropped(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	first := r.wishes(topicA, false)
+	second := r.wishes(topicB, false)
+	third := r.wishes(topicD, false)
+	ended := r.wishes(topicC, true)
+	tooLong := func() { r.isRefused(native.SessionCallRefusalListTooLarge, 0) }
+	r.brings("list add a b d, remove c, on l1:11")
+	tooLong()
+	r.brings("list remove c, on l1:11")
+	r.hears(storedList("l1", 12))
+	r.brings("save l1:12 [], "+ended, "list add a, on l1:12")
+	r.saves()
+	r.hears(storedList("l1", 13, topicA))
+	r.brings("save l1:13 [a], "+first, "list add b, on l1:13")
+	r.saves()
+	tooLong()
+	r.brings("save "+strings.Replace(second, "followed", native.SessionCallRefusalListTooLarge, 1), "list add d, on l1:13")
+	r.saves()
+	r.hears(storedList("l1", 14, topicA, topicD))
+	r.brings("save l1:14 [a d], " + third)
+}
+
+func TestFollows_FO7_WhatIsNamedAsSavedMakesNoFollowTooLong(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicA, topicB, topicC)
+	r.beats("l1", 11, namesGone(topicA, topicB, topicC))
+	r.f.next(r.now)
+	followed := r.wishes(topicD, false)
+	r.saves()
+	tooLong := func() { r.isRefused(native.SessionCallRefusalListTooLarge, 0) }
+	r.brings("list add d, saved a b c, on l1:11")
+	tooLong()
+	r.brings("list saved a b c, on l1:11")
+	tooLong()
+	r.brings("list saved a, on l1:11")
+	r.hears(withoutTopic(storedList("l1", 12), topicB, topicC))
+	r.brings("save l1:12 []", "list saved b, on l1:12")
+	r.saves()
+	r.hears(withoutTopic(storedList("l1", 13), topicC))
+	r.brings("save l1:13 []", "list saved c, on l1:13")
+	r.saves()
+	r.hears(storedList("l1", 14))
+	r.brings("save l1:14 []", "list add d, on l1:14")
+	r.saves()
+	r.hears(storedList("l1", 15, topicD))
+	r.brings("save l1:15 [d], " + followed)
+}
+
+func TestFollows_FO14_ARefusalUnderANewerWishWaitsForItsAnswer(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t)
+	first := r.wishes(topicC, false)
+	r.brings("list add c, on l1:11")
+	second := r.wishes(topicC, false)
+	refused := func(seq uint64) native.SessionListResult {
+		a := storedList("l1", seq)
+		a.Refused = []native.SessionTopicRefusal{{Topic: topicC, Reason: closedWord}}
+		return a
+	}
+	r.hears(refused(12))
+	r.brings("save l1:12 []", "list add c, on l1:12")
+	r.saves()
+	r.hears(refused(13))
+	r.brings("save l1:13 [], " + strings.ReplaceAll(first+", "+second, "followed", closedWord))
+}
+
+func TestFollows_FO18_TheAnswerToASignInThatWasGivenUpEndsNoWaitForTheNewerOne(t *testing.T) {
+	t.Parallel()
+	r, given := asksWhileASignInIsOut(t)
+	r.f.hostList(nil, true, r.now)
+	r.brings("save l1:9 [c]", "list start, on l1:9")
+	newer := r.f.call.number
+	r.f.end(r.now.Add(20 * time.Second))
+	r.hearsOf(given, storedList("l1", 15, topicC))
+	r.brings()
+	r.hearsOf(newer, storedList("l1", 16, topicC))
+	r.brings("list end l1:16")
+}
+
+func TestFollows_FO18_TheAnswerToTheNewerSignInEndsTheWaitForTheOneThatWasGivenUp(t *testing.T) {
+	t.Parallel()
+	r, _ := asksWhileASignInIsOut(t)
+	r.f.hostList(nil, true, r.now)
+	r.brings("save l1:9 [c]", "list start, on l1:9")
+	newer := r.f.call.number
+	r.f.end(r.now.Add(20 * time.Second))
+	r.brings()
+	r.hearsOf(newer, storedList("l1", 16, topicC))
+	r.brings("list end l1:16")
+}
+
+func TestFollows_LO2_AnotherLogsSignInTakesThePlaceOfAQuerysRepeat(t *testing.T) {
+	t.Parallel()
+	for name, hears := range map[string]func(r *followRun){
+		"a heartbeat": func(r *followRun) { r.beats("l2", 3) },
+		"a live copy": func(r *followRun) { r.f.otherLog("l2") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			r.beats("l1", 9)
+			r.brings("list on l1:11")
+			hears(r)
+			r.now = r.now.Add(5*time.Second - time.Millisecond)
+			r.brings()
+			r.now = r.now.Add(time.Millisecond)
+			r.brings("list start")
+		})
+	}
 }

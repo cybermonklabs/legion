@@ -15,7 +15,7 @@ type coreRead struct {
 }
 
 type coreDisk struct {
-	list    followed
+	list    followRecord
 	changes []followChange
 	record  string
 	missing []coverageWord
@@ -37,9 +37,9 @@ type coreCase struct {
 	given    []boxItem
 }
 
-func coreSaved(seq uint64) followed {
+func coreSaved(seq uint64) followRecord {
 	base := listAt(seq)
-	return followed{at: &base, topics: []string{topicA}}
+	return followRecord{followed: followed{at: &base, topics: []string{topicA}}}
 }
 
 func coreList(status string, seq uint64) native.SessionListResult {
@@ -52,7 +52,7 @@ func coreGapPage(through uint64, gap native.SessionMailPageGap, seqs ...uint64) 
 	return p
 }
 
-func newCoreCase(t *testing.T, saved followed) *coreCase {
+func newCoreCase(t *testing.T, saved followRecord) *coreCase {
 	t.Helper()
 	w := &coreCase{t: t, now: at("10:00:00"), disk: coreDisk{list: saved}}
 	w.starts()
@@ -70,7 +70,7 @@ func signedCore(t *testing.T) *coreCase {
 
 func (w *coreCase) starts() {
 	w.t.Helper()
-	list := newFollows(followSearchLimits(), false, w.disk.list, slices.Clone(w.disk.changes))
+	list := newFollows(me, followSearchLimits(), false, w.disk.list, slices.Clone(w.disk.changes))
 	w.c = newMailCore(list, newInbox(me, searchLimits()), newCoverage(at("10:00:00"), w.disk.record))
 	w.save = nil
 	w.connects("ours")
@@ -175,9 +175,7 @@ func (w *coreCase) persist() {
 	n := w.save
 	w.save = nil
 	if n.list != nil {
-		wasAsked := w.disk.list.wasAsked
-		w.disk.list = *n.list
-		w.disk.list.wasAsked, w.disk.list.context = wasAsked, ""
+		w.disk.list.followed = *n.list
 	}
 	if n.listWasAsked {
 		w.disk.list.wasAsked = true
@@ -373,7 +371,7 @@ func TestMailCore_FO26_ALossIsToldWithoutAListToCompare(t *testing.T) {
 	t.Parallel()
 	for _, run := range []string{"no saved list", "a list of another stay"} {
 		t.Run(run, func(t *testing.T) {
-			saved := followed{}
+			saved := followRecord{}
 			if run == "a list of another stay" {
 				saved = coreSaved(90)
 				saved.cameBy = 5
@@ -393,7 +391,7 @@ func TestMailCore_FO26_ALossIsToldWithoutAListToCompare(t *testing.T) {
 
 func TestMailCore_FO26_ARestartKeepsTheStartOfTheLoss(t *testing.T) {
 	t.Parallel()
-	w := newCoreCase(t, followed{})
+	w := newCoreCase(t, followRecord{})
 	w.now = at("10:00:05")
 	w.answer(coreList(native.SessionListStatusStored, 100))
 	w.persist()
@@ -859,4 +857,38 @@ func TestMailCore_RD11_TheReadAfterARecoveryWaitsForNoFreeSlot(t *testing.T) {
 	w.hasGiven(nameOf(1), nameOf(2))
 	w.handles(nameOf(1))
 	w.hasGiven(nameOf(1), nameOf(2), nameOf(3))
+}
+
+func TestMailCore_RD4_OnlyTheMessageThatWasPutOffAndWhatStandsBehindItWait(t *testing.T) {
+	t.Parallel()
+	for name, readsAgain := range map[string]func(w *coreCase){
+		"after a new connection": func(w *coreCase) { w.reconnects("ours") },
+		"after a recovery": func(w *coreCase) {
+			w.c.list.beats(followBeat{list: listNumber{listAt(100).LogID, 0}, answers: w.c.list.answers}, w.now)
+			w.pump()
+			w.recovers()
+			w.answer(coreList(native.SessionListStatusStored, 120))
+			w.persist()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCore(t)
+			w.hears(2)
+			w.page(pageOf(2, 2))
+			w.c.said(nameOf(2), w.given[0].given, boxNotNow, native.SessionRefuseReason{}, w.now)
+			w.pump()
+			readsAgain(w)
+			gap := caseGap(1)
+			w.page(coreGapPage(3, gap, 1, 2, 3))
+			atOnce := []string{nameOf(2), gapKey(gap.GapID), nameOf(1)}
+			w.hasGiven(atOnce...)
+			w.handles(gapKey(gap.GapID))
+			w.handles(nameOf(1))
+			w.passes(5*time.Second - time.Nanosecond)
+			w.hasGiven(atOnce...)
+			w.passes(time.Nanosecond)
+			w.hasGiven(append(atOnce, nameOf(2), nameOf(3))...)
+		})
+	}
 }

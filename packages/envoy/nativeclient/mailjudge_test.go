@@ -488,3 +488,12 @@ func TestMailJudge_NF1_NoFormatIsRoundedOrCutOnTheWire(t *testing.T) {
 		}
 	}
 }
+
+func TestMailJudge_NF1_AFractionIsNoNewerFormat(t *testing.T) {
+	t.Parallel()
+	c := judgeCopy(1)
+	c.Body = `{"format":1.5}`
+	if f := mailJudge(me, nil)(c); f == nil || f.reason.Kind != native.RefuseKindUnreadable || f.silent {
+		t.Fatalf("the format 1.5 is judged %+v, want %s", f, native.RefuseKindUnreadable)
+	}
+}

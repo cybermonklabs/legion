@@ -24,6 +24,9 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, st
 		case slices.Contains(stored, t):
 			delete(f.removals, t)
 		case has.takenOff[t] != "":
+			if list.logID != r.list.logID || r.isOlderThan(list) {
+				r.list = list
+			}
 		case r.isTold && saves >= r.saves, holds && r.isOlderThan(list):
 			delete(f.removals, t)
 		case holds:
@@ -58,7 +61,7 @@ func (f *follows) undecided(takenOff map[string]string) map[string]string {
 
 func (f *follows) isRemoved(topic string) bool {
 	r := f.removals[topic]
-	return r != nil && r.isTold && f.latest.takenOff[topic] != ""
+	return r != nil && r.isTold
 }
 
 func (f *follows) isBack(n *followNews) bool {
@@ -95,7 +98,7 @@ func (f *follows) endedBy(removals []*followRemoval) (ended []followAnswer) {
 			}
 			for _, wish := range append(slices.Clone(c.before), *c) {
 				if wish.isMarked() {
-					ended = append(ended, followAnswer{topic: wish.topic, number: wish.number})
+					ended = append(ended, followAnswer{topic: wish.topic, number: wish.number, isRemoved: true})
 				}
 			}
 		}

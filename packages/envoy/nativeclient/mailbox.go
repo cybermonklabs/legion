@@ -32,6 +32,8 @@ type listNumber struct {
 	seq   uint64
 }
 
+type storeID struct{ store, id string }
+
 type liveCopy struct {
 	seenCopy
 	store  string
@@ -64,6 +66,8 @@ type mailbox struct {
 	number     spot
 	copies     []seenCopy
 	own        []spot
+	heard      map[storeID]uint64
+	shown      uint64
 	done       map[string]uint64
 	handled    *native.SessionHandled
 	answered   spot
@@ -76,7 +80,7 @@ type mailbox struct {
 }
 
 func newMailbox(session string) *mailbox {
-	return &mailbox{session: session, done: map[string]uint64{}}
+	return &mailbox{session: session, done: map[string]uint64{}, heard: map[storeID]uint64{}}
 }
 
 func (m *mailbox) connected() {
@@ -88,13 +92,19 @@ func (m *mailbox) moved(store string) bool {
 	if store == m.store {
 		return false
 	}
+	for _, c := range m.copies {
+		if c.id != "" {
+			m.notes(m.store, c.id, c.Seq)
+		}
+	}
+	for id, d := range m.done {
+		m.notes(m.store, id, d)
+		m.done[id] = 0
+	}
 	m.store, m.otherStore = store, false
 	m.connected()
 	m.copies, m.own, m.answered, m.stands, m.reach, m.sentMost = nil, nil, spot{}, spot{}, 0, 0
 	m.more, m.until = false, time.Time{}
-	for id := range m.done {
-		m.done[id] = 0
-	}
 	return true
 }
 
@@ -144,13 +154,16 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, open func(id 
 		return nextInLine
 	default:
 		m.hears(c.Seq)
+		if !known && c.id != "" {
+			m.hasNumber(c.store, c.id, c.Seq)
+		}
 	}
 	return dropped
 }
 
 func (m *mailbox) takes(c seenCopy) {
 	if d, done := m.done[c.id]; done {
-		m.done[c.id] = max(d, c.Seq)
+		m.done[c.id] = max(d, c.Seq, m.heard[storeID{m.store, c.id}])
 	}
 	at, found := slices.BinarySearchFunc(m.copies, c.Seq, func(have seenCopy, seq uint64) int { return cmp.Compare(have.Seq, seq) })
 	switch {
@@ -168,7 +181,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 		return nil, errNoMailbox
 	case after != nil && p.MailboxID != m.store:
 		return nil, errOtherStore
-	case after != nil && p.More && through.Seq <= *after:
+	case p.More && (after == nil && !named || after != nil && through.Seq <= *after):
 		return nil, errNoProgress
 	}
 	m.moved(p.MailboxID)
@@ -176,6 +189,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	if named && after == nil {
 		m.reading, m.number = readingStands, through
 		m.copies = slices.DeleteFunc(m.copies, func(c seenCopy) bool { return !open(c.id) && !m.isFinished(c) })
+		m.standsBelow(p)
 	}
 	if through.Seq > m.number.Seq {
 		m.number = through
@@ -205,8 +219,53 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	return fresh, nil
 }
 
+func (m *mailbox) pageIsDropped(p native.SessionMailPage, after *uint64) {
+	for _, c := range p.Copies {
+		if c.Session != m.session {
+			continue
+		}
+		m.hasNumber(p.MailboxID, c.MessageID, c.Seq)
+		if p.MailboxID == m.store {
+			m.hears(c.Seq)
+		}
+	}
+	if _, named := p.Through[m.session]; named && after == nil && p.MailboxID == m.store {
+		m.standsBelow(p)
+	}
+}
+
+func (m *mailbox) hasNumber(store, id string, seq uint64) {
+	if d, done := m.done[id]; done && store == m.store {
+		m.done[id] = max(d, seq)
+		return
+	}
+	m.notes(store, id, seq)
+}
+
+func (m *mailbox) notes(store, id string, seq uint64) {
+	h := storeID{store, id}
+	m.heard[h] = max(m.heard[h], seq)
+}
+
+func (m *mailbox) standsBelow(p native.SessionMailPage) {
+	low := p.Through[m.session].Seq + 1
+	if i := slices.IndexFunc(p.Copies, func(c native.SessionMailCopy) bool { return c.Session == m.session }); i >= 0 {
+		low = min(low, p.Copies[i].Seq)
+	}
+	if m.shown == 0 || low < m.shown {
+		m.shown = low
+	}
+	own := m.ownBelow(low)
+	if low <= m.answered.Seq {
+		m.answered = own
+	}
+	if low <= m.stands.Seq {
+		m.stands = own
+	}
+}
+
 func (m *mailbox) finished(id string, byHost bool) {
-	d := m.done[id]
+	d := max(m.done[id], m.heard[storeID{m.store, id}])
 	for _, c := range m.copies {
 		if c.id != id {
 			continue
@@ -261,6 +320,13 @@ func (m *mailbox) ownBelow(seq uint64) spot {
 	return spot{}
 }
 
+func (m *mailbox) numberOf(id string) uint64 {
+	if i := slices.IndexFunc(m.copies, func(c seenCopy) bool { return c.id == id }); i >= 0 {
+		return m.copies[i].Seq
+	}
+	return m.heard[storeID{m.store, id}]
+}
+
 func (m *mailbox) isWithin(at spot) bool {
 	if m.reading == noReading || at.Seq > m.number.Seq {
 		return false
@@ -290,6 +356,7 @@ func (m *mailbox) forget(reads bool) {
 		return true
 	})
 	m.own = slices.Delete(m.own, 0, max(0, len(m.own)-ownPlaces))
+	maps.DeleteFunc(m.heard, func(h storeID, seq uint64) bool { return h.store == m.store && seq <= m.number.Seq })
 	if reads {
 		return
 	}

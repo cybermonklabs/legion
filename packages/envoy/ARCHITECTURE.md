@@ -803,19 +803,37 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The host marks a waiting follow whose topic it had before, and the library uses that mark up only in the save that tells the agent of the loss, so a topic lost with its list is told also where no saved list proves it.
   All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
   The library keeps the last 256 places that it had finished itself and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
+  Where a receipt's answer and a page from the start cross, the lower place counts, since a restore may have set the service back: a message that comes twice is known by its id, and one below a place that no longer stands would never come.
+
+- Each call of a session of `nativeclient` about its topics changes one list that the service keeps for the session (`follows.go`, `follows_recovery.go`).
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
   So the loop hands on the answer to each of them until the call is over, and one that it gives up counts as answered with nothing.
+  What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
+  Once the host is asked for its topics, a sign-in that is out is given up, since its answer can be from before the list that waits for the host; it still names the list that an end of the session has to name.
+  The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
   That a list was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.
   Where the host does not know what its agent follows either, the save that says so empties the saved list and keeps its number, so a list that the service has after all is told topic by topic.
   The word that the host gives for a lost list, its topics or that it knows none, counts for the stay that the service named with the loss: once the session has moved, the host is asked again.
+  All that belongs to one loss of the list stands in one value that the next loss replaces, so the answer to a later whole list settles no follow that only an earlier one carried.
+  A new token counts only as long as the rights of the list stay those that it was fetched for.
+  The host keeps no name of the list that an end could use, so the end of a session names the newest list that an answer has named in this program.
+  It waits for a sign-in that is out, since the answer can bring another name, and never sends that sign-in again: a repeat would give the ended session a list.
+
+- What a session of `nativeclient` tells its host about its topics comes from comparing the service's list with the one that the host has saved.
+  The saved list counts as it will stand once the waiting saves are through (`willHave`): a save can fail and come again after the next answer, and what the host has by then would not show that a topic was lost.
+  An answer that waits for its save counts in the same way when the host gives its topics, since the host can still give a change that this save strikes.
+  Lists that wait behind one save are joined and the last one is compared, but a topic that one of them lacked is told as back all the same, since its messages were not copied for a while.
+  After a move the service names topics of the old path that no call carried, and it names them once, so the save of that answer already holds a follow for each one that has to wait and a notice for each refusal.
+  A list of another stay is not compared, so the library remembers what came with it without a word until the service says that the move brought it.
+  An older wish of the agent explains a difference only while a call that carried it may still have been taken: else the topic comes from another program, and the agent hears of it.
+  The session's own names and those of its subagents are told neither as taken on nor as taken off, since the service leaves them out of each list without a word.
   Where the service takes a topic off the list, the host's save of that word ends the agent's earlier follow of the topic in the same write, so no restart sends it again; a follow that the agent makes afterwards is a new wish.
-  The list in that save no longer has the topic either, and no older list brings it back, so a later start still hears it when another program follows the topic again.
+  The list in that save no longer has the topic either, and no list brings it back that is older than the newest one that named the removal, so a later start still hears it when another program follows the topic again.
+  Where no list is in force a heartbeat names no removal, so it does not show that the service has stopped telling of one.
   Only a list that the service has stored for a follow of the topic keeps it, whatever its log and its number, since leaving it out there would lose that follow without a word.
   Until that save is done the marked follow counts for nothing: it explains no difference of a list.
   The topic counts as off the saved list as soon as that save waits, so the library does not follow it again itself: the host's save says that it is gone, and only a new wish of the agent brings it back.
-  The host keeps no name of the list that an end could use, so the end of a session names the newest list that an answer has named in this program.
-  It waits for a sign-in that is out, since the answer can bring another name, and never sends that sign-in again: a repeat would give the ended session a list.
   Only a heartbeat that confirms the host's saved number and write advances the evidence times, since fan-out may not yet have read a newly stored list.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.

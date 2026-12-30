@@ -21,9 +21,10 @@ const (
 )
 
 type followDisk struct {
-	saved    followed
+	saved    followRecord
 	pending  map[string]followChange
 	followed map[string]bool
+	isGone   bool
 }
 
 type airList struct {
@@ -32,7 +33,22 @@ type airList struct {
 	at      time.Time
 	lost    bool
 	late    bool
-	asked   uint64
+	made    *native.SessionCallAnswer[native.SessionListResult]
+	carries []uint64
+	givenUp bool
+}
+
+func (w *followWorld) makes(c *airList) native.SessionCallAnswer[native.SessionListResult] {
+	if c.made == nil {
+		a := w.serves(c.request)
+		c.made = &a
+	}
+	return *c.made
+}
+
+type heardList struct {
+	at     native.SessionListBase
+	topics []string
 }
 
 type failedNews struct {
@@ -92,7 +108,15 @@ type followWorld struct {
 	air    *airList
 	early  *airList
 	beat   *followBeat
-	beatOf uint64
+	lists  []heardList
+	stored map[uint64]bool
+	tried  map[string]ownWish
+	brings map[string]ownWish
+	stay   uint64
+	goneIn uint64
+
+	heldRights string
+	isFresh    bool
 
 	wants    map[string]bool
 	foreign  map[string]bool
@@ -125,11 +149,11 @@ func followSearchLimits() followLimits {
 func newFollowWorld() *followWorld {
 	w := &followWorld{
 		now: boxStart, log: "l1", seq: 10, has: true, topics: []string{topicC}, takenOff: map[string]string{}, closed: map[string]bool{}, unjudged: map[string]bool{},
-		disk:     followDisk{saved: followed{topics: []string{topicC}}, pending: map[string]followChange{}, followed: map[string]bool{topicC: true}},
+		disk:     followDisk{saved: followRecord{followed: followed{topics: []string{topicC}}}, pending: map[string]followChange{}, followed: map[string]bool{topicC: true}},
 		room:     9,
 		removals: map[string]int{}, toldRemovals: map[string]int{},
 		wants: map[string]bool{topicC: true}, foreign: map[string]bool{}, told: map[string]int{},
-		write: callID(10), entries: map[uint64]string{10: callID(10)},
+		write: callID(10), entries: map[uint64]string{10: callID(10)}, context: "ours", foreignContext: "ours",
 		positions: map[native.SessionListBase][]string{{LogID: "l1", ListSeq: 10, Write: callID(10)}: {topicC}},
 	}
 	w.starts()
@@ -164,14 +188,22 @@ func (w *followWorld) starts() {
 	for i := range changes {
 		changes[i].since, changes[i].at, changes[i].told = w.now, time.Time{}, false
 	}
-	w.core, w.named = newFollows(followSearchLimits(), false, saved, changes), ""
+	w.core, w.named = newFollows(me, followSearchLimits(), false, saved, changes), ""
 	w.news, w.asked, w.air, w.early, w.beat, w.quiet, w.endedAt = nil, false, nil, nil, nil, time.Time{}, time.Time{}
+	w.lists, w.stored, w.token, w.heldRights, w.isFresh = nil, map[uint64]bool{}, false, "", true
+	w.tried, w.brings = map[string]ownWish{}, map[string]ownWish{}
+	for t, c := range w.disk.pending {
+		for _, old := range append(slices.Clone(c.before), c) {
+			w.tried[t] = w.tried[t].with(ownWish{follows: !old.ends, ends: old.ends})
+		}
+	}
 	if !w.has || w.wholeWanted {
 		for t := range w.foreign {
 			w.wants[t] = slices.Contains(saved.topics, t)
 		}
 	}
 	w.firstOwn, w.stands, w.isGone = listNumber{}, false, false
+	w.core.renewed(w.context, w.now)
 	w.core.connect(true, w.now)
 	w.pump()
 }
@@ -195,8 +227,9 @@ func (w *followWorld) pump() {
 			}
 		}
 		if n := due.news; !w.saveEvery && n != nil && n.list != nil && len(n.answered) == 0 && len(n.changes) == 0 && n.gap == nil && !n.listWasAsked && !n.listAskIsOver && len(n.takenOn) == 0 && len(n.takenOff) == 0 && maps.EqualFunc(n.list.leaves, w.disk.saved.leaves, slices.Equal) && slices.Equal(n.list.topics, w.disk.saved.topics) && n.list.leftOut == w.disk.saved.leftOut {
-			w.disk.saved, w.isGone = *n.list, false
-			w.disk.saved.wasAsked = w.core.listWasAsked
+			w.derives(*n)
+			w.endsUpTo(n.list.at)
+			w.keeps(*n.list)
 			w.core.isSaved(n.number, w.now)
 			due.news = nil
 		}
@@ -301,8 +334,27 @@ func (w *followWorld) hears(n followNews) {
 	}
 }
 
+func (w *followWorld) heardUpTo(at *native.SessionListBase) int {
+	return 1 + slices.IndexFunc(w.lists, func(l heardList) bool { return at != nil && l.at == *at })
+}
+
+func (w *followWorld) endsUpTo(at *native.SessionListBase) {
+	w.lists = w.lists[w.heardUpTo(at):]
+	if len(w.lists) == 0 {
+		w.brings = map[string]ownWish{}
+	}
+}
+
+func (w *followWorld) wasAway(n followNews, t string) bool {
+	if c, waits := w.disk.pending[t]; waits && !c.ends || slices.ContainsFunc(n.changes, func(c followChange) bool { return c.topic == t }) {
+		return false
+	}
+	return slices.Contains(n.list.topics, t) && slices.Contains(w.disk.saved.topics, t) && !slices.ContainsFunc(n.answered, func(a followAnswer) bool { return a.topic == t }) &&
+		slices.ContainsFunc(w.lists[:w.heardUpTo(n.list.at)], func(l heardList) bool { return !slices.Contains(l.topics, t) })
+}
+
 func (w *followWorld) derives(n followNews) {
-	isCompared := w.isGone || n.list.cameBy == w.disk.saved.cameBy && (w.disk.saved.at != nil || w.disk.saved.topics != nil)
+	isCompared := w.isGone && n.list.cameBy == w.goneIn || n.list.cameBy == w.disk.saved.cameBy && (w.disk.saved.at != nil || w.disk.saved.topics != nil)
 	isRestored := func(t string) bool {
 		c, waits := w.disk.pending[t]
 		return waits && !slices.Contains(n.list.topics, t) && (c.provesFollow() || isCompared && slices.Contains(w.disk.saved.topics, t))
@@ -336,14 +388,30 @@ func (w *followWorld) derives(n followNews) {
 		has[t] = false
 	}
 	for t := range n.takenOn {
-		if (has[t] || explains(t, false)) && !isRestored(t) {
+		if (has[t] || explains(t, false)) && !isRestored(t) && !w.wasAway(n, t) {
 			w.fails("the host hears that %s is new, and it had it", t)
 		}
 		has[t] = true
 	}
+	for t := range has {
+		if w.wasAway(n, t) && n.takenOn[t] == "" {
+			w.fails("%s was off the list for a while behind a slow save, and the host does not hear of it", t)
+		}
+	}
+	for _, t := range n.list.topics {
+		if at := w.disk.saved.at; at != nil && n.list.at != nil && *at == *n.list.at && !slices.Contains(w.disk.saved.topics, t) {
+			w.fails("a notice brings %s back onto the saved list", t)
+		}
+	}
+	for _, a := range n.answered {
+		isNewest := !slices.ContainsFunc(n.answered, func(later followAnswer) bool { return later.topic == a.topic && later.number > a.number })
+		if isNewest && a.refused == nil && !a.ends && !w.stored[a.number] && (n.takenOff[a.topic] == "" || n.takenOff[a.topic] == changedElsewhere) {
+			w.fails("the host hears that it follows %s, and no stored list carried it", a.topic)
+		}
+	}
 	for _, t := range append(slices.Collect(maps.Keys(has)), n.list.topics...) {
-		if real := slices.Contains(n.list.topics, t); has[t] != real && !explains(t, real) && !explains(t, !real) {
-			w.fails("by what it is told the host has %s %t, and the list %t: %+v", t, has[t], real, n)
+		if real := slices.Contains(n.list.topics, t); has[t] != real && !explains(t, !real) && !w.brings[t].with(w.tried[t]).explains(real) && (n.takenOn[t] == "" || !isRestored(t)) {
+			w.fails("by what it is told the host has %s %t, and the list %t: %s", t, has[t], real, saveText(&n))
 		}
 	}
 }
@@ -351,11 +419,11 @@ func (w *followWorld) derives(n followNews) {
 func (w *followWorld) closes() {
 	w.closing = true
 	for _, c := range []*airList{w.air, w.early} {
-		if c != nil && !c.late {
+		if c != nil && (!c.late || c.givenUp) {
 			if w.now.Before(w.endsBy) {
 				w.fails("the end goes out, and a sign-in that is out can still be answered")
 			}
-			c.late = true
+			c.late, c.givenUp = true, false
 		}
 	}
 	if w.air != nil && w.air.lost {
@@ -373,6 +441,12 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 	}
 	if w.sentNow++; w.sentNow > 10 {
 		w.fails("%d lists go out in one moment", w.sentNow)
+	}
+	if w.asked && r.End == "" {
+		w.fails("a list goes out while the host is asked for its topics")
+	}
+	if r.End == "" && w.heldRights != "" && w.heldRights != w.context && !w.isFresh {
+		w.fails("a list goes out on a list with other rights, and no new token has come")
 	}
 	switch {
 	case r.End != "":
@@ -413,11 +487,18 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 		if slices.Contains(r.Add, t) || slices.Contains(r.Remove, t) {
 			w.fails("%s is named as saved, and changed in the same list", t)
 		}
-		if reason := w.disk.saved.takenOff[t]; (reason == "" || reason == changedElsewhere) && (!slices.Contains(w.moved, t) || !slices.Contains(w.disk.saved.topics, t)) {
+		if reason := w.disk.saved.takenOff[t]; (reason == "" && w.toldRemovals[t] == 0 || reason == changedElsewhere) && (!slices.Contains(w.moved, t) || !slices.Contains(w.disk.saved.topics, t)) {
 			w.fails("%s is named as saved, and the host has not saved it", t)
 		}
 	}
 	w.air = &airList{number: w.core.call.number, request: r, at: w.now}
+	for _, t := range r.Add {
+		w.air.carries = append(w.air.carries, w.disk.pending[t].number)
+		w.tried[t] = w.tried[t].with(ownWish{follows: true})
+	}
+	for _, t := range r.Remove {
+		w.tried[t] = w.tried[t].with(ownWish{ends: true})
+	}
 }
 
 func (w *followWorld) serves(r native.SessionListRequest) native.SessionCallAnswer[native.SessionListResult] {
@@ -502,13 +583,17 @@ func (w *followWorld) serves(r native.SessionListRequest) native.SessionCallAnsw
 	}
 	w.moved = slices.DeleteFunc(w.moved, func(t string) bool { return slices.Contains(r.Remove, t) || slices.Contains(r.Saved, t) })
 	result.Added = slices.Clone(w.moved)
+	w.writes()
+	w.foreignContext = w.context
+	result.List = list()
+	return answer
+}
+
+func (w *followWorld) writes() {
 	w.seq++
 	w.write = callID(w.seq + w.losses<<32)
 	w.entries[w.seq] = w.write
 	w.positions[native.SessionListBase{LogID: w.log, ListSeq: w.seq, Write: w.write}] = slices.Clone(w.topics)
-	w.foreignContext = w.context
-	result.List = list()
-	return answer
 }
 
 func (w *followWorld) takes(t string) {
@@ -524,15 +609,29 @@ func (w *followWorld) drops(t string) {
 
 func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.SessionListResult]) {
 	answers := w.core.answers
-	isLast := !c.late && (a.Result != nil || a.Refusal.Code == native.SessionCallRefusalListTooLarge)
-	if isLast && w.air != nil {
+	isDefinite := a.Result != nil || a.Refusal.Code == native.SessionCallRefusalListTooLarge
+	isLast := !c.late && isDefinite
+	if c.givenUp && isDefinite {
+		for _, other := range []*airList{w.air, w.early} {
+			if other != nil {
+				other.givenUp = false
+			}
+		}
+	}
+	list := (*native.SessionList)(nil)
+	if a.Result != nil {
+		list = a.Result.List
+	}
+	isMarked := w.disk.saved.wasAsked
+	stays := w.air != nil && w.air.request.Start && !c.request.Start && list != nil && list.LogID == w.core.log
+	if isLast && w.air != nil && !stays {
 		w.early, w.air = w.air, nil
 		if w.early.lost {
 			w.early = nil
 		}
 	}
 	if isLast && w.early != nil {
-		w.early.late = true
+		w.early.late, w.early.givenUp = true, false
 	}
 	if isLast {
 		w.alone = a.Refusal != nil
@@ -540,11 +639,11 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	switch {
 	case c.late:
 	case a.Result != nil && a.Result.Status == native.SessionListStatusNoList:
-		w.mayWhole = true
+		w.mayWhole, w.stay = true, a.Result.CameBy
 	case a.Result != nil:
 		w.mayWhole, w.behind, w.stands = false, false, w.stands || a.Result.Status == native.SessionListStatusStored
 	}
-	if !c.late && a.Result != nil && a.Result.List != nil {
+	if (!c.late || c.givenUp) && a.Result != nil && a.Result.List != nil {
 		w.named = a.Result.List.ListID
 	}
 	w.core.answered(c.number, &a, w.now)
@@ -552,10 +651,45 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	if c.late && counts {
 		w.fails("a second answer to one call counts")
 	}
-	if counts && a.Result != nil && a.Result.Status == native.SessionListStatusStored && w.firstOwn.logID != a.Result.List.LogID {
-		w.firstOwn = listNumber{a.Result.List.LogID, a.Result.List.ListSeq}
+	if counts && list != nil {
+		w.lists = append(w.lists, heardList{list.SessionListBase, list.Topics})
+		if a.Result.Later != nil {
+			for _, t := range a.Result.Later.Topics {
+				w.tried[t] = w.tried[t].with(ownWish{ends: true})
+			}
+		}
+		for t, wish := range w.tried {
+			w.brings[t] = w.brings[t].with(wish)
+		}
+		for t, c := range w.disk.pending {
+			w.brings[t] = w.brings[t].with(ownWish{follows: !c.ends, ends: c.ends})
+		}
+		w.tried = map[string]ownWish{}
+		held := a.Result.ContextID
+		if a.Result.Status == native.SessionListStatusStored {
+			held = w.context
+			if w.firstOwn.logID != list.LogID {
+				w.firstOwn = listNumber{list.LogID, list.ListSeq}
+			}
+			for _, number := range c.carries {
+				w.stored[number] = true
+			}
+		}
+		w.isFresh = w.isFresh && held == w.heldRights
+		w.heldRights = held
+	}
+	if w.core.asksHost && w.air != nil {
+		w.early, w.air = w.air, nil
+		w.early.late, w.early.givenUp = true, w.early.request.Start
+		if w.early.lost {
+			w.early = nil
+		}
 	}
 	w.pump()
+	if b := c.request.Base; counts && list != nil && a.Result.Status == native.SessionListStatusChanged && b != nil && !c.request.Whole && !w.asked && !w.over &&
+		(b.LogID == list.LogID && list.ListSeq < b.ListSeq || c.request.Start && isMarked && b.LogID != list.LogID) {
+		w.fails("%s:%d comes for %s:%d, and the host is not asked for its topics", list.LogID, list.ListSeq, b.LogID, b.ListSeq)
+	}
 }
 
 func (w *followWorld) agent(topic string, ends bool) {
@@ -578,7 +712,7 @@ func (w *followWorld) agentAlone(topic string, ends bool) {
 	w.wants[topic] = !ends
 	delete(w.foreign, topic)
 	w.forgets(topic)
-	delete(w.told, "refused: "+topic)
+	delete(w.told, fmt.Sprintf("refused: %s:%d", topic, c.number))
 }
 
 func (w *followWorld) isTakenOff(t string) {
@@ -601,9 +735,17 @@ func (w *followWorld) isTakenOff(t string) {
 	w.wants[t] = !c.ends
 }
 
+func (w *followWorld) keeps(list followed) {
+	if at := w.disk.saved.at; at == nil || list.at == nil || *list.at != *at {
+		w.isGone, w.disk.isGone = false, false
+	}
+	w.disk.saved.followed = list
+}
+
 func (w *followWorld) saves() {
 	n := w.news
 	w.news = nil
+	isMoved := n.list != nil && n.list.cameBy != w.disk.saved.cameBy
 	if n.listWasAsked {
 		w.disk.saved.wasAsked = true
 	}
@@ -612,7 +754,7 @@ func (w *followWorld) saves() {
 	}
 	if n.gone {
 		w.gone++
-		w.isGone = true
+		w.isGone, w.goneIn, w.disk.isGone = true, w.stay, true
 		w.disk.saved.topics, w.disk.saved.leaves = nil, nil
 		for t := range w.wants {
 			if _, pending := w.disk.pending[t]; !pending {
@@ -631,9 +773,7 @@ func (w *followWorld) saves() {
 				w.told["taken off: "+t+": "+reason]++
 			}
 		}
-		marked := w.disk.saved.wasAsked
-		w.disk.saved, w.isGone = *n.list, false
-		w.disk.saved.wasAsked = marked
+		w.keeps(*n.list)
 	}
 	if n.gone {
 		w.disk.followed = map[string]bool{}
@@ -645,6 +785,8 @@ func (w *followWorld) saves() {
 		}
 		have, pending := w.disk.pending[a.topic]
 		if pending && have.number != a.number {
+			have.before = slices.DeleteFunc(slices.Clone(have.before), func(old followChange) bool { return old.number == a.number })
+			w.disk.pending[a.topic] = have
 			continue
 		}
 		delete(w.disk.pending, a.topic)
@@ -658,6 +800,11 @@ func (w *followWorld) saves() {
 		}
 	}
 	if n.list != nil {
+		for t := range w.wants {
+			if w.foreign[t] || isMoved {
+				w.hasHeard(t, slices.Contains(n.list.topics, t))
+			}
+		}
 		for t := range n.takenOff {
 			w.hasHeard(t, false)
 			w.disk.followed[t] = false
@@ -674,6 +821,9 @@ func (w *followWorld) saves() {
 			}
 		}
 	}
+	if n.list != nil {
+		w.endsUpTo(n.list.at)
+	}
 	w.core.isSaved(n.number, w.now)
 	w.pump()
 }
@@ -684,10 +834,12 @@ func (w *followWorld) forgets(topic string) {
 
 func (w *followWorld) hasHeard(t string, on bool) {
 	if _, pending := w.disk.pending[t]; !pending {
-		b := w.core.base
+		b := w.core.base()
 		isLower := b != nil && b.LogID == w.log && b.ListSeq > w.seq
-		kept := w.has && !w.wholeWanted && !isLower
-		w.wants[t] = kept && slices.Contains(w.topics, t) || !kept && on
+		w.wants[t] = on
+		if has := slices.Contains(w.topics, t); w.has && !w.wholeWanted && !isLower && has != on {
+			w.wants[t], w.foreign[t] = has, true
+		}
 	}
 }
 
@@ -711,6 +863,7 @@ var followEvents = []string{
 	"a heartbeat goes out", "the heartbeat is answered", "time passes", "the host gives its list", "the host knows no list",
 	"the log loses its end", "a live copy comes", "a live copy of the old log comes",
 	"the record is read to its end", "another program stores its list", "one topic more fits", "no topic more fits", "the names are wanted", "the host ends the session",
+	"the service takes the list", "another program begins a list", "a program with other rights stores the list", "the new token comes", "the list is lost in a move",
 }
 
 func (w *followWorld) changesElsewhere(topic string, ends bool) (happened bool) {
@@ -722,19 +875,34 @@ func (w *followWorld) changesElsewhere(topic string, ends bool) (happened bool) 
 	} else {
 		w.takes(topic)
 	}
-	w.seq++
-	w.write = callID(w.seq + w.losses<<32)
-	w.entries[w.seq] = w.write
-	w.positions[native.SessionListBase{LogID: w.log, ListSeq: w.seq, Write: w.write}] = slices.Clone(w.topics)
-	w.wholeWanted = false
-	w.behind = true
+	w.writes()
+	w.wholeWanted, w.behind, w.foreignContext = false, true, w.context
 	if _, pending := w.disk.pending[topic]; !pending {
 		w.foreign[topic] = true
-		if !slices.Contains(w.disk.saved.topics, topic) {
+		if !ends || !slices.Contains(w.disk.saved.topics, topic) {
 			w.wants[topic] = !ends
 		}
 	}
 	return true
+}
+
+func (w *followWorld) keepsForeign(topics []string) {
+	for t := range w.foreign {
+		if _, pending := w.disk.pending[t]; !pending {
+			w.wants[t] = slices.Contains(topics, t)
+		}
+	}
+}
+
+func (w *followWorld) signsInAgain(before string) {
+	if before == "" || w.core.log != "" {
+		return
+	}
+	for _, c := range []*airList{w.air, w.early} {
+		if c != nil && !c.late {
+			c.late, c.givenUp = true, c.request.Start
+		}
+	}
 }
 
 func (w *followWorld) happens(event string) (happened bool) {
@@ -772,7 +940,7 @@ func (w *followWorld) happens(event string) (happened bool) {
 			w.comes(c, native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 20000}})
 			return true
 		}
-		a := w.serves(c.request)
+		a := w.makes(c)
 		if event == "the answer is lost" {
 			c.lost = true
 			return true
@@ -793,7 +961,37 @@ func (w *followWorld) happens(event string) (happened bool) {
 			w.comes(c, native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 20000}})
 			return true
 		}
-		w.comes(c, w.serves(c.request))
+		w.comes(c, w.makes(c))
+	case "the service takes the list":
+		if w.air == nil || w.air.lost || w.air.made != nil {
+			return false
+		}
+		w.makes(w.air)
+	case "another program begins a list":
+		if w.has {
+			return false
+		}
+		w.has, w.wholeWanted, w.behind = true, false, true
+		w.topics, w.foreignContext = []string{topicB}, w.context
+		w.signed++
+		if _, pending := w.disk.pending[topicB]; !pending {
+			w.wants[topicB], w.foreign[topicB] = true, true
+		}
+		w.writes()
+	case "a program with other rights stores the list":
+		if !w.has {
+			return false
+		}
+		w.wholeWanted, w.behind, w.foreignContext = false, true, "theirs"
+		w.writes()
+		w.keepsForeign(w.topics)
+	case "the new token comes":
+		if !w.token {
+			return false
+		}
+		w.token, w.isFresh = false, true
+		w.core.renewed(w.context, w.now)
+		w.pump()
 	case "the host saves", "the host puts it off":
 		if w.news == nil {
 			return false
@@ -815,18 +1013,21 @@ func (w *followWorld) happens(event string) (happened bool) {
 		w.core.disconnect()
 		w.air, w.early, w.beat = nil, nil, nil
 		if event == "the rights change" {
-			w.firstOwn, w.stands = listNumber{}, false
+			w.firstOwn, w.stands, w.token, w.isFresh = listNumber{}, false, false, true
+			w.context += "+"
+			w.core.renewed(w.context, w.now)
 		}
 		w.core.connect(event == "the rights change", w.now)
 		w.pump()
-	case "the service has no list any more":
+	case "the service has no list any more", "the list is lost in a move":
 		if !w.has {
 			return false
 		}
-		w.has, w.topics, w.takenOff, w.behind = false, nil, map[string]string{}, false
-		for t := range w.foreign {
-			w.wants[t] = slices.Contains(w.core.latest.topics, t)
+		if event == "the list is lost in a move" {
+			w.cameBy += 7
 		}
+		w.has, w.topics, w.takenOff, w.behind = false, nil, map[string]string{}, false
+		w.keepsForeign(w.core.willHave().topics)
 		w.wholeWanted = true
 	case "the log is restored":
 		w.logs++
@@ -841,16 +1042,15 @@ func (w *followWorld) happens(event string) (happened bool) {
 		w.write = callID(w.seq + w.losses<<32)
 		w.entries[w.seq] = w.write
 		w.wholeWanted = true
-		for topic := range w.foreign {
-			w.wants[topic] = slices.Contains(w.core.latest.topics, topic)
-		}
+		w.keepsForeign(w.core.willHave().topics)
 	case "a live copy comes", "a live copy of the old log comes":
 		log := map[string]string{"a live copy comes": w.log, "a live copy of the old log comes": w.oldLog}[event]
 		if log == "" {
 			return false
 		}
-		calls := w.core.calls
+		calls, before := w.core.calls, w.core.log
 		w.core.otherLog(log)
+		w.signsInAgain(before)
 		w.pump()
 		if log == w.oldLog && w.core.log == w.log && w.core.calls != calls {
 			w.fails("a live copy of the old log brings a sign-in")
@@ -859,11 +1059,9 @@ func (w *followWorld) happens(event string) (happened bool) {
 		if !w.has || !w.wholeWanted {
 			return false
 		}
-		w.wholeWanted = false
-		w.seq++
-		w.write = callID(w.seq + w.losses<<32)
-		w.entries[w.seq] = w.write
-		w.positions[native.SessionListBase{LogID: w.log, ListSeq: w.seq, Write: w.write}] = slices.Clone(w.topics)
+		w.wholeWanted, w.foreignContext = false, w.context
+		w.writes()
+		w.keepsForeign(w.topics)
 	case "the record is read to its end":
 		if !w.core.mail().reads {
 			return false
@@ -883,10 +1081,7 @@ func (w *followWorld) happens(event string) (happened bool) {
 			if _, pending := w.disk.pending[t]; !pending && !slices.Contains(w.disk.saved.topics, t) {
 				w.wants[t] = false
 			}
-			w.seq++
-			w.write = callID(w.seq + w.losses<<32)
-			w.entries[w.seq] = w.write
-			w.positions[native.SessionListBase{LogID: w.log, ListSeq: w.seq, Write: w.write}] = slices.Clone(w.topics)
+			w.writes()
 		}
 	case "C is open again":
 		if !w.closed[topicC] {
@@ -930,7 +1125,9 @@ func (w *followWorld) happens(event string) (happened bool) {
 		}
 		h := *w.beat
 		w.beat = nil
+		before := w.core.log
 		w.core.beats(h, w.now)
+		w.signsInAgain(before)
 		w.pump()
 	case "time passes":
 		at := w.core.wake(w.now)
@@ -945,6 +1142,11 @@ func (w *followWorld) happens(event string) (happened bool) {
 		}
 		w.asked = false
 		topics := slices.Clone(w.disk.saved.topics)
+		for _, t := range slices.Sorted(maps.Keys(w.disk.pending)) {
+			if !w.disk.pending[t].ends && !slices.Contains(topics, t) {
+				topics = append(topics, t)
+			}
+		}
 		w.unknown = w.unknown || event == "the host knows no list"
 		known := event == "the host gives its list"
 		var changes []followChange
@@ -957,6 +1159,7 @@ func (w *followWorld) happens(event string) (happened bool) {
 				w.core.numbers++
 				c := followChange{topic: topic, number: w.core.numbers, since: w.now, wasFollowed: w.disk.followed[topic]}
 				w.disk.pending[topic] = c
+				w.wants[topic] = true
 				changes = append(changes, c)
 			}
 		}
@@ -972,9 +1175,7 @@ func (w *followWorld) settles() {
 		before := w.now
 		switch {
 		case w.token:
-			w.token = false
-			w.core.renewed(w.context, w.now)
-			w.pump()
+			w.happens("the new token comes")
 		case w.asked:
 			w.happens("the host gives its list")
 		case w.news != nil:
@@ -989,7 +1190,7 @@ func (w *followWorld) settles() {
 		default:
 			w.happens("a heartbeat goes out")
 			w.happens("the heartbeat is answered")
-			if w.air == nil && w.news == nil && !w.asked && w.now.Equal(before) && !w.core.isWanted(w.now) {
+			if w.air == nil && w.news == nil && !w.asked && w.now.Equal(before) && !w.core.goes(w.now) {
 				w.isSettled()
 				return
 			}
@@ -1002,7 +1203,7 @@ func (w *followWorld) settles() {
 }
 
 func (w *followWorld) isSettled() {
-	if w.disk.saved.at != nil {
+	if w.disk.saved.at != nil && !w.disk.isGone {
 		topics, ok := w.positions[*w.disk.saved.at]
 		topics = slices.DeleteFunc(slices.Clone(topics), func(t string) bool { return w.disk.saved.takenOff[t] != "" })
 		if ok && !slices.Equal(topics, w.disk.saved.topics) {
@@ -1071,21 +1272,32 @@ func replayFollows(events []string) (w *followWorld, happened bool) {
 }
 
 func followStarts() map[string][]string {
+	then := func(events []string, more ...string) []string { return append(slices.Clone(events), more...) }
 	signedIn := []string{"the list is answered", "the list is answered"}
-	isLost := append(slices.Clone(signedIn), "the service has no list any more", "a heartbeat goes out", "the heartbeat is answered", "the list is answered")
-	isStored := append(slices.Clone(isLost), "the host saves", "the list is answered")
+	isLost := then(signedIn, "the service has no list any more", "a heartbeat goes out", "the heartbeat is answered", "the list is answered")
+	isStored := then(isLost, "the host saves", "the list is answered")
+	isLower := then(signedIn, "the log loses its end", "another program stores its list")
+	isGone := then(signedIn, "the agent follows B", "the list is answered", "the host saves", "the list is lost in a move", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the host saves", "the host knows no list", "the host saves")
 	return map[string][]string{
-		"just started":                       nil,
-		"signed in":                          signedIn,
-		"the mark waits for its save":        isLost,
-		"a recovery is stored":               isStored,
-		"the end of a recovery waits":        append(slices.Clone(isStored), "the record is read to its end"),
-		"the end of a recovery has failed":   append(slices.Clone(isStored), "the record is read to its end", "the host puts it off"),
-		"a list is lost again in a recovery": append(slices.Clone(isStored), "the service has no list any more", "a heartbeat goes out", "the heartbeat is answered"),
-		"another program has a lower list":   append(slices.Clone(signedIn), "the log loses its end", "another program stores its list"),
-		"a removal waits for its save":       append(slices.Clone(signedIn), "C is closed", "a heartbeat goes out", "the heartbeat is answered", "the list is answered"),
-		"a removal is told":                  append(slices.Clone(signedIn), "C is closed", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the host saves"),
-		"a topic is open again":              append(slices.Clone(signedIn), "C is closed", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the host saves", "C is open again", "the agent follows C"),
+		"just started":                        nil,
+		"signed in":                           signedIn,
+		"the mark waits for its save":         isLost,
+		"a recovery is stored":                isStored,
+		"the end of a recovery waits":         append(slices.Clone(isStored), "the record is read to its end"),
+		"the end of a recovery has failed":    append(slices.Clone(isStored), "the record is read to its end", "the host puts it off"),
+		"a list is lost again in a recovery":  append(slices.Clone(isStored), "the service has no list any more", "a heartbeat goes out", "the heartbeat is answered"),
+		"another program has a lower list":    isLower,
+		"a removal waits for its save":        append(slices.Clone(signedIn), "C is closed", "a heartbeat goes out", "the heartbeat is answered", "the list is answered"),
+		"a removal is told":                   append(slices.Clone(signedIn), "C is closed", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the host saves"),
+		"a topic is open again":               append(slices.Clone(signedIn), "C is closed", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the host saves", "C is open again", "the agent follows C"),
+		"a sign-in is stored late":            then(signedIn, "the agent follows A", "the names are wanted", "a heartbeat goes out", "the heartbeat is answered", "time passes", "the service takes the list", "the log loses its end", "another program stores its list", "an earlier list is answered"),
+		"a sign-in is out beside a query":     then(isLower, "a heartbeat goes out", "the heartbeat is answered", "the names are wanted", "a heartbeat goes out", "the heartbeat is answered", "time passes"),
+		"the host's own list came too late":   {"the service has no list any more", "the list is answered", "the host saves", "the host gives its list", "another program begins a list", "the list is answered", "the host saves"},
+		"a token is as old as another list":   then(signedIn, "a program with other rights stores the list", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the new token comes", "another program follows B", "the list is answered", "the host saves", "a program with other rights stores the list"),
+		"a marked start cannot save its list": then(isLost, "the host saves", "the program starts again", "another program begins a list", "the list is answered", "the host puts it off"),
+		"the follows are gone":                isGone,
+		"a topic is off after gone":           then(isGone, "another program begins a list", "another program follows C", "C is closed"),
+		"a topic is away behind a slow save":  then(signedIn, "the agent follows A", "the list is answered", "the agent follows B", "another program ends C", "the list is answered"),
 	}
 }
 

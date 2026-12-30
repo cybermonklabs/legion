@@ -113,13 +113,12 @@ func (c *mailCore) live(l liveCopy, whole native.SessionMailCopy, now time.Time)
 }
 
 func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) error {
-	counts := a != nil && number != 0 && c.box.read.number == number && !c.box.read.stale
-	err := c.box.paged(number, a, now)
+	counts, err := c.box.paged(number, a, now)
 	switch {
-	case !counts || err != nil:
+	case !counts:
 	case a.Refusal != nil && a.Refusal.Code == native.SessionCallRefusalNoList:
 		c.list.mailHasNoList(now)
-	case a.Refusal == nil && !a.Result.GapsFull:
+	case a.Refusal == nil:
 		c.list.mailCame()
 		if !c.hadPage {
 			c.hadPage, c.lastHandled = true, a.Result.HostHandled
