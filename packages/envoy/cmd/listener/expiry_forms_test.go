@@ -20,6 +20,7 @@ import (
 const (
 	expiryNamed    = "ses_expiry_named"
 	expiryFollower = "ses_expiry_follower"
+	privateRecord  = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
 )
 
 func (r *expiryRig) storeOnForm(t *testing.T, subject, msgID string) uint64 {
@@ -92,6 +93,23 @@ func TestMailThatNamesOneSessionIsLostToThatSessionAlone(t *testing.T) {
 	}
 }
 
+func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t *testing.T) {
+	t.Parallel()
+	const follow, other = "notifications.dispatch.record.PRIV.PRIV-1.>", "notifications.dispatch.record.PRIV.PRIV-2.>"
+	rig := expiryRigOn(t, expiryRelay(t))
+	follower, elsewhere := rig.as(expiryFollower), rig.as(expiryNamed)
+	follower.join(t, expiryFollower, follow)
+	elsewhere.join(t, expiryNamed, other)
+	event := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), privateRecord, "")
+	sequence := rig.storeRaw(t, privateRecord, event)
+	rig.pass(t, walkedAge)
+	follower.requireOwed(t, "with the record still stored", sequence)
+	elsewhere.requireOwed(t, "with a follow of another issue")
+	rig.ageOut(t, sequence)
+	follower.requireLoss(t, "to the session with the follow", expiryReturn{topics: []string{follow}, resume: &follower.resume}, sequence)
+	elsewhere.requireNoLoss(t, "to the session that follows another issue", expiryReturn{topics: []string{other}, resume: &elsewhere.resume})
+}
+
 func TestMailThatNamesAnotherSessionIsNoLossToOneThatHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	const follow = "notifications.dispatch.>"
@@ -127,6 +145,7 @@ func TestAFollowTakesNoMailThatNamesAnotherSession(t *testing.T) {
 		want    bool
 	}{
 		{privEvent, true},
+		{privateRecord, true},
 		{contracts.LegacyAgentSubject(expiryFollower), true},
 		{formSubject(t, "INFRA", expiryFollower), true},
 		{formSubject(t, "INFRA", expiryNamed), false},

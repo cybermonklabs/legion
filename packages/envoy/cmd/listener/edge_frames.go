@@ -105,6 +105,15 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	if verdict, record := privateRecordVerdict(scope, projects); record {
+		switch {
+		case verdict.action == framePass:
+			return cutForProjects(scope, projects)
+		case verdict.reason == withheldPrivateProject:
+			verdict.reason = withheldProjectNotHeld
+		}
+		return verdict
+	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {
 		canonical = repositories.renames.CanonicalTopic
@@ -159,6 +168,9 @@ func (s copyScope) readableText() frameprojects.Text {
 	text := s.text
 	if s.direct && s.ownSubject() {
 		text.EventErr = nil
+	}
+	if project, verdict, record := privateRecordFrame(s); record && verdict.action == framePass {
+		text.Owner, text.EventErr = project, nil
 	}
 	return text
 }
@@ -307,6 +319,15 @@ func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 		a.admitted = map[string]edgeAdmission{}
 	}
 	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+}
+
+func (a *edgeAdmissions) narrow(sessionID string, named []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if admission, admitted := a.admitted[sessionID]; admitted {
+		admission.projects = session.KeptProjects(admission.projects, named)
+		a.admitted[sessionID] = admission
+	}
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {

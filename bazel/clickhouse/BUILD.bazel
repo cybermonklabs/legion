@@ -144,6 +144,12 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_before_private_records",
+    before = "20261228110100",
+    memory = "858993459",
+)
+
+clickhouse_state(
     name = "state_github_use_volume",
     fill = "//packages/envoy/internal/dispatch/telemetry:github_use_history_fill",
     memory = "858993459",
@@ -214,7 +220,7 @@ clickhouse_state(
     for name, memory, replica, state, shm_mib in [
         ("server", "858993459", "", "", ""),
         ("server_volume", "1717986918", "", "", ""),
-        ("server_claims", "3435973836", "", "", ""),
+        ("server_claims", "3435973836", "", ":state_migrated", ""),
         ("server_migrated", "858993459", "", ":state_migrated", "24"),
         ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),
@@ -227,6 +233,7 @@ clickhouse_state(
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
+        ("server_before_private_records", "858993459", "", ":state_before_private_records", "256"),
     ]
 ]
 

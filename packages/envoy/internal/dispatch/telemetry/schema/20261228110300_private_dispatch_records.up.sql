@@ -1,0 +1,29 @@
+ALTER TABLE events.dispatch_records_mv MODIFY QUERY
+WITH JSONExtractString(body, 'payload') AS event
+SELECT
+    toUInt64OrZero(JSONExtractString(body, 'source_event_id')) AS event_id,
+    JSONExtractString(event, 'type') AS type,
+    JSONExtractString(event, 'project') AS project,
+    JSONExtractString(event, 'issue_key') AS issue_key,
+    JSONExtractString(event, 'actor', 'kind') AS actor_kind,
+    JSONExtractString(event, 'actor', 'id') AS actor_id,
+    fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS issued_at,
+    JSONExtractRaw(event, 'payload') AS payload,
+    subject,
+    JSONExtractString(event, 'project') AS project_key,
+    if(project_key != '', '', multiIf(
+        actor_kind = 'user' AND actor_id != '', concat('person:', lower(trimBoth(actor_id))),
+        actor_kind = 'session' AND actor_id != '', concat('session:', actor_id),
+        JSONExtractString(event, 'actor', 'owner') != '', concat('person:', lower(trimBoth(JSONExtractString(event, 'actor', 'owner')))),
+        '')) AS owner,
+    if(owner = '', emptyArrayString(), [owner]) AS parties,
+    written_at
+FROM events.bus
+WHERE stream = 'ENVOY_NOTIFICATIONS'
+    AND (startsWith(subject, 'notifications.dispatch.record.')
+        OR (match(project, '^[A-Z][A-Z0-9]{1,9}$')
+            AND match(issue_key, '^[A-Z][A-Z0-9]*-[0-9]+$')
+            AND type IN ('plan.recorded', 'step.recorded')
+            AND subject = concat('private.', project, '.notifications.dispatch.record.', project, '.', issue_key, '.', type)))
+    AND JSONExtractString(body, 'source') = 'dispatch'
+    AND event_id > 0;

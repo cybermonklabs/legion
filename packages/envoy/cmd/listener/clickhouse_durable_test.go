@@ -15,11 +15,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type countedCreates struct{ asked int }
+type countedCreates struct {
+	asked      int
+	migrated   int
+	ensureErr  error
+	migrateErr error
+}
 
 func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 	c.asked++
-	return nil
+	return c.ensureErr
+}
+
+func (c *countedCreates) MigrateClickHousePrivateRecordFilter(context.Context) error {
+	c.migrated++
+	return c.migrateErr
 }
 
 func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *testing.T) {
@@ -46,8 +56,8 @@ func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *test
 			var logs bytes.Buffer
 			creates := &countedCreates{}
 			asked, unread := ensureClickHouseDurable(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), row.edge, row.host, row.holds, creates)
-			if creates.asked != row.asked || asked != (row.asked == 1) || unread != row.unread {
-				t.Fatalf("the start asked for the durable %d times (reported %t, unread %t), want %d (unread %t)", creates.asked, asked, unread, row.asked, row.unread)
+			if creates.asked != row.asked || creates.migrated != row.asked || asked != (row.asked == 1) || unread != row.unread {
+				t.Fatalf("the start ensured %d times, migrated %d times (reported %t, unread %t), want %d each (unread %t)", creates.asked, creates.migrated, asked, unread, row.asked, row.unread)
 			}
 			warned := strings.Contains(logs.String(), "level=WARN")
 			if warned != (row.warned != "") {
@@ -55,6 +65,36 @@ func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *test
 			}
 			if row.warned != "" && !strings.Contains(logs.String(), row.warned) {
 				t.Fatalf("the start's WARN %q does not name the grant read's error %q", logs.String(), row.warned)
+			}
+		})
+	}
+}
+
+func TestClickHouseDurableStartupReportsAFailureAndMigratesOnlyAnEnsuredDurable(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                  string
+		ensureErr, migrateErr error
+		migrations            int
+		failed                bool
+		warned                string
+	}{
+		{"an ensured durable is migrated", nil, nil, 1, false, ""},
+		{"a durable that could not be ensured is not migrated", errors.New("nats: timeout"), nil, 0, true, ""},
+		{"a failed migration is reported", nil, errors.New("private filters overlap"), 1, true, "private filters overlap"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			client := &countedCreates{ensureErr: row.ensureErr, migrateErr: row.migrateErr}
+			asked, failed := ensureClickHouseDurable(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), nil, false,
+				func(context.Context) (bool, error) { return true, nil }, client)
+			if !asked || failed != row.failed || client.asked != 1 || client.migrated != row.migrations {
+				t.Fatalf("startup = asked %t, failed %t, %d ensures, %d migrations; want asked, failed %t, 1 ensure, %d migrations",
+					asked, failed, client.asked, client.migrated, row.failed, row.migrations)
+			}
+			if row.warned != "" && (!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), row.warned)) {
+				t.Fatalf("startup did not report %q: %s", row.warned, logs.String())
 			}
 		})
 	}

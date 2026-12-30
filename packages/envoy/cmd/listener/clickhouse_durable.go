@@ -7,9 +7,10 @@ import (
 
 type clickHouseDurableCreator interface {
 	EnsureClickHouseDurable(ctx context.Context) error
+	MigrateClickHousePrivateRecordFilter(ctx context.Context) error
 }
 
-func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edgeGrant, host bool, holds func(context.Context) (bool, error), client clickHouseDurableCreator) (asked, unread bool) {
+func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edgeGrant, host bool, holds func(context.Context) (bool, error), client clickHouseDurableCreator) (asked, incomplete bool) {
 	if edge != nil || host {
 		return false, false
 	}
@@ -21,6 +22,12 @@ func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edg
 	if !held {
 		return false, false
 	}
-	_ = client.EnsureClickHouseDurable(ctx)
+	if err := client.EnsureClickHouseDurable(ctx); err != nil {
+		return true, true
+	}
+	if err := client.MigrateClickHousePrivateRecordFilter(ctx); err != nil {
+		logger.Warn("ClickHouse's private record migration failed; the next start tries again", "error", err)
+		return true, true
+	}
 	return true, false
 }

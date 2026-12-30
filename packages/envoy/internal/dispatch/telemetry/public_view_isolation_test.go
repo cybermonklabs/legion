@@ -119,7 +119,7 @@ const oneInsertedPart = " SETTINGS max_block_size = 1000000, min_insert_block_si
 
 const dispatchEventsSeed = `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at) WITH if(number < 10, 'PRIV', if(number % 2 = 1, 'PUB', 'PUB2')) AS p SELECT number + 1, 'issue.status_changed', p, concat(p, '-', toString(number + 1)), '', if(p = 'PRIV', 'PRIVONLY', 'user'), concat(p, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), concat('{"project":"', p, '","secret":"', p, 'secret', toString(number), '"}'), concat('subject.', p), p, if(p = 'PRIV', 'PRIVOWNER', ''), if(p = 'PRIV', ['PRIVPARTY'], []), toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(1000)`
 
-const dispatchRecordsSeed = `INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at) WITH if(number < 10, 'PRIV', if(number % 2 = 1, 'PUB', 'PUB2')) AS p SELECT number + 1, 'comment.created', p, concat(p, '-', toString(number + 1)), if(p = 'PRIV', 'PRIVONLY', 'user'), concat(p, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), concat('{"project":"', p, '","secret":"', p, 'secret', toString(number), '"}'), concat('subject.', p), p, if(p = 'PRIV', 'PRIVOWNER', ''), if(p = 'PRIV', ['PRIVPARTY'], []), toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(1000)`
+const dispatchRecordsSeed = `INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at) WITH if(number < 10, 'PRIV', if(number % 2 = 1, 'PUB', 'PUB2')) AS p SELECT number + 1, 'comment.created', p, concat(p, '-', toString(number + 1)), if(p = 'PRIV', 'PRIVONLY', 'user'), concat(p, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), concat('{"project":"', p, '","secret":"', p, 'secret', toString(number), '"}'), concat('notifications.dispatch.record.', p, '.', p, '-', toString(number + 1), '.comment.created'), p, if(p = 'PRIV', 'PRIVOWNER', ''), if(p = 'PRIV', ['PRIVPARTY'], []), toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(1000)`
 
 const legionStateEventsSeed = `INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at) WITH if(number < 60, 'PRIV', if(number % 2 = 1, 'PUB', 'PUB2')) AS p SELECT 'd', p, concat(p, 'state'), 'r', number + 1, number + 1, number + 1, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), 0, concat(p, 'kind'), concat(p, '-', toString(number + 1)), concat('{"project":"', p, '","secret":"', p, 'secret', toString(number), '","pad":"', lower(hex(randomString(150))), '"}'), p, toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(60000)`
 
@@ -177,4 +177,54 @@ func TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView(t *testing.T) {
 		}
 		restore()
 	}
+}
+
+const hiddenRecordsSeed = `INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at) WITH multiIf(number < 10, 'UNPROVEN', number < 20, 'FOREIGN', '') AS hidden, if(hidden = 'FOREIGN', 'PRIV', 'PUB') AS p, concat(p, '-', toString(number + 1)) AS issue SELECT number + 1, 'step.recorded', p, issue, 'user', concat(hidden, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), concat('{"role":"', hidden, 'role"}'), concat(if(hidden = 'UNPROVEN', 'private.PUB.', ''), 'notifications.dispatch.record.', p, '.', issue, '.step.recorded'), p, '', [], toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(1000)`
+
+func TestAReadersConditionsSeeNoHiddenRecord(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	ctx := t.Context()
+	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PUB", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"pub/repo"}},
+		{Project: "PRIV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"priv/repo"}},
+	}); err != nil {
+		t.Fatalf("store the snapshot of PUB and PRIV: %v", err)
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(ctx, hiddenRecordsSeed+oneInsertedPart); err != nil {
+		t.Fatalf("seed events.dispatch_records: %v", err)
+	}
+	if got := store.Query(t, telemetrytest.Admin, "SELECT countIf(startsWith(subject, 'private.')), countIf(project_key = 'PRIV'), count() FROM events.dispatch_records"); got != "10\t10\t1000" {
+		t.Fatalf("control: events.dispatch_records holds %q unproven, private-project and all rows, want 10, 10 and 1000", got)
+	}
+	leaks := func(view, column, hidden string) error {
+		t.Helper()
+		_, err := store.Client(telemetrytest.Reader).Query(ctx, fmt.Sprintf("SELECT count() FROM events.%s WHERE toUInt32(if(position(%s, '%s') > 0, %s, '0')) = 1", view, column, hidden, column))
+		if err != nil && (strings.Contains(err.Error(), hidden+"actor") || strings.Contains(err.Error(), hidden+"role")) {
+			return err
+		}
+		return nil
+	}
+	reads := []struct{ view, column string }{
+		{"dispatch_records_public", "actor_id"}, {"dispatch_records_public", "payload"},
+		{"issue_events_public", "actor_id"}, {"issue_events_public", "role"},
+	}
+	for _, read := range reads {
+		if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events."+read.view); got != "980" {
+			t.Errorf("control: legion_reader counts %s rows of events.%s, want PUB's 980 records on the public subject", got, read.view)
+		}
+		for _, hidden := range []string{"UNPROVEN", "FOREIGN"} {
+			if err := leaks(read.view, read.column, hidden); err != nil {
+				t.Errorf("events.%s, as legion_reader: a cast of %s prints the value of a hidden %s record: %v", read.view, read.column, hidden, err)
+			}
+		}
+	}
+	restore := changedView(t, store, "dispatch_records_public", "PREWHERE ", "WHERE ")
+	for _, read := range reads {
+		for _, hidden := range []string{"UNPROVEN", "FOREIGN"} {
+			if leaks(read.view, read.column, hidden) == nil {
+				t.Errorf("control: with the rule of events.dispatch_records_public in WHERE, a cast of %s on events.%s prints no %s value, so the probe cannot fail", read.column, read.view, hidden)
+			}
+		}
+	}
+	restore()
 }
