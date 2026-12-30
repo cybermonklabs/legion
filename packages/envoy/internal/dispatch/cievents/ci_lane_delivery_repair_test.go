@@ -922,6 +922,21 @@ func TestAPurgeNeedsItsOwnUnbrokenReceiptWindow(t *testing.T) {
 					t.Errorf("receipt coverage after the stream passed the purge = %+v; want the earlier coverage retained", after)
 				}
 			}
+			var phase string
+			var covered *time.Time
+			var epoch int64
+			if err := rig.pool.QueryRow(ctx, `select request_phase, request_receipt_covered_at, request_receipt_covered_epoch
+				from ci_loss_recovery where stream_epoch=$1 and first_seq=16 and last_seq=17`, rig.epoch).
+				Scan(&phase, &covered, &epoch); err != nil {
+				t.Fatal(err)
+			}
+			if tc.requests == 0 {
+				if phase != "unknown" || covered != nil || epoch != 0 {
+					t.Errorf("trimmed request window saved phase %q, cutoff %v, epoch %d; want terminal incompleteness without a cutoff", phase, covered, epoch)
+				}
+			} else if phase != "ready" || covered == nil || epoch != rig.receipts {
+				t.Errorf("authorized request saved phase %q, cutoff %v, epoch %d; want a checked cutoff in epoch %d", phase, covered, epoch, rig.receipts)
+			}
 			t.Logf("%s purge: %d charged, %d total including credentials", tc.name, rig.requests.Load(), rig.requests.Load())
 		})
 	}

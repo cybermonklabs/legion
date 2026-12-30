@@ -30,6 +30,7 @@ type versionRig struct {
 	pool                *store.Pool
 	js                  natsgo.JetStreamContext
 	copyEpoch           int64
+	receiptEpoch        int64
 	receiptSeq          uint64
 	published           uint64
 	step                *RepairStep
@@ -68,6 +69,11 @@ func newVersionRig(t *testing.T) *versionRig {
 		t.Fatal(err)
 	}
 	rig.copyEpoch = info.Epoch
+	receipts, err := client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.receiptEpoch = receipts.Epoch
 	if _, err := rig.pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,6,now(),now())`, envoybustest.DispatchCICopiesPosition, rig.copyEpoch); err != nil {
 		t.Fatal(err)
@@ -75,7 +81,8 @@ func newVersionRig(t *testing.T) *versionRig {
 	if err := rig.pool.QueryRow(ctx, `insert into ci_loss_recovery
 		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
 		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
-		values ($1,1,6,6,now(),now(),'ready',6,now(),now(),$2,'ready') returning id, earliest_at`, rig.copyEpoch, rig.copyEpoch+1).Scan(&rig.auth.id, &rig.auth.earliest); err != nil {
+		values ($1,1,6,6,now(),now(),'ready',6,now(),now(),$2,'ready') returning id, earliest_at, request_earliest_at`,
+		rig.copyEpoch, rig.receiptEpoch).Scan(&rig.auth.id, &rig.auth.earliest, &rig.auth.requestEarliest); err != nil {
 		t.Fatal(err)
 	}
 	rig.app = newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
@@ -386,6 +393,15 @@ func TestAStatusContextClaimPreventsAnotherReadWithinItsBoundary(t *testing.T) {
 	if claimed, err := rig.step.claimExpiredReceipt(ctx, newer.receiptDebt, 6, false, rig.auth); err != nil || claimed {
 		t.Fatalf("claim another read of ci/z through the same boundary: %t, %v; want false, nil", claimed, err)
 	}
+	rig.receipt("after-boundary", "ci/z", 7, stamp(30), 303, true)
+	page, err := rig.step.receiptPage(ctx, rig.copyEpoch, 5, 7, lossPosition{}, lossReceiptScanLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 2 || page[0].delivery != "newer" || !page[0].skippable ||
+		page[1].delivery != "after-boundary" || page[1].skippable {
+		t.Fatalf("scope through copy 7 returned %+v, want the blocked version at copy 6 and eligible debt at copy 7", page)
+	}
 }
 
 func TestAStatusReceiptPastAPriorClaimIsTheOnlyReadInThePage(t *testing.T) {
@@ -398,9 +414,9 @@ func TestAStatusReceiptPastAPriorClaimIsTheOnlyReadInThePage(t *testing.T) {
 	prior := laneRepairInsert(t, rig.pool, `insert into ci_loss_recovery
 		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
 		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
-		values ($1,4,5,5,$2,$2,'ready',5,$2,$2,$3,'ready') returning id`, rig.copyEpoch, rig.auth.earliest, rig.copyEpoch+1)
+		values ($1,4,5,5,$2,$2,'ready',5,$2,$2,$3,'ready') returning id`, rig.copyEpoch, rig.auth.earliest, rig.receiptEpoch)
 	if claimed, err := rig.step.claimExpiredReceipt(ctx, rig.debt("claimed-4").receiptDebt, 5, false,
-		lossAuthority{id: prior, earliest: rig.auth.earliest}); err != nil || !claimed {
+		lossAuthority{id: prior, earliest: rig.auth.earliest, requestEarliest: rig.auth.requestEarliest}); err != nil || !claimed {
 		t.Fatalf("record the first sent claim through copy 5: %t, %v", claimed, err)
 	}
 	if err := rig.js.PurgeStream(cievidence.CopiesStream); err != nil {

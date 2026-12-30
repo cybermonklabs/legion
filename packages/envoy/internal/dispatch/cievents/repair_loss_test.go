@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -72,17 +71,10 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 	}
 }
 
-// A receipt names a lower bound of its copy's sequence, so a loss range of the copy stream reads
-// every object whose delivery is still uncovered and whose receipt names a sequence at or before the
-// range's last copy: one named just before the range may have lost its copy in it. Where the stream
-// retained copies past the range when it was recorded, it reads them only once the copy intake has
-// applied through those copies or the stream no longer holds any of them, so a copy that landed just
-// after the range has been applied, and its delivery covered, or is itself lost. An applied
-// delivery, a receipt of another copy stream incarnation and one naming a retained copy are not
-// read, and each object is read once.
-// Mutants: the range read as the receipts it holds alone (check run 94, named at copy 4 before the
-// range 5-7, is not read; fails); no wait for the retained copies (the range is read at copy 4;
-// fails); retained copies that expired unapplied waited for (nothing is read; fails).
+// Request recovery pages only the copies in the checkpoint span. The copy intake applies
+// retained copies through the captured watermark, or the stream moves past it, before repair
+// reads GitHub. An applied delivery, a receipt of another copy stream incarnation and a receipt
+// outside the span stay out of the request scan.
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
 	recoverDedicatedLoss(t, false)
@@ -155,9 +147,9 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-		case "GET /repos/octo-org/octo-repo/check-runs/91", "GET /repos/octo-org/octo-repo/check-runs/94":
+		case "GET /repos/octo-org/octo-repo/check-runs/91":
 			reads.Add(1)
-			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, path.Base(r.URL.Path), readerSHA)
+			fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
 		default:
 			reads.Add(1)
 			t.Errorf("unexpected recovery request: %s %s", r.Method, r.URL.Path)
@@ -233,6 +225,12 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 		t.Fatal(err)
 	}
 	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
+	var covered bool
+	if err := pool.QueryRow(ctx, `select request_phase='ready' and request_receipt_covered_at >= request_earliest_at
+		and request_receipt_covered_epoch=$1 from ci_loss_recovery where stream_epoch=$2`,
+		receiptInfo.Epoch, copyInfo.Epoch).Scan(&covered); err != nil || !covered {
+		t.Fatalf("the pass before the copy intake caught up saved request coverage %t, %v; want true", covered, err)
+	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
@@ -243,44 +241,32 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	}
 	pass(1)
 	pass(1)
-	if claimed := laneRepairClaimed(t, pool, "bound-before-range"); claimed != 0 {
-		t.Fatalf("work for copies 5..7 claimed copy 4 through %d", claimed)
+	answer, err := js.GetMsg(testnatsstream.NotificationsStream, 1)
+	if err != nil {
+		t.Fatalf("read the repair response from the notification stream: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,operator_purge)
-		values ($1,4,4,$2,$3,true)`, copyInfo.Epoch, receiptInfo.Now, stream.Now); err != nil {
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(answer.Data, &envelope); err != nil {
+		t.Fatalf("decode the repair response envelope: %v", err)
+	}
+	r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+	if err != nil || r.Boundary != 9 || r.BoundaryEpoch != copyInfo.Epoch {
+		t.Fatalf("repair answer has %+v, %v; want copy boundary epoch %d, sequence 9", r, err, copyInfo.Epoch)
+	}
+	msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, 1)
+	msg.Stream = testnatsstream.NotificationsStream
+	decoded, err := Decode(msg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	pass(2)
-	pass(2)
-	for seq := uint64(1); seq <= 2; seq++ {
-		var data []byte
-		answer, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
-		if err == nil {
-			data = answer.Data
-		}
-		var envelope contracts.Envelope
-		if err != nil || json.Unmarshal(data, &envelope) != nil {
-			t.Fatalf("read repair response %d from notification stream: %s, %v", seq, data, err)
-		}
-		r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
-		if err != nil || r.Boundary != 9 || r.BoundaryEpoch != copyInfo.Epoch {
-			t.Fatalf("repair answer %d has %+v, %v; want copy boundary epoch %d, sequence 9", seq, r, err, copyInfo.Epoch)
-		}
-		msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, seq)
-		msg.Stream = testnatsstream.NotificationsStream
-		decoded, err := Decode(msg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
-		}); err != nil {
-			t.Fatal(err)
-		}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
+	}); err != nil {
+		t.Fatal(err)
 	}
 	var answered int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 3 {
-		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
+		t.Fatalf("settled %d receipt debts (err=%v), want the two lost copies of check run 91", answered, err)
 	}
 	var phase, reason string
 	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {
@@ -409,12 +395,16 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 		if r.caughtUp != row.caughtUp {
 			t.Errorf("a receipt durable with %s proves coverage %t, want %t", row.name, r.caughtUp, row.caughtUp)
 		}
+		if !r.requestCaughtUp {
+			t.Errorf("a receipt durable with %s and matching applied tail failed the request catch-up check", row.name)
+		}
 		if row.caughtUp {
 			if _, err := pool.Exec(ctx, `update ci_event_positions set ack_unproved_at = now() where durable = $1`, cievidence.ReceiptsDurable); err != nil {
 				t.Fatal(err)
 			}
-			if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
-				t.Errorf("a receipt durable whose floor once passed a receipt Dispatch never committed proves coverage %t, %v; want false", r.caughtUp, err)
+			if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp || !r.requestCaughtUp {
+				t.Errorf("a durable with an unproved floor gives proof catch-up %t and request catch-up %t, %v; want false and true",
+					r.caughtUp, r.requestCaughtUp, err)
 			}
 			for _, ledger := range []string{"null", "1"} {
 				if _, err := pool.Exec(ctx, `update ci_event_positions set ack_unproved_at = null, ledger_from = `+ledger+` where durable = $1`, cievidence.ReceiptsDurable); err != nil {
@@ -789,7 +779,7 @@ func freshProofJudgements(t *testing.T, pool *store.Pool, coverage receiptCovera
 	if err := step.rearmLossBounds(ctx); err != nil {
 		t.Fatalf("re-arm the work rows: %v", err)
 	}
-	cursors, err := collect(ctx, pool, pendingLossRanges, lossCursorRow, lossRangesPerPass, true)
+	cursors, err := collect(ctx, pool, pendingLossRanges, lossCursorRow, lossRangesPerPass, false)
 	if err != nil || len(cursors) != 2 {
 		t.Fatalf("pending loss ranges %+v (%v), want the range and its control", cursors, err)
 	}

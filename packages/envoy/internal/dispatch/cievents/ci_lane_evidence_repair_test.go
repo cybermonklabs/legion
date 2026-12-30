@@ -139,7 +139,7 @@ func laneRepairRow(t *testing.T, pool *store.Pool, epoch, first, last int64) lan
 
 func laneRepairCursors(t *testing.T, pool *store.Pool) []lossCursor {
 	t.Helper()
-	cursors, err := collect(t.Context(), pool, pendingLossRanges, lossCursorRow, lossRangesPerPass, true)
+	cursors, err := collect(t.Context(), pool, pendingLossRanges, lossCursorRow, lossRangesPerPass, false)
 	if err != nil {
 		t.Fatalf("read the pending work rows: %v", err)
 	}
@@ -338,6 +338,52 @@ func (rig *laneRepairRig) count(sql string, args ...any) int {
 		rig.t.Fatalf("count: %v\n%s", err, sql)
 	}
 	return n
+}
+
+func TestARequestRangeCanRecoverWhenItsProofWindowIsIncomplete(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLaneRepairRig(t)
+	rig.receive(laneRepairDebt{checkRun: 101, delivery: "before-range", rawSeq: 10},
+		laneRepairDebt{checkRun: 91, delivery: "lost-12", rawSeq: 12})
+	rig.exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+		values ($1,10,14,14,$2,$2,'waiting')`, rig.epoch, rig.from)
+	if err := rig.pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.requests.Load(); got != 0 {
+		t.Fatalf("the proof-only range sent %d GitHub requests, want 0", got)
+	}
+	if r := rig.row(10, 14); r.phase != "ready" {
+		t.Fatalf("the proof-only range is %+v, want ready", r)
+	}
+	if err := rig.js.PurgeStream(cievidence.ReceiptsStream, &natsgo.StreamPurgeRequest{Sequence: 2}); err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := rig.client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	if err != nil || receipts.FirstSeq != 2 || receipts.FirstTime.IsZero() {
+		t.Fatalf("after removing receipt 1 the stream is %+v, %v; want receipt 2 at its start", receipts, err)
+	}
+	bound := receipts.FirstTime.Truncate(time.Microsecond).Add(time.Microsecond)
+	rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
+		values ($1,11,14,$2,$3,$3,true,false)`, rig.epoch, bound, receipts.Now)
+	if err := rig.pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if reads, total := rig.reads.Load(), rig.requests.Load(); reads != 1 || total != 3 {
+		t.Fatalf("the authorized range sent %d object reads and %d total GitHub requests, want 1 and 3", reads, total)
+	}
+	if r := rig.row(11, 14); r.phase != "unknown" || r.reason != CIReceiptWindowIncomplete {
+		t.Fatalf("the request recovered under proof %+v, want incomplete receipt coverage", r)
+	}
+	if n := rig.count(`select count(*) from ci_loss_recovery where stream_epoch=$1 and first_seq=11
+		and request_phase='ready' and request_receipt_covered_at >= request_earliest_at and request_receipt_covered_epoch=$2`,
+		rig.epoch, rig.receipts); n != 1 {
+		t.Fatalf("the pass saved %d covered request windows for 11..14, want 1", n)
+	}
+	if got := laneRepairClaimed(t, rig.pool, "before-range"); got != 0 {
+		t.Errorf("the receipt outside the authorized range was claimed through copy %d", got)
+	}
 }
 
 // TestAnOperatorPurgeInsideAnUnknownRangeIsCapturedAndRead pins A.2 of the design: an operator
@@ -689,6 +735,8 @@ func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
 	if err != nil || len(page) != 2 || page[0].delivery != "below-first-5" || page[1].delivery != "aged-12" {
 		t.Fatalf("the receipt page of 1..20 is %+v (%v), want the debts at copies 5 and 12", page, err)
 	}
+	ownAuthority := lossAuthority{id: own, earliest: t0, requestEarliest: &t0}
+	overlappingAuthority := lossAuthority{id: overlapping, earliest: t0, requestEarliest: &t0}
 	below, aged := page[0].receiptDebt, page[1].receiptDebt
 	type claimAnswer struct {
 		claimed bool
@@ -707,7 +755,7 @@ func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
 	record := newLaneRepairPause(func(sql string) bool { return strings.Contains(sql, "with authorizing as materialized") }, false)
 	claiming := &RepairStep{Pool: laneRepairPaused(t, pool, record), Publisher: publisher}
 	claimDone := make(chan claimAnswer, 1)
-	go func() { claimDone <- claim(claiming, aged, 14, lossAuthority{id: own, earliest: t0}) }()
+	go func() { claimDone <- claim(claiming, aged, 14, ownAuthority) }()
 	claimPID := laneRepairReached(t, record, "the claim", claimDone)
 	if answer, early := storetest.WaitForQueuedBehindBackend(t, database, rearmPID, claimPID, claimDone); early {
 		t.Fatalf("the claim (backend %d) answered %+v before it waited on the re-arm's open transaction (backend %d)", claimPID, answer, rearmPID)
@@ -726,16 +774,16 @@ func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
 		t.Errorf("the debt at copy 12 is claimed through %d under a range the re-arm moved", got)
 	}
 
-	if answer := claim(step, aged, 14, lossAuthority{id: own, earliest: t0}); answer.err != nil || answer.claimed {
+	if answer := claim(step, aged, 14, ownAuthority); answer.err != nil || answer.claimed {
 		t.Errorf("a claim under 10..14's authority while 12..20 is still ready answered %+v; want no claim", answer)
 	}
-	if answer := claim(step, aged, 20, lossAuthority{id: overlapping, earliest: t0}); answer.err != nil || !answer.claimed {
+	if answer := claim(step, aged, 20, overlappingAuthority); answer.err != nil || !answer.claimed {
 		t.Errorf("a claim under 12..20's own authority answered %+v; want the claim", answer)
 	}
 	if got := laneRepairClaimed(t, pool, "aged-12"); got != 20 {
 		t.Errorf("the debt at copy 12 is claimed through %d, want 20", got)
 	}
-	if answer := claim(step, below, 20, lossAuthority{id: overlapping, earliest: t0}); answer.err != nil || answer.claimed {
+	if answer := claim(step, below, 20, overlappingAuthority); answer.err != nil || answer.claimed {
 		t.Errorf("a claim of the debt at copy 5 under the range 12..20 answered %+v, want no claim", answer)
 	}
 	if got := laneRepairClaimed(t, pool, "below-first-5"); got != 0 {
@@ -789,22 +837,24 @@ func TestAnInteriorClaimWithNoAuthorityStillTakesItsRange(t *testing.T) {
 	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{}); err != nil || claimed {
 		t.Errorf("control: a prefix claim of the debt at copy 12 under no authority answered %t, %v; want no claim", claimed, err)
 	}
-	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: waiting, earliest: t0}); err != nil || claimed {
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false,
+		lossAuthority{id: waiting, earliest: t0, requestEarliest: &t0}); err != nil || claimed {
 		t.Errorf("control: a prefix claim under a range that is not ready answered %t, %v; want no claim", claimed, err)
 	}
 	if got := laneRepairClaimed(t, pool, "prefix-12"); got != 0 {
 		t.Errorf("the debt at copy 12 is claimed through %d under no ready range of its own", got)
 	}
-	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: ready, earliest: t0}); err != nil || claimed {
+	authority := lossAuthority{id: ready, earliest: t0, requestEarliest: &t0}
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, authority); err != nil || claimed {
 		t.Errorf("a ready range without request authority claimed=%t, err=%v, want no claim", claimed, err)
 	}
-	laneRepairExec(t, pool, `update ci_loss_recovery set request_retained_through=14, request_earliest_at=$2 where id=$1`, ready, t0)
-	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: ready, earliest: t0}); err != nil || claimed {
+	laneRepairExec(t, pool, `update ci_loss_recovery set request_retained_through=14, request_earliest_at=$2,
+		request_phase='ready', request_receipt_covered_epoch=900 where id=$1`, ready, t0)
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, authority); err != nil || claimed {
 		t.Fatalf("a prefix claim without a checked request window answered %t, %v; want no claim", claimed, err)
 	}
-	laneRepairExec(t, pool, `update ci_loss_recovery set request_phase='ready', request_receipt_covered_at=$2,
-		request_receipt_covered_epoch=900 where id=$1`, ready, now)
-	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: ready, earliest: t0}); err != nil || !claimed {
+	laneRepairExec(t, pool, `update ci_loss_recovery set request_receipt_covered_at=$2 where id=$1`, ready, now)
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, authority); err != nil || !claimed {
 		t.Errorf("control: a prefix claim under its own ready range answered %t, %v; want the claim", claimed, err)
 	}
 	if got := laneRepairClaimed(t, pool, "prefix-12"); got != 14 {
@@ -1035,6 +1085,7 @@ func TestAClaimBehindAHeldRangeFailsAtTheRoleDefaultAndClaimsNothing(t *testing.
 		t.Fatalf("the receipt page of 1..14 is %+v (%v), want the debt at copy 12", page, err)
 	}
 	debt := page[0].receiptDebt
+	authority := lossAuthority{id: id, earliest: t0, requestEarliest: &t0}
 	if claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, lossAuthority{id: -1, earliest: t0}); err != nil || claimed {
 		t.Fatalf("warm the claim's connection under no range: claimed=%t, %v", claimed, err)
 	}
@@ -1047,7 +1098,7 @@ func TestAClaimBehindAHeldRangeFailsAtTheRoleDefaultAndClaimsNothing(t *testing.
 		t.Fatalf("hold the authorizing range: %v", err)
 	}
 
-	claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, lossAuthority{id: id, earliest: t0})
+	claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, authority)
 	if !laneRepairTimedOut(err) || claimed {
 		t.Fatalf("the claim behind the held range answered claimed=%t, %v; want the statement_timeout cancel 57014", claimed, err)
 	}
@@ -1057,7 +1108,7 @@ func TestAClaimBehindAHeldRangeFailsAtTheRoleDefaultAndClaimsNothing(t *testing.
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, lossAuthority{id: id, earliest: t0}); err != nil || !claimed {
+	if claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, authority); err != nil || !claimed {
 		t.Fatalf("the claim once the holder let go: claimed=%t, %v; want the claim", claimed, err)
 	}
 	if got := laneRepairClaimed(t, database.Pool, "held-12"); got != 14 {

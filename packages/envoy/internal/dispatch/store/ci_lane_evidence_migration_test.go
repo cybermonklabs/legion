@@ -528,6 +528,53 @@ func TestTheLaneEvidenceMigrationMovesNoStoredRowBetweenReleasedAndHeld(t *testi
 	}
 }
 
+func TestTheLaneEvidenceMigrationPreservesHistoricalRequestWindows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, laneEvidencePredecessor)
+	at := laneEvidenceAt
+	insertPriorLaneGap(t, ctx, database, laneEvidenceRow{first: 5, last: 9, from: at(1), to: at(30)})
+	insertPriorLaneGap(t, ctx, database, laneEvidenceRow{first: 15, last: 19, from: at(10), to: at(30), closed: new(at(30)), operator: true})
+	for _, first := range []int64{6, 16} {
+		execFixture(t, ctx, database, "capture the exact checkpoint span with the previous release", lastReleaseCaptureLoss,
+			int64(1), first, first+2, first+6, at(20), at(30), "waiting", "")
+	}
+	execFixture(t, ctx, database, "record the old ready and terminal ranges", `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,receipt_covered_at,receipt_covered_epoch)
+		values (1,26,28,32,$1,$2,'ready',$3,900), (1,36,38,42,$1,$2,'finished',$3,900),
+			(1,46,48,52,$1,$2,'unknown',$3,900), (1,56,58,62,$1,$2,'ready',null,0)`, at(20), at(30), at(40))
+	if err := database.MigrateThrough(ctx, laneEvidenceVersion); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		first   int64
+		phase   string
+		covered bool
+	}{{6, "waiting", false}, {16, "waiting", false}, {26, "ready", true}, {36, "finished", true},
+		{46, "unknown", true}, {56, "waiting", false}} {
+		var watermark, receiptEpoch int64
+		var earliest time.Time
+		var covered *time.Time
+		var phase string
+		if err := database.Pool.QueryRow(ctx, `select request_retained_through, request_earliest_at,
+			request_receipt_covered_at, request_receipt_covered_epoch, request_phase from ci_loss_recovery where first_seq=$1`,
+			want.first).Scan(&watermark, &earliest, &covered, &receiptEpoch, &phase); err != nil {
+			t.Fatal(err)
+		}
+		if watermark != want.first+6 || !earliest.Equal(at(20)) || phase != want.phase {
+			t.Errorf("work at %d has request watermark %d, bound %v and phase %s, want %d, %v and %s",
+				want.first, watermark, earliest, phase, want.first+6, at(20), want.phase)
+		}
+		if want.covered {
+			if covered == nil || !covered.Equal(at(40)) || receiptEpoch != 900 {
+				t.Errorf("work at %d has coverage %v in epoch %d, want %v in epoch 900", want.first, covered, receiptEpoch, at(40))
+			}
+		} else if covered != nil || receiptEpoch != 0 {
+			t.Errorf("work at %d has coverage %v in epoch %d, want no coverage", want.first, covered, receiptEpoch)
+		}
+	}
+}
+
 func TestTheLaneEvidenceMigrationPreservesOverlappingUncoveredLegacyHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -628,6 +675,8 @@ func TestTheReadRoleReadsTheLaneEvidenceColumnsAndCallsItsFunctions(t *testing.T
 		{"ci_lane_writers", []string{"lane", "generation", "writer", "holder", "hold_name", "taken_at"}},
 		{"ci_event_positions", []string{"last_applied_published_epoch", "last_applied_published_bound"}},
 		{"ci_event_gaps", []string{"reason", "durable_proved"}},
+		{"ci_loss_recovery", []string{"request_retained_through", "request_earliest_at", "request_receipt_covered_at",
+			"request_receipt_covered_epoch", "request_phase"}},
 	} {
 		for _, column := range table.columns {
 			var granted bool
@@ -668,6 +717,7 @@ func TestTheReadRoleReadsTheLaneEvidenceColumnsAndCallsItsFunctions(t *testing.T
 		}
 	}
 	insertEvidenceGap(t, ctx, st, laneEvidenceRow{first: 6, last: 8, from: laneEvidenceAt(10), to: laneEvidenceAt(20), reason: "metadata_prefix"})
+	coverLaneEvidenceWork(t, ctx, st, 1, 6, 8)
 	execFixture(t, ctx, st, "insert the copy lane's writer record", `insert into ci_lane_writers (lane, generation, writer, taken_at)
 		values ('dispatch-ci-copies', 1, 'intake', now())`)
 	execFixture(t, ctx, st, "insert the copy position", `insert into ci_event_positions
@@ -681,11 +731,12 @@ func TestTheReadRoleReadsTheLaneEvidenceColumnsAndCallsItsFunctions(t *testing.T
 		positions = "select last_applied_published_epoch, last_applied_published_bound from public.ci_event_positions"
 		gaps      = "select reason, durable_proved from public.ci_event_gaps"
 		hold      = "select ci_lane_gap_to()"
+		work      = "select ci_loss_range_covered(l) from public.ci_loss_recovery l"
 		functions = `select ci_copy_count(ci_lane_lost(1)), ci_lane_proved(1), ci_lane_unproved(1), ci_lane_covered(1),
 			ci_loss_proved(1, 6, 8), ci_loss_bound(1, 6, 8, now()), ci_gap_released(6, 8, 6, 'oldest_uncommitted', '{}', '{}'),
 			ci_gap_copies(false, 6, 8)`
 	)
-	for _, query := range []string{writers, positions, gaps, hold, functions} {
+	for _, query := range []string{writers, positions, gaps, hold, work, functions} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)
 		}
@@ -694,6 +745,7 @@ func TestTheReadRoleReadsTheLaneEvidenceColumnsAndCallsItsFunctions(t *testing.T
 		{"revoke select (reason) on public.ci_event_gaps from dispatch_reader", hold},
 		{"revoke select (durable_proved) on public.ci_event_gaps from dispatch_reader", hold},
 		{"revoke select (holder) on public.ci_lane_writers from dispatch_reader", writers},
+		{"revoke select (request_phase) on public.ci_loss_recovery from dispatch_reader", work},
 	} {
 		child, err := tx.Begin(ctx)
 		if err != nil {
