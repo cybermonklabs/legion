@@ -23,6 +23,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asks/followrows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/recipients",

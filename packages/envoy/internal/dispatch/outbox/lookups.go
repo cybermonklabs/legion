@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -381,7 +382,7 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 }
 
 var (
-	followersQuery              = recipients.Followers("$1::uuid[]")
+	followersQuery              = recipients.Followers(askrows.FollowersUnchecked, "$1::uuid[]")
 	rootCommentAuthorsQuery     = recipients.RootCommentAuthors("$1::uuid[]")
 	threadLeavesQuery           = recipients.Leaves("$1::uuid[]")
 	messageAuthorsQuery         = recipients.MessageAuthors("$1::uuid[]")
