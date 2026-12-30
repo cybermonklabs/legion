@@ -474,7 +474,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			if !known {
 				continue
 			}
-			if _, stored := credit.askSources.recorded[block.id]; !stored {
+			if author, stored := credit.askSources.recorded[block.id]; !stored || !author.SameAs(blockActor) {
 				reconciled.askAuthors[block.id] = blockActor
 			}
 			if issueClosed || owner.Retired {
@@ -554,7 +554,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		}
 	}
 	if issueClosed || owner.Retired {
-		if err := recordAskAuthors(ctx, tx, artifactID, reconciled.askAuthors); err != nil {
+		if err := recordChosenAskAuthors(ctx, tx, artifactID, reconciled.askAuthors); err != nil {
 			return settlementReconciliation{}, err
 		}
 	}

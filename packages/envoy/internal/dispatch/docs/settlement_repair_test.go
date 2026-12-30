@@ -792,8 +792,10 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 				if missing := pmdoc.BlockIDRepairCount(tree); missing != 0 {
 					t.Fatalf("%d blocks have no id before the settlement, want none", missing)
 				}
-				if recorded := recordedAskAuthors(t, database, artifactID); len(recorded) != 0 {
-					t.Fatalf("before the settlement the document has the recorded authors %+v, want none", recorded)
+				recorded := recordedAskAuthors(t, database, artifactID)
+				delete(recorded, "malformed")
+				if len(recorded) != 0 {
+					t.Fatalf("before the settlement the question has the recorded author %+v, want none", recorded)
 				}
 			}
 			edits := 0

@@ -419,7 +419,7 @@ func (st *settlement) commitWithoutRepairs(ctx context.Context) (settleStep, set
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := recordAskAuthors(ctx, tx, room, st.reconciliation.askAuthors); err != nil {
+	if err := recordChosenAskAuthors(ctx, tx, room, st.reconciliation.askAuthors); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := st.ledger.writes.Send(ctx); err != nil {
