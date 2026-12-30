@@ -1,0 +1,7 @@
+drop trigger server_processes_legion_fence_activation on public.server_processes;
+drop trigger issue_role_holders_revise_insert on public.issue_role_holders;
+drop trigger issue_role_holders_revise_delete on public.issue_role_holders;
+drop trigger issue_role_holders_revise_update on public.issue_role_holders;
+drop trigger issue_role_session_holders_revise_insert on public.issue_role_session_holders;
+drop trigger issue_role_session_holders_revise_delete on public.issue_role_session_holders;
+drop trigger issue_role_session_holders_revise_update on public.issue_role_session_holders;
