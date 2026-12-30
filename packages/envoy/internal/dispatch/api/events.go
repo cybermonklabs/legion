@@ -41,7 +41,9 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
-const publicEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'`
+const publicEventPredicate = `e.type <> '` + model.ControllerFeedEventType + `'`
+const publicEventCondition = ` and ` + publicEventPredicate
+const lastPublicEventIDSQL = `select coalesce(max(e.id), 0) from events e where ` + publicEventPredicate
 
 const controllerFeedLogDescription = " This log does not include automatic controller feed copies."
 
@@ -466,10 +468,10 @@ func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 		after, through, limit, afterAt)
 }
 
-func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
+func (s *server) eventLogPublicUnbrokenThrough(ctx context.Context) (int64, error) {
 	var through int64
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(
+	err := s.deps.Store.Pool.QueryRow(ctx, lastPublicEventIDSQL+`
+		and e.id <= coalesce(
 			(select min(n) - 1 from (select id, row_number() over (order by id) as n from events) numbered where id <> n),
 			(select max(id) from events),
 			0)
@@ -488,6 +490,22 @@ var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: even
 var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event insert has been open since before every mark")
 
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
+	floor, err := s.eventFeedFloor(ctx)
+	if err != nil || floor == 0 {
+		return floor, err
+	}
+	var reads queryer = s.deps.Store.Pool
+	if pool, err := s.deps.Store.Pool.Horizon(); err == nil {
+		reads = pool
+	}
+	var head int64
+	if err := reads.QueryRow(ctx, lastPublicEventIDSQL+` and e.id <= $1`, floor).Scan(&head); err != nil {
+		return 0, fmt.Errorf("read the public event head through the proven floor: %w", err)
+	}
+	return head, nil
+}
+
+func (s *server) eventFeedFloor(ctx context.Context) (int64, error) {
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
 		return floor, err

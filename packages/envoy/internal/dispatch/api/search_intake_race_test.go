@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -484,6 +485,120 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 			t.Fatal("an older reader could not take the hold after the search intent settled")
 		}
 	})
+}
+
+func TestSearchIntakeCountsLeaseRefusalsAndReusesTheRequestKey(t *testing.T) {
+	const session = "s-intake-renewal-gap"
+	const body = "Search offer during an expired outbox hold"
+	const key = "offer-during-outbox-renewal-gap"
+	const token = "search-intake-v1:test-gap"
+	registry := metrics.New()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
+			answerListRefilling(w, "7")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	testcleanup.Add(t, listener.Close)
+	rig := newIntentRig(t, "GAP", &readAsBeforeListener{url: listener.URL}, nil, testServerOptions{
+		metrics:         registry,
+		newIssueSession: session,
+	})
+	pool := rig.database.Pool
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `
+		insert into duty_holds (name, holder, token, expires_at)
+		values ('dispatch-outbox', $1, $2, clock_timestamp() + interval '1 hour')`, uuid.New(), token); err != nil {
+		t.Fatal(err)
+	}
+	setExpiry := func(seconds float64) {
+		t.Helper()
+		tag, err := pool.Exec(ctx, `
+			update duty_holds set expires_at = clock_timestamp() + make_interval(secs => $1)
+			where name = 'dispatch-outbox' and token = $2`, seconds, token)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set expiry on the same compatible hold: %v, %v", tag, err)
+		}
+	}
+	scrape := func() string {
+		out := httptest.NewRecorder()
+		registry.Handler().ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		for line := range strings.SplitSeq(out.Body.String(), "\n") {
+			if strings.HasPrefix(line, "envoy_dispatch_search_intake_relay_refusals_total ") {
+				return line
+			}
+		}
+		return "(metric absent)"
+	}
+	requireCount := func(phase, got string, count int) {
+		t.Helper()
+		want := fmt.Sprintf("envoy_dispatch_search_intake_relay_refusals_total %d", count)
+		if got != want {
+			t.Errorf("%s: scraped %s, want %s", phase, got, want)
+		}
+	}
+	requireWrites := func(want int) {
+		t.Helper()
+		var messages, events, intents int
+		err := pool.QueryRow(ctx, `
+			select (select count(*) from messages where issue_key = $1),
+			       (select count(*) from events where issue_key = $1 and type = 'message.created'),
+			       (select count(*) from delivery_intents where reason = 'search-intake')`,
+			rig.issue).Scan(&messages, &events, &intents)
+		if err != nil || messages != want || events != want || intents != want {
+			t.Fatalf("stored %d messages, %d creation events and %d search intents, want %d each: %v",
+				messages, events, intents, want, err)
+		}
+	}
+	path := searchIntakePath(rig.issue)
+	post := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, rig.handler, http.MethodPost, path,
+			map[string]string{"session": session, "body": body}, "alice", key)
+	}
+
+	before := scrape()
+	setExpiry(-1)
+	refused := post()
+	if refused.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expired compatible hold: HTTP %d %s, want 503", refused.Code, refused.Body)
+	}
+	requireWrites(0)
+	requireCount("before the gap", before, 0)
+	requireCount("after the expired hold refused the write", scrape(), 1)
+	if code, message := refusalOf(t, refused); code != "ENVOY_UNAVAILABLE" ||
+		message != "the search intake relay is not ready; retry the message" {
+		t.Errorf("expired compatible hold: got %s %q, want the Search intake refusal", code, message)
+	}
+
+	refilling := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/agents", nil, "alice")
+	if code, _ := refusalOf(t, refilling); refilling.Code != http.StatusServiceUnavailable ||
+		code != "ENVOY_REFILLING" || refilling.Header().Get("Retry-After") != "7" {
+		t.Fatalf("listener refill: HTTP %d %s, want 503 ENVOY_REFILLING with Retry-After: 7",
+			refilling.Code, refilling.Body)
+	}
+	requireCount("after the listener's 503", scrape(), 1)
+
+	setExpiry(3600)
+	moved := dispatchRequest(t, rig.handler, http.MethodPost, path,
+		map[string]string{"session": "s-replaced", "body": body}, "alice")
+	if moved.Code != http.StatusConflict {
+		t.Fatalf("replaced destination: HTTP %d %s, want 409", moved.Code, moved.Body)
+	}
+	requireWrites(0)
+	requireCount("after the destination refusal", scrape(), 1)
+
+	created := post()
+	id := rig.createdMessage(t, body, created)
+	if replayed(created) {
+		t.Fatal("the first successful write was marked as a replay")
+	}
+	repeat := post()
+	if again := rig.createdMessage(t, body, repeat); again != id || !replayed(repeat) {
+		t.Fatalf("repeat returned %s, replay=%t, want %s and a replay", again, replayed(repeat), id)
+	}
+	requireWrites(1)
+	requireCount("after success and replay", scrape(), 1)
 }
 
 func TestSearchIntakeDoesNotActOnAnOfferForAReplacedSession(t *testing.T) {

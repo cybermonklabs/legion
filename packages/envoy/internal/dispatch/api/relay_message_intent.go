@@ -140,6 +140,19 @@ func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 	return m.s.resolveMentionTarget(ctx, route, m.read.Delivery)
 }
 
+func refusedClasslessSend(intent model.DeliveryIntent, pinnedSession string) bool {
+	if pinnedSession == "" || intent.FirstTriedAt == nil || intent.AttemptCount != 1 {
+		return false
+	}
+	const refused = listenerUnreachablePrefix + `listener returned 503: controller delivery classification "" refused from source "dispatch" session "" event "`
+	reason, ok := strings.CutPrefix(deref(intent.LastError), refused)
+	if !ok {
+		return false
+	}
+	event, target, ok := strings.Cut(reason, `" to `)
+	return ok && event != "" && target == fmt.Sprintf("%q", contracts.LegacyAgentSubject(pinnedSession))
+}
+
 func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *relaySettle, error) {
 	classification, refusal := classifyIntentDelivery(m.intent, m.actor, state.claim)
 	if refusal != nil {

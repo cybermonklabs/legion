@@ -514,7 +514,7 @@ func (o *Outbox) relayIntentLane(
 			failed, stopped = true, true
 		case answer.outcome.Settled:
 			passAgain = true
-		default:
+		case !answer.outcome.SendWindowClosed:
 			stopped = true
 		}
 	}

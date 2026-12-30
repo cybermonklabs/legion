@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -45,6 +46,42 @@ func TestControllerDeliveryCrossesLiveAccountLayouts(t *testing.T) {
 			dispatch := bustest.Client(t, rig.s.url, bus.WithEnvironment(testnats.SeedOnly(rig.hub.seeds[rigDispatch])))
 			require.Equal(t, natslayout.ClientsAccount, rig.s.account(t, primary.Conn))
 			require.Equal(t, natslayout.ClientsAccount, rig.s.account(t, dispatch.Conn))
+			t.Run("targeted_worker_release_grant", func(t *testing.T) {
+				const workerID = "worker-for-release-test"
+				operation := bus.WorkerOutboxReleaseOperationPrefix + workerID
+				var calls atomic.Int32
+				responder, err := bus.Dial("controller-delivery-release-grant", []string{rig.s.url}, testnats.SeedOnly(rig.hub.seeds[rigDispatch]))
+				require.NoError(t, err)
+				t.Cleanup(responder.Close)
+				sub, err := bus.SubscribeControllerDeliveryOperation(ctx, responder, operation, func(_ context.Context, op string, data []byte) bus.ControllerDeliveryAnswer {
+					var request bus.WorkerOutboxReleaseRequest
+					if err := json.Unmarshal(data, &request); err != nil || op != operation || request.SessionID != holder || request.Expected.Epoch != 4 {
+						return bus.ControllerDeliveryAnswer{Error: "unexpected worker release request"}
+					}
+					calls.Add(1)
+					value, err := json.Marshal(bus.WorkerOutboxReleaseReceipt{WorkerID: workerID, State: request.Expected})
+					if err != nil {
+						return bus.ControllerDeliveryAnswer{Error: err.Error()}
+					}
+					return bus.ControllerDeliveryAnswer{Value: value}
+				})
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = sub.Unsubscribe() })
+				require.NoError(t, responder.FlushWithContext(ctx))
+
+				request := bus.WorkerOutboxReleaseRequest{SessionID: holder}
+				request.Expected.Epoch = 4
+				encoded, err := json.Marshal(request)
+				require.NoError(t, err)
+				daemon := static(t, rig.s.url, rigDaemon, rig.hub.seeds[rigDaemon])
+				requireRefusedPublish(t, daemon, bus.ControllerDeliveryServicePrefix+operation, bus.ControllerDeliveryReplyPrefix+"daemon-control", encoded)
+				require.Zero(t, calls.Load(), "the denied request reached the release responder")
+
+				receipt, err := bus.ControllerDeliveryRequest[bus.WorkerOutboxReleaseReceipt](ctx, primary, operation, request)
+				require.NoError(t, err)
+				require.Equal(t, bus.WorkerOutboxReleaseReceipt{WorkerID: workerID, State: request.Expected}, receipt)
+				require.EqualValues(t, 1, calls.Load(), "only the authorized caller reached the release responder")
+			})
 			reservations := serveLayoutDeliveryReservations(t, dispatch, holder)
 			item := contracts.Envelope{EventID: "layout-delivery", Source: "dispatch", Topic: subject, DedupeKey: "layout-copy", Payload: "ordinary notification"}
 			item.ControllerDelivery = contracts.ControllerDeliveryRoutine

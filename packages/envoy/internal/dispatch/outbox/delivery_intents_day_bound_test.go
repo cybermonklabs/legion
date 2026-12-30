@@ -18,7 +18,7 @@ import (
 )
 
 // A native untried deliberate intent still holds its same-class successor while its event is
-// unpublished beyond the duplicate window. Publishing the earlier event releases both sends.
+// unpublished after its first day. Publishing the earlier event releases both sends.
 func TestAnUnpublishedDeliberateIntentOutlivesItsDay(t *testing.T) {
 	t.Parallel()
 	checkUnpublishedIntentOrder(t, false)
@@ -111,7 +111,7 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 			t.Fatalf("the listener took %v under the second message's key, want one stored send", sends)
 		}
 	} else {
-		ageIntent(t, rig.database, intents[0].ID, model.IntentSendWindow+time.Hour)
+		ageIntent(t, rig.database, intents[0].ID, 25*time.Hour)
 		passes = arms.Load()
 		outbox.signalIntents()
 		waitFor(t, "the age-boundary pass to end while the earlier event is unpublished", func() bool {

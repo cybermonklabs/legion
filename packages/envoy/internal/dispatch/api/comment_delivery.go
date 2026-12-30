@@ -40,6 +40,7 @@ type ResolvedMention struct {
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
 	unheldRole       string
+	vacantRole       bool
 }
 
 func (s *server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
@@ -54,6 +55,7 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
 		title: found.title, attemptSessionID: found.sessionID, unheldRole: found.unheldRole,
+		vacantRole: found.vacantRole,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -76,6 +78,7 @@ type sendOutcome struct {
 	refused       *ResolvedMention
 	reached       string
 	roleNotKept   bool
+	vacantRole    bool
 	notSent       bool
 	destination   string
 	answer        *rolesend.Answer
@@ -126,7 +129,7 @@ func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	target := d.target
 	throughRoleService := s.throughRoleService(d)
 	if target.ResolveError != "" && !throughRoleService {
-		return preparedDelivery{}, sendOutcome{failure: target.ResolveError}
+		return preparedDelivery{}, sendOutcome{failure: target.ResolveError, vacantRole: target.vacantRole}
 	}
 	session := ""
 	if routeRole(d.route) == "" && target.redirect == nil {
@@ -274,7 +277,7 @@ func (s *server) publishForRole(ctx context.Context, d preparedDelivery) sendOut
 		return sendOutcome{notSent: true}
 	}
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err)}
+		return sendOutcome{failure: listenerFailureText(err), vacantRole: errors.Is(err, dispatchenvoy.ErrNoRoleHolder)}
 	}
 	destination := "role_forward"
 	if published.Kept {

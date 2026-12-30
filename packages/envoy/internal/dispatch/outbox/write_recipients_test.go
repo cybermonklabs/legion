@@ -278,7 +278,20 @@ func TestATopLevelWorkCommentReachesItsArchitectWithoutAPrimaryDocument(t *testi
 		Payload: map[string]any{"id": post, "body": "The repaired pipeline reached staging."},
 	})
 
-	holding(t, rig.guardedDeps(t, map[string]string{feedRole: feedHolder})).scan(ctx, unfenced{})
+	deps := rig.guardedDeps(t, map[string]string{feedRole: feedHolder})
+	deps.ControllerDeliveryGate = false
+	outbox := holding(t, deps)
+	outbox.scan(ctx, unfenced{})
+	if got := receiver.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("architect got %v while the controller delivery gate was off, want no direct copy", got)
+	}
+	owed, next, _, _ := eventRecord(t, rig.database, event.ID)
+	if next == nil || publishedAt(t, rig.database, event.ID) != nil {
+		t.Fatalf("work comment %d owes %v with next attempt %v, want an unpublished retry", event.ID, owed, next)
+	}
+	dueNow(t, rig.database, event.ID)
+	outbox.deps.ControllerDeliveryGate = true
+	outbox.scan(ctx, unfenced{})
 	if got := controller.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("controller got %d copies of the work comment, want none", len(got))
 	}

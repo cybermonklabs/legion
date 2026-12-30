@@ -90,16 +90,62 @@ func (intent DeliveryIntent) GivesUp() bool {
 
 // PastRetryBound applies the same expiration rule as IntentPastBoundSQL at send time.
 func (intent DeliveryIntent) PastRetryBound(now time.Time, class string, attemptCreatedAt time.Time) bool {
-	return intent.RetryAgeApplies(class, attemptCreatedAt) &&
-		(!now.Before(intent.DayEnd()) || !now.Before(intent.WindowBound(attemptCreatedAt)))
+	return !now.Before(intent.WindowBound(attemptCreatedAt)) ||
+		(intent.RetryAgeApplies(class, attemptCreatedAt) && !now.Before(intent.DayEnd()))
 }
 
-// RetryAgeApplies reports whether commit age may end this delivery. A deliberate copy needs
-// evidence of a retry or adoption of an older attempt. Its pre-send stamp is not that evidence.
+// RetryAgeApplies reports whether commit age may end this delivery. An intent
+// waiting for a role holder and a native deliberate intent first tried after
+// its first day keep the original key window.
 func (intent DeliveryIntent) RetryAgeApplies(class string, attemptCreatedAt time.Time) bool {
-	return class != contracts.ControllerDeliveryDeliberate || intent.AttemptCount > 0 ||
-		(intent.FirstTriedAt != nil && intent.LastError != nil && *intent.LastError != "") ||
-		(!attemptCreatedAt.IsZero() && attemptCreatedAt.Before(intent.CreatedAt))
+	if intent.WaitingForRole(class) {
+		return false
+	}
+	return !intent.nativeDeliberate(class, attemptCreatedAt) ||
+		(intent.hasRecordedFailure() && (intent.FirstTriedAt == nil || intent.FirstTriedAt.Before(intent.DayEnd())))
+}
+
+// MayWaitForRole reports whether a deliberate delivery can wait for the role's next holder.
+func (intent DeliveryIntent) MayWaitForRole(class string) bool {
+	return class == contracts.ControllerDeliveryDeliberate && !intent.ConnectedOnly && strings.HasPrefix(intent.Target, "role:")
+}
+
+// RoleVacancyRetryPrefix records a confirmed vacancy on a pending role intent.
+const RoleVacancyRetryPrefix = "waiting for a role holder: "
+
+const legacyRoleNotKept = "; nothing was kept, because the send names no source_session: "
+
+// WaitingForRole reports whether a deliberate delivery has met a confirmed vacancy.
+func (intent DeliveryIntent) WaitingForRole(class string) bool {
+	if !intent.MayWaitForRole(class) || intent.LastError == nil {
+		return false
+	}
+	failure := *intent.LastError
+	return strings.HasPrefix(failure, RoleVacancyRetryPrefix) || strings.Contains(failure, legacyRoleNotKept)
+}
+
+// LastRetryFailure returns the delivery error without the pending vacancy marker.
+func (intent DeliveryIntent) LastRetryFailure() string {
+	if intent.LastError == nil {
+		return ""
+	}
+	return strings.TrimPrefix(*intent.LastError, RoleVacancyRetryPrefix)
+}
+
+// HasUnconfirmedFirstTry reports a native deliberate intent with only a pre-send stamp.
+func (intent DeliveryIntent) HasUnconfirmedFirstTry(attemptCreatedAt time.Time) bool {
+	return intent.FirstTriedAt != nil && !intent.hasRecordedFailure() &&
+		intent.nativeDeliberate(intent.ControllerDelivery, attemptCreatedAt)
+}
+
+func (intent DeliveryIntent) nativeDeliberate(class string, attemptCreatedAt time.Time) bool {
+	return class == contracts.ControllerDeliveryDeliberate &&
+		(attemptCreatedAt.IsZero() || !attemptCreatedAt.Before(intent.CreatedAt))
+}
+
+func (intent DeliveryIntent) hasRecordedFailure() bool {
+	return intent.AttemptCount > 0 ||
+		(intent.FirstTriedAt != nil && intent.LastError != nil && *intent.LastError != "")
 }
 
 // IntentPastBoundSQL tests whether a delivery_intents row has reached the relay's retry bound.
@@ -111,14 +157,18 @@ func IntentPastBoundSQL(row string) string {
 		else (select original.created_at from message_deliveries original
 			where original.message_id = %[1]s.post_id and original.attempt = %[1]s.attempt) end)`, row)
 	return fmt.Sprintf(`(
-		(%[1]s.created_at <= now() - interval '%[2]d seconds'
-		 or least(%[1]s.created_at, %[5]s) <= now() - interval '%[6]d seconds')
-		and (%[3]s <> '%[4]s'
-		     or %[1]s.attempt_count > 0
-		     or (%[1]s.first_tried_at is not null and nullif(%[1]s.last_error, '') is not null)
-		     or coalesce(%[5]s < %[1]s.created_at, false))
+		least(%[1]s.created_at, %[5]s) <= now() - interval '%[6]d seconds'
+		or (%[1]s.created_at <= now() - interval '%[2]d seconds'
+		    and (%[3]s <> '%[4]s'
+		         or ((%[1]s.connected_only or %[1]s.target not like 'role:%%'
+		              or not coalesce(starts_with(%[1]s.last_error, '%[7]s') or strpos(%[1]s.last_error, '%[8]s') > 0, false))
+		             and (coalesce(%[5]s < %[1]s.created_at, false)
+		                  or ((%[1]s.attempt_count > 0
+		                       or (%[1]s.first_tried_at is not null and nullif(%[1]s.last_error, '') is not null))
+		                      and (%[1]s.first_tried_at is null
+		                           or %[1]s.first_tried_at < %[1]s.created_at + interval '%[2]d seconds'))))))
 	)`, row, IntentMaxRetryAge/time.Second, IntentDeliveryClassSQL(row), contracts.ControllerDeliveryDeliberate,
-		attemptCreated, IntentSendWindow/time.Second)
+		attemptCreated, IntentSendWindow/time.Second, RoleVacancyRetryPrefix, legacyRoleNotKept)
 }
 
 // NewerPendingIntentSQL tests whether a newer pending attempt holds this exact delivery's key.
@@ -173,20 +223,16 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 	return intent.CreatedAt.Add(IntentMaxRetryAge)
 }
 
-// RetryDeadline bounds a send at the database clock. A classified intent can use
-// the earlier of its first day and the original attempt's key window once age applies.
-// Its first deliberate send can start beyond its first day. An intent without a
-// selected class uses the first-try and original-window deadlines of older readers.
+// RetryDeadline bounds a send at the database clock. A classified intent uses the earlier of
+// its commit-age cutoff and key window where age applies. A native deliberate first try starting
+// inside its first day uses that day's end, and starting afterward uses the original key window.
+// An intent without a selected class uses the deadlines of older readers.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
 	window := intent.WindowBound(attemptCreatedAt)
+	day := intent.DayEnd()
 	if intent.ControllerDelivery != "" {
-		if !intent.RetryAgeApplies(intent.ControllerDelivery, attemptCreatedAt) {
-			if intent.FirstTriedAt != nil {
-				return intent.FirstTriedAt.Add(IntentSendWindow)
-			}
-			return now.Add(IntentSendWindow)
-		}
-		if day := intent.DayEnd(); day.Before(window) {
+		if (intent.RetryAgeApplies(intent.ControllerDelivery, attemptCreatedAt) ||
+			(intent.FirstTriedAt == nil && !intent.hasRecordedFailure() && now.Before(day))) && day.Before(window) {
 			return day
 		}
 		return window
@@ -195,7 +241,6 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	if intent.FirstTriedAt != nil {
 		firstTried = *intent.FirstTriedAt
 	}
-	day := intent.DayEnd()
 	if firstTried.Before(day) && day.Before(window) {
 		return day
 	}
@@ -245,7 +290,10 @@ var intentDeliveryRules = [...]struct {
 	{IntentPostMessage, IntentReasonSearchIntake, contracts.ControllerDeliverySearch, nil},
 	{IntentPostMessage, IntentReasonDirect, "", addressedIntentActorClasses},
 	{IntentPostComment, IntentReasonMention, "", addressedIntentActorClasses},
-	{IntentPostBroadcast, IntentReasonBroadcast, "", []intentActorClass{{"user", contracts.ControllerDeliveryDeliberate}}},
+	{IntentPostBroadcast, IntentReasonBroadcast, "", []intentActorClass{
+		{"user", contracts.ControllerDeliveryDeliberate},
+		{"session", contracts.ControllerDeliveryDeliberate},
+	}},
 }
 
 // ClassifyIntentDelivery returns the class the relay may send, or empty for an unknown combination.
@@ -352,11 +400,13 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // failure: another sender holds its attempt, such as one that claimed it after a lapse.
 // LeftToLaterRelease means that a later release took the attempt, or it changed hands before the
 // send, whoever took it.
+// SendWindowClosed leaves the outcome unknown and allows subsequent sends to go ahead.
 //
 // AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
 // send window passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
 	LeftToLaterRelease bool
+	SendWindowClosed   bool
 
 	Settled           bool
 	State             string

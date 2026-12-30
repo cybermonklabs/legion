@@ -59,7 +59,13 @@ The reader must keep hiding and delivering the stored rows after the writer stop
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
   Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
-  An intent that a process first tried within `model.IntentMaxRetryAge` of its commit ends then; one that nobody tried by then, unless it is a message meant only for a running session, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`), because a send of a later build can wait that long beside this build or after a rollback to it.
+  Routine delivery and messages meant only for a running session stop at the earlier of 24 hours from commit and the end of the original key window.
+  After a confirmed vacancy, deliberate mail to the role can retry under the original key until its window ends.
+  A deliberate delivery first tried after its first day can also retry temporary refusals until that window ends.
+  Other recorded retries and attempts adopted from an earlier release keep the 24-hour cutoff.
+  The 72-hour window starts at the earlier of the intent's commit and the attempt's creation (`model.IntentSendWindow`).
+  When the only record is a first try with no confirmed outcome, the worker can reconcile under the same key within that window.
+  After the window, the unconfirmed delivery stays pending and later sends can proceed.
   Neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.

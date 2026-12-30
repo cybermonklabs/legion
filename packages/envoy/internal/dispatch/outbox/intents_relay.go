@@ -63,7 +63,7 @@ func relayIntentDestination(
 			}
 			return
 		}
-		if outcome.Settled {
+		if outcome.Settled || outcome.SendWindowClosed {
 			answer <- nil
 			return
 		}
@@ -90,8 +90,8 @@ func relayIntentDestination(
 // (model.SendTurn) - and the fence of holder's hold (intentFence), on a context with a
 // transaction-tracking mark of its own (poolguard.ForConcurrentWorker), so relays settling side
 // by side, on two chains or on one, never trip ErrNestedAcquire. Once the relay returns it
-// releases turn: as passed where the relay settled the intent or found it belonged to another
-// lane, and as stopped otherwise. A relay that sent hands its turn on itself before its settle (api's
+// lets the next send proceed if the relay settled the intent, closed its send window, or found
+// it belonged to another lane. A relay that sent hands its turn on itself before its settle (api's
 // relayIntent), and this release then does nothing; every other turn is released here, a relay's
 // that returned without reaching the API's relay among them - cmd/dispatch's, before the API
 // server registered - whose turn would otherwise hold every relay behind it until its context
@@ -116,7 +116,7 @@ func relayWithTurn(
 	}
 	settled := err == nil && outcome.Settled
 	_, orderChanged := errors.AsType[*model.IntentOrderChanged](err)
-	turn.Release(settled || orderChanged)
+	turn.Release(settled || (err == nil && outcome.SendWindowClosed) || orderChanged)
 	if settled && deps.afterIntentSettle != nil {
 		deps.afterIntentSettle(intent)
 	}

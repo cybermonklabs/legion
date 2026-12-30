@@ -18,6 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
@@ -295,8 +298,7 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 	}
 
 	answer := send(token, "old-direct", nil)
-	requireRefusalNaming(t, "old Dispatch direct send", answer.Code, answer.Body.String(),
-		http.StatusBadRequest, "controller_delivery")
+	requireDispatchClassRetry(t, "old Dispatch direct send", answer)
 	require.Empty(t, copies())
 
 	legacySearch := map[string]any{"search_intake": true}
@@ -376,6 +378,208 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 	require.NotZero(t, item.DispatchDeliberate)
 }
 
+func requireDispatchClassRetry(t *testing.T, what string, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	requireRefusalNaming(t, what, answer.Code, answer.Body.String(),
+		http.StatusServiceUnavailable, "controller_delivery")
+	require.Equal(t, "1", answer.Header().Get("Retry-After"))
+	require.True(t, listenerwire.Outage(answer.Code))
+}
+
+// TestTheNewWorkerRelaysDeliveryIntentsFromDispatch593 writes the message, event
+// and attempt in one transaction using the intent insert columns in aa4eb952.
+// The current worker starts after the classless row commits.
+func TestTheNewWorkerRelaysDeliveryIntentsFromDispatch593(t *testing.T) {
+	t.Parallel()
+	const (
+		recipient = "ses_delivery"
+		role      = "legion-test-controller"
+		messageID = "44444444-4444-4444-8444-444444444444"
+		body      = "Where is the dashboard?"
+	)
+	for _, row := range []struct {
+		name       string
+		actor      model.Actor
+		controller bool
+		broadcast  bool
+		class      string
+		status     int
+	}{
+		{"deliberate_to_controller", model.Actor{Kind: "user", ID: rigHuman, Proven: true}, true, false, contracts.ControllerDeliveryDeliberate, http.StatusOK},
+		{"routine_to_controller", model.Actor{Kind: "system", ID: "dispatch"}, true, false, contracts.ControllerDeliveryRoutine, http.StatusConflict},
+		{"routine_to_ordinary_session", model.Actor{Kind: "system", ID: "dispatch"}, false, false, contracts.ControllerDeliveryRoutine, http.StatusOK},
+		{"broadcast_retry_by_session", model.Actor{Kind: "session", ID: "ses_retrying"}, true, true, contracts.ControllerDeliveryDeliberate, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			rig := newRoleRouteRig(t)
+			holder := rig.register(t, recipient, "Recipient of the queued message")
+			reader := rig.warm.client
+			js, err := jetstream.New(reader.Conn)
+			require.NoError(t, err)
+			stream, err := js.Stream(ctx, bus.Stream)
+			require.NoError(t, err)
+			info, err := stream.Info(ctx)
+			require.NoError(t, err)
+			info.Config.AllowAtomicPublish = true
+			_, err = js.UpdateStream(ctx, info.Config)
+			require.NoError(t, err)
+
+			database := migratedDispatchDatabase(t)
+			gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+			require.NoError(t, gate.Initialize(ctx, nil))
+			serveKeptControllerDelivery(t, reader, gate)
+			registry, err := store.Open(t.Context(), reader.Conn, store.WithReplicas(1), store.WithControllerDeliveryClaims(reader))
+			require.NoError(t, err)
+			t.Cleanup(registry.StopWatch)
+			waitForRegistry(t, registry)
+			if row.controller {
+				_, claim, err := registry.SetRole(recipient, rigMachineID, role, false)
+				require.NoError(t, err)
+				require.Equal(t, recipient, claim.HolderSessionID)
+			}
+			tokenFile := accountTokenFile(t, rig.issuer.token(t, rigDispatchPrincipal))
+			mux, broker, background := dispatchMux(t, database, rig.url, reader, nil, func(input *dispatchapi.DepsInput) {
+				presentAccountToken(input, tokenFile)
+				input.ControllerDeliveryGate = true
+			})
+			dispatch := &dispatchRig{database: database, dispatch: mux}
+			issue := dispatch.issueKey(t, "Queued by Dispatch 59.3.0")
+			target := "session:" + recipient
+			attempt := 1
+			var key string
+			if row.broadcast {
+				attempt = 2
+				key = writeDispatch593BroadcastRetry(t, database, broker, messageID, body, target, recipient, row.actor)
+			} else {
+				key = writeDispatch593MessageIntent(t, database, broker, issue, messageID, body, target, recipient, row.actor)
+			}
+			var state string
+			var attempts int
+			var hasClass, untried bool
+			require.NoError(t, database.Pool.QueryRow(ctx, `
+				select state, attempt_count, to_jsonb(i) ? 'controller_delivery', first_tried_at is null
+				from delivery_intents i where post_id = $1
+			`, messageID).Scan(&state, &attempts, &hasClass, &untried))
+			require.Equal(t, "pending", state)
+			require.Zero(t, attempts)
+			require.False(t, hasClass)
+			require.True(t, untried)
+			require.Empty(t, rig.sends.answered())
+
+			relayIntentsBeside(t, database, broker, background)
+			try := dispatch.awaitTry(t, "the current worker's send of a Dispatch 59.3.0 intent", `
+				select d.session_id, d.state, d.error, i.attempt_count, i.last_error, d.claimed_at is not null
+				from message_deliveries d join delivery_intents i on i.post_id = d.message_id and i.attempt = d.attempt
+				where d.message_id = $1 and d.attempt = $2
+			`, tried, messageID, attempt)
+			answers := rig.sends.answered()
+			require.NotEmpty(t, answers, "worker attempt: %s", try)
+			require.Equal(t, row.status, answers[0].status, answers[0].body)
+			if row.status == http.StatusConflict {
+				require.Equal(t, "failed", try.attempt.State, "%s", try)
+				require.NotNil(t, try.attempt.Error)
+				require.Contains(t, *try.attempt.Error, bus.ErrAutomaticDeliveryIneligible.Error())
+				require.Contains(t, answers[0].body, bus.ErrAutomaticDeliveryIneligible.Error())
+				require.Empty(t, rig.heard(t, holder, nil, body)[body])
+				return
+			}
+			require.Equal(t, "sent", try.attempt.State, "%s", try)
+			require.Nil(t, try.attempt.Error)
+			require.Len(t, answers, 1)
+			var answer listenerwire.SendResponse
+			require.NoError(t, json.Unmarshal([]byte(answers[0].body), &answer))
+			require.Equal(t, row.class, answer.ControllerDelivery)
+			frames := rig.heard(t, holder, []string{body})
+			require.Len(t, frames[body], 1)
+			frame := frames[body][0]
+			require.Equal(t, row.class, frame.item.DispatchDeliveryClass())
+			require.Equal(t, contracts.AgentSendDedupeKey(recipient, key), frame.item.DedupeKey)
+			if row.name == "deliberate_to_controller" {
+				t.Logf("Dispatch 59.3.0 deliberate envelope: %s", frame.msg.Data)
+			}
+		})
+	}
+}
+
+func writeDispatch593MessageIntent(t *testing.T, database *dispatchstore.Store, broker *events.Broker,
+	issue, messageID, body, target, recipient string, actor model.Actor,
+) string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	const mode = "aside"
+	tx, err := database.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+	author := mustJSON(t, actor)
+	_, err = tx.Exec(ctx, `
+		insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
+		values ($1, $2, $3, $4, $5, null, null, null, null, now())
+	`, messageID, issue, author, body, target)
+	require.NoError(t, err)
+	event, err := broker.Append(ctx, tx, model.Event{
+		IssueKey: &issue, Type: "message.created", Notify: true, Actor: actor,
+		Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: &issue, Author: actor, Body: body, Target: &target}},
+	})
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by, urgency, connected_only)
+		values ($1, 1, $2, '', 'pending', now(), $3, null, null)
+	`, messageID, mode, author)
+	require.NoError(t, err)
+	key := messageID + ":" + mode
+	_, err = tx.Exec(ctx, `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+			addressee, reason, delivery, connected_only, dedupe_id, claimed_at)
+		values ('message', $1, $2, 1, $3, $4, $5, $6, 'direct', $7, false, $8, now())
+	`, messageID, target, event.ID, "issue:"+issue, event.Seq, recipient, mode, key)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	return key
+}
+
+func writeDispatch593BroadcastRetry(t *testing.T, database *dispatchstore.Store, broker *events.Broker,
+	messageID, body, target, recipient string, requester model.Actor,
+) string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	const mode = "aside"
+	tx, err := database.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+	author := model.Actor{Kind: "user", ID: rigHuman, Proven: true}
+	var broadcastID string
+	require.NoError(t, tx.QueryRow(ctx, `
+		insert into broadcasts (author, body, delivery) values ($1, $2, $3) returning id::text
+	`, mustJSON(t, author), body, mode).Scan(&broadcastID))
+	_, err = tx.Exec(ctx, `
+		insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
+		values ($1, null, $2, $3, $4, $5, 0)
+	`, messageID, mustJSON(t, author), body, target, broadcastID)
+	require.NoError(t, err)
+	event, err := broker.Append(ctx, tx, model.Event{
+		Type: "message.created", Actor: author,
+		Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, Author: author, Body: body, Target: &target, BroadcastID: &broadcastID}},
+	})
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by, connected_only)
+		values ($1, 1, $2, $3, 'failed', null, $4, null),
+		       ($1, 2, $2, $3, 'pending', now(), $5, null)
+	`, messageID, mode, recipient, mustJSON(t, author), mustJSON(t, requester))
+	require.NoError(t, err)
+	key := messageID + ":" + mode
+	_, err = tx.Exec(ctx, `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+			addressee, reason, delivery, connected_only, dedupe_id, claimed_at)
+		values ('broadcast', $1, $2, 2, $3, $4, $5, $6, 'broadcast', $7, false, $8, now())
+	`, messageID, target, event.ID, "agent:"+recipient, event.Seq, recipient, mode, key)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	return key
+}
+
 func TestDispatchWriterFloorDistinguishesTheAuthenticatedLegacyAccount(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -403,16 +607,16 @@ func TestDispatchWriterFloorDistinguishesTheAuthenticatedLegacyAccount(t *testin
 
 	require.ErrorContains(t, validateDispatchWriterFloor(current, current, false), "distinct")
 	require.ErrorContains(t, validateDispatchWriterFloor(current, legacy, true), legacy)
-	publish := func(token, role string) *httptest.ResponseRecorder {
+	publish := func(token, role, class string) *httptest.ResponseRecorder {
 		t.Helper()
 		body := dispatchRolePublish(role)
-		body.ControllerDelivery = ""
+		body.ControllerDelivery = class
 		return postMessage(rig.listener, "publish", token, mustJSON(t, body))
 	}
 	require.NoError(t, validateDispatchWriterFloor(current, legacy, false))
 	rig.cold.legacyDispatchPrincipal = legacy
 	missing := send(currentToken, "classified-writer-omits-its-class", "")
-	require.Equal(t, http.StatusBadRequest, missing.Code, missing.Body.String())
+	requireDispatchClassRetry(t, "classified writer's classless send", missing)
 	require.Empty(t, copies())
 	t.Run("classless_Search_send", func(t *testing.T) {
 		path := os.Getenv("ENVOY_PINNED_SEARCH_REQUEST")
@@ -434,25 +638,32 @@ func TestDispatchWriterFloorDistinguishesTheAuthenticatedLegacyAccount(t *testin
 			require.NoError(t, json.Unmarshal(stored[0].Data, &item))
 			t.Errorf("the classless Search stored %d copies, the first with class %q", len(stored), item.DispatchDeliveryClass())
 		}
-		requireRefusalNaming(t, "the old Dispatch Search send with its gate off", legacyReply.Code, legacyReply.Body.String(),
-			http.StatusBadRequest, "controller_delivery")
+		requireDispatchClassRetry(t, "old Dispatch Search send with its gate off", legacyReply)
 	})
 
-	require.Equal(t, http.StatusBadRequest, publish(currentToken, "current-writer-no-class").Code)
+	missingRole := publish(currentToken, "current-writer-no-class", "")
 	t.Run("classless_role_publish", func(t *testing.T) {
-		legacyRole := publish(legacyToken, "verified-legacy-role")
-		requireRefusalNaming(t, "the old Dispatch role publish without a class", legacyRole.Code, legacyRole.Body.String(),
-			http.StatusBadRequest, "controller_delivery")
+		legacyRole := publish(legacyToken, "verified-legacy-role", "")
+		requireDispatchClassRetry(t, "the old Dispatch role publish without a class", legacyRole)
 		assertNothingKept(t, rig.warm.client, "verified-legacy-role")
 	})
+	requireDispatchClassRetry(t, "current Dispatch role publish without a class", missingRole)
+	assertNothingKept(t, rig.warm.client, "current-writer-no-class")
+	for _, class := range []string{"unrecognized", contracts.ControllerDeliverySearch} {
+		marked := publish(currentToken, "current-writer-invalid-class", class)
+		requireRefusalNaming(t, "current Dispatch role publish with "+class, marked.Code, marked.Body.String(),
+			http.StatusBadRequest, "controller_delivery")
+		require.Empty(t, marked.Header().Get("Retry-After"))
+	}
+	assertNothingKept(t, rig.warm.client, "current-writer-invalid-class")
 
 	require.NoError(t, validateDispatchWriterFloor(current, "", true))
 	rig.cold.legacyDispatchPrincipal = ""
 	retired := send(legacyToken, "retired-legacy-direct", "")
 	require.Equal(t, http.StatusForbidden, retired.Code, retired.Body.String())
 	missing = send(currentToken, "classified-writer-still-missing-class", "")
-	require.Equal(t, http.StatusForbidden, publish(legacyToken, "former-legacy-role").Code)
-	require.Equal(t, http.StatusBadRequest, missing.Code, missing.Body.String())
+	require.Equal(t, http.StatusForbidden, publish(legacyToken, "former-legacy-role", "").Code)
+	requireDispatchClassRetry(t, "current writer's classless send after the legacy writer retires", missing)
 	require.Empty(t, copies())
 	marked := send(currentToken, "classified-deliberate", contracts.ControllerDeliveryDeliberate)
 	require.Equal(t, http.StatusOK, marked.Code, marked.Body.String())

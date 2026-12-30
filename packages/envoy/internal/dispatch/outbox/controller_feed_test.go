@@ -494,7 +494,7 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 		}, model.ReferenceChanges{}, "")},
 	})
 
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.guardedDeps(t, map[string]string{feedRole: feedHolder}))
 	outbox.scan(t.Context(), unfenced{})
 	controlKey := fmt.Sprintf("dispatch-%d", control.ID)
 	subjects := []string{

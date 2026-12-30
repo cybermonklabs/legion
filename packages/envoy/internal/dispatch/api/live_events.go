@@ -58,9 +58,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
 		return
 	}
-	var head int64
-	var resumeHeld bool
-	behind := -1
+	var checked eventSubscriptionState
 	for {
 		next, err := s.eventRelay.subscribe(ctx, liveEventsBuffer)
 		if err != nil {
@@ -71,16 +69,15 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			subscription.cancel()
 		}
 		subscription, subscribed = next, true
-		var cursorAt *time.Time
-		if head, cursorAt, behind, resumeHeld, err = eventSubscriptionCheck(ctx, s.deps.Store.Pool, subscription.head, since); err != nil {
+		if checked, err = checkEventSubscription(ctx, s.deps.Store.Pool, subscription.head, since, false); err != nil {
 			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log's head", err: err})
 			return
 		}
-		if !events.EventLogWasReset(subscription.head, subscription.headAt, head, cursorAt) {
+		if !events.EventLogWasReset(subscription.head, subscription.headAt, checked.newest, checked.cursorAt) {
 			break
 		}
 		if since == nil && replacedFrom < 0 {
-			if replacedFrom, err = s.eventLogUnbrokenThrough(ctx); err != nil {
+			if replacedFrom, err = s.eventLogPublicUnbrokenThrough(ctx); err != nil {
 				s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log's unbroken ids", err: err})
 				return
 			}
@@ -95,7 +92,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 	}
 
-	replay, err := s.resolveEventReplay(readerCtx, since, subscription, resumeHeld, replacedFrom, behind)
+	replay, err := s.resolveEventReplay(readerCtx, since, subscription, checked, replacedFrom)
 	if err != nil {
 		through := subscription.head
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
@@ -477,25 +474,27 @@ func (m lagMeasure) String() string {
 	return "unknown"
 }
 
-func (s *server) resolveEventReplay(ctx context.Context, since *int64, subscription relaySubscription, resumeHeld bool, replacedFrom int64, behind int) (eventReplay, error) {
+func (s *server) resolveEventReplay(ctx context.Context, since *int64, subscription relaySubscription, checked eventSubscriptionState, replacedFrom int64) (eventReplay, error) {
 	published := subscription.head
+	atHead := eventReplay{start: checked.publicHead, after: published}
 	if since == nil {
 		if replacedFrom < 0 {
-			return eventReplay{start: published, after: published}, nil
+			return atHead, nil
 		}
-		return s.replayThrough(ctx, min(replacedFrom, published), published, subscription.headAt, false, -1)
+		return s.replayThrough(ctx, min(replacedFrom, checked.publicHead), subscription, checked.publicHead, false, -1)
 	}
-	if !resumeHeld {
-		return eventReplay{start: published, after: published}, nil
+	if !checked.resumeHeld {
+		return atHead, nil
 	}
 	resume := *since
 	if resume > published {
 		return eventReplay{complete: true, start: resume, after: resume, lag: replayLag{events: lagExactly(0), bytes: lagExactly(0)}}, nil
 	}
-	return s.replayThrough(ctx, resume, published, subscription.headAt, true, behind)
+	return s.replayThrough(ctx, resume, subscription, checked.publicHead, true, checked.behind)
 }
 
-func (s *server) replayThrough(ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int) (eventReplay, error) {
+func (s *server) replayThrough(ctx context.Context, from int64, subscription relaySubscription, publicHead int64, complete bool, behind int) (eventReplay, error) {
+	published := subscription.head
 	if behind < 0 {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `
 			select count(*) from (select 1 from events e where e.id > $1 and e.id <= $2`+publicEventCondition+` order by e.id limit $3) as behind
@@ -504,14 +503,14 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		}
 	}
 	if behind > maxLiveReplay {
-		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
+		return eventReplay{start: publicHead, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
 	missed, err := s.readEventRows(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2`+publicEventCondition+`
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
-	`, from, published, publishedAt, maxLiveReplay)
+	`, from, published, subscription.headAt, maxLiveReplay)
 	if err != nil {
 		return eventReplay{lag: lag}, err
 	}
@@ -528,7 +527,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		size += len(encoded)
 		if size > maxLiveReplayBytes {
 			lag.bytes = lagAtLeast(size)
-			return eventReplay{start: published, after: published, lag: lag}, nil
+			return eventReplay{start: publicHead, after: published, lag: lag}, nil
 		}
 		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded})
 	}
@@ -545,15 +544,15 @@ func (s *server) resumeEvents(ctx context.Context, previous <-chan struct{}, aft
 		next.cancel()
 		return relaySubscription{}, eventReplay{}, eventsEnd{reason: "the event relay ended during catch-up"}
 	}
-	head, cursorAt, behind, resumeHeld, err := eventSubscriptionCheck(ctx, s.deps.Store.Pool, next.head, &after)
+	checked, err := checkEventSubscription(ctx, s.deps.Store.Pool, next.head, &after, true)
 	var end eventsEnd
 	switch {
 	case err != nil:
 		end = eventsEnd{reason: "could not read the event log's head", err: err}
-	case events.EventLogWasReset(next.head, next.headAt, head, cursorAt):
+	case events.EventLogWasReset(next.head, next.headAt, checked.newest, checked.cursorAt):
 		end = eventsEnd{reason: "the event log was reset"}
 	default:
-		caughtUp, err := s.resolveEventReplay(ctx, &after, next, resumeHeld, -1, behind)
+		caughtUp, err := s.resolveEventReplay(ctx, &after, next, checked, -1)
 		end = eventsEnd{err: err, lag: caughtUp.lag}
 		switch {
 		case err != nil:
@@ -574,16 +573,26 @@ func (s *server) resumeEvents(ctx context.Context, previous <-chan struct{}, aft
 	return relaySubscription{}, eventReplay{}, end
 }
 
-func eventSubscriptionCheck(ctx context.Context, q queryer, cursor int64, since *int64) (maxID int64, cursorAt *time.Time, behind int, resumeHeld bool, err error) {
-	if err := q.QueryRow(ctx, `
+type eventSubscriptionState struct {
+	newest     int64
+	cursorAt   *time.Time
+	publicHead int64
+	behind     int
+	resumeHeld bool
+}
+
+func checkEventSubscription(ctx context.Context, q queryer, cursor int64, since *int64, rawResume bool) (eventSubscriptionState, error) {
+	var checked eventSubscriptionState
+	err := q.QueryRow(ctx, `
 		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1),
+			(`+lastPublicEventIDSQL+` and e.id <= $1),
 			case when $2::bigint is null or $2::bigint > $1 then -1
 			else (select count(*) from (select 1 from events e where e.id > $2::bigint and e.id <= $1`+publicEventCondition+` order by e.id limit $3) as b)::int end,
-			coalesce($2::bigint, 0) = 0 or exists (select 1 from events where id = $2::bigint)
-	`, cursor, since, maxLiveReplay+1).Scan(&maxID, &cursorAt, &behind, &resumeHeld); err != nil {
-		return 0, nil, 0, false, err
-	}
-	return maxID, cursorAt, behind, resumeHeld, nil
+			coalesce($2::bigint, 0) = 0 or exists (
+				select 1 from events e where e.id = $2::bigint and ($4 or `+publicEventPredicate+`)
+			)
+	`, cursor, since, maxLiveReplay+1, rawResume).Scan(&checked.newest, &checked.cursorAt, &checked.publicHead, &checked.behind, &checked.resumeHeld)
+	return checked, err
 }
 
 func (s *server) endEventsAfterFailure(ctx context.Context, stream liveStreamer, sub string, since *int64, end eventsEnd) {

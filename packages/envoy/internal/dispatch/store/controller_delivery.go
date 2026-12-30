@@ -109,11 +109,27 @@ const controllerDeliveryStateFields = `
 
 // State reads the recipient's epoch, membership and pending changes in one database snapshot.
 func (g *ControllerDeliveryGate) State(ctx context.Context, sessionID string) (listenerwire.ControllerDeliveryState, error) {
+	return scanControllerDeliveryState(g.pool.QueryRow(ctx, controllerDeliveryStateSQL, sessionID))
+}
+
+const controllerDeliveryStateSQL = `select initialized, ` + controllerDeliveryStateFields + `
+		from public.controller_delivery_projection where singleton`
+
+// WithLockedState keeps membership changes ordered with a decision based on one session's state.
+func (g *ControllerDeliveryGate) WithLockedState(ctx context.Context, sessionID string, apply func(listenerwire.ControllerDeliveryState) error) error {
+	return g.write(ctx, func(tx pgx.Tx) error {
+		state, err := scanControllerDeliveryState(tx.QueryRow(ctx, controllerDeliveryStateSQL, sessionID))
+		if err != nil {
+			return err
+		}
+		return apply(state)
+	})
+}
+
+func scanControllerDeliveryState(row pgx.Row) (listenerwire.ControllerDeliveryState, error) {
 	var state listenerwire.ControllerDeliveryState
 	var ready bool
-	err := g.pool.QueryRow(ctx, `select initialized, `+controllerDeliveryStateFields+`
-		from public.controller_delivery_projection where singleton
-	`, sessionID).Scan(&ready, &state.Epoch, &state.Controller, &state.Pending)
+	err := row.Scan(&ready, &state.Epoch, &state.Controller, &state.Pending)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !ready) {
 		return listenerwire.ControllerDeliveryState{}, ErrControllerDeliveryUninitialized
 	}

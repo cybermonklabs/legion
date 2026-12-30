@@ -15,9 +15,12 @@ import (
 )
 
 type serverSearchState struct {
-	searchLogKey           []byte
-	searchPipeline         string
-	searchRecordFailures   *metrics.Counter
+	searchLogKey         []byte
+	searchPipeline       string
+	searchRecordFailures *metrics.Counter
+
+	searchIntakeRelayRefusals *metrics.FixedCounter
+
 	beforeSearchAskStates  func(ctx context.Context) error
 	searchScanned          func(displaymodel.SearchResponse)
 	meaningSlots           meaningSlots
@@ -53,4 +56,9 @@ func registerSearchState(s *server, deps Deps) {
 
 func registerSearchMetrics(s *server, deps Deps) {
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	if deps.Metrics != nil {
+		s.searchIntakeRelayRefusals = deps.Metrics.NewFixedCounter(
+			"envoy_dispatch_search_intake_relay_refusals_total",
+			"Search intake requests refused because no compatible Dispatch outbox publisher held a live lease.")
+	}
 }

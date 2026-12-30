@@ -319,7 +319,7 @@ type firstTryKillTracer struct {
 type firstTryKillQuery struct{}
 
 func (tr firstTryKillTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "update delivery_intents set first_tried_at = coalesce(first_tried_at, now())") &&
+	if strings.Contains(data.SQL, "/* stamp dispatch intent first try */") &&
 		len(data.Args) > 0 && data.Args[0] == tr.id {
 		return context.WithValue(ctx, firstTryKillQuery{}, true)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -558,8 +559,20 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 	listener := newStandInListener(t, map[string]string{former: answersOutage, holder: answersOutage}, map[string]string{role: former})
 	rig := newRelayRig(t, listener)
 	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: former})
+	broker := startMentionCopyBroker(t)
+	authority := roleRig{client: broker, conn: broker.Connection(), database: rig.database}
+	authority.serveDeliveryAuthority(t, nil)
+	type automaticCopies interface {
+		PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error)
+	}
+	deps := rig.deps(t)
+	deps.Publisher = struct {
+		*lanePublisher
+		automaticCopies
+	}{rig.published, broker}
+	deps.ControllerDeliveryGate = true
 	timers := clocktest.New(time.Time{})
-	_, atRest := rig.runRelay(t, timers)
+	_, atRest := rig.runRelayOn(t, deps, timers)
 	comment := rig.mention(t, "Whoever holds r-moved, a word.", nil, target)
 	first := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
@@ -586,12 +599,18 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 			t.Errorf("the intent %+v settled, want both attempts pending while neither session can be reached", waiting)
 		}
 	}
-	if copies := countOfCopies(listener.lanes.of(former), envelopeKey(created)); copies != 1 {
-		t.Errorf("%s's subject holds %d copies of the comment's event (%+v), want 1", former, copies, listener.lanes.of(former))
+	subject := contracts.LegacyAgentSubject(former)
+	copy, err := broker.LastStoredMessage(t.Context(), subject)
+	if err != nil {
+		t.Fatalf("read the former holder's admitted comment copy: %v", err)
+	}
+	if item, count := envelopeOf(t, copy), storedCopies(t, broker, subject); count != 1 ||
+		item.EventID != envelopeKey(created) || item.DispatchDeliveryClass() != contracts.ControllerDeliveryRoutine {
+		t.Errorf("%s's subject holds %d copies, newest %+v, want just the routine comment %d", former, count, item, created)
 	}
 
 	listener.answer(former, answersStored)
-	ageIntent(t, rig.database, second.ID, model.IntentMaxRetryAge)
+	ageIntent(t, rig.database, second.ID, model.IntentSendWindow)
 	dueIntent(t, rig.database, second.ID)
 	awaitFiring(t, timers, "the Retry given up", func() bool {
 		return intentByID(t, rig.database, second.ID).State == model.IntentFailed

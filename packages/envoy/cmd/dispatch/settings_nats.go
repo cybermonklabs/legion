@@ -51,5 +51,9 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `on` to coordinate routine delivery and controller claim changes through the Dispatch worker." +
 				" Before enabling it, fence and drain the old claim writers so the worker can install the initial membership from the authoritative role bucket." +
 				" The worker refuses startup if it cannot establish the projection."},
+		{Name: workerOutboxHoldSetting, Default: "`off`", Required: "no",
+			Description: "Set to `on` on a worker with the controller delivery gate enabled to serve membership without taking the outbox publisher hold." +
+				" Release that worker through its authenticated controller-delivery NATS request after verifying membership and admitting the listener." +
+				" A restart with the setting still on starts held again."},
 	},
 })

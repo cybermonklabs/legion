@@ -12,8 +12,10 @@ import {
   replyToMessageDelivery,
   setNewIssueSettings,
 } from "./api";
+import { type KeyedWrite, keyedWrite } from "./keyed-writes";
+import { sql } from "./psql";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const words = "the sextant rota is nowhere written down";
@@ -113,6 +115,113 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     await expect(page.getByText("Taking the rota now.")).toBeVisible();
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): the bar files an issue, waits for its first message retry, and observes the publisher retake its hold.
+test("the Search offer retries its first message through an outbox lease gap under one key", async ({
+  page,
+}) => {
+  test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "it interrupts the test stack's outbox hold");
+  await setLiveSessions([plannerSession]);
+  await configure({ label, session });
+  const intake = /\/api\/v2\/issues\/CORE-\d+\/search-intake$/;
+  const attempts: KeyedWrite<unknown>[] = [];
+  const recovered = Promise.withResolvers<void>();
+  await page.route(intake, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    attempts.push(keyedWrite(request));
+    if (attempts.length > 1) await recovered.promise;
+    return route.continue();
+  });
+  const isIntakeAnswer = (response: Response) =>
+    response.request().method() === "POST" && intake.test(response.url());
+  const liveHold = () =>
+    sql(`select exists (
+      select 1 from duty_holds where name = 'dispatch-outbox'
+        and token like 'search-intake-v1:%' and expires_at > clock_timestamp()
+    )`);
+  const endGap = () =>
+    sql(`
+      begin;
+      alter table duty_holds drop constraint e2e_search_intake_gap;
+      select pg_notify('dispatch_duty_holds', 'dispatch-outbox');
+      commit;
+    `);
+  await typeWords(page);
+  await expect.poll(liveHold).toBe("t");
+
+  let gap = false;
+  try {
+    const expired = await sql(`
+      begin;
+      alter table duty_holds add constraint e2e_search_intake_gap
+        check (name <> 'dispatch-outbox' or expires_at <= clock_timestamp()) not valid;
+      update duty_holds set expires_at = clock_timestamp() - interval '1 second'
+        where name = 'dispatch-outbox' and token like 'search-intake-v1:%'
+        returning token;
+      commit;
+    `);
+    gap = true;
+    expect(expired).toMatch(/search-intake-v1:/);
+    expect(await liveHold()).toBe("f");
+
+    const firstAnswer = page.waitForResponse(isIntakeAnswer);
+    await offer(page).click();
+    const refused = await firstAnswer;
+    expect(refused.status()).toBe(503);
+    expect(await refused.json()).toMatchObject({
+      code: "ENVOY_UNAVAILABLE",
+      error: "the search intake relay is not ready; retry the message",
+    });
+    const key = new URL(refused.url()).pathname.split("/")[4] ?? "";
+    expect(key).toMatch(/^CORE-\d+$/);
+    expect(await listIssueMessages(key)).toEqual([]);
+    expect(await getSentMessages()).toEqual([]);
+    await expect
+      .poll(() => attempts.length, { message: "the browser reissued the refused Search POST" })
+      .toBe(2);
+    expect(attempts[0]?.key).toBeTruthy();
+    expect(attempts).toEqual([
+      { key: attempts[0]?.key, input: { body: words, session } },
+      { key: attempts[0]?.key, input: { body: words, session } },
+    ]);
+
+    const secondAnswer = page.waitForResponse(isIntakeAnswer);
+    await endGap();
+    gap = false;
+    await expect.poll(liveHold).toBe("t");
+    recovered.resolve();
+    const created = await secondAnswer;
+    expect(created.status()).toBe(201);
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}$`));
+    const messages = await listIssueMessages(key);
+    expect(messages.map(({ message }) => message.body)).toEqual([words]);
+    expect(await created.json()).toMatchObject({ id: messages[0]?.message.id });
+    await expect
+      .poll(async () => ({
+        deliveries: (await listIssueMessages(key))[0]?.message.deliveries,
+        sends: await getSentMessages(),
+      }))
+      .toMatchObject({
+        deliveries: [{ attempt: 1, state: "sent" }],
+        sends: [
+          {
+            controller_delivery: "search",
+            route: "/v1/messages/send/search-v1",
+            search_intake: true,
+            target_session: session,
+          },
+        ],
+      });
+    expect(attempts).toHaveLength(2);
+  } finally {
+    try {
+      if (gap) await endGap();
+    } finally {
+      recovered.resolve();
+    }
   }
 });
 

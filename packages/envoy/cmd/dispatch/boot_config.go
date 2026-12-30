@@ -39,6 +39,7 @@ type bootConfig struct {
 	ParentStatusRuleProjects      []string
 	ControllerFeedWrites          bool
 	ControllerDeliveryGate        bool
+	WorkerOutboxHold              bool
 	NewIssueLabel                 string
 	NewIssueSession               string
 	SpecRoots                     string

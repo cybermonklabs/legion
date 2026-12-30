@@ -142,9 +142,7 @@ func publishOriginSizeNotice(ctx context.Context, cfg listenerDeliveryHandlerCon
 	if err := cfg.client.RelayFrameTooLarge(letter.Topic, letter, key, bus.Keep{}); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, roleForwardBound())
-	defer cancel()
-	_, err := cfg.client.PublishAutomaticEnvelope(ctx, sender, letter.Topic, letter, key, bus.Keep{})
+	_, err := cfg.client.PublishAutomaticEnvelopeWithin(ctx, sender, letter.Topic, letter, key, bus.Keep{}, roleForwardBound())
 	return err
 }
 
@@ -178,10 +176,8 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 }
 
 func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, item contracts.Envelope, refusal error) {
-	ctx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
-	defer cancel()
 	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, item: item, refusal: refusal}
-	if err := ended.end(ctx, cfg); err != nil {
+	if err := ended.end(context.Background(), cfg); err != nil {
 		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
 	}
 }

@@ -27,6 +27,17 @@ func TestControllerDeliveryService(t *testing.T) {
 		require.True(t, resolveWith(t, map[string]string{setting: "on"}).ControllerDeliveryGate)
 		refusedWith(t, map[string]string{setting: "true"}, setting)
 	})
+	t.Run("worker outbox hold setting", func(t *testing.T) {
+		setting := "DISPATCH_WORKER_OUTBOX_HOLD"
+		require.False(t, resolveWith(t, nil).WorkerOutboxHold)
+		require.False(t, resolveWith(t, map[string]string{setting: "off"}).WorkerOutboxHold)
+		require.True(t, resolveWith(t, map[string]string{
+			"DISPATCH_ROLES": "worker", bus.ControllerDeliveryGateEnvVar: "on", setting: "on",
+		}).WorkerOutboxHold)
+		refusedWith(t, map[string]string{setting: "true"}, setting)
+		refusedWith(t, map[string]string{setting: "on"}, setting)
+		refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", bus.ControllerDeliveryGateEnvVar: "on", setting: "on"}, setting)
+	})
 	ctx := testnats.Context(t)
 	database := storetest.Open(t)
 	gate := store.NewControllerDeliveryGate(database.Pool)
@@ -38,7 +49,7 @@ func TestControllerDeliveryService(t *testing.T) {
 
 	const oldHolder, newHolder = "ses_old_controller", "ses_new_controller"
 	const role = "legion-test-controller"
-	_, err = openControllerDeliveryService(ctx, server, gate)
+	err = initializeControllerDelivery(ctx, server, gate)
 	require.Error(t, err, "a missing authoritative role bucket must not initialize the projection")
 	_, err = gate.State(ctx, oldHolder)
 	require.ErrorIs(t, err, store.ErrControllerDeliveryUninitialized)
@@ -60,7 +71,7 @@ func TestControllerDeliveryService(t *testing.T) {
 	require.NoError(t, err)
 	_, err = claims.Put(role, []byte(`{}`))
 	require.NoError(t, err)
-	_, err = openControllerDeliveryService(ctx, server, gate)
+	err = initializeControllerDelivery(ctx, server, gate)
 	require.ErrorContains(t, err, "decode the listed controller claim "+role)
 	_, err = gate.State(ctx, oldHolder)
 	require.ErrorIs(t, err, store.ErrControllerDeliveryUninitialized)
@@ -77,10 +88,11 @@ func TestControllerDeliveryService(t *testing.T) {
 	require.NoError(t, claims.Delete(deletedRole))
 
 	startup := startupState{
+		env: bootEnvironment(nil),
 		ctx: ctx, natsClient: server, database: database,
 		boot: bootConfig{Roles: dispatchroles.All, ControllerDeliveryGate: true},
 	}
-	stop, err := startup.startControllerDeliveryService()
+	stop, err := startup.startControllerDeliveryService("test-worker", []string{url})
 	require.NoError(t, err)
 	t.Cleanup(stop)
 	require.NoError(t, server.Connection().FlushWithContext(ctx))

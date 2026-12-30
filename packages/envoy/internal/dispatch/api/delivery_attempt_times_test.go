@@ -51,13 +51,13 @@ func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	passTheLimit := func(t *testing.T, posts ...string) {
+	age := func(t *testing.T, by time.Duration, posts ...string) {
 		t.Helper()
 		exec(t, `
 			update delivery_intents
 			set created_at = created_at - make_interval(secs => $2), next_attempt_at = null
 			where post_id = any($1::uuid[])
-		`, posts, (model.IntentSendWindow + time.Minute).Seconds())
+		`, posts, by.Seconds())
 	}
 	settle := func(t *testing.T, intent model.DeliveryIntent, state string) model.DeliveryIntent {
 		t.Helper()
@@ -96,14 +96,13 @@ func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
 		t.Run(kind.name+" from a routine requester whose limit is over at the relay's first look", func(t *testing.T) {
 			post := kind.write(t, t.Name(), "s-takes")
 			exec(t, `update `+kind.attempts+` set requested_by = '{"kind":"system","id":"dispatch"}' where `+kind.postColumn+` = $1`, post)
-			passTheLimit(t, post)
+			age(t, 25*time.Hour, post)
 			intent := intentOf(t, post)
-			intent.PastBound = true
 			requireNeverTried(t, settle(t, intent, model.IntentFailed), t.Name())
 		})
 		t.Run(kind.name+" whose first deliberate send comes after its commit-age bound", func(t *testing.T) {
 			post := kind.write(t, t.Name(), "s-takes")
-			passTheLimit(t, post)
+			age(t, 25*time.Hour, post)
 			intent := intentOf(t, post)
 			requireNeverTried(t, intent, t.Name())
 			settled := settle(t, intent, model.IntentSent)
@@ -112,14 +111,24 @@ func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
 					sends, settled.FirstTriedAt)
 			}
 		})
+		t.Run(kind.name+" whose first deliberate send would come after the duplicate window", func(t *testing.T) {
+			post := kind.write(t, t.Name(), "s-takes")
+			age(t, 72*time.Hour, post)
+			settled := settle(t, intentOf(t, post), model.IntentFailed)
+			requireNeverTried(t, settled, t.Name())
+			if got := deref(settled.LastError); !strings.Contains(got, "within 72 hours of its write") {
+				t.Errorf("the expired intent reports %q, want its 72-hour bound", got)
+			}
+		})
 		t.Run(kind.name+" whose post is deleted before its send", func(t *testing.T) {
 			post := kind.write(t, t.Name(), "s-takes")
 			exec(t, `update `+kind.table+` set deleted_at = now(), deleted_by = author where id = $1`, post)
 			requireNeverTried(t, settle(t, intentOf(t, post), model.IntentRefused), t.Name())
 		})
-		t.Run(kind.name+" that waits behind a retried one past its limit", func(t *testing.T) {
+		t.Run(kind.name+" from a routine requester that waits behind a retry past its first day", func(t *testing.T) {
 			first, second := t.Name()+", first", t.Name()+", second"
 			retried, waiting := kind.write(t, first, "s-outage"), kind.write(t, second, "s-outage")
+			exec(t, `update `+kind.attempts+` set requested_by = '{"kind":"system","id":"dispatch"}' where `+kind.postColumn+` = any($1::uuid[])`, []string{retried, waiting})
 			turn := model.NewSendTurn(nil)
 			outcome, err := relay(ctx, intentOf(t, retried), turn, model.Fence{})
 			if err != nil || !outcome.Retry {
@@ -133,18 +142,14 @@ func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
 			if tried == nil {
 				t.Fatal("the first post's intent has no first try, and the listener took its send")
 			}
-			passTheLimit(t, retried, waiting)
+			age(t, 25*time.Hour, retried, waiting)
 			prior := intentOf(t, retried)
-			prior.PastBound = true
 			if settled := settle(t, prior, model.IntentFailed); settled.FirstTriedAt == nil || !settled.FirstTriedAt.Equal(*tried) {
 				t.Errorf("the first post's intent stopped with the first try %v, want %v", settled.FirstTriedAt, tried)
 			}
 			untried := intentOf(t, waiting)
 			requireNeverTried(t, untried, second)
-			settled := settle(t, untried, model.IntentFailed)
-			if sends := rig.listened.sendsOf(second); len(sends) != 1 || settled.FirstTriedAt == nil {
-				t.Fatalf("the second post failed with sends %v and first try %v, want its actual attempted send", sends, settled.FirstTriedAt)
-			}
+			requireNeverTried(t, settle(t, untried, model.IntentFailed), second)
 		})
 		t.Run(kind.name+" that is sent", func(t *testing.T) {
 			settled := settle(t, intentOf(t, kind.write(t, t.Name(), "s-takes")), model.IntentSent)
@@ -569,7 +574,7 @@ func readsTheWorkflowOfAnIssue(data pgx.TraceQueryStartData) bool {
 }
 
 func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
-	return strings.Contains(data.SQL, "update delivery_intents set first_tried_at") && strings.Contains(data.SQL, "returning first_tried_at")
+	return strings.Contains(data.SQL, "/* stamp dispatch intent first try */") && strings.Contains(data.SQL, "returning first_tried_at")
 }
 
 func laterReleaseTakesTheAttempt(t *testing.T, database *store.Store, message string) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -61,10 +62,10 @@ func deliveryPermitSubject(p DeliveryPermit) (string, error) {
 
 // CommitDeliveryPermit stores the effect and the permit's final verdict in one JetStream commit.
 func (c *Client) CommitDeliveryPermit(ctx context.Context, permit DeliveryPermit, effect nats.Msg) (StoredAck, error) {
-	return c.commitDeliveryPermit(ctx, permit, effect, "", nil)
+	return c.commitDeliveryPermit(ctx, permit, effect, "", nil, time.Time{})
 }
 
-func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit, effect nats.Msg, duplicateSubject string, fit func(*nats.Msg) error) (StoredAck, error) {
+func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit, effect nats.Msg, duplicateSubject string, fit func(*nats.Msg) error, forwardDeadline time.Time) (StoredAck, error) {
 	subject, err := deliveryPermitSubject(permit)
 	if err != nil {
 		return StoredAck{}, err
@@ -103,9 +104,22 @@ func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit
 	}
 	ctx, cancel := clock.WithShownTimeout(c.publishAcknowledgementClock, ctx, PublishBound)
 	defer cancel()
-	watch, err := c.watchForSend(ctx)
+	forward := ctx
+	if !forwardDeadline.IsZero() {
+		var cancelForward context.CancelFunc
+		forward, cancelForward = context.WithDeadline(ctx, forwardDeadline)
+		defer cancelForward()
+	}
+	watch, err := c.watchForSend(forward)
 	if err != nil {
 		return StoredAck{}, err
+	}
+	var forwardRemaining time.Duration
+	if !forwardDeadline.IsZero() {
+		forwardRemaining = time.Until(forwardDeadline)
+		if forwardRemaining <= 0 {
+			return StoredAck{}, context.DeadlineExceeded
+		}
 	}
 	for _, message := range staged {
 		ack, err := c.requestConfirmedOn(ctx, watch, message, false, 0)
@@ -115,6 +129,11 @@ func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit
 		if len(ack.Data) != 0 {
 			return StoredAck{}, checkedDeliveryPermitAck(ack.Data, permit.ID, count)
 		}
+	}
+	if !forwardDeadline.IsZero() {
+		var cancelForward context.CancelFunc
+		ctx, cancelForward = context.WithTimeout(ctx, forwardRemaining)
+		defer cancelForward()
 	}
 	last, err := c.requestConfirmedOn(ctx, watch, &effect, false, 0)
 	if err != nil {

@@ -394,7 +394,10 @@ During a transition, give the old workload's account to `ENVOY_LEGACY_DISPATCH_P
 Bind each account to its workload's image and list both accounts in the listener's verified identity configuration.
 Two images that present one account cannot be distinguished at the listener.
 The listener names the below-floor identity in its startup log and refuses to start with reservations on while that identity is configured.
-The principal identifies the writer. An unclassified request receives HTTP 400 and stores no copy, including when the request uses the legacy identity.
+An authenticated Dispatch direct send or role publish that omits its delivery class receives HTTP 503 with `Retry-After: 1` and stores no copy.
+An explicitly invalid class receives HTTP 400.
+During a swap from Dispatch 59.3.0, preserve pending sends under their original keys.
+The released worker stops scheduling retries when its next delay would cross 24 hours from the intent's creation, so compare the remaining cutover time to the age of the oldest affected intent.
 New Search writers send to `/v1/messages/send/search-v1` with `search_intake: true`.
 A listener that lacks this route leaves the Search intent pending. The writer will not resend it to `/v1/messages/send`.
 
@@ -448,9 +451,19 @@ An absent metric sample or an unreadable queue means the backlog is unknown.
    Prove old writer credentials cannot store a marked test copy and a current writer can, using an isolated probe session.
    Resolve or drain already retained unclassified direct copies with their original authority before replacing their intake.
    For any unreadable writer, credential, queue or context, leave the gate off and record which evidence is missing.
-3. Start the compatible Dispatch worker and listeners with `DISPATCH_CONTROLLER_DELIVERY_GATE=on` in that same maintenance window.
-   The worker must initialize or read the controller membership projection from the authoritative role bucket before it serves reservations.
-   Observe a nonzero epoch for a known recipient through `GET /v1/registry/<session>/controller-delivery`.
+3. Start the compatible worker with `DISPATCH_CONTROLLER_DELIVERY_GATE=on` and `DISPATCH_WORKER_OUTBOX_HOLD=on` while the dedicated listener has no serving replicas.
+   The worker reads or initializes the controller membership projection and serves the `envoy.dispatch.controller-delivery.state` NATS request while its outbox is held.
+   Check that `dispatch-outbox` has no live publisher and that pending intents have not been taken.
+   Use the authenticated NATS state request with `{"session_id":"<session>"}` to read a settled nonzero epoch for a known recipient.
+   Admit the compatible listener with the delivery gate on, then confirm the same state through `GET /v1/registry/<session>/controller-delivery`.
+   Compare the HTTP decimal epoch string to the NATS epoch without rounding, and keep the original NATS state for the release request.
+   Read each held worker's `process` identifier from its `dispatch: worker outbox held` log.
+   Use the same authenticated NATS caller and reply subject family to request `envoy.dispatch.controller-delivery.release-outbox-<process>` with `{"session_id":"<session>","expected":<state>}`.
+   Confirm the returned `worker_id` and `state` match the verified process and membership.
+   Repeating the same release for that process returns `already_released: true` with the first release's state.
+   A restarted worker with the hold setting on starts held again and reads the existing durable membership projection.
+   Verify the epoch and release the replacement before counting it as a publisher.
+   Unset the hold setting in a later worker rollout once the listener is serving.
    Prove a guarded routine copy reaches an eligible ordinary session and a deliberately addressed message still reaches a controller.
 4. Re-read the pending counts and age while the new worker drains the lanes.
    If gate errors persist, check worker startup, role-writer authority and atomic stream permissions before retrying.

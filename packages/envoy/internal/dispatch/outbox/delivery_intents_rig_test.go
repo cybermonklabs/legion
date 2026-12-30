@@ -619,6 +619,8 @@ const (
 	// answersOutage is 503 "service starting", a listener that is not up: a transport failure.
 	answersOutage      = "outage"
 	answersMaybeStored = "maybe stored"
+	answersRoleNotKept = "role not kept"
+	answersBtwOnly     = "registered with btw alone"
 )
 
 // standInLastSeen is the last registration the stand-in listener names for every session.
@@ -664,6 +666,7 @@ const (
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
 	sendMaybeStored = "maybe stored"
+	sendRoleNotKept = "role not kept"
 	sendKeptPrefix  = "kept for "
 	// sendHeld is a send that arrived under a key the test holds (hold) and is not answered yet.
 	sendHeld = "held"
@@ -735,14 +738,18 @@ func standInSessionRow(id string) map[string]any {
 // for any other.
 func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
 	l.mu.Lock()
-	_, known := l.answers[id]
+	answer, known := l.answers[id]
 	l.mu.Unlock()
 	if !known {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session ` + id + `","state":"gone"}`))
 		return
 	}
-	_ = json.NewEncoder(w).Encode(standInSessionRow(id))
+	row := standInSessionRow(id)
+	if answer == answersBtwOnly {
+		row["capabilities"] = []string{"btw"}
+	}
+	_ = json.NewEncoder(w).Encode(row)
 }
 
 // writeRole answers GET /v1/roles/<role> with the role's holder, the listener's 404 for a role no
@@ -848,6 +855,19 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
+		})
+		return
+	case answer == answersRoleNotKept && send.Role != "" && (!held || holder == send.TargetSession):
+		l.mu.Lock()
+		delete(l.holders, send.Role)
+		l.mu.Unlock()
+		taken.answered = sendRoleNotKept
+		record(taken)
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": listenerwire.CodeRoleNotKept, "reason": "unclaimed",
+			"error": "no holder for role " + send.Role + "; nothing was kept, because the send names no source_session: " +
+				"a kept copy that no session took within its hour would expire with no notice to its sender",
 		})
 		return
 	case send.Role != "" && held && holder != send.TargetSession:

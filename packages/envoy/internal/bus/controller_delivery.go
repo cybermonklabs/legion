@@ -10,6 +10,7 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
@@ -100,6 +101,19 @@ type ControllerDeliveryStateRequest struct {
 	SessionID string `json:"session_id"`
 }
 
+// WorkerOutboxReleaseRequest carries the membership witness checked before starting a held outbox.
+type WorkerOutboxReleaseRequest struct {
+	SessionID string                               `json:"session_id"`
+	Expected  listenerwire.ControllerDeliveryState `json:"expected"`
+}
+
+// WorkerOutboxReleaseReceipt identifies the process and state at its first successful release.
+type WorkerOutboxReleaseReceipt struct {
+	WorkerID        string                               `json:"worker_id"`
+	State           listenerwire.ControllerDeliveryState `json:"state"`
+	AlreadyReleased bool                                 `json:"already_released"`
+}
+
 // ControllerDeliveryReserveRequest requests permission to write against a known recipient generation.
 type ControllerDeliveryReserveRequest struct {
 	SessionID string         `json:"session_id"`
@@ -152,11 +166,17 @@ func (c *Client) FinishControllerDelivery(ctx context.Context, permit DeliveryPe
 
 // StoreAutomaticDelivery reserves and commits a session-bound effect before releasing the claim.
 func (c *Client) StoreAutomaticDelivery(ctx context.Context, session string, effect nats.Msg) (StoredAck, error) {
-	return c.storeAutomaticDelivery(ctx, session, effect, false, nil)
+	return c.storeAutomaticDelivery(ctx, session, effect, false, nil, time.Time{})
 }
 
-func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, effect nats.Msg, epochMessageID bool, fit func(*nats.Msg) error) (StoredAck, error) {
-	state, err := c.ControllerDeliveryState(ctx, session)
+func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, effect nats.Msg, epochMessageID bool, fit func(*nats.Msg) error, forwardDeadline time.Time) (StoredAck, error) {
+	admission := ctx
+	if !forwardDeadline.IsZero() {
+		var cancel context.CancelFunc
+		admission, cancel = context.WithDeadline(ctx, forwardDeadline)
+		defer cancel()
+	}
+	state, err := c.ControllerDeliveryState(admission, session)
 	if err != nil {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrAutomaticDeliveryNotStarted, err)
 	}
@@ -166,11 +186,11 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 	if state.Epoch == 0 || state.Pending {
 		return StoredAck{}, fmt.Errorf("%w: %w: the recipient's delivery epoch is not ready", ErrAutomaticDeliveryNotStarted, ErrDeliveryPermitLost)
 	}
-	permit, err := c.PrepareDeliveryPermit(ctx, uuid.NewString())
+	permit, err := c.PrepareDeliveryPermit(admission, uuid.NewString())
 	if err != nil {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrAutomaticDeliveryNotStarted, err)
 	}
-	_, err = ControllerDeliveryRequest[struct{}](ctx, c, ControllerDeliveryReserveOperation, ControllerDeliveryReserveRequest{
+	_, err = ControllerDeliveryRequest[struct{}](admission, c, ControllerDeliveryReserveOperation, ControllerDeliveryReserveRequest{
 		SessionID: session, Epoch: state.Epoch, Permit: permit,
 	})
 	if err != nil {
@@ -192,7 +212,7 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 		effect.Header.Set(nats.MsgIdHdr, messageID+":epoch:"+epoch)
 	}
 	duplicate := automaticDeliveryDuplicate(session, effect)
-	ack, sendErr := c.commitDeliveryPermit(ctx, permit, effect, duplicate, fit)
+	ack, sendErr := c.commitDeliveryPermit(ctx, permit, effect, duplicate, fit, forwardDeadline)
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*PublishBound)
 	defer cancel()
 	result := DeliveryPermitCommitted
@@ -284,6 +304,16 @@ func sameDeliveryEffect(stored, attempted []byte, duplicate bool) bool {
 
 // PublishAutomaticEnvelope stores an ordinary-only Dispatch notification on its recipient's subject.
 func (c *Client) PublishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep) (StoredAck, error) {
+	return c.publishAutomaticEnvelope(ctx, session, subject, item, messageID, keep, time.Time{})
+}
+
+// PublishAutomaticEnvelopeWithin bounds admission and forwarding together, excluding broker staging.
+// The caller's context and PublishBound still limit staging.
+func (c *Client) PublishAutomaticEnvelopeWithin(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, forwardBound time.Duration) (StoredAck, error) {
+	return c.publishAutomaticEnvelope(ctx, session, subject, item, messageID, keep, time.Now().Add(forwardBound))
+}
+
+func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, forwardDeadline time.Time) (StoredAck, error) {
 	switch item.ControllerDelivery {
 	case ControllerDeliveryRoutine, ControllerDeliverySearch, ControllerDeliveryArchitect:
 	default:
@@ -296,5 +326,5 @@ func (c *Client) PublishAutomaticEnvelope(ctx context.Context, session, subject 
 	header := withMsgID(keep.header(), messageID)
 	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, item.ControllerDelivery == ControllerDeliveryArchitect, func(message *nats.Msg) error {
 		return c.fitForward(message, item, keep.OriginDropped)
-	})
+	}, forwardDeadline)
 }

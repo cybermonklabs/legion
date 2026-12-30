@@ -347,7 +347,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		}, want: "Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
 			"it could not be sent within 24 hours of its write. " + sendAgain},
 		{name: "first tried in its first day, and never answered", arrange: neverAnswered("25 hours", "24 hours"), wantState: model.IntentQueued},
-		{name: "first tried after its first day, and never answered", arrange: neverAnswered("73 hours", "40 hours"), wantState: model.IntentQueued},
+		{name: "first tried after its first day, and never answered", arrange: neverAnswered("70 hours", "40 hours"), wantState: model.IntentQueued},
 		{name: "first try with no answer beyond the duplicate window", arrange: neverAnswered("110 hours", "75 hours"), wantState: model.IntentPending},
 		{name: "tried by a build that did not record when", arrange: pastTheLimit(3, "envoy listener: no answer"),
 			want: "Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +

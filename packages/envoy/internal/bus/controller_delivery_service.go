@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -20,6 +21,9 @@ const ControllerDeliveryReplyPrefix = "envoy.dispatch.controller-delivery-reply.
 const ControllerDeliveryGateEnvVar = "DISPATCH_CONTROLLER_DELIVERY_GATE"
 
 const ControllerDeliveryServiceQueue = "dispatch-controller-delivery"
+
+// WorkerOutboxReleaseOperationPrefix addresses the exact worker by its process ID.
+const WorkerOutboxReleaseOperationPrefix = "release-outbox-"
 
 // EdgeControllerClaimPrefix is addressed by the edge's granted project and machine.
 const EdgeControllerClaimPrefix = "envoy.dispatch.edge-controller-claim."
@@ -78,7 +82,20 @@ func (c *Client) RequestControllerDeliveryRPC(ctx context.Context, subject, repl
 
 // ServeControllerDelivery registers one member of the reservation authority's request queue.
 func (c *Client) ServeControllerDelivery(ctx context.Context, handle func(context.Context, string, []byte) ControllerDeliveryAnswer) (*nats.Subscription, error) {
-	return c.SubscribeCore(ControllerDeliveryServicePrefix+"*", func(message *nats.Msg) {
+	return c.SubscribeCore(ControllerDeliveryServicePrefix+"*", controllerDeliveryResponder(ctx, c.log(), handle), ControllerDeliveryServiceQueue)
+}
+
+// SubscribeControllerDeliveryOperation registers one exact operation on a dedicated core connection.
+func SubscribeControllerDeliveryOperation(ctx context.Context, conn *nats.Conn, operation string, handle func(context.Context, string, []byte) ControllerDeliveryAnswer) (*nats.Subscription, error) {
+	if !ConcreteSubject(operation) || strings.Contains(operation, ".") {
+		return nil, fmt.Errorf("invalid controller delivery operation %q", operation)
+	}
+	return conn.QueueSubscribe(ControllerDeliveryServicePrefix+operation, ControllerDeliveryServiceQueue,
+		controllerDeliveryResponder(ctx, slog.Default(), handle))
+}
+
+func controllerDeliveryResponder(ctx context.Context, logger *slog.Logger, handle func(context.Context, string, []byte) ControllerDeliveryAnswer) nats.MsgHandler {
+	return func(message *nats.Msg) {
 		if ctx.Err() != nil || !ControllerDeliveryReplyMatches(message.Reply, ControllerDeliveryReplyPrefix) {
 			return
 		}
@@ -91,13 +108,13 @@ func (c *Client) ServeControllerDelivery(ctx context.Context, handle func(contex
 		answer := handle(request, operation, message.Data)
 		encoded, err := json.Marshal(answer)
 		if err != nil {
-			c.log().Error("encode the controller delivery reply", "operation", operation, "error", err)
+			logger.Error("encode the controller delivery reply", "operation", operation, "error", err)
 			return
 		}
 		if err := message.Respond(encoded); err != nil {
-			c.log().Warn("send the controller delivery reply", "operation", operation, "error", err)
+			logger.Warn("send the controller delivery reply", "operation", operation, "error", err)
 		}
-	}, ControllerDeliveryServiceQueue)
+	}
 }
 
 // ControllerDeliveryReplyMatches restricts an incoming reply target to one concrete inbox.

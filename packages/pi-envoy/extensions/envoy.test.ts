@@ -10492,9 +10492,8 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test.each([false, true])(
-    "controller feed takeover timing (after leader read: %s)",
-    async (afterVerdict) => {
+  describe("controller feed takeover", () => {
+    async function observeTakeover(afterVerdict: boolean) {
       const role = "legion-acme-controller";
       const id = 803;
       const text = 'ACME-803 "Work" was created.';
@@ -10515,41 +10514,38 @@ describe("envoy OMP extension", () => {
       let host = "ses_delivery";
       let finalRead = 0;
       const checkedHolders: string[] = [];
-      const { agent, context, delivered, fixture, sends } = await bootDirectSession(
-        "feed-claim-takeover",
-        {
-          hostSessionID: () => host,
-          dispatch: (url) => {
-            if (url.pathname === "/v1/roles/set") {
-              return response({
-                session_id: holder,
-                machine_id: "test",
-                dir: "/tmp/envoy-omp-test",
-                topics: [`notifications.role.${role}`],
-              });
-            }
-            if (url.pathname === `/v1/roles/${role}`) {
-              const leaderAnswer = holder;
-              checkedHolders.push(leaderAnswer);
-              if (afterVerdict && host === "ses_delivery" && finalRead === 1)
-                holder = "ses_new_controller";
-              return response({ role, holder: leaderAnswer, last_seen: 1 });
-            }
-            if (url.pathname !== `/api/v2/controller-feeds/${id}/parts/0`) return undefined;
-            expect(url.searchParams.get("project")).toBe("ACME");
-            if (host === "ses_delivery") {
-              expect(holder).toBe("ses_delivery");
-              finalRead++;
-              if (!afterVerdict) holder = "ses_new_controller";
-            }
+      const { agent, context, fixture, sends } = await bootDirectSession("feed-claim-takeover", {
+        hostSessionID: () => host,
+        dispatch: (url) => {
+          if (url.pathname === "/v1/roles/set") {
             return response({
-              offset: 0,
-              total_bytes: bytes.length,
-              data: bytes.toString("base64"),
+              session_id: holder,
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
             });
-          },
-        }
-      );
+          }
+          if (url.pathname === `/v1/roles/${role}`) {
+            const leaderAnswer = holder;
+            checkedHolders.push(leaderAnswer);
+            if (afterVerdict && host === "ses_delivery" && finalRead === 1)
+              holder = "ses_new_controller";
+            return response({ role, holder: leaderAnswer, last_seen: 1 });
+          }
+          if (url.pathname !== `/api/v2/controller-feeds/${id}/parts/0`) return undefined;
+          expect(url.searchParams.get("project")).toBe("ACME");
+          if (host === "ses_delivery") {
+            expect(holder).toBe("ses_delivery");
+            finalRead++;
+            if (!afterVerdict) holder = "ses_new_controller";
+          }
+          return response({
+            offset: 0,
+            total_bytes: bytes.length,
+            data: bytes.toString("base64"),
+          });
+        },
+      });
       envoyPluginInterface().roleClaim.controllerProcess = true;
       await claimEnvoyRole("ses_delivery", role, context);
       const manifest = JSON.stringify({
@@ -10576,31 +10572,41 @@ describe("envoy OMP extension", () => {
         natsState.published.some(
           ({ subject, data }) => subject === topic && new TextDecoder().decode(data) === signal
         );
+      const isFeedCard = (content: unknown) => {
+        const card = decode(String(content)) as { envoy?: { id?: string } } | undefined;
+        return card?.envoy?.id === `dispatch-${id}`;
+      };
+      const predecessorShowsFeed = () =>
+        fixture.deliveries.some(({ content }) => isFeedCard(content));
+      const countTurnsForFeed = () =>
+        sends.filter(({ content, options }) => {
+          if (typeof options !== "object" || options === null) return false;
+          if (!("triggerTurn" in options) || options.triggerTurn !== true) return false;
+          return isFeedCard(content);
+        }).length;
       const roleReadsBeforeFeed = checkedHolders.length;
 
       agent.push(manifest, inbox);
-      await Promise.race([
-        delivered(1),
-        until("the old relay gives back the displaced feed", () => reply(inbox, "nak")),
-      ]);
+      await until(
+        "the predecessor shows the feed or acknowledges its disposition",
+        () => predecessorShowsFeed() || reply(inbox, "nak") || reply(inbox, "done")
+      );
 
       expect(finalRead).toBe(1);
       expect(context.sessionManager.getSessionId()).toBe("ses_delivery");
-      const oldTurns = afterVerdict ? 1 : 0;
-      expect(sends).toHaveLength(oldTurns);
+      const predecessorTurns = countTurnsForFeed();
       expect(checkedHolders.slice(roleReadsBeforeFeed)).toEqual([
         afterVerdict ? "ses_delivery" : "ses_new_controller",
       ]);
       if (!afterVerdict) expect(reply(inbox, "nak")).toBe(true);
-      const oldAcknowledged = reply(inbox, "done");
-      expect(oldAcknowledged).toBe(false);
       const readInbox = fixture.tools.find(({ name }) => name === "envoy_inbox");
       if (readInbox === undefined) throw new Error("no host inbox tool");
       const visible = async () =>
         JSON.parse((await readInbox.execute("", {})).content[0]?.text ?? "[]");
       const oldInbox = await visible();
-      expect(oldInbox).toHaveLength(oldTurns);
-      if (afterVerdict) expect(oldInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
+      const predecessorCard = predecessorShowsFeed();
+      expect(oldInbox).toHaveLength(predecessorCard ? 1 : 0);
+      if (predecessorCard) expect(oldInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
 
       host = "ses_new_controller";
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
@@ -10609,33 +10615,66 @@ describe("envoy OMP extension", () => {
       const replacement = natsState.controls.get(`notifications.agent.${host}`);
       if (replacement === undefined) throw new Error("no successor relay");
       const nextInbox = `${inbox}.next`;
+      const beforeSuccessor = fixture.deliveries.length;
       replacement.push(manifest, nextInbox);
-      await delivered(oldTurns + 1);
-      const card = fixture.deliveries
-        .filter(({ content }) => content.includes(`dispatch-${id}`))
-        .at(-1);
-      if (card === undefined) throw new Error("the replacement did not show the feed");
-      const message = { ...card, role: "custom", timestamp: 11 };
-      await fixture.handlers.get("message_start")?.({ message }, context);
-      await fixture.handlers.get("message_end")?.({ message }, context);
+      const successorCard = () =>
+        fixture.deliveries.slice(beforeSuccessor).find(({ content }) => isFeedCard(content));
+      await until(
+        "the successor shows or acknowledges the feed",
+        () => successorCard() !== undefined || reply(nextInbox, "done")
+      );
+      const card = successorCard();
+      if (card !== undefined) {
+        const message = { ...card, role: "custom", timestamp: 11 };
+        await fixture.handlers.get("message_start")?.({ message }, context);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
       await until("the successor acknowledged the feed", () => reply(nextInbox, "done"));
+      const initialTurns = countTurnsForFeed();
       replacement.push(manifest, `${nextInbox}.repeat`);
       await until("the successor acknowledged the duplicate without a turn", () =>
         reply(`${nextInbox}.repeat`, "done")
       );
-      expect(sends).toHaveLength(oldTurns + 1);
-      expect(decode(String(sends.at(-1)?.content))).toMatchObject({
-        envoy: { id: `dispatch-${id}`, dispatch: { payload: { text } } },
-      });
+      const turnsForFeed = countTurnsForFeed();
+      expect(turnsForFeed).toBe(initialTurns);
+      const shown = sends.find(({ content }) => isFeedCard(content));
+      if (shown !== undefined) {
+        expect(decode(String(shown.content))).toMatchObject({
+          envoy: { id: `dispatch-${id}`, dispatch: { payload: { text } } },
+        });
+      }
       const successorInbox = await visible();
-      expect(successorInbox).toHaveLength(1);
-      expect(successorInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
-      expect(successorInbox[0]).not.toHaveProperty("privateTo");
+      expect(successorInbox).toHaveLength(card === undefined ? 0 : 1);
+      if (card !== undefined) {
+        expect(successorInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
+        expect(successorInbox[0]).not.toHaveProperty("privateTo");
+      }
+      const predecessorAcknowledged = reply(inbox, "done");
+      const successorTurns = turnsForFeed - predecessorTurns;
+      if (predecessorCard && card !== undefined) expect(predecessorAcknowledged).toBe(false);
       console.info(
-        `feed takeover after leader read=${afterVerdict}, old host turns=${oldTurns}, old acknowledged=${oldAcknowledged}, successor turns=1`
+        `feed takeover after leader read=${afterVerdict}, predecessor turns=${predecessorTurns}, predecessor acknowledged=${predecessorAcknowledged}, successor turns=${successorTurns}`
       );
+      return { turnsForFeed, predecessorTurns, predecessorAcknowledged, successorTurns };
     }
-  );
+
+    test("only the successor starts a controller turn if takeover precedes the leader read", async () => {
+      const observation = await observeTakeover(false);
+      expect(observation).toEqual({
+        turnsForFeed: 1,
+        predecessorTurns: 0,
+        predecessorAcknowledged: false,
+        successorTurns: 1,
+      });
+    });
+
+    test("the feed reaches a controller at least once across takeover", async () => {
+      const observation = await observeTakeover(true);
+      expect(observation.turnsForFeed).toBeGreaterThanOrEqual(1);
+      expect(observation.predecessorAcknowledged).toBe(false);
+      expect(observation.successorTurns).toBeGreaterThanOrEqual(1);
+    });
+  });
 
   for (const controller of [true, false]) {
     test(

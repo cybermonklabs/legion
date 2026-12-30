@@ -107,6 +107,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	if err != nil {
 		var rejected *pgconn.PgError
 		if input.searchIntake && errors.As(err, &rejected) && rejected.ConstraintName == "search_intake_relay_ready" {
+			s.searchIntakeRelayRefusals.Inc()
 			writeError(w, r, apicode.EnvoyUnavailable, "the search intake relay is not ready; retry the message")
 			return
 		}

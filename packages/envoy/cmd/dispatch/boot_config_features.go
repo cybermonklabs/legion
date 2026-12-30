@@ -172,6 +172,11 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	boot.ControllerDeliveryGate, err = strictOnOffSetting(env, bus.ControllerDeliveryGateEnvVar)
 	problems.invalid(bus.ControllerDeliveryGateEnvVar, err)
+	boot.WorkerOutboxHold, err = strictOnOffSetting(env, workerOutboxHoldSetting)
+	problems.invalid(workerOutboxHoldSetting, err)
+	if boot.WorkerOutboxHold && (!boot.ControllerDeliveryGate || !boot.Roles.Has(dispatchroles.Worker)) && !problems.has(bus.ControllerDeliveryGateEnvVar) {
+		problems.add(workerOutboxHoldSetting, "conflict", fmt.Errorf("%s=on requires the worker role and %s=on", workerOutboxHoldSetting, bus.ControllerDeliveryGateEnvVar))
+	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	checkSignInSettings(boot, identityMode, problems)
 	var devSignIn bool

@@ -45,6 +45,19 @@ func (m ResolvedMention) lacksMode() bool {
 	return m.ResolveError == modeRefusalText(m.attemptSessionID, m.title, m.Delivery)
 }
 
+func (m ResolvedMention) markedRoleRetryTarget() ResolvedMention {
+	if m.attemptSessionID == "" {
+		return m
+	}
+	missing := contracts.NoLiveSession + " " + m.attemptSessionID
+	if m.lacksMode() || m.ResolveError == missing || (m.redirect != nil && m.redirect.listenerAnswer.ResolveError == missing) {
+		m.SessionID = new(m.attemptSessionID)
+		m.ResolveError = ""
+		m.redirect = nil
+	}
+	return m
+}
+
 func (outcome sendOutcome) leftUnsent() bool {
 	return outcome.notSent || outcome.answer != nil && outcome.answer.Outcome == rolesend.NotSent
 }

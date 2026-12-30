@@ -135,11 +135,11 @@ func knownPosition(last int64) func() (int64, error) {
 	return func() (int64, error) { return last, nil }
 }
 
-func (s *server) highestEventID(ctx context.Context) func() (int64, error) {
+func (s *server) highestPublicEventID(ctx context.Context) func() (int64, error) {
 	return func() (int64, error) {
 		var highest int64
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&highest); err != nil {
-			return 0, fmt.Errorf("read the highest event id: %w", err)
+		if err := s.deps.Store.Pool.QueryRow(ctx, lastPublicEventIDSQL).Scan(&highest); err != nil {
+			return 0, fmt.Errorf("read the highest public event id: %w", err)
 		}
 		return highest, nil
 	}
@@ -169,7 +169,7 @@ func sqlDirection(sort QuerySort) string {
 
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[eventLogV2Query](r)
-	positions, err := integerPositions(query.After, query.Before, eventIDPosition.Field, s.highestEventID(r.Context()))
+	positions, err := integerPositions(query.After, query.Before, eventIDPosition.Field, s.highestPublicEventID(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -421,7 +421,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	positions, err := integerPositions(query.After, query.Before, sourceSeqPosition.Field, s.highestEventID(r.Context()))
+	positions, err := integerPositions(query.After, query.Before, sourceSeqPosition.Field, s.highestPublicEventID(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

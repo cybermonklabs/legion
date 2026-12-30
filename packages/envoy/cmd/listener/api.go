@@ -546,6 +546,9 @@ func classifyDispatchSend(w http.ResponseWriter, record *requestRecord, request 
 			return false
 		}
 	}
+	if refuseClasslessDispatch(w, record, *item) {
+		return false
+	}
 	if !contracts.IsDispatchDeliveryClass(item.ControllerDelivery) ||
 		(item.ControllerDelivery == contracts.ControllerDeliverySearch && item.Role != "") ||
 		(item.ControllerDelivery == contracts.ControllerDeliveryDeliberate && request.GuardAutomaticDelivery) {
@@ -553,6 +556,16 @@ func classifyDispatchSend(w http.ResponseWriter, record *requestRecord, request 
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), controllerDeliveryField)
 		return false
 	}
+	return true
+}
+
+func refuseClasslessDispatch(w http.ResponseWriter, record *requestRecord, item contracts.Envelope) bool {
+	if item.ControllerDelivery != "" {
+		return false
+	}
+	w.Header().Set("Retry-After", "1")
+	err := bus.ControllerDeliveryClassError(item.Topic, item)
+	record.refuse(w, http.StatusServiceUnavailable, outcomeBusUnavailable, err.Error(), controllerDeliveryField)
 	return true
 }
 
@@ -1277,6 +1290,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.item = &item
 		if takenFromDispatch {
 			item.ControllerDelivery = request.ControllerDelivery
+			if isRole && refuseClasslessDispatch(w, record, item) {
+				return
+			}
 			if !contracts.IsDispatchDeliveryClass(item.ControllerDelivery) || item.ControllerDelivery == contracts.ControllerDeliverySearch {
 				err := bus.ControllerDeliveryClassError(item.Topic, item)
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), controllerDeliveryField)

@@ -52,12 +52,16 @@ CASES = (
      "TestOutboxPathsApplyRetryExpiry", tuple(
          f"{path}/{case}" for path in ("event_batch", "intent_pass") for case in (
              "routine_never_tried", "tried_without_a_recorded_answer", "tried_with_a_recorded_failure",
+             "deliberate_never_tried_past_the_duplicate_window",
+             "late_first_503_with_a_later_send's_outcome_unknown",
              "older_writer_counted_a_retry", "older_attempt_adopted_without_a_recorded_try",
              "adopted_50_hours_after_its_attempt_opened,_tried_at_its_adoption_without_a_recorded_answer",
          )
      )),
     ("pending message with an unconfirmed earlier send", "./internal/dispatch/outbox",
      "TestExpiredPreviouslyTriedMessageRetainsUncertainOutcome", ()),
+    ("late first refusal and same-key recovery after outbox replacement", "./internal/dispatch/outbox",
+     "TestAQueuedDeliberatePostRetriesItsLateFirst503AfterRestart", ("message", "mention")),
     ("first-try crash before the request and after storage", "./internal/dispatch/outbox",
      "TestAKillAfterTheFirstTryStampDeliversTheAgedMentionOnce",
      ("the_relay's_first_call", "after_the_first-try_stamp_committed", "afterIntentSend", "503_during_recovery")),

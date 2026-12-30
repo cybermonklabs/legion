@@ -252,16 +252,19 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 		})
 
 		t.Run("Dispatch's own principal must classify a send before the listener resolves its target", func(t *testing.T) {
-			for _, fields := range []map[string]any{
-				nil,
-				{"search_intake": false},
-				{"controller_delivery": "unknown"},
-				{"controller_delivery": contracts.ControllerDeliveryDeliberate, "search_intake": true},
-				{"controller_delivery": contracts.ControllerDeliveryDeliberate, "guard_automatic_delivery": true},
+			for _, row := range []struct {
+				fields map[string]any
+				status int
+			}{
+				{nil, http.StatusServiceUnavailable},
+				{map[string]any{"search_intake": false}, http.StatusServiceUnavailable},
+				{map[string]any{"controller_delivery": "unknown"}, http.StatusBadRequest},
+				{map[string]any{"controller_delivery": contracts.ControllerDeliveryDeliberate, "search_intake": true}, http.StatusBadRequest},
+				{map[string]any{"controller_delivery": contracts.ControllerDeliveryDeliberate, "guard_automatic_delivery": true}, http.StatusBadRequest},
 			} {
-				refused := send(t, bearerPost("/v1/messages/send", dispatch, body(t, unknown, "dispatch", fields)))
+				refused := send(t, bearerPost("/v1/messages/send", dispatch, body(t, unknown, "dispatch", row.fields)))
 				answer := requireRefusalNaming(t, "a Dispatch send with invalid classification", refused.status, refused.raw,
-					http.StatusBadRequest, "controller_delivery")
+					row.status, "controller_delivery")
 				eventID, _ := refused.line["event_id"].(string)
 				if eventID == "" || !strings.Contains(answer.Error, eventID) || refused.line["source"] != "dispatch" {
 					t.Errorf("classification refusal = %q, log %+v, want the producer and event", answer.Error, refused.line)

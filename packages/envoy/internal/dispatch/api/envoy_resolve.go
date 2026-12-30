@@ -80,6 +80,7 @@ type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[deliveryTarget]
 	unheldRole                     string
+	vacantRole                     bool
 }
 
 type handoffRedirect[A any] struct {
@@ -96,7 +97,7 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 }
 
 func unheldRoleTarget(roleToken string, err error) deliveryTarget {
-	answer := deliveryTarget{resolveError: deliveryErrorText(err)}
+	answer := deliveryTarget{resolveError: deliveryErrorText(err), vacantRole: true}
 	if !dispatchenvoy.RoleAnswers(err) {
 		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
 			answer.unheldRole = roleToken

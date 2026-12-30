@@ -17,6 +17,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+func setNativeRoleIntentTime(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update delivery_intents set created_at = claimed_at where post_id = $1
+	`, post.ID); err != nil {
+		t.Fatalf("give the role intent the creation time of the attempt it commits with: %v", err)
+	}
+}
+
 func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
@@ -41,6 +50,9 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 				t.Parallel()
 				rig := newRoleSendRig(t)
 				post := rig.seed(t, kind)
+				if !row.tried {
+					setNativeRoleIntentTime(t, rig, post)
+				}
 				if row.connectedOnly {
 					if _, err := rig.database.Pool.Exec(t.Context(),
 						`update message_deliveries set connected_only = $2 where message_id = $1`,
@@ -85,7 +97,7 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 				if !row.pending {
 					want := "not sent: the relay could not send it within " + strconv.Itoa(row.hours) + " hours of its write"
 					if row.tried {
-						want = "delivery may already have been delivered; the relay could not settle it within 24 hours of its write"
+						want = "delivery may already have been delivered; the relay could not settle it within " + strconv.Itoa(row.hours) + " hours of its write"
 					}
 					if err != nil || !outcome.Settled || stored.State != model.IntentFailed || deref(stored.LastError) != want {
 						t.Fatalf("past its bound the relay answered %+v (%v), storing %+v, want it ended with %q", outcome, err, stored, want)
@@ -355,6 +367,7 @@ func TestARoleTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				stamp := storetest.NewStatementGate()
 				rig := newRoleSendRig(t, func(input *testServerOptions) { input.tracer = stamp })
 				post := rig.seed(t, kind)
+				setNativeRoleIntentTime(t, rig, post)
 				if row.connectedOnly {
 					if _, err := rig.database.Pool.Exec(t.Context(),
 						`update message_deliveries set connected_only = $2 where message_id = $1`,
@@ -500,6 +513,7 @@ func TestAFirstTryClearedSinceTheIntentWasLoadedRestoresItsWindow(t *testing.T) 
 				t.Parallel()
 				rig := newRoleSendRig(t)
 				post := rig.seed(t, kind)
+				setNativeRoleIntentTime(t, rig, post)
 				if _, err := rig.database.Pool.Exec(t.Context(),
 					`update delivery_intents set first_tried_at = created_at where post_id = $1`, post.ID); err != nil {
 					t.Fatalf("record the first try before loading the intent: %v", err)
