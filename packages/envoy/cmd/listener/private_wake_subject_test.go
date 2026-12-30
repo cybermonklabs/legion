@@ -6,16 +6,21 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -39,7 +44,7 @@ type privateWakeRig struct {
 func newPrivateWakeRig(t *testing.T, projects ...string) *privateWakeRig {
 	t.Helper()
 	rig := &privateWakeRig{wakeCopiesRig: newWakeCopiesRig(t), list: listedCopy(projects...)}
-	rig.list.stale = time.Hour
+	rig.listAged(0)
 	held := rig.deps.delivery.wakeStore
 	held.private, held.sessions, held.known = rig.list, rig.harness.sessions, rig.known
 	rig.deps.delivery.wakeStore, rig.deps.wakes.store = held, held
@@ -51,6 +56,20 @@ func newUnlistedWakeRig(t *testing.T) *privateWakeRig {
 	rig := newPrivateWakeRig(t)
 	rig.list.view.Store(nil)
 	return rig
+}
+
+func (rig *privateWakeRig) listAged(age time.Duration) {
+	at := time.Now()
+	if view := rig.list.view.Load(); view != nil {
+		at = view.readAt.Add(age)
+	}
+	rig.list.now = func() time.Time { return at }
+}
+
+func (rig *privateWakeRig) agentInside(t *testing.T, sessionID string) {
+	t.Helper()
+	rig.agentOf(t, sessionID, vaultedToken)
+	registerScoped(t, rig.known, "of-the-vault", []string{vaultedKey}, sessionID)
 }
 
 func (rig *privateWakeRig) handStored(t *testing.T, topic string) uint64 {
@@ -106,7 +125,7 @@ func unsentWakesOf(t *testing.T, harness listenerDeliveryHarness, reason string)
 
 func requireUnsentWakes(t *testing.T, harness listenerDeliveryHarness, want map[string]int64) {
 	t.Helper()
-	for _, reason := range []string{unsentListUnread, unsentSessionUnread, unsentProjectsDiffer, unsentHostListener, unsentGivenUp} {
+	for _, reason := range []string{unsentListUnread, unsentSessionUnread, unsentEventUnread, unsentProjectsDiffer, unsentHostListener, unsentGivenUp} {
 		if got := unsentWakesOf(t, harness, reason); got != want[reason] {
 			t.Errorf("%s{reason=%q} = %d, want %d", privateWakesUnsentMetric, reason, got, want[reason])
 		}
@@ -138,8 +157,9 @@ func TestTheRuleOfPrivateProjectsNamesTheSubjectsOfAWake(t *testing.T) {
 	none := privateAnswer{readable: true}
 	inVaulted := wakeEvent{projects: []string{vaultedKey}}
 	lane := wakeEvent{projects: []string{vaultedKey}, lane: true}
+	unplaced := wakeEvent{unread: true}
 	of := func(owner string, projects ...string) wakeSession {
-		read := wakeSession{owner: owner}
+		read := wakeSession{named: true, owner: owner}
 		if len(projects) > 0 {
 			read.scopes = []sessionScope{{projects: projects, known: true}}
 		}
@@ -158,20 +178,37 @@ func TestTheRuleOfPrivateProjectsNamesTheSubjectsOfAWake(t *testing.T) {
 	}{
 		{name: "the list is unread", project: wakeProject{token: "acme", session: of("ACME")}, reason: unsentListUnread, waits: true},
 		{name: "the list is unread, on a private lane", project: wakeProject{event: lane}, reason: unsentListUnread, waits: true},
-		{name: "a private lane, a session that nothing names", project: wakeProject{event: lane}, list: listed, subjects: []string{vaultedWake}},
-		{name: "a private lane before the list names the project", project: wakeProject{event: lane}, list: none, subjects: []string{vaultedWake}},
-		{name: "a private lane, another project's agent", project: wakeProject{token: "acme", event: lane, session: of("ACME")}, list: listed, subjects: []string{vaultedWake}},
+		{name: "a private lane, two records that name the project", project: wakeProject{event: lane, session: of(vaultedKey, vaultedKey)}, list: listed, subjects: []string{vaultedWake}},
+		{name: "a private lane before the list names the project", project: wakeProject{event: lane, session: of(vaultedKey, vaultedKey)}, list: none, subjects: []string{vaultedWake}},
+		{name: "a private lane, a session that nothing names", project: wakeProject{event: lane, session: of("")}, list: listed, reason: unsentProjectsDiffer},
+		{name: "a private lane, an entry alone", project: wakeProject{event: lane, session: of(vaultedKey)}, list: listed, reason: unsentProjectsDiffer},
+		{name: "a private lane, a registration alone", project: wakeProject{event: lane, session: of("", vaultedKey)}, list: listed, reason: unsentProjectsDiffer},
+		{name: "a private lane, an entry and a registration that recorded no projects", project: wakeProject{event: lane, session: wakeSession{named: true, owner: vaultedKey, scopes: []sessionScope{{}}}}, list: listed, reason: unsentProjectsDiffer},
+		{name: "a private lane, another project's agent", project: wakeProject{token: "acme", event: lane, session: of("ACME")}, list: listed, reason: unsentProjectsDiffer},
 		{name: "a private lane, two records that differ", project: wakeProject{token: "acme", event: lane, session: of("ACME", vaultedKey)}, list: listed, reason: unsentProjectsDiffer},
-		{name: "a public subject that names a private project", project: wakeProject{token: "acme", event: inVaulted, session: of("ACME")}, list: listed, subjects: []string{vaultedWake}},
+		{name: "a private lane, an entry and a registration for another project", project: wakeProject{event: lane, session: of(vaultedKey, "ACME")}, list: listed, reason: unsentProjectsDiffer},
+		{name: "a private lane, an unread entry", project: wakeProject{event: lane, session: wakeSession{named: true, unread: true, scopes: []sessionScope{{projects: []string{vaultedKey}, known: true}}}}, list: listed, reason: unsentSessionUnread, waits: true},
+		{name: "a private lane, an unread registration", project: wakeProject{event: lane, session: wakeSession{named: true, unread: true, owner: vaultedKey}}, list: listed, reason: unsentSessionUnread, waits: true},
+		{name: "a private lane, an unread entry and a registration for another project", project: wakeProject{event: lane, session: wakeSession{named: true, unread: true, scopes: []sessionScope{{projects: []string{"ACME"}, known: true}}}}, list: listed, reason: unsentProjectsDiffer},
+		{name: "a role whose name holds a private project's key", project: wakeProject{event: inVaulted}, list: listed, subjects: []string{vaultedWake}},
+		{name: "a public subject that names a private project", project: wakeProject{event: inVaulted, session: of(vaultedKey, vaultedKey)}, list: listed, subjects: []string{vaultedWake}},
+		{name: "a public subject that names a private project, another project's agent", project: wakeProject{token: "acme", event: inVaulted, session: of("ACME")}, list: listed, reason: unsentProjectsDiffer},
+		{name: "an event of two private projects, an agent of one that may see both", project: wakeProject{event: wakeEvent{projects: []string{sealedKey, vaultedKey}}, session: of(vaultedKey, vaultedKey, sealedKey)}, list: listed, subjects: []string{vaultedWake}},
+		{name: "an event of two private projects, an agent of one that may see it alone", project: wakeProject{event: wakeEvent{projects: []string{sealedKey, vaultedKey}}, session: of(vaultedKey, vaultedKey)}, list: listed, reason: unsentProjectsDiffer},
+		{name: "an event of no readable project, a session that names every private project", project: wakeProject{event: unplaced, session: of(vaultedKey, vaultedKey, sealedKey)}, list: listed, subjects: []string{vaultedWake}},
+		{name: "an event of no readable project, a session that names one private project of two", project: wakeProject{event: unplaced, session: of(vaultedKey, vaultedKey)}, list: listed, reason: unsentEventUnread},
+		{name: "an event of no readable project, a public project's agent", project: wakeProject{token: "acme", event: unplaced, session: of("ACME", "ACME")}, list: listed, reason: unsentEventUnread},
+		{name: "an event of no readable project, an unread registration", project: wakeProject{event: unplaced, session: wakeSession{named: true, unread: true, owner: vaultedKey}}, list: listed, reason: unsentSessionUnread, waits: true},
+		{name: "an event of no readable project, no private project", project: wakeProject{token: "acme", event: unplaced, session: of("ACME")}, list: none, subjects: withProject},
 		{name: "a public subject that names a public project", project: wakeProject{token: "acme", event: wakeEvent{projects: []string{"INFRA"}}, session: of("ACME")}, list: listed, subjects: withProject},
 		{name: "a public event, a private project's agent", project: wakeProject{token: vaultedToken, session: of(vaultedKey)}, list: listed, subjects: []string{vaultedWake}},
 		{name: "a public event, a record alone", project: wakeProject{session: of("", vaultedKey)}, list: listed, subjects: []string{vaultedWake}},
 		{name: "a public event, a record of two private projects", project: wakeProject{session: of("", vaultedKey, "INFRA", sealedKey)}, list: listed, subjects: []string{vaultedWake, sealedWake}},
 		{name: "a public event, a public entry and a private record", project: wakeProject{token: "acme", session: of("ACME", vaultedKey)}, list: listed, subjects: []string{vaultedWake}},
 		{name: "a public event, a public entry that the record names too", project: wakeProject{token: "acme", session: of("ACME", "ACME", vaultedKey)}, list: listed, subjects: withProject},
-		{name: "a public event, a session that nothing names", project: wakeProject{}, list: listed, subjects: shared},
-		{name: "a public event, an unread entry", project: wakeProject{session: wakeSession{unread: true}}, list: listed, reason: unsentSessionUnread, waits: true},
-		{name: "a public event, an unread entry, no private project", project: wakeProject{session: wakeSession{unread: true}}, list: none, subjects: shared},
+		{name: "a public event, a session that nothing names", project: wakeProject{session: of("")}, list: listed, subjects: shared},
+		{name: "a public event, an unread entry", project: wakeProject{session: wakeSession{named: true, unread: true}}, list: listed, reason: unsentSessionUnread, waits: true},
+		{name: "a public event, an unread entry, no private project", project: wakeProject{session: wakeSession{named: true, unread: true}}, list: none, subjects: shared},
 		{name: "a host's listener, a private project's wake", project: wakeProject{event: inVaulted}, list: listed, host: true, reason: unsentHostListener},
 		{name: "a host's listener, a public wake", project: wakeProject{token: "acme", session: of("ACME")}, list: listed, host: true, subjects: shared},
 	} {
@@ -239,54 +276,140 @@ func TestAPublicEventWakesAPrivateProjectsSessionOnThatProjectsSubjectAlone(t *t
 	requireUnsentWakes(t, rig.harness, nil)
 }
 
-func TestAnEventThatNamesAPrivateProjectWakesAnySessionOnThatProjectsSubjectAlone(t *testing.T) {
+func TestAPrivateEventWakesOnlyTheSessionsWhoseTwoRecordsNameItsProject(t *testing.T) {
+	t.Parallel()
+	const inside, entryAlone, recordAlone, outside, differs, unknown = "ses_inner_agent", "ses_entry_alone", "ses_record_alone", "ses_outside_agent", "ses_differs", "ses_unknown"
+	followers := []string{inside, entryAlone, recordAlone, outside, differs, unknown}
+	for _, row := range []struct{ name, subject string }{
+		{"on the project's private lane", contracts.PrivateSubject(vaultedKey, vaultedEvent)},
+		{"on a public subject that names the project", vaultedEvent},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateWakeRig(t, vaultedKey)
+			rig.agentInside(t, inside)
+			rig.agentOf(t, entryAlone, vaultedToken)
+			rig.agentOf(t, outside, wakeRowProject)
+			rig.agentOf(t, differs, wakeRowProject)
+			registerScoped(t, rig.known, "of-the-vault", []string{vaultedKey}, recordAlone, differs)
+			for _, follower := range followers {
+				putWakeFollower(t, rig.harness, follower, vaultedEvent, true)
+			}
+			stored := storeOnSubject(t, rig.harness, row.subject, listenerTestEnvelope(vaultedEvent, "private-event"))
+			handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), stored)
+			for _, follower := range followers {
+				var subjects []string
+				if follower == inside {
+					subjects = []string{vaultedWake}
+				}
+				requireWakesOn(t, follower, everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower), subjects...)
+			}
+			requireNoPublicTrace(t, rig.harness.client, stored, append([]string{vaultedKey}, followers...)...)
+			requireUnsentWakes(t, rig.harness, map[string]int64{unsentProjectsDiffer: int64(len(followers) - 1)})
+		})
+	}
+}
+
+func TestAMessageToOneSessionInAPrivateProjectWakesItOnlyWhereItsTwoRecordsNameTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateWakeRig(t, vaultedKey)
-	const outside, unknown, differs, addressed = "ses_outside_agent", "ses_unknown", "ses_differs", "ses_addressed"
-	for _, sessionID := range []string{outside, differs, addressed} {
-		rig.agentOf(t, sessionID, wakeRowProject)
+	const inside, outside = "ses_inner_agent", "ses_outside_agent"
+	rig.agentInside(t, inside)
+	rig.agentOf(t, outside, wakeRowProject)
+	for sessionID, subjects := range map[string][]string{inside: {vaultedWake}, outside: nil} {
+		item := listenerTestEnvelope(contracts.AgentSubject(vaultedKey, sessionID), "to-"+sessionID)
+		stored := storeOnSubject(t, rig.harness, formSubject(t, vaultedKey, sessionID), item)
+		handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), stored)
+		requireWakesOn(t, sessionID, everyWakeOf(t, rig.harness.client, wakeKindAgent, sessionID), subjects...)
 	}
-	registerScoped(t, rig.known, "one-project", []string{vaultedKey}, differs)
-	for _, follower := range []string{outside, unknown, differs} {
-		putWakeFollower(t, rig.harness, follower, vaultedEvent, true)
-	}
-	stored := rig.handStored(t, vaultedEvent)
-	requireWakesOn(t, outside, everyWakeOf(t, rig.harness.client, wakeKindFollowed, outside), vaultedWake)
-	requireWakesOn(t, unknown, everyWakeOf(t, rig.harness.client, wakeKindFollowed, unknown), vaultedWake)
-	requireWakesOn(t, differs, everyWakeOf(t, rig.harness.client, wakeKindFollowed, differs))
-	requireNoPublicTrace(t, rig.harness.client, stored, vaultedKey, outside, unknown, differs)
+	requireUnsentWakes(t, rig.harness, map[string]int64{unsentProjectsDiffer: 1})
+}
 
-	item := listenerTestEnvelope(contracts.AgentSubject(vaultedKey, addressed), "to-"+addressed)
-	item.Source = "dispatch"
-	ack, err := rig.harness.client.JS().Publish(formSubject(t, vaultedKey, addressed), marshalListenerEnvelope(t, item))
-	if err != nil {
-		t.Fatalf("store a message to %s: %v", addressed, err)
+func TestAMentionWhoseAddressNamesNoProjectIsAnEventOfTheProjectItsFrameNames(t *testing.T) {
+	t.Parallel()
+	const (
+		privateMention = "mention, the outbox's copy: PRIV's comment"
+		publicMention  = "mention, the outbox's copy: PUB's comment"
+		unplaced       = "a Dispatch event naming neither a project nor an issue"
+		privateWake    = "private.PRIV.notifications.legion.wake"
+	)
+	for _, sender := range []struct {
+		name  string
+		raise func(t *testing.T, rig *privateWakeRig, target string, item contracts.Envelope)
+	}{
+		{"a send through the HTTP API", func(t *testing.T, rig *privateWakeRig, target string, item contracts.Envelope) {
+			request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
+				"target_session": target, "source": "dispatch", "message": item.PayloadSummary, "payload": item.Payload,
+			}, nil))
+			recorder := httptest.NewRecorder()
+			rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), wakeRowPrincipal)))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("Dispatch's send to %s: status %d, body %s; want 200", target, recorder.Code, recorder.Body)
+			}
+			awaitNoWakeInFlight(t, rig.deps.wakes)
+		}},
+		{"a stored message", func(t *testing.T, rig *privateWakeRig, _ string, item contracts.Envelope) {
+			handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), rig.store(t, item))
+		}},
+	} {
+		t.Run(sender.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateWakeRig(t, "PRIV")
+			for i, row := range []struct {
+				name, frame, project string
+				subjects             []string
+			}{
+				{"the private project's agent", privateMention, "priv", []string{privateWake}},
+				{"a public project's agent", privateMention, wakeRowProject, nil},
+				{"a public project's agent, a public project's mention", publicMention, wakeRowProject, []string{bus.LegionWakeTopic, wakeRowProjectSubject}},
+				{"the private project's agent, no readable project", unplaced, "priv", []string{privateWake}},
+				{"a public project's agent, no readable project", unplaced, wakeRowProject, nil},
+			} {
+				target := fmt.Sprintf("ses_mentioned_%d", i)
+				rig.agentOf(t, target, row.project)
+				registerScoped(t, rig.known, "of-"+row.project, []string{strings.ToUpper(row.project)}, target)
+				item := readdressed(t, row.frame, target)
+				item.DedupeKey = "to-" + target
+				sender.raise(t, rig, target, item)
+				requireWakesOn(t, row.name, everyWakeOf(t, rig.harness.client, wakeKindAgent, target), row.subjects...)
+			}
+			requireUnsentWakes(t, rig.harness, map[string]int64{unsentProjectsDiffer: 1, unsentEventUnread: 1})
+		})
 	}
-	handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), ack.Sequence)
-	requireWakesOn(t, addressed, everyWakeOf(t, rig.harness.client, wakeKindAgent, addressed), vaultedWake)
+}
+
+func TestAWakeTheEventsProjectRefusesStandsForNoLaterEventOnItsSubject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateWakeRig(t, "PRIV")
+	const outside = "ses_outside_agent"
+	rig.agentOf(t, outside, wakeRowProject)
+	putWakeFollower(t, rig.harness, outside, openEvent, true)
+	handler := durableTestHandler(t, rig.cfg())
+	ofPrivate := readdressed(t, "mention, the outbox's copy: PRIV's comment", outside)
+	ofPrivate.Topic = openEvent
+	handFollowedMessage(t, rig.harness.client, handler, rig.store(t, ofPrivate))
+	requireWakesOn(t, "after a private project's event", everyWakeOf(t, rig.harness.client, wakeKindFollowed, outside))
+	handFollowedMessage(t, rig.harness.client, handler, rig.store(t, listenerTestEnvelope(openEvent, "public-event")))
+	requireWakesOn(t, "after a public event", everyWakeOf(t, rig.harness.client, wakeKindFollowed, outside), bus.LegionWakeTopic, wakeRowProjectSubject)
 	requireUnsentWakes(t, rig.harness, map[string]int64{unsentProjectsDiffer: 1})
 }
 
 func TestAPrivateEventWakesEachStoppedFollowerOnceAndShowsNothingInPublic(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateWakeRig(t, vaultedKey)
-	followers := []string{"ses_inner_agent", "ses_unknown"}
-	rig.agentOf(t, followers[0], vaultedToken)
+	followers := []string{"ses_inner_agent", "ses_inner_second"}
 	for _, follower := range followers {
+		rig.agentInside(t, follower)
 		putWakeFollower(t, rig.harness, follower, vaultedEvent, true)
 	}
-	event := marshalListenerEnvelope(t, listenerTestEnvelope(vaultedEvent, "private-event"))
-	ack, err := rig.harness.client.JS().Publish(contracts.PrivateSubject(vaultedKey, vaultedEvent), event)
-	if err != nil {
-		t.Fatalf("store a private event: %v", err)
-	}
+	stored := storeOnSubject(t, rig.harness, contracts.PrivateSubject(vaultedKey, vaultedEvent), listenerTestEnvelope(vaultedEvent, "private-event"))
 	at := time.Now()
 	requireNothingInPublic(t, rig.harness, func() {
 		for range 2 {
 			cfg := rig.cfg()
 			cfg.now = func() time.Time { return at }
 			cfg.followedWakes = &followedWakeMemo{}
-			handFollowedMessage(t, rig.harness.client, durableTestHandler(t, cfg), ack.Sequence)
+			handFollowedMessage(t, rig.harness.client, durableTestHandler(t, cfg), stored)
 		}
 	})
 	for _, follower := range followers {
@@ -295,12 +418,148 @@ func TestAPrivateEventWakesEachStoppedFollowerOnceAndShowsNothingInPublic(t *tes
 	requireUnsentWakes(t, rig.harness, nil)
 }
 
+func handStoredAt(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, seq uint64, at time.Time) {
+	t.Helper()
+	stored, err := client.JS().GetMsg(bus.Stream, seq)
+	if err != nil {
+		t.Fatalf("read stored message %d: %v", seq, err)
+	}
+	sub, err := client.Conn.SubscribeSync(natsgo.NewInbox())
+	if err != nil {
+		t.Fatalf("subscribe for the message to be bound to: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	handler(&natsgo.Msg{
+		Sub: sub, Subject: stored.Subject, Data: stored.Data,
+		Reply: fmt.Sprintf("$JS.ACK.%s.listener-stored-at.1.%d.1.%d.0", bus.Stream, seq, at.UnixNano()),
+	})
+}
+
+func TestAnEventHandledInALaterIntervalWakesItsFollowerOnce(t *testing.T) {
+	t.Parallel()
+	const follower = "ses_late_follower"
+	boundary := time.Now().Truncate(followedWakeInterval)
+	storedAt := boundary.Add(-time.Second)
+	for _, row := range []struct {
+		name      string
+		restarted bool
+		repeats   int
+	}{
+		{"by one listener", false, 0},
+		{"by a listener that started again", true, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateWakeRig(t)
+			putWakeFollower(t, rig.harness, follower, openEvent, true)
+			seq := rig.store(t, listenerTestEnvelope(openEvent, "late-event"))
+			for _, handledAt := range []time.Time{storedAt, boundary.Add(time.Second), boundary.Add(time.Hour)} {
+				cfg := rig.cfg()
+				cfg.now = func() time.Time { return handledAt }
+				if row.restarted {
+					cfg.followedWakes = &followedWakeMemo{}
+				}
+				handStoredAt(t, rig.harness.client, durableTestHandler(t, cfg), seq, storedAt)
+			}
+			copies := everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower)
+			requireWakesOn(t, "an event handled in three intervals", copies, bus.LegionWakeTopic)
+			for _, wake := range copies[bus.LegionWakeTopic] {
+				if want := followedWakeID(follower, openEvent, storedAt); wake.msgID != want {
+					t.Errorf("the wake's message id is %q, want %q, of the interval that the event was stored in", wake.msgID, want)
+				}
+			}
+			repeated := strings.Count(rig.harness.logs.Lines("legion wake report was already stored"), "\n")
+			if repeated != row.repeats {
+				t.Errorf("the listener published the wake again %d times, want %d", repeated, row.repeats)
+			}
+		})
+	}
+}
+
+func TestTheMemoOfFollowedWakesStaysBounded(t *testing.T) {
+	t.Parallel()
+	memo := &followedWakeMemo{}
+	wake := func(interval int64, key followedWakeKey) {
+		if pending, first := memo.begin(interval, key); first {
+			memo.finish(interval, key, pending, nil)
+		}
+	}
+	key := followedWakeKey{session: "ses_follower", subject: openEvent}
+	for interval := range int64(followedWakeIntervals + 1) {
+		wake(interval, key)
+	}
+	wake(0, key)
+	if held := len(memo.intervals); held != followedWakeIntervals {
+		t.Errorf("the memo holds %d intervals, want %d", held, followedWakeIntervals)
+	}
+	if memo.stored(0, key) || !memo.stored(1, key) || !memo.stored(followedWakeIntervals, key) {
+		t.Errorf("the memo holds the wrong intervals: %d first and %d last of its %d, want 1 and %d",
+			slices.Min(slices.Collect(maps.Keys(memo.intervals))), slices.Max(slices.Collect(maps.Keys(memo.intervals))), followedWakeIntervals, followedWakeIntervals)
+	}
+	for i := range followedWakesKept + 1 {
+		wake(followedWakeIntervals, followedWakeKey{session: strconv.Itoa(i), subject: openEvent})
+	}
+	if held := len(memo.intervals[followedWakeIntervals]); held != followedWakesKept {
+		t.Errorf("the memo holds %d wakes of one interval, want %d", held, followedWakesKept)
+	}
+}
+
+func TestAWakeIsHeldWhereTheListWasReadMoreThanTenSecondsAgo(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateWakeRig(t, vaultedKey)
+	const follower = "ses_outside_agent"
+	rig.agentOf(t, follower, wakeRowProject)
+	putWakeFollower(t, rig.harness, follower, openEvent, true)
+	rig.listAged(10*time.Second + time.Nanosecond)
+	rig.handStored(t, openEvent)
+	requireWakesOn(t, "with a list older than 10 seconds", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower))
+	requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: 1, unsentGivenUp: 1})
+	if projects, readable := rig.list.current(); !readable || !slices.Equal(projects, []string{vaultedKey}) {
+		t.Errorf("the list that frames are judged by reads %v, %t; want it still read", projects, readable)
+	}
+	rig.listAged(10 * time.Second)
+	rig.handStored(t, openEvent)
+	requireWakesOn(t, "with a list 10 seconds old", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower), bus.LegionWakeTopic, wakeRowProjectSubject)
+}
+
+func TestTheCountOfUnsentWakesIsBoundedInWhatItKeeps(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	unsent := newUnsentWakes(met)
+	logs := &lockedBuffer{}
+	logger := logging.NewWithWriter("test", logs)
+	wake := &unsentWake{reason: unsentListUnread, waits: true}
+	at := time.Unix(1_800_000_000, 0).Truncate(followedWakeInterval)
+	const past = 2
+	for i := range unsentWakesKept + past {
+		for range 2 {
+			unsent.withheld(logger, wake, "wake-"+strconv.Itoa(i), at)
+		}
+	}
+	if kept := len(unsent.counted); kept != unsentWakesKept {
+		t.Errorf("the count keeps %d wakes of one interval, want %d", kept, unsentWakesKept)
+	}
+	recorder := httptest.NewRecorder()
+	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if got := counterValue(t, recorder.Body.String(), privateWakesUnsentMetric+`{reason="`+unsentListUnread+`"}`); got != unsentWakesKept+2*past {
+		t.Errorf("the metric counts %d wakes, want each of the first %d once and each past them at both tries", got, unsentWakesKept)
+	}
+	if lines := strings.Count(logs.String(), privateWakesUnsentLine); lines != 1 {
+		t.Errorf("the listener logged %d lines of the interval's unsent wakes, want one", lines)
+	}
+	unsent.withheld(logger, wake, "wake-0", at.Add(followedWakeInterval))
+	if kept := len(unsent.counted); kept != 1 {
+		t.Errorf("the count keeps %d wakes at the first of the next interval, want one", kept)
+	}
+}
+
 func TestAWakeHeldForTheUnreadListGoesOnceByItself(t *testing.T) {
 	t.Parallel()
 	const inside, outside = "ses_inner_agent", "ses_outside_agent"
 	for _, row := range []struct {
 		name, subject, topic, kind string
 		want                       map[string][]string
+		differ                     int64
 	}{
 		{
 			name: "a public event", subject: openEvent, topic: openEvent, kind: wakeKindFollowed,
@@ -308,7 +567,7 @@ func TestAWakeHeldForTheUnreadListGoesOnceByItself(t *testing.T) {
 		},
 		{
 			name: "a private event", subject: "private.VAULTED." + vaultedEvent, topic: vaultedEvent, kind: wakeKindFollowed,
-			want: map[string][]string{inside: {vaultedWake}, outside: {vaultedWake}},
+			want: map[string][]string{inside: {vaultedWake}, outside: nil}, differ: 1,
 		},
 		{
 			name: "an agent message", subject: contracts.LegacyAgentSubject(inside), topic: contracts.LegacyAgentSubject(inside), kind: wakeKindAgent,
@@ -318,7 +577,7 @@ func TestAWakeHeldForTheUnreadListGoesOnceByItself(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newUnlistedWakeRig(t)
-			rig.agentOf(t, inside, vaultedToken)
+			rig.agentInside(t, inside)
 			rig.agentOf(t, outside, wakeRowProject)
 			if row.kind == wakeKindFollowed {
 				for follower := range row.want {
@@ -351,7 +610,7 @@ func TestAWakeHeldForTheUnreadListGoesOnceByItself(t *testing.T) {
 			for sessionID, subjects := range row.want {
 				requireWakesOn(t, sessionID+" once the list reads", everyWakeOf(t, rig.harness.client, row.kind, sessionID), subjects...)
 			}
-			requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: int64(len(row.want))})
+			requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: int64(len(row.want)), unsentProjectsDiffer: row.differ})
 		})
 	}
 }
@@ -422,25 +681,33 @@ func TestARoleWakeHeldForTheUnreadListGoesOnceOrIsGivenUpAtItsBound(t *testing.T
 
 func TestAWakeWaitsUntilTheListenerReadsWhoseSessionItNames(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateWakeRig(t, vaultedKey)
-	const follower = "ses_inner_agent"
-	rig.agentOf(t, follower, vaultedToken)
-	putWakeFollower(t, rig.harness, follower, openEvent, true)
-	cfg := rig.cfg()
-	agents := cfg.handoff.agents
-	opened := agents.state.Load()
-	agents.state.Store(&legionAgentState{unavailable: "not open"})
-	stored := rig.store(t, listenerTestEnvelope(openEvent, "held-event"))
-	const durable = "listener-unread-session"
-	startDurable(t, rig.harness, jetStreamDeliveryHandler(cfg), durable, openEvent)
-	testwait.Until(t, "the listener to hold the wake", func() (int64, bool) {
-		held := unsentWakesOf(t, rig.harness, unsentSessionUnread)
-		return held, held == 1
-	})
-	requireWakesOn(t, "while the entry is unread", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower))
-	agents.state.Store(opened)
-	awaitDurableState(t, rig.harness.client, durable, 0, stored)
-	requireWakesOn(t, "once the entry reads", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower), vaultedWake)
+	for _, row := range []struct{ name, subject, topic string }{
+		{"a public event", openEvent, openEvent},
+		{"a private event", contracts.PrivateSubject(vaultedKey, vaultedEvent), vaultedEvent},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateWakeRig(t, vaultedKey)
+			const follower = "ses_inner_agent"
+			rig.agentInside(t, follower)
+			putWakeFollower(t, rig.harness, follower, row.topic, true)
+			cfg := rig.cfg()
+			agents := cfg.handoff.agents
+			opened := agents.state.Load()
+			agents.state.Store(&legionAgentState{unavailable: "not open"})
+			stored := storeOnSubject(t, rig.harness, row.subject, listenerTestEnvelope(row.topic, "held-event"))
+			const durable = "listener-unread-session"
+			startDurable(t, rig.harness, jetStreamDeliveryHandler(cfg), durable, row.subject)
+			testwait.Until(t, "the listener to hold the wake", func() (int64, bool) {
+				held := unsentWakesOf(t, rig.harness, unsentSessionUnread)
+				return held, held == 1
+			})
+			requireWakesOn(t, "while the entry is unread", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower))
+			agents.state.Store(opened)
+			awaitDurableState(t, rig.harness.client, durable, 0, stored)
+			requireWakesOn(t, "once the entry reads", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower), vaultedWake)
+		})
+	}
 }
 
 func TestAProjectsSwitchMovesTheNextWakeOfTheSameSession(t *testing.T) {

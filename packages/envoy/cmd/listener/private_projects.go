@@ -273,16 +273,18 @@ func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerCon
 	return nil
 }
 
-func (p *privateProjects) fresh() *privateProjectsView {
+func (p *privateProjects) fresh(within time.Duration) *privateProjectsView {
 	view := p.view.Load()
-	if view == nil || !view.known || p.now().Sub(view.readAt) > p.stale {
+	if view == nil || !view.known || p.now().Sub(view.readAt) > within {
 		return nil
 	}
 	return view
 }
 
-func (p *privateProjects) current() ([]string, bool) {
-	view := p.fresh()
+func (p *privateProjects) current() ([]string, bool) { return p.currentWithin(p.stale) }
+
+func (p *privateProjects) currentWithin(age time.Duration) ([]string, bool) {
+	view := p.fresh(age)
 	if view == nil {
 		return nil, false
 	}
@@ -297,7 +299,7 @@ func (p *privateProjects) unknown() int64 {
 }
 
 func (p *privateProjects) absent() int64 {
-	if view := p.fresh(); view != nil && view.absent {
+	if view := p.fresh(p.stale); view != nil && view.absent {
 		return 1
 	}
 	return 0

@@ -837,12 +837,13 @@ The three share one module, which pins their dependency versions, and one image;
   Where the longer filter does not fit one request to the server, a registration is refused, and a relay's restart gives the consumer the public subjects of the follows alone.
   The subject, the envelope and the event must name one project and one item, and a frame in which they differ is not shown.
   The listener's own durable reports nothing of a private message on a public subject.
-  It wakes the stopped sessions that follow the message on the project's private wake subject, `private.<PROJECT>.notifications.legion.wake`, which that project's daemon reads.
+  It wakes the project's own stopped agents that follow the message on the project's private wake subject, `private.<PROJECT>.notifications.legion.wake`, which that project's daemon reads.
 
 - A private project's wake goes on that project's private wake subject alone, never on `notifications.legion.wake` or `notifications.legion.<project token>.wake`.
-  The event decides first, then the session: an event that names a private project wakes any session on that project's subject, and any other event wakes a private project's session on the subject of the session's project.
+  The event decides first, then the session: an event of a private project wakes a session only where its Legion agent entry and its last registration both name that project, and any other event wakes a private project's session on the subject of the session's project.
+  A message is an event of each project that its subject, its topic, its role or its Dispatch event names.
   One function names the subjects of every wake (`wakeSubjects`), and one asks for the list of private projects (`wakeStore.privateList`).
-  While the listener cannot read that list, no wake goes out, not for a public project either, because a wake that it sent on the shared subject could name a private one.
+  While the listener has no list that it read in the last 10 seconds (`wakeListAge`), no wake goes out, not for a public project either, because a wake that it sent on the shared subject could name a private one.
   Such a wake is held, for a bounded time and in a bounded number, goes out by itself once the list reads again, and is counted on `envoy_listener_private_wakes_unsent_total`, also when it reaches the bound.
 
 - ClickHouse's durable takes no subject under `private.`, because a row of the event store is read without a project check.
@@ -1073,7 +1074,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
-  Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name and sends no wake.
+  Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name; for a wake the list counts as unread after 10 seconds.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.

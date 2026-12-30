@@ -50,21 +50,23 @@ func storeOnSubject(t *testing.T, harness listenerDeliveryHarness, subject strin
 
 func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	rig := newPrivateWakeRig(t, "PRIV")
+	harness := rig.harness
 	const stopped, gone, author = "ses_stopped_private_follower", "ses_gone_private_follower", "ses_private_author"
+	const legacy, keyWild, goneKeyWild = "ses_stopped_legacy_follower", "ses_stopped_key_wildcard", "ses_gone_key_wildcard"
+	const elsewhere, otherType = "ses_stopped_elsewhere", "ses_stopped_other_type"
+	for _, sessionID := range []string{stopped, gone, author, legacy, keyWild, goneKeyWild, elsewhere, otherType} {
+		rig.agentOf(t, sessionID, "priv")
+		registerScoped(t, rig.known, "of-priv", []string{"PRIV"}, sessionID)
+	}
 	putWakeFollower(t, harness, stopped, "notifications.dispatch.issue.PRIV.PRIV-1.>", true)
-	putWakeFollower(t, harness, "ses_stopped_legacy_follower", "notifications.dispatch.issue.PRIV-1.>", true)
+	putWakeFollower(t, harness, legacy, "notifications.dispatch.issue.PRIV-1.>", true)
 	putWakeFollower(t, harness, author, issueWild, true)
-	putWakeFollower(t, harness, "ses_stopped_elsewhere", "notifications.dispatch.issue.PRIV.PRIV-2.>", true)
+	putWakeFollower(t, harness, elsewhere, "notifications.dispatch.issue.PRIV.PRIV-2.>", true)
 	putWakeFollower(t, harness, gone, issueWild, false)
-	putWakeFollower(t, harness, "ses_stopped_key_wildcard", issueKeyWild, true)
-	putWakeFollower(t, harness, "ses_gone_key_wildcard", issueKeyWild, false)
-	putWakeFollower(t, harness, "ses_stopped_other_type", issueKeyWildElse, true)
-	cfg := harness.config
-	now := time.Now().Truncate(followedWakeInterval)
-	cfg.now = func() time.Time { return now }
-	cfg = wireTestRoleForwarder(t, cfg)
-	handler := durableTestHandler(t, cfg)
+	putWakeFollower(t, harness, keyWild, issueKeyWild, true)
+	putWakeFollower(t, harness, goneKeyWild, issueKeyWild, false)
+	putWakeFollower(t, harness, otherType, issueKeyWildElse, true)
 	event := func(subject, key string) contracts.Envelope {
 		item := listenerTestEnvelope(subject, key)
 		item.SourceSession = author
@@ -72,23 +74,32 @@ func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 	}
 
 	stored := storeOnSubject(t, harness, privateLaneEvent, event(privateLaneEvent, "private-1"))
+	message, err := harness.client.JS().GetMsg(bus.Stream, stored)
+	if err != nil {
+		t.Fatalf("read the private event: %v", err)
+	}
+	cfg := wireTestRoleForwarder(t, rig.cfg())
+	cfg.now = func() time.Time { return message.Time }
+	handler := durableTestHandler(t, cfg)
 	requireNothingInPublic(t, harness, func() { handFollowedMessage(t, harness.client, handler, stored) })
-	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), stopped, event(privateLaneEvent, "private-2"))
-	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
-	for _, follower := range []string{stopped, "ses_stopped_legacy_follower", gone, "ses_stopped_key_wildcard", "ses_gone_key_wildcard"} {
+	const durable = "listener-private-lane"
+	startDurable(t, harness, jetStreamDeliveryHandler(cfg), durable, privateLaneEvent)
+	awaitDurableState(t, harness.client, durable, 0, stored)
+	for _, follower := range []string{stopped, legacy, gone, keyWild, goneKeyWild} {
 		requireWakesOn(t, follower, everyWakeOf(t, harness.client, wakeKindFollowed, follower), "private.PRIV."+bus.LegionWakeTopic)
 	}
-	for _, other := range []string{author, "ses_stopped_elsewhere", "ses_stopped_other_type"} {
+	for _, other := range []string{author, elsewhere, otherType} {
 		requireWakesOn(t, other, everyWakeOf(t, harness.client, wakeKindFollowed, other))
 	}
 	requireUnsentWakes(t, harness, nil)
 
+	rig.list.recordRead(nil, "")
 	reports := subscribeWakes(t, harness.client.Conn)
 	handFollowedMessage(t, harness.client, handler, storeOnSubject(t, harness, privEvent, event(privEvent, "public-1")))
 	heard := heardFollowedWakes(t, harness.client.Conn, reports)
 	for _, follower := range []string{stopped, gone} {
 		if !slices.ContainsFunc(heard, func(wake followedWakeOnWire) bool { return wake.Session == follower && wake.Topic == privEvent }) {
-			t.Errorf("a public event woke %+v, want a wake of %s that names %s", heard, follower, privEvent)
+			t.Errorf("an event of the project once it is public woke %+v, want a wake of %s that names %s", heard, follower, privEvent)
 		}
 	}
 }

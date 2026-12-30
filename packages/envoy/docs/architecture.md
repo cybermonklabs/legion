@@ -4332,7 +4332,7 @@ The listener declares at its start, at 0, the five series that can occur (`wakes
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 While the last one waits to be stored, the listener makes no new one.
 
-The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
+The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the five-minute interval that the stream stored the message in (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
 The send route, a repeat of its send and Dispatch's queued copy use that same rule.
 So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, without a caller's key occupying the wake of Dispatch's message, and a host listener stores its wake on the shared subject alone.
@@ -4351,19 +4351,28 @@ A wake that belongs to a private project is stored once, on `private.<PROJECT>.n
 The listener asks for the subjects of each wake in one place (`wakeSubjects`), with the list of private projects that it holds at that moment, so a project's switch moves the next wake.
 It asks the event first, then the session:
 
-- A message on a private project's lane wakes on that project's private subject, whichever session it wakes.
+- A message on a private project's lane is an event of that project alone.
+  Any other message is an event of each project that its subject, its topic, its role or its Dispatch event names (`wakeEventOf`), so a mention that is addressed to a session alone is an event of the project it was written in.
 
-- So does a message on a public subject that names a private project, and a message to a role whose name holds a private project's key.
+- An event of a private project wakes a session on that project's private subject only where the session's entry in the Legion agent registry and its last registration both name the project.
+  An event of two private projects wakes an agent of one of them, on the subject of the agent's own project, only where the registration names both.
+
+- A wake that names a role and no session, for a role whose name holds a private project's key, goes on that project's private subject.
+  Only the role's name decides such a wake, not the message that raises it.
+
+- A Dispatch message whose project cannot be read can be an event of any project.
+  While some project is private, it wakes only an agent of a private project whose registration names every private project, on the subject of the agent's own project.
 
 - Any other message wakes a session on the private subject of the session's project where that project is private.
   The project is the one of the session's entry in the Legion agent registry, or, where no entry says it, each private project that the session's record names.
 
 - A session that nothing names as a private project's is woken on the public subjects, as "Wake subjects" above says.
 
-Where one of a session's records names the private project of the event and another names other projects only, the listener sends no wake and does not try again.
+Where the listener reads a session's two records and one of them does not name the private project of the event, or is missing, it sends no wake for that event and does not try again.
+A session that registers with a token that names no project has no such registration, so no event of a private project wakes it.
 `listener_ready` names no project, so it goes on the shared subject without a look at the list.
 
-While the listener cannot read the list, it sends no wake, not for a public project either, because it cannot tell which wake is private.
+While the listener has no list that it read in the last 10 seconds (`wakeListAge`), it sends no wake, not for a public project either, because it cannot tell which wake is private.
 It also sends none for a session whose records it cannot read while some project is private.
 It holds such a wake and sends it by itself after the read answers again, with no further message:
 
@@ -4378,13 +4387,17 @@ It holds such a wake and sends it by itself after the read answers again, with n
 A wake that reaches the end of its hold, or for which there is no room, is given up with one WARN line, `listener gave up wakes that it held`.
 The message itself stays stored for its session in every case.
 
-`envoy_listener_private_wakes_unsent_total{reason}` counts the wakes that did not go out when they were due, at most once for a wake, a reason and a five-minute interval:
+`envoy_listener_private_wakes_unsent_total{reason}` counts the wakes that did not go out when they were due, at most once for a wake, a reason and a five-minute interval.
+It keeps a digest of each wake that it counted in the interval, for 10,000 of them at most (`unsentWakesKept`); past that number it counts a wake again at each try.
+The reasons are:
 
-- `list_unread`: the listener could not read which projects are private, and holds the wake.
+- `list_unread`: the listener had no list of the private projects that it read in the last 10 seconds, and holds the wake.
 
 - `session_unread`: some project is private, the listener could not read whose session the wake names, and it holds the wake.
 
-- `projects_differ`: the session's records do not agree that it belongs to the event's private project.
+- `event_unread`: some project is private, the project of the Dispatch message cannot be read, and the session's two records do not name every private project.
+
+- `projects_differ`: the event is a private project's, and the session's entry or its last registration does not name that project.
 
 - `host_listener`: the wake is a private project's and this is a host's listener, whose grant refuses it the private wake subject.
 
@@ -4405,8 +4418,11 @@ The report names the session and topic, not a role.
 The resumed session receives the original message through its own durable consumer.
 
 Each publish waits up to 2 s for JetStream to store its copy.
-JetStream stores at most one report per session and subject on each wake subject in each five-minute interval, even when several listeners publish it.
-Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
+JetStream stores at most one report per session and subject on each wake subject for the messages that it stored in one five-minute interval, even when several listeners publish it, and also where a message is handled again in a later interval.
+A message that reaches the listener without the stream's metadata takes the interval of the listener's clock.
+The stream keeps a message no longer than it recognises a repeated wake (`contracts.DeliveryDuplicateWindow`), so no message is left to repeat a wake after that.
+Each listener remembers the keys that JetStream confirms, for 15 intervals (`followedWakeIntervals`) and 10,000 keys in each, so neither a burst on one subject nor a late message needs a repeat publish.
+A wake that the rule of private projects refuses for one message is not remembered, so it stands for no later message on the subject.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
 If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
 On the handler's last try, or when there is no delivery count, it logs WARN `listener followed-topic wake not stored` for each failed report and settles the original message as usual.

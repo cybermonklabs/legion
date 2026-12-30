@@ -1736,6 +1736,42 @@ func TestAReportThatKeepsFailingHoldsBackNoOther(t *testing.T) {
 	}
 }
 
+func TestAWakeThatIsHeldHoldsBackNoOtherReportOfThePass(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{unsentListUnread, unsentSessionUnread} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			fake := &pausingClock{Fake: clocktest.New(time.Unix(0, 0))}
+			keeper := newTestReportKeeper(t, fake)
+			var stored atomic.Int64
+			var up atomic.Bool
+			keep := func(name string, send func() error) {
+				report := &listenerReport{kind: reportKindDelivery, key: name, logger: logging.NewWithWriter("test", io.Discard), send: func(context.Context) error { return send() }}
+				if !keeper.send(t.Context(), report) {
+					t.Fatalf("the report %s is not kept", name)
+				}
+			}
+			keep("held", func() error { return &unsentWake{reason: reason, waits: true} })
+			keep("behind it", func() error {
+				if !up.Load() {
+					return errors.New("no answer")
+				}
+				stored.Add(1)
+				return nil
+			})
+			up.Store(true)
+			fake.Set(testwait.Until(t, "the keeper to wait for its next pass", fake.pausing))
+			testwait.Until(t, "the pass to end", func() (int, bool) {
+				at, pausing := fake.pausing()
+				return len(keptReports(keeper)), pausing && at.After(fake.Now())
+			})
+			if got := stored.Load(); got != 1 {
+				t.Errorf("the pass that held a wake stored %d of the reports behind it, want 1", got)
+			}
+		})
+	}
+}
+
 func TestTheKeeperWaitsLongerAfterEachPassUpToItsCap(t *testing.T) {
 	t.Parallel()
 	fake := &pausingClock{Fake: clocktest.New(time.Unix(0, 0))}

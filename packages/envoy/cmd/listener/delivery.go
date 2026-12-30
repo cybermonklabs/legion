@@ -980,7 +980,7 @@ const storedBeforeReaderLine = "listener skipped a message stored before the ses
 
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
-	wakes := reportFollowedWakes(cfg, message, item, items, wakeEventOf(item, message.subject))
+	wakes := reportFollowedWakes(cfg, message, item, items, "")
 	if cfg.sentBackForWakes(message, wakes) {
 		return
 	}

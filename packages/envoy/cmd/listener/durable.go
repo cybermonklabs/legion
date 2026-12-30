@@ -200,11 +200,11 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 }
 
 func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (durableVerdict, int) {
-	var interval time.Time
+	var interval int64
 	var overlapsPrivate bool
 	wakeOwed := func(sessionID string) bool {
-		if interval.IsZero() {
-			interval = cfg.now().Truncate(followedWakeInterval)
+		if interval == 0 {
+			interval = followedInterval(cfg.now())
 			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
 		}
 		key := followedWakeKey{session: sessionID, subject: subject}

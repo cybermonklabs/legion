@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -19,16 +21,30 @@ import (
 
 const followedWakeInterval = roleWakeInterval
 
-func followedWakeID(sessionID, subject string, now time.Time) string {
+const (
+	followedWakeIntervals = 15
+	followedWakesKept     = 10_000
+)
+
+func followedWakeID(sessionID, subject string, stored time.Time) string {
 	return "legion.wake.followed." + sessionID + "." + subject + "." +
-		strconv.FormatInt(now.Truncate(followedWakeInterval).Unix(), 10)
+		strconv.FormatInt(followedInterval(stored), 10)
+}
+
+func followedInterval(at time.Time) int64 { return at.Truncate(followedWakeInterval).Unix() }
+
+func (message deliveryMessage) storedAt(now time.Time) time.Time {
+	if message.metadata == nil {
+		return now
+	}
+	return message.metadata.Timestamp
 }
 
 type followedWakeMemo struct {
-	mu       sync.Mutex
-	interval time.Time
-	keys     map[followedWakeKey]*followedWakeAttempt
-	projects map[string]*followedProjectRead
+	mu        sync.Mutex
+	intervals map[int64]map[followedWakeKey]*followedWakeAttempt
+	readIn    int64
+	projects  map[string]*followedProjectRead
 }
 
 type followedWakeKey struct {
@@ -46,60 +62,69 @@ type followedProjectRead struct {
 	project wakeProject
 }
 
-func (m *followedWakeMemo) stored(interval time.Time, key followedWakeKey) bool {
+func (m *followedWakeMemo) stored(interval int64, key followedWakeKey) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !interval.Equal(m.interval) {
-		return false
-	}
-	pending, found := m.keys[key]
+	pending, found := m.intervals[interval][key]
 	return found && pending == nil
 }
 
-func (m *followedWakeMemo) begin(interval time.Time, key followedWakeKey) (*followedWakeAttempt, bool) {
+func (m *followedWakeMemo) begin(interval int64, key followedWakeKey) (*followedWakeAttempt, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if interval.Before(m.interval) {
-		return &followedWakeAttempt{done: make(chan struct{})}, true
-	}
-	m.moveToLocked(interval)
-	if pending, found := m.keys[key]; found {
+	keys := m.keysLocked(interval)
+	if pending, found := keys[key]; found {
 		return pending, false
 	}
 	pending := &followedWakeAttempt{done: make(chan struct{})}
-	m.keys[key] = pending
+	if keys != nil && len(keys) < followedWakesKept {
+		keys[key] = pending
+	}
 	return pending, true
 }
 
-func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAttempt, err error) {
+func (m *followedWakeMemo) keysLocked(interval int64) map[followedWakeKey]*followedWakeAttempt {
+	if keys, found := m.intervals[interval]; found {
+		return keys
+	}
+	if m.intervals == nil {
+		m.intervals = make(map[int64]map[followedWakeKey]*followedWakeAttempt)
+	}
+	if len(m.intervals) >= followedWakeIntervals {
+		oldest := slices.Min(slices.Collect(maps.Keys(m.intervals)))
+		if interval < oldest {
+			return nil
+		}
+		delete(m.intervals, oldest)
+	}
+	keys := make(map[followedWakeKey]*followedWakeAttempt)
+	m.intervals[interval] = keys
+	return keys
+}
+
+func (m *followedWakeMemo) finish(interval int64, key followedWakeKey, pending *followedWakeAttempt, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.keys[key] == pending {
+	if keys := m.intervals[interval]; keys[key] == pending {
 		if err == nil {
-			m.keys[key] = nil
+			keys[key] = nil
 		} else {
-			delete(m.keys, key)
+			delete(keys, key)
 		}
 	}
 	pending.err = err
 	close(pending.done)
 }
 
-func (m *followedWakeMemo) moveToLocked(interval time.Time) {
-	if !interval.Equal(m.interval) || m.keys == nil {
-		m.interval = interval
-		m.keys = make(map[followedWakeKey]*followedWakeAttempt)
-		m.projects = make(map[string]*followedProjectRead)
-	}
-}
-
-func (m *followedWakeMemo) project(interval time.Time, sessionID string, read func() wakeProject) wakeProject {
+func (m *followedWakeMemo) project(interval int64, sessionID string, read func() wakeProject) wakeProject {
 	m.mu.Lock()
-	if interval.Before(m.interval) {
+	if interval < m.readIn {
 		m.mu.Unlock()
 		return read()
 	}
-	m.moveToLocked(interval)
+	if interval > m.readIn || m.projects == nil {
+		m.readIn, m.projects = interval, make(map[string]*followedProjectRead)
+	}
 	pending, found := m.projects[sessionID]
 	if !found {
 		pending = &followedProjectRead{done: make(chan struct{})}
@@ -151,20 +176,20 @@ func (cfg listenerDeliveryHandlerConfig) sentBackForWakes(message deliveryMessag
 	return true
 }
 
-func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
+func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval int64, key followedWakeKey, overlapsPrivate bool) bool {
 	return cfg.edge == nil &&
 		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, contracts.PublicForm(key.subject), nil)) &&
 		!cfg.followedWakes.stored(interval, key)
 }
 
-func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest, event wakeEvent) followedWakesEnd {
+func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest, lane string) followedWakesEnd {
 	if cfg.edge != nil {
 		return followedWakesSettled
 	}
 	subject, spellings := item.Topic, []string{item.Topic}
 	switch {
-	case event.lane:
-		subject = contracts.PrivateSubject(event.projects[0], item.Topic)
+	case lane != "":
+		subject = contracts.PrivateSubject(lane, item.Topic)
 		spellings = contracts.PublicSpellings(subject)
 	case message.msg != nil:
 		subject = message.msg.Subject
@@ -177,7 +202,14 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		return followedWakesSettled
 	}
 	now := cfg.now()
-	interval := now.Truncate(followedWakeInterval)
+	stored := message.storedAt(now)
+	interval := followedInterval(stored)
+	event := sync.OnceValue(func() wakeEvent {
+		if lane != "" {
+			return wakeEvent{projects: []string{lane}, lane: true}
+		}
+		return message.wakeEvent(item)
+	})
 	canRetry := !cfg.lastTry(message)
 	var reports errgroup.Group
 	started := false
@@ -189,6 +221,21 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	var withheld atomic.Pointer[unsentWake]
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(contracts.PublicForm(subject))
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
+	wake := func(sessionID string) error {
+		project := cfg.followedWakes.project(followedInterval(now), sessionID, func() wakeProject {
+			return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
+		})
+		project.event = event()
+		project = cfg.wakeStore.judgedSession(project, sessionID)
+		cfg.wakeStore.countWithoutProject(cfg.wakesWithoutProject, wakeKindFollowed, project)
+		err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+			wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
+			followedWakeID(sessionID, item.Topic, stored), project)
+		if unsent := asUnsentWake(err); unsent != nil && unsent.reason == unsentSessionUnread {
+			cfg.followedWakes.forgetProject(sessionID)
+		}
+		return err
+	}
 	report := func(sessionID string) {
 		key := followedWakeKey{session: sessionID, subject: subject}
 		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
@@ -206,38 +253,31 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			started = true
 		}
 		reports.Go(func() error {
-			pending, publish := cfg.followedWakes.begin(interval, key)
-			if pending == nil {
-				return nil
-			}
-			if publish {
-				project := cfg.followedWakes.project(interval, sessionID, func() wakeProject {
-					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
-				})
-				project.event = event
-				project = cfg.wakeStore.judgedSession(project, sessionID)
-				cfg.wakeStore.countWithoutProject(cfg.wakesWithoutProject, wakeKindFollowed, project)
-				err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
-					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
-					followedWakeID(sessionID, item.Topic, interval), project)
-				if unsent := asUnsentWake(err); unsent != nil && !unsent.waits {
-					err = nil
-				} else if unsent != nil && unsent.reason == unsentSessionUnread {
-					cfg.followedWakes.forgetProject(sessionID)
+			var pending *followedWakeAttempt
+			var unsent *unsentWake
+			for {
+				var publish bool
+				if pending, publish = cfg.followedWakes.begin(interval, key); pending == nil {
+					return nil
 				}
-				cfg.followedWakes.finish(key, pending, err)
-			} else {
-				<-pending.done
+				if publish {
+					cfg.followedWakes.finish(interval, key, pending, wake(sessionID))
+				} else {
+					<-pending.done
+				}
+				if unsent = asUnsentWake(pending.err); publish || unsent == nil || unsent.waits {
+					break
+				}
 			}
 			switch {
-			case pending.err == nil:
-			case asUnsentWake(pending.err) != nil:
+			case pending.err == nil || unsent != nil && !unsent.waits:
+			case unsent != nil:
 				held.Add(1)
-				withheld.Store(asUnsentWake(pending.err))
+				withheld.Store(unsent)
 			default:
 				failed.Add(1)
 				if !canRetry {
-					logLostFollowedWake(cfg, item, event, sessionID, followedWakeID(sessionID, item.Topic, interval), pending.err)
+					logLostFollowedWake(cfg, item, lane, sessionID, followedWakeID(sessionID, item.Topic, stored), pending.err)
 				}
 			}
 			return nil
@@ -266,10 +306,10 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	return followedWakesLost
 }
 
-func logLostFollowedWake(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, event wakeEvent, sessionID, key string, err error) {
+func logLostFollowedWake(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, lane, sessionID, key string, err error) {
 	topic, attr := item.Topic, slog.String("dedupe_key", key)
-	if event.lane {
-		topic, attr = contracts.PrivatePrefix+event.projects[0], slog.String("wake_event_id", id.Keyed(key))
+	if lane != "" {
+		topic, attr = contracts.PrivatePrefix+lane, slog.String("wake_event_id", id.Keyed(key))
 	}
 	cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, topic, item.EventID, "wake_not_stored",
 		attr, slog.String("error", err.Error()))

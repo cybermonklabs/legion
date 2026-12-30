@@ -257,7 +257,7 @@ func wakeProducers() []wakeProducer {
 				target := "ses_wake_row_form_" + id.New()
 				rig.agentOf(t, target, project)
 				item := listenerTestEnvelope(contracts.AgentSubject("INFRA", target), "wake-row-form-"+target)
-				item.Source = "dispatch"
+				item.Source, item.Payload = "dispatch", readdressed(t, "owner route: INFRA's issue event", target).Payload
 				ack, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", target), marshalListenerEnvelope(t, item))
 				if err != nil {
 					t.Fatalf("store a copy on Dispatch's form for %s: %v", target, err)

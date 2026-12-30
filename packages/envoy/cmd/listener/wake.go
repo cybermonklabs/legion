@@ -188,7 +188,7 @@ func entryRead(entry legionagents.Entry, err error) legionEntryRead {
 func (r legionEntryRead) project() wakeProject {
 	switch {
 	case r.entry != nil:
-		owner := wakeSession{owner: agentProject(*r.entry)}
+		owner := wakeSession{named: true, owner: agentProject(*r.entry)}
 		if legionagents.ValidateProject(r.entry.LegionProject) == nil {
 			if owner.owner == "" {
 				owner.owner = strings.ToUpper(r.entry.LegionProject)
@@ -198,9 +198,9 @@ func (r legionEntryRead) project() wakeProject {
 		owner.unread = owner.owner == ""
 		return wakeProject{cause: wakeCauseUnread, session: owner}
 	case errors.Is(r.err, legionagents.ErrNotFound) || errors.Is(r.err, legionagents.ErrInvalid):
-		return wakeProject{cause: wakeCauseNoEntry}
+		return wakeProject{cause: wakeCauseNoEntry, session: wakeSession{named: true}}
 	}
-	return wakeProject{cause: wakeCauseUnread, session: wakeSession{unread: true}}
+	return wakeProject{cause: wakeCauseUnread, session: wakeSession{named: true, unread: true}}
 }
 
 func readLegionEntry(ctx context.Context, clk clock.Timeouts, agents *legionAgentRegistry, sessionID string) legionEntryRead {
@@ -448,7 +448,7 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 	}
 	var event wakeEvent
 	for _, named := range events {
-		event.projects = append(event.projects, named.projects...)
+		event.projects, event.unread = append(event.projects, named.projects...), event.unread || named.unread
 	}
 	store := d.wakes.store
 	project := func(ctx context.Context, clk clock.Clock) wakeProject {

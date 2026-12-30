@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +30,7 @@ const (
 
 	unsentListUnread     = "list_unread"
 	unsentSessionUnread  = "session_unread"
+	unsentEventUnread    = "event_unread"
 	unsentProjectsDiffer = "projects_differ"
 	unsentHostListener   = "host_listener"
 	unsentGivenUp        = "given_up"
@@ -34,26 +38,49 @@ const (
 
 const heldWakeMax = time.Hour
 
+const wakeListAge = 10 * time.Second
+
+const unsentWakesKept = 10_000
+
 func newPrivateWakesUnsentCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter(privateWakesUnsentMetric,
-		"Wakes this listener did not send when they were due, at most one for each wake, reason and five-minute interval, by reason: list_unread, it could not read which projects are private, and holds the wake; session_unread, a project is private and it could not read whose session the wake names, and holds the wake; projects_differ, the event is a private project's, which only some of the session's records name; host_listener, the wake is a private project's and a host's listener may not publish it; given_up, a wake it held reached the bound of its hold",
-		metrics.Label{Name: "reason", Values: []string{unsentListUnread, unsentSessionUnread, unsentProjectsDiffer, unsentHostListener, unsentGivenUp}})
+		fmt.Sprintf("Wakes this listener did not send when they were due, by reason: list_unread, it had no list of the private projects that it read in the last %d seconds, and holds the wake; session_unread, a project is private and it could not read whose session the wake names, and holds the wake; event_unread, a project is private, the event does not say readably which project it is of, and the session's two records do not name every private project; projects_differ, the event is a private project's, and the session's Legion agent entry or its last registration does not name that project; host_listener, the wake is a private project's and a host's listener may not publish it; given_up, a wake it held reached the bound of its hold. It counts a wake at most once for each reason and five-minute interval, for the first %d of them in the interval, and past that number again at each try", int(wakeListAge.Seconds()), unsentWakesKept),
+		metrics.Label{Name: "reason", Values: []string{unsentListUnread, unsentSessionUnread, unsentEventUnread, unsentProjectsDiffer, unsentHostListener, unsentGivenUp}})
 }
 
 type wakeEvent struct {
 	projects []string
 	lane     bool
+	unread   bool
 }
 
-func wakeEventOf(item contracts.Envelope, subject string) wakeEvent {
+func wakeEventOf(item contracts.Envelope, subject, origin string, data []byte) wakeEvent {
 	projects := contracts.SubjectProjects(item.Topic)
-	if subject != "" && subject != item.Topic {
+	if subject != item.Topic {
 		projects = append(projects, contracts.SubjectProjects(subject)...)
 	}
 	if item.Role != "" {
 		projects = append(projects, roleWakeEvent(item.Role).projects...)
 	}
-	return wakeEvent{projects: projects}
+	named, text, err := privateFrameProjects(copyScopeOf(sessionNamedBy(subject), subject, origin, data))
+	undelivered := undeliveredProjects(text)
+	return wakeEvent{projects: slices.Concat(projects, named, undelivered), unread: err != nil || slices.Contains(undelivered, "")}
+}
+
+func (message deliveryMessage) wakeEvent(item contracts.Envelope) wakeEvent {
+	origin := message.subject
+	if message.msg != nil {
+		origin = bus.KeepOf(message.subject, message.msg.Header).Origin
+	}
+	return wakeEventOf(item, message.subject, origin, message.data)
+}
+
+func sentWakeEvent(item contracts.Envelope) wakeEvent {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return wakeEvent{unread: true}
+	}
+	return wakeEventOf(item, item.Topic, item.Topic, data)
 }
 
 func roleWakeEvent(role string) wakeEvent {
@@ -61,20 +88,27 @@ func roleWakeEvent(role string) wakeEvent {
 }
 
 type wakeSession struct {
+	named  bool
 	owner  string
 	unread bool
 	scopes []sessionScope
 }
 
-func (s wakeSession) differs(project string) bool {
-	named, unnamed := s.owner == project, s.owner != "" && s.owner != project
+func (s wakeSession) agentOf(projects []string) (agent, unread bool) {
+	recorded := false
 	for _, scope := range s.scopes {
-		if scope.known && len(scope.projects) > 0 {
-			holds := slices.Contains(scope.projects, project)
-			named, unnamed = named || holds, unnamed || !holds
+		if !scope.known {
+			continue
+		}
+		recorded = true
+		if slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(scope.projects, project) }) {
+			return false, false
 		}
 	}
-	return named && unnamed
+	if s.owner != "" && !slices.Contains(projects, s.owner) {
+		return false, false
+	}
+	return !s.unread && recorded && s.owner != "", s.unread
 }
 
 func (s wakeSession) owners(private []string) (owners []string, judged bool) {
@@ -128,26 +162,42 @@ func privateWakeSubject(project string) string {
 	return contracts.PrivateSubject(project, bus.LegionWakeTopic)
 }
 
+func (p wakeProject) owners(private []string) ([]string, *unsentWake) {
+	owners := p.event.projects
+	if !p.event.lane {
+		owners = privateAmong(owners, private)
+	}
+	if len(owners) > 0 && !p.session.named {
+		return owners, nil
+	}
+	refused := &unsentWake{reason: unsentProjectsDiffer, projects: owners}
+	if p.event.unread && len(private) > 0 {
+		owners, refused = private, &unsentWake{reason: unsentEventUnread}
+	}
+	if len(owners) == 0 {
+		own, judged := p.session.owners(private)
+		if !judged && len(private) > 0 {
+			return nil, &unsentWake{reason: unsentSessionUnread, waits: true}
+		}
+		return own, nil
+	}
+	switch agent, unread := p.session.agentOf(owners); {
+	case agent:
+		return []string{p.session.owner}, nil
+	case unread:
+		return nil, &unsentWake{reason: unsentSessionUnread, waits: true}
+	}
+	return nil, refused
+}
+
 func wakeSubjects(project wakeProject, list privateAnswer, host bool) ([]string, *unsentWake) {
 	if !list.readable {
 		return nil, &unsentWake{reason: unsentListUnread, waits: true}
 	}
-	owners := project.event.projects
-	if !project.event.lane {
-		owners = privateAmong(owners, list.projects)
-	}
-	if len(owners) > 0 {
-		if slices.ContainsFunc(owners, project.session.differs) {
-			return nil, &unsentWake{reason: unsentProjectsDiffer, projects: owners}
-		}
-	} else {
-		var judged bool
-		owners, judged = project.session.owners(list.projects)
-		if !judged && len(list.projects) > 0 {
-			return nil, &unsentWake{reason: unsentSessionUnread, waits: true}
-		}
-	}
+	owners, unsent := project.owners(list.projects)
 	switch {
+	case unsent != nil:
+		return nil, unsent
 	case len(owners) > 0 && host:
 		return nil, &unsentWake{reason: unsentHostListener, projects: owners}
 	case len(owners) > 0:
@@ -166,12 +216,12 @@ func (s wakeStore) privateList(kind string) privateAnswer {
 	if s.private == nil || kind == wakeKindReady {
 		return privateAnswer{readable: true}
 	}
-	projects, readable := s.private.current()
+	projects, readable := s.private.currentWithin(wakeListAge)
 	return privateAnswer{projects: projects, readable: readable}
 }
 
 func (s wakeStore) judgedSession(project wakeProject, sessionID string) wakeProject {
-	if s.private == nil || s.known == nil {
+	if s.known == nil {
 		return project
 	}
 	var entry session.SessionEntry
@@ -216,7 +266,11 @@ func storePrivateWake(ctx context.Context, clk clock.Clock, client *bus.Client, 
 
 type unsentWakes struct {
 	counter *metrics.FixedCounter
-	counted followedWakeMemo
+
+	mu       sync.Mutex
+	interval time.Time
+	counted  map[[sha256.Size]byte]struct{}
+	logged   map[string]struct{}
 }
 
 func newUnsentWakes(met *metrics.Registry) *unsentWakes {
@@ -227,15 +281,32 @@ func (u *unsentWakes) withheld(logger *logging.Logger, wake *unsentWake, key str
 	if u == nil {
 		return
 	}
-	interval := at.Truncate(followedWakeInterval)
-	if !u.counted.first(interval, followedWakeKey{session: wake.reason, subject: key}) {
-		return
-	}
-	u.counter.Inc(wake.reason)
 	projects := strings.Join(wake.projects, ",")
-	if u.counted.first(interval, followedWakeKey{session: wake.reason, subject: contracts.PrivatePrefix + projects}) {
+	count, log := u.first(at.Truncate(followedWakeInterval), wake.reason, key, projects)
+	if count {
+		u.counter.Inc(wake.reason)
+	}
+	if log {
 		logger.Warn(privateWakesUnsentLine, slog.String("reason", wake.reason), slog.String("project", projects), slog.Bool("held", wake.waits))
 	}
+}
+
+func (u *unsentWakes) first(interval time.Time, reason, key, projects string) (count, log bool) {
+	digest, line := sha256.Sum256([]byte(reason+"\x00"+key)), reason+" "+projects
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.counted == nil || interval.After(u.interval) {
+		u.interval = interval
+		u.counted = make(map[[sha256.Size]byte]struct{})
+		u.logged = make(map[string]struct{})
+	}
+	_, counted := u.counted[digest]
+	if !counted && len(u.counted) < unsentWakesKept {
+		u.counted[digest] = struct{}{}
+	}
+	_, logged := u.logged[line]
+	u.logged[line] = struct{}{}
+	return !counted, !logged
 }
 
 func (u *unsentWakes) givenUp(logger *logging.Logger, wakes int, reason error) {
@@ -319,7 +390,7 @@ func endPrivateEvent(cfg listenerDeliveryHandlerConfig, message deliveryMessage,
 	for _, spelling := range contracts.PublicSpellings(subject) {
 		owned = append(owned, cfg.registry.Match(cfg.machineID, spelling)...)
 	}
-	end := reportFollowedWakes(cfg, message, item, owned, wakeEvent{projects: []string{project}, lane: true})
+	end := reportFollowedWakes(cfg, message, item, owned, project)
 	if !cfg.sentBackForWakes(message, end) {
 		message.answer(end.reply(), 0)
 	}
@@ -330,12 +401,4 @@ func loggedEventTopic(subject string) string {
 		return contracts.PrivatePrefix + project
 	}
 	return subject
-}
-
-func (m *followedWakeMemo) first(interval time.Time, key followedWakeKey) bool {
-	pending, first := m.begin(interval, key)
-	if first {
-		m.finish(key, pending, nil)
-	}
-	return first
 }

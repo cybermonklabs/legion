@@ -2,20 +2,27 @@ kind: Changed
 body: |-
   The listener wakes the stopped agents of a private project on that project's own subject alone,
   `private.<PROJECT>.notifications.legion.wake`, and no longer on `notifications.legion.wake` or
-  `notifications.legion.<project>.wake`. An event of a private project, or a message to a role
-  whose name holds that project's key, wakes any stopped session there. Any other event wakes a
-  private project's session on the subject of the session's own project. The wakes of public
-  projects, and of sessions that nothing names as a private project's, do not change. A wake for
-  an event of a private project goes out too.
+  `notifications.legion.<project>.wake`. An event of a private project wakes a stopped session
+  there only where its `legion_agents` entry and its last registration both name the project, so
+  the agents of a private project must register with a token that names it. A mention is an event
+  of the project it was written in, also where its address names no project. A wake for a role
+  whose name holds that project's key goes there too. Any other event wakes a private project's
+  session on the subject of the session's own project. For such an event, the wakes of public
+  projects, and of sessions that nothing names as a private project's, do not change. While a
+  project is private, a Dispatch message whose project cannot be read wakes only an agent of a
+  private project whose last registration names every private project.
 
-  While a listener cannot read which projects are private, it sends no wake, not for a public
-  project either. It holds the wake and sends it by itself once it can read the list again: for
+  While a listener has no list of the private projects that it read in the last 10 seconds, it
+  sends no wake, not for a public project either. It holds the wake and sends it by itself once it can read the list again: for
   about 64 minutes at most where a stored message raises the wake, and for one hour where a send
   through the HTTP API raises it. The listener beside Dispatch now reads that list too.
 
   `envoy_listener_private_wakes_unsent_total` counts the wakes that did not go out when they were
-  due, with the reasons `list_unread`, `session_unread`, `projects_differ`, `host_listener` and
-  `given_up`.
+  due, with the reasons `list_unread`, `session_unread`, `event_unread`, `projects_differ`,
+  `host_listener` and `given_up`.
+
+  A stopped session gets one wake for a message on a topic it follows also where the listener
+  handles that message again more than five minutes later.
 
   The NATS users of a listener and of Dispatch may now publish
   `private.*.notifications.legion.wake`. So roll out the auth service of this release, or the

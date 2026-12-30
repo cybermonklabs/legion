@@ -754,7 +754,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		wake := func() {
 			if wakeOwed {
 				if sought.unseen == nil {
-					reportAgentWake(d, logger, targetSession, wakeKey, entryRead, wakeEventOf(item, ""))
+					reportAgentWake(d, logger, targetSession, wakeKey, entryRead, sentWakeEvent(item))
 				}
 				charge.woke()
 			}
