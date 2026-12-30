@@ -884,19 +884,27 @@ func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	if parts != listedWriteParts {
 		t.Errorf("the listed writes have %d entry functions for %d parts", parts, listedWriteParts)
 	}
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-	for _, pattern := range []string{"/api/v2/asks/{id}/state", "/api/v2/comments/{id}/state", "/api/v2/messages/{id}/deliveries/{attempt}/state", "/api/v2/results/{id}/state"} {
-		at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-			return route.Method == http.MethodPut && route.Pattern == pattern
-		})
-		if at < 0 {
-			t.Errorf("no route PUT %s", pattern)
+	missing := map[string]bool{
+		"PATCH /api/v2/me/marks/{kind}/{id}":                   true,
+		"PUT /api/v2/asks/{id}/state":                          true,
+		"PUT /api/v2/comments/{id}/state":                      true,
+		"PUT /api/v2/issues/{key}/state":                       true,
+		"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": true,
+		"PUT /api/v2/results/{id}/state":                       true,
+	}
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(route.Body.Arms)), compatibilityHasActor) {
 			continue
 		}
-		sent := compatibilitySessionRequest(t, nil, routes[at], testserver.TourRequest{Body: map[string]any{}}, testserver.TourCaller{})
+		name := route.Method + " " + route.Pattern
+		delete(missing, name)
+		sent := compatibilitySessionRequest(t, nil, route, testserver.TourRequest{Body: map[string]any{}}, testserver.TourCaller{})
 		if !reflect.DeepEqual(compatibilityBody(t, sent.Body)["actor"], any(apitest.SessionActor())) {
-			t.Errorf("PUT %s is compared without the session's actor: %v", pattern, sent.Body)
+			t.Errorf("%s is compared without the session's actor: %v", name, sent.Body)
 		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("no arm of these routes takes an actor: %v", slices.Sorted(maps.Keys(missing)))
 	}
 }
 
