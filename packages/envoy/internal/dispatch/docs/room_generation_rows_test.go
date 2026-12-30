@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -6,6 +8,7 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,6 +34,7 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 			t.Fatalf("take the document's room state row out: %v", err)
 		}
 		alice := pair.openReader(t, pair.serverA, "alice")
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		notes := runCatchUps(t, pair.taskA)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		cursor := pair.taskA.cursorOf(live)
@@ -62,7 +66,7 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 
 		release := holdCatchUpLane(t, pair.taskA)
 		drain(notes.reads)
-		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(head-1), nil); err != nil {
+		if err := newTakingProcess(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(head-1), nil); err != nil {
 			t.Fatalf("prune the document: %v", err)
 		}
 		if generation, rowHead := docRoomStateRow(t, pair.database, pair.artifactID); generation != 1 || rowHead != head-1 {
@@ -115,6 +119,7 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 			t.Fatalf("a room loaded on the emptied history recorded generation %d, want the %d the delete wrote", got, generation)
 		}
 
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 		runCatchUps(t, pair.taskA)
 		seed := newProofHistory(t, 951).write("The first row of the new history.\n")
 		if _, err := pair.taskB.persistence.AppendUpdate(ctx, pair.artifactID, seed); err != nil {
