@@ -638,8 +638,8 @@ func (r *failoverRun) readLoad(path string) {
 	r.record.Load.OfferedPerS = mean
 	if s := r.record.Load.Schedule; s != nil {
 		s.WindowStart, s.Minutes = sum.Warmup.End, sum.Mix.Schedule.Minutes
-		for _, e := range sum.Mix.Entries {
-			if e.Unmeasured {
+		for _, e := range routesOf(sum.Mix.Entries) {
+			if float64(e.Sent) < mixUnmeasuredBelow*float64(e.Offered) {
 				s.Unmeasured = append(s.Unmeasured, shortEntry{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent})
 			}
 			if e.Offered < failoverRouteRequests {
@@ -661,6 +661,19 @@ func (r *failoverRun) readLoad(path string) {
 			r.record.Load.OfferedPerS, s.WriteShare = float64(offered)/lasted.Seconds(), writes/mean
 		}
 	}
+}
+
+// A top-up gives a route a second entry, and each can be under a limit that the route is over.
+func routesOf(entries []mixEntryRecord) (routes []mixEntryRecord) {
+	for _, e := range entries {
+		i := slices.IndexFunc(routes, func(r mixEntryRecord) bool { return r.Method == e.Method && r.Route == e.Route })
+		if i < 0 {
+			i = len(routes)
+			routes = append(routes, mixEntryRecord{Name: e.Method + " " + e.Route, Method: e.Method, Route: e.Route, Kind: e.Kind})
+		}
+		routes[i].Offered, routes[i].Sent = routes[i].Offered+e.Offered, routes[i].Sent+e.Sent
+	}
+	return routes
 }
 
 func runFailoverMatch(args []string) error {

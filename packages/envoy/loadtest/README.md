@@ -604,6 +604,9 @@ Without it the load runs at the hour's mean and ends once the servers have serve
 To hold a whole hour with the failover in its middle, give `--schedule "$schedule_file" --duration 1h --failover-lead 30m`.
 The run refuses a schedule without 60 factors whose mean is 1, or with another `--duration` than the whole hour, before it starts anything.
 
+With `--search-profile`, a search whose text the copy cannot give counts as offered and is not sent: over 5% of 1,000 searches or more make a run with `--schedule` not judged, and the load's log gives that share for each scope before the load starts.
+The result counts the uploads to an issue as one route, whatever their form (a file or a document, new or a further version of one), so it does not show a form of under 5% of them that sent nothing.
+
 1. Let every other run in the namespace end.
 2. Start the run.
    Give `--make-regional` if the instance is zonal: Cloud SQL then copies the disk to a second zone, for which the run waits at most an hour.
