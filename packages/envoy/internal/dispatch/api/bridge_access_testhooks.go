@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// What the tests of access alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 const AuthSecondsMetricForTest = authSecondsMetric
 
 func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {
@@ -35,8 +32,6 @@ type MeInboxEntryForTest = meInboxEntry
 
 type MeInboxPriorityRankForTest = meInboxPriorityRank
 
-var MountedPolicyForTest = mountedPolicy
-
 var PointerEndForTest = pointerEnd
 
 type PremortemCheckForTest = premortemCheck
@@ -50,8 +45,6 @@ var RefuseRetractionOfUncoveredCheckForTest = refuseRetractionOfUncoveredCheck
 var RefuseUncoveredCheckForTest = refuseUncoveredCheck
 
 var RegisterAuthSecondsForTest = registerAuthSeconds
-
-var RouteFactsOfForTest = routeFactsOf
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
