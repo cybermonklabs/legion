@@ -136,7 +136,8 @@ It cancels only a wait that began before its last reading that answered with a r
 That comparison uses the database's wall-clock times, so a clock that steps back can cancel a wait too early.
 A lock granted just before the cancel can make it stop the statement's work, or the runner's next statement, instead; a transactional migration then rolls back.
 Its dial for that cancel has no bound of its own, so that a machine that connects slowly still cancels the wait.
-When the statement returns, the watch lets a cancelling reading in flight finish only where that reading's row can still change the error: after a `55P03`, whose error names the wait last read, and after a `57014` that is no statement timeout and that no row has yet shown to be the watch's own cancel.
+Each reading of the watch in one of Dispatch's runs can cancel a background index build, and the watch logs that cancel from the reading's answer.
+So when the statement returns, the watch lets a reading in flight finish within its bound.
 That reading is a real query, so its bound runs on the wall clock whatever clock the `Locking` holds.
 
 A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's inferred SHARE UPDATE EXCLUSIVE lock covers the table of an index that such a statement names at the top level or in a `DO` body, also in a dollar-quoted text directly after `EXECUTE`.
