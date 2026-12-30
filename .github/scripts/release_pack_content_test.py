@@ -33,6 +33,28 @@ FAMILIES = [
     ("codex_cipher", "plugins/codex-cipher", "@sjawhar/codex-cipher", None),
 ]
 
+# Reference prebuild scripts for identity test baselines.
+# Each is a frozen copy of the production prebuild, kept independent so a
+# production change that adds a packaged file makes the identity comparison
+# return "changed" (the baseline lacks the new file).
+# Update a reference only after reviewing the production change.
+_REFERENCE_PREBUILDS = {
+    "pi_envoy": ".github/scripts/testdata/reference-prebuild-pi-envoy.sh",
+    "pi_legion": ".github/scripts/testdata/reference-prebuild-pi-legion.sh",
+    "pi_dispatch": ".github/scripts/testdata/reference-prebuild-pi-dispatch.sh",
+    "claude_envoy": ".github/scripts/testdata/reference-prebuild-claude-envoy.sh",
+    "codex_envoy": ".github/scripts/testdata/reference-prebuild-codex-envoy.sh",
+}
+
+# Paths that the reference prebuild is expected to ship inside the tarball
+# (under the ``package/`` prefix bun pm pack creates).  The identity test
+# verifies these exist in the baseline, confirming the reference recipe ran.
+_SHIPPED_PATHS = {
+    "pi_envoy": frozenset({"package/dist/envoy.js"}),
+    "pi_legion": frozenset({"package/dist/legion.js"}),
+    "pi_dispatch": frozenset({"package/dist/extension.js"}),
+}
+
 # Five mutations and the families whose pack changes for each.
 MUTATIONS = [
     {
@@ -255,7 +277,7 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
         raise RuntimeError(f"bun pm pack failed in {pack_from}: {result.stderr}")
 
 
-def _ensure_stage(stage_families=None, skip_prebuild=False):
+def _ensure_stage(stage_families=None, reference_prebuilds=None):
     """Build target-private staging inside TEST_TMPDIR.
 
     On the first call, creates the working copy and builds baselines for
@@ -267,11 +289,13 @@ def _ensure_stage(stage_families=None, skip_prebuild=False):
         stage_families: set of family names to build baselines for.
             None means all families.  An empty set builds the working
             copy only (no baselines).
-        skip_prebuild: when True, baselines are packed without running
-            the prebuild script.  Identity tests use this so the
-            baseline is a fixed prior archive: a prebuild that adds a
-            file would otherwise go undetected because both sides of
-            the comparison run the same script.
+        reference_prebuilds: dict of family name to reference prebuild
+            script path (relative to repo root).  When a family is in
+            this dict, its baseline is packed with the reference script
+            instead of the production prebuild.  Identity tests use
+            this so the baseline is a fixed prior archive: a production
+            prebuild that adds a file causes the identity comparison
+            to return "changed."
     """
     if _stage["tmpdir"] is None:
         _stage["tmpdir"] = tempfile.TemporaryDirectory()
@@ -291,11 +315,12 @@ def _ensure_stage(stage_families=None, skip_prebuild=False):
     for family, pkg_dir, npm_name, pre_build in needed:
         if family in baselines:
             continue
+        if reference_prebuilds and family in reference_prebuilds:
+            pre_build = reference_prebuilds[family]
         dest = base / family
         dest.mkdir(exist_ok=True)
         full_pkg = work / pkg_dir
-        _pack_family(work, tmpdir_path, full_pkg,
-                     None if skip_prebuild else pre_build, dest)
+        _pack_family(work, tmpdir_path, full_pkg, pre_build, dest)
         tarballs = list(dest.glob("*.tgz"))
         assert tarballs, f"no tarball for {family}"
         baselines[family] = tarballs[0]
@@ -318,6 +343,14 @@ def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
     test_case.assertEqual(result.returncode, 0,
                           f"decision script failed: {result.stderr}")
     return result.stdout.strip().split("\n")[-1]
+
+
+def _tarball_members(tgz_path):
+    """Return the set of member paths in a .tgz archive."""
+    result = subprocess.run(
+        ["tar", "-tzf", str(tgz_path)],
+        capture_output=True, text=True, check=True)
+    return frozenset(line for line in result.stdout.strip().split("\n") if line)
 
 
 # ---- Test classes ----
@@ -348,16 +381,23 @@ def _preflight_baselines(test_case, stage_families):
 class _IdentityTestBase:
     """Base for identity tests.  Subclass sets STAGE_FAMILIES.
 
-    Baselines are packed WITHOUT the prebuild script so the baseline is
-    a fixed prior archive.  The decision is also run without prebuild.
-    A prebuild that adds a file is detected by the mutation tests, which
-    pack both sides with the production prebuild.
+    Baselines are packed with a REFERENCE prebuild (a frozen copy of the
+    production script, kept in testdata/).  The candidate is packed with
+    the PRODUCTION prebuild.  When the production prebuild is pristine,
+    both sides produce the same archive and the comparison returns
+    "unchanged."  A production change that adds a packaged file makes
+    the candidate diverge from the reference baseline, so the comparison
+    returns "changed" and the test fails.
+
+    Families without a prebuild (pi_cipher, etc.) have no reference
+    script; both sides pack raw source and compare identically.
     """
     STAGE_FAMILIES = None
 
     @classmethod
     def setUpClass(cls):
-        _ensure_stage(stage_families=cls.STAGE_FAMILIES, skip_prebuild=True)
+        _ensure_stage(stage_families=cls.STAGE_FAMILIES,
+                      reference_prebuilds=_REFERENCE_PREBUILDS)
 
     def test_identity_unchanged(self):
         """Packing the same content twice gives 'unchanged' for staged families."""
@@ -368,10 +408,19 @@ class _IdentityTestBase:
             with self.subTest(family=family):
                 decision = _run_decision(
                     self, work, baselines[family],
-                    pkg_dir, npm_name, None)
+                    pkg_dir, npm_name, pre_build)
                 self.assertEqual(decision, "unchanged",
                                  f"{family} should be unchanged when content is identical")
-
+                # Verify pinned shipped paths exist in the baseline,
+                # confirming the reference recipe produced the expected
+                # prebuild output.
+                if family in _SHIPPED_PATHS:
+                    members = _tarball_members(baselines[family])
+                    for path in _SHIPPED_PATHS[family]:
+                        self.assertIn(
+                            path, members,
+                            f"{family}: expected shipped path {path} "
+                            f"not in baseline tarball")
 
 
 class _MutationTestBase:
