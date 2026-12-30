@@ -1222,6 +1222,20 @@ type GraphQLTimes struct {
 	Sent   bool
 }
 
+type graphQLAnswerContextKey struct{}
+
+type graphQLAnswerHandoffKey struct{}
+
+type graphQLAnswerHandoff struct {
+	ctx  context.Context
+	sent func()
+}
+
+// WithGraphQLAnswerContext lets a request finish reading its answer on answerCtx after it passes admission.
+func WithGraphQLAnswerContext(ctx, answerCtx context.Context) context.Context {
+	return context.WithValue(ctx, graphQLAnswerContextKey{}, answerCtx)
+}
+
 // GraphQLTimed sends a query in lane and reports the request and slot times, including on errors.
 func (c *Client) GraphQLTimed(ctx context.Context, token, query string, variables map[string]any, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
 	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit, lane)
@@ -1706,8 +1720,22 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	githubreads.NoteSent(ctx)
-	times.Sent = true
+	markSent := func() {
+		githubreads.NoteSent(ctx)
+		times.Sent = true
+	}
+	if answer, ok := ctx.Value(graphQLAnswerContextKey{}).(context.Context); ok {
+		answerCtx, cancelAnswer := c.requestDeadline.WithTimeout(clock.Real(), context.WithoutCancel(bounded), c.callTimeout())
+		defer cancelAnswer()
+		stop := context.AfterFunc(answer, cancelAnswer)
+		defer stop()
+		if err := answer.Err(); err != nil {
+			return nil, 0, nil, err
+		}
+		request = request.WithContext(context.WithValue(bounded, graphQLAnswerHandoffKey{}, graphQLAnswerHandoff{answerCtx, markSent}))
+	} else {
+		markSent()
+	}
 	began := c.limitClock.Now()
 	response, err := c.http.Do(request)
 	if err != nil {

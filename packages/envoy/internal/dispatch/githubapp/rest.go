@@ -171,7 +171,23 @@ func (c *Client) buildREST() error {
 				}
 			}
 		}
+		if err := permitCtx.Err(); err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, err
+		}
 		if call == nil {
+			if answer, ok := req.Context().Value(graphQLAnswerHandoffKey{}).(graphQLAnswerHandoff); ok {
+				if err := answer.ctx.Err(); err != nil {
+					if req.Body != nil {
+						_ = req.Body.Close()
+					}
+					return nil, err
+				}
+				answer.sent()
+				req = req.WithContext(answer.ctx)
+			}
 			return counted.RoundTrip(req)
 		}
 		if err := githubreads.Spend(call.caller); err != nil {

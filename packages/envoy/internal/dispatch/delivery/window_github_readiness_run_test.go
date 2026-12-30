@@ -51,64 +51,39 @@ func TestRunReadinessRepairsLostApproval(t *testing.T) {
 	rig.require(t, "APPROVED", "base", 2)
 }
 
-func TestRunReadinessRepairsAfterOrdinaryPush(t *testing.T) {
+func TestRunReadinessRepairsLandingPullAfterDefaultBranchPush(t *testing.T) {
 	t.Parallel()
 	rig := startReadinessRun(t, "APPROVED", true, false)
+	seedLandingReadinessPull(t, rig.r)
+	listener := listenConn(t, t.Context(), rig.r.pool, MergeWindowRefreshChannel)
 	rig.answer("APPROVED", "base-2")
 	rig.pushBase(t, "readiness-base-push", "base", "base-2")
+	if got := notificationsBeforeMarker(t, t.Context(), rig.r.pool, listener, MergeWindowRefreshChannel); len(got) != 1 || got[0].Payload != "acme/widgets" {
+		t.Fatalf("a push with an active landing pull should wake readiness once, got %v", got)
+	}
 	if got := rig.observation(t); got == nil || got.Base != "base" {
 		t.Fatalf("control: intake must leave the previous base in the raw observation, got %+v", got)
 	}
-	rig.advance(t, 5*time.Minute+time.Second)
+	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "APPROVED", "base-2", 1)
 }
 
-func TestRunReadinessStartsBaseDeadlineAtFirstPush(t *testing.T) {
+func TestRunReadinessRepairsStaleBaseOnThePullsOwnEvent(t *testing.T) {
 	t.Parallel()
 	rig := startReadinessRun(t, "APPROVED", true, false)
-	rig.advance(t, 10*time.Minute)
+	beforePush := rig.reads.Load()
+	rig.answer("APPROVED", "base-2")
+	rig.pushBase(t, "no-landing-base-push", "base", "base-2")
+	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "APPROVED", "base", 1)
-	beforePush := rig.reads.Load()
-	rig.answer("APPROVED", "base-2")
-	rig.pushBase(t, "quiet-base-first-push", "base", "base-2")
-	rig.advance(t, 3*time.Minute)
 	if got := rig.reads.Load() - beforePush; got != 0 {
-		t.Fatalf("the first push should leave time for its burst to settle, got %d named reads in three minutes", got)
+		t.Fatalf("a push with no active landing pulls caused %d targeted reads", got)
 	}
-	rig.answer("APPROVED", "base-3")
-	rig.pushBase(t, "quiet-base-second-push", "base-2", "base-3")
-	rig.advance(t, 2*time.Minute+time.Second)
-	rig.require(t, "APPROVED", "base-3", 1)
-	if got := rig.reads.Load() - beforePush; got != 1 {
-		t.Errorf("after the first push's deadline got %d named reads, want one", got)
-	}
-}
-
-func TestRunReadinessIgnoresDelayedOlderPush(t *testing.T) {
-	t.Parallel()
-	rig := startReadinessRun(t, "APPROVED", true, false)
-	rig.advance(t, 10*time.Minute)
-	held := rig.observation(t)
-	if held == nil || held.Base != "base" {
-		t.Fatalf("control: the current observation must be for base, got %+v", held)
-	}
-	if _, err := rig.r.pool.Exec(t.Context(), `insert into merge_window_events
-		(repo, number, head, kind, source, source_id, event_at, recorded_at)
-		values ('acme/widgets', 0, 'previous-tip', 'main_push', 'github', 'previous-tip',
-			$1, clock_timestamp() - interval '6 minutes')`, held.ReadAt.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	beforePush := rig.reads.Load()
-	rig.answer("APPROVED", "base-2")
-	rig.pushBase(t, "current-base-push", "base", "base-2")
-	rig.advance(t, 2*time.Minute)
-	if got := rig.reads.Load() - beforePush; got != 0 {
-		t.Errorf("a delayed older push brought the current deadline forward, got %d early reads", got)
-	}
-	rig.advance(t, 3*time.Minute+time.Second)
+	rig.sendApproval(t)
+	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "APPROVED", "base-2", 1)
 	if got := rig.reads.Load() - beforePush; got != 1 {
-		t.Errorf("the actual change caused %d reads, want one", got)
+		t.Errorf("the pull's approval caused %d targeted reads, want one", got)
 	}
 }
 
@@ -135,10 +110,10 @@ func TestRunReadinessRepairsAnUnknownBaseTip(t *testing.T) {
 		where t.repo = 'acme/widgets' and t.base_ref = 'main'`).Scan(&tip); err != nil || tip != nil {
 		t.Fatalf("control: the force push must leave the recorded tip unknown, got %v, %v", tip, err)
 	}
-	if next, err := rig.r.nextPendingGitHubReadiness(ctx); err != nil || next.IsZero() {
-		t.Fatalf("the unknown base needs a repair deadline, got %s, %v", next, err)
-	}
-	rig.advance(t, 5*time.Minute+time.Second)
+	rig.advance(t, 2*windowWakeGap)
+	rig.require(t, "APPROVED", "base", 1)
+	rig.sendApproval(t)
+	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "APPROVED", "base-2", 1)
 }
 
@@ -147,25 +122,64 @@ func TestRunReadinessReadsNonCandidatesWithoutFullProjection(t *testing.T) {
 	rig := startReadinessRun(t, "REVIEW_REQUIRED", true, false)
 	beforeRead, beforeLight := rig.reads.Load(), rig.lightReads.Load()
 	rig.answer("REVIEW_REQUIRED", "base-2")
-	push := windowBodyEnvelope(t, "noncandidate-base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
-	if _, err := rig.in.route(t.Context(), nil, push); err != nil {
-		t.Fatal(err)
-	}
-	rig.advance(t, 5*time.Minute+time.Second)
+	rig.pushBase(t, "noncandidate-base-push", "base", "base-2")
+	rig.editPull(t, "noncandidate-edit")
+	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "REVIEW_REQUIRED", "base-2", 1)
 	if full, light := rig.reads.Load()-beforeRead, rig.lightReads.Load()-beforeLight; full != 0 || light != 1 {
 		t.Errorf("repair of a pull request still awaiting review used %d full and %d lightweight reads, want zero and one", full, light)
 	}
 	beforeRead, beforeLight = rig.reads.Load(), rig.lightReads.Load()
 	rig.answer("APPROVED", "base-3")
-	push = windowBodyEnvelope(t, "approved-base-push", "push.branch.main", "push", windowPushBody("base-2", "base-3", "unrelated.txt"))
-	if _, err := rig.in.route(t.Context(), nil, push); err != nil {
-		t.Fatal(err)
-	}
-	rig.advance(t, 5*time.Minute+time.Second)
+	rig.pushBase(t, "approved-base-push", "base-2", "base-3")
+	rig.editPull(t, "approved-edit")
+	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "APPROVED", "base-3", 1)
 	if full, light := rig.reads.Load()-beforeRead, rig.lightReads.Load()-beforeLight; full != 1 || light != 1 {
 		t.Errorf("repair of a newly approved pull request used %d full and %d lightweight reads, want one each", full, light)
+	}
+}
+
+func TestReadinessRepairServesAnApprovalAfterOneFailure(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	rig := &readinessRunTest{r: r, fake: fake, wake: make(chan struct{}, 1)}
+	rig.in = &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	rig.answer("REVIEW_REQUIRED", "base")
+	primeReadiness(t, r)
+	rig.editPull(t, "readiness-before-transient-failure")
+	var reads atomic.Int32
+	fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if strings.Contains(query, "p0:pullRequest") && reads.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		}
+		return false
+	}
+	r.logger = slog.New(slog.NewJSONHandler(&rig.logs, nil))
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.splitReadinessWake(ctx, leases, rig.wake)
+	})
+	rig.awaitRepairs(t, 1)
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("control: expected exactly one failed request before the approval, got %d", got)
+	}
+	failedAt := clock.Now()
+	retryAt := clock.AwaitArmed(t, "the first retry after a failed request", 1)[0]
+	if delay := retryAt.Sub(failedAt); delay < windowWakeGap || delay > 3*time.Second {
+		t.Errorf("one failed request left the repository waiting %s, want two to three seconds", delay)
+	}
+	rig.answer("APPROVED", "base")
+	rig.sendApproval(t)
+	clock.Set(failedAt.Add(3 * time.Second))
+	rig.wake <- struct{}{}
+	rig.awaitRepairs(t, 2)
+	if held := rig.observation(t); held == nil || held.Review != "APPROVED" {
+		t.Errorf("the approval was not stored on the wake after three seconds: %+v", held)
+	}
+	if got := reads.Load(); got != 2 {
+		t.Errorf("the failed and successful reads made %d targeted GraphQL requests, the previous worker made two", got)
 	}
 }
 
@@ -590,7 +604,7 @@ func TestReadinessRetriesPendingNonCandidateOnce(t *testing.T) {
 	}
 }
 
-func TestReadinessWakesWhenOrdinaryPassDiscoversABase(t *testing.T) {
+func TestReadinessWakesForLandingWhenOrdinaryPassDiscoversABase(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, fake, _ := newPrimedReadinessIntake(t)
@@ -612,9 +626,27 @@ func TestReadinessWakesWhenOrdinaryPassDiscoversABase(t *testing.T) {
 	if base != "base-2" {
 		t.Fatalf("control: ordinary reconciliation stored %q, want base-2", base)
 	}
+	if got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); len(got) != 0 {
+		t.Fatalf("a discovered base with no landing members notified readiness: %v", got)
+	}
+	seedLandingReadinessPull(t, r)
+	fake.base = "base-3"
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
 	got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel)
 	if len(got) != 1 || got[0].Payload != "acme/widgets" {
 		t.Fatalf("after storing a new base without a push delivery, got %v, want one wake for acme/widgets", got)
+	}
+}
+
+func seedLandingReadinessPull(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	_, err := r.pool.Exec(t.Context(), `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+		values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base',
+			'[{"number":7,"head":"head-7"}]', '[]', 'passed')`)
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -984,9 +1016,24 @@ func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
 	t.Log("first targeted worker cancelled and joined before starting its replacement")
 	replacement := NewWindowReconcile(first.pool, first.github, first.ci, first.repos, nil)
 	replacement.readiness = first.readiness
+	var elapsedDeadline time.Time
 	restartedScheduled := run("replacement", replacement, func(t testing.TB, clock *clocktest.Fake, timerAt time.Time, awaitPass func(int)) {
-		if _, err := first.pool.Exec(ctx, `select pg_sleep_until($1)`, deadline); err != nil {
-			t.Fatalf("wait for the persisted mergeability deadline: %v", err)
+		var dbNow, fallback time.Time
+		err := first.pool.QueryRow(ctx, `with age(delta) as (
+				select greatest(interval '0', $1::timestamptz - statement_timestamp()) + interval '1 second'
+			)
+			update pull_request_window_facts set
+				github_readiness = jsonb_set(github_readiness, '{read_at}',
+					to_jsonb((github_readiness->>'read_at')::timestamptz - age.delta)),
+				github_readiness_fence = jsonb_set(github_readiness_fence, '{pending_merge_at}',
+					to_jsonb((github_readiness_fence->>'pending_merge_at')::timestamptz - age.delta))
+			from age where repo = 'acme/widgets' and number = 7
+			returning statement_timestamp(),
+				(github_readiness_fence->>'pending_merge_at')::timestamptz + interval '15 seconds',
+				(github_readiness->>'read_at')::timestamptz + interval '15 seconds'`,
+			deadline).Scan(&dbNow, &elapsedDeadline, &fallback)
+		if err != nil || !elapsedDeadline.Before(dbNow) || !fallback.After(dbNow) {
+			t.Fatalf("advance only the persisted deadline to due: fence=%s fallback=%s now=%s err=%v", elapsedDeadline, fallback, dbNow, err)
 		}
 		fake.mu.Lock()
 		fake.direct[7] = readinessTestPull("MERGEABLE", "base")
@@ -1005,7 +1052,7 @@ func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
 		got.Conflict, got.MergeabilityPending, reads, listings, setupListings)
 	if !firstScheduled || !restartedScheduled || reads != 1 || listings != 0 ||
 		got.Conflict != "MERGEABLE" || got.MergeabilityPending || got.Head != "head-7" || got.Base != "base" ||
-		got.BaseRef != "main" || got.Review != "APPROVED" || got.ReadAt.Before(deadline) {
+		got.BaseRef != "main" || got.Review != "APPROVED" || got.ReadAt.Before(elapsedDeadline) {
 		t.Fatalf("pending mergeability did not resume at the persisted deadline: first timer=%t replacement timer=%t, by-number=%d want 1, listings=%d want 0, readiness=%+v",
 			firstScheduled, restartedScheduled, reads, listings, got)
 	}
@@ -1241,6 +1288,20 @@ func (rig *readinessRunTest) pushBase(t *testing.T, delivery, before, after stri
 	}
 }
 
+func (rig *readinessRunTest) editPull(t *testing.T, delivery string) {
+	t.Helper()
+	ctx := t.Context()
+	now, err := rig.r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := windowPullRequestBody("edited", 7, "head-7", now.UTC().Format(time.RFC3339Nano), 1, 2, 1)
+	body["changes"] = map[string]any{"title": map[string]any{"from": "the old title"}}
+	if _, err := rig.in.route(ctx, nil, windowBodyEnvelope(t, delivery, "pr.7", "pull_request", body)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (rig *readinessRunTest) sendApproval(t *testing.T) {
 	t.Helper()
 	approval := windowBodyEnvelope(t, "readiness-approval", "pr.7.review", "pull_request_review",
@@ -1251,6 +1312,18 @@ func (rig *readinessRunTest) sendApproval(t *testing.T) {
 }
 
 func (rig *readinessRunTest) advance(t *testing.T, d time.Duration) {
+	t.Helper()
+	rig.ageReadinessFacts(t, d)
+	before := rig.repairPasses()
+	rig.run.clock.Advance(d)
+	rig.wake <- struct{}{}
+	if rig.hasFeed {
+		rig.awaitRepairs(t, before+1)
+	}
+	rig.run.next(t, "the ordinary Run loop after advancing the clock")
+}
+
+func (rig *readinessRunTest) ageReadinessFacts(t *testing.T, d time.Duration) {
 	t.Helper()
 	_, err := rig.r.pool.Exec(t.Context(), `
 		with shifted_heads as (
@@ -1289,13 +1362,6 @@ func (rig *readinessRunTest) advance(t *testing.T, d time.Duration) {
 		where repo = 'acme/widgets' and kind = 'main_push'`, d); err != nil {
 		t.Fatal(err)
 	}
-	before := rig.repairPasses()
-	rig.run.clock.Advance(d)
-	rig.wake <- struct{}{}
-	if rig.hasFeed {
-		rig.awaitRepairs(t, before+1)
-	}
-	rig.run.next(t, "the ordinary Run loop after advancing the clock")
 }
 
 func (rig *readinessRunTest) observation(t *testing.T) *mergewindow.GitHubReadiness {

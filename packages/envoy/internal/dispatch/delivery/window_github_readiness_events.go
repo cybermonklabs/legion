@@ -391,7 +391,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	p := source.p
 	kind := p["kind"]
 	number, _ := strconv.Atoi(p["number"])
-	var branch, sha, contextName string
+	var sha, contextName string
 	if status := source.readinessStatus; status != nil {
 		kind, sha, contextName = "status", status.SHA, status.Context
 	}
@@ -417,23 +417,21 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return nil
 		}
 	case "push":
-		var ok bool
-		branch, ok = strings.CutPrefix(p["ref"], "refs/heads/")
-		if !ok || branch == "" {
+		branch, ok := strings.CutPrefix(p["ref"], "refs/heads/")
+		if !ok || branch == "" || p["before"] == p["after"] {
 			return nil
 		}
-		var recorded bool
-		if err := tx.QueryRow(ctx, `select exists(select from merge_window_repositories
-			where repo = $1 and default_branch = $2 and base_sha = $3)`, source.repo, branch, p["after"]).Scan(&recorded); err != nil {
+		after := p["after"]
+		if commitid.Zero(after) {
+			after = ""
+		}
+		if err := resetWindowReadinessTarget(ctx, tx, source.repo, branch, after); err != nil {
 			return err
 		}
-		if recorded {
-			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1)`, source.repo, MergeWindowRefreshChannel)
+		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
 			return err
 		}
+		return recordWindowReadinessPush(ctx, tx, source.repo, branch)
 	case "checks":
 		sha = p["sha"]
 		if sha == "" || number <= 0 {
@@ -456,7 +454,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	default:
 		return nil
 	}
-	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
+	if number == 0 && kind != "policy" && kind != "status" {
 		return nil
 	}
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
@@ -468,12 +466,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			select f.github_readiness->>'head' as head,
 				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit
 		) as seen
-		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
+		cross join lateral (select case when $4 = '' or $3 in (seen.head, seen.merge_commit)
 			then f.github_readiness end as observation) v
-		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
+		left join merge_window_repositories w on $4 <> '' and w.repo = f.repo
 		cross join (
 			select max(recorded_at) as at from merge_window_readiness_policy_fences
-			where repo = $1 and $5 <> ''
+			where repo = $1 and $4 <> ''
 		) witness
 		cross join lateral (
 			select coalesce(v.observation->'rules'->>'ref' =
@@ -485,13 +483,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				)) as bootstrap
 		) proof
 		where f.repo = $1 and ($2 = 0 or f.number = $2)
-		and ($3 = '' or f.github_readiness->>'base_ref' = $3)
-		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
-		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
-			case when proof.verified then v.observation->'rules'->'required' ? $5
-				when proof.bootstrap then $5 = any(w.required_checks)
+		and ($3 = '' or $3 in (f.head_sha, seen.head, seen.merge_commit))
+		and ($4 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
+			case when proof.verified then v.observation->'rules'->'required' ? $4
+				when proof.bootstrap then $4 = any(w.required_checks)
 				else true end))
-		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
+		order by f.number for update of f`, source.repo, number, sha, contextName)
 	if err != nil {
 		return err
 	}
@@ -511,15 +508,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	})
 	if err != nil {
 		return err
-	}
-	if kind == "push" {
-		after := p["after"]
-		if commitid.Zero(after) {
-			after = ""
-		}
-		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
-			return err
-		}
 	}
 	changed := false
 	for _, h := range found {
@@ -594,11 +582,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 					h.o.MergeChecks = nil
 				}
 			}
-		case "push":
-			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
-				h.o.NonCandidate = false
-			}
 		default:
 			if h.o != nil {
 				h.o.Conflict, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", "", nil, nil
@@ -618,6 +601,52 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		return nil
 	}
 	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
+	return err
+}
+
+func resetWindowReadinessTarget(ctx context.Context, tx pgx.Tx, repo, branch, after string) error {
+	_, err := tx.Exec(ctx, `
+		with locked as (
+			select f.number from pull_request_window_facts f
+			where f.repo = $1 and f.github_readiness->>'base_ref' = $2
+			and (not exists (select from merge_window_repositories w where w.repo = $1 and w.default_branch = $2)
+				or (not exists (select from merge_window_repositories w
+						where w.repo = $1 and w.default_branch = $2 and w.base_sha = $3)
+					and exists (select 1 `+windowReadinessLanding+` and st.repo = f.repo
+						and (member->>'number')::int = f.number and member->>'head' = f.github_readiness->>'head')))
+			and (f.github_readiness->>'conflict' is distinct from 'UNKNOWN'
+				or f.github_readiness ?| array['mergeability_pending', 'merge_checks', 'non_candidate'])
+			order by f.number for update of f
+		), reset as (
+			update pull_request_window_facts f
+			set github_readiness = (f.github_readiness - array['mergeability_pending', 'merge_checks', 'non_candidate'])
+				|| '{"conflict":"UNKNOWN"}'::jsonb
+			from locked where f.repo = $1 and f.number = locked.number
+			returning f.number
+		)
+		select pg_notify($4, $1) where exists (select from reset)`, repo, branch, after, mergewindow.MergeWindowChannel)
+	return err
+}
+
+func recordWindowReadinessPush(ctx context.Context, tx pgx.Tx, repo, branch string) error {
+	_, err := tx.Exec(ctx, `
+		with target as (
+			select repo, default_branch from merge_window_repositories w where w.repo = $1
+			and (w.default_branch = $2 or exists (
+				select from pull_request_heads h where lower(h.repo) = w.repo and h.base_ref = $2 and h.state = 'open'))
+		), owed as (
+			update merge_window_repositories w set github_readiness_push_at = clock_timestamp()
+			from target where w.repo = target.repo and w.github_readiness_push_at is null
+			returning w.repo
+		)
+		select pg_notify($3, repo) from owed
+		union all
+		select pg_notify($4, repo) from target where exists (
+			select 1 `+windowReadinessLanding+` and st.repo = target.repo and
+				(target.default_branch = $2 or exists (
+					select from pull_request_heads h where lower(h.repo) = st.repo and h.state = 'open'
+					and h.base_ref = $2 and h.number = (member->>'number')::int and h.head_sha = member->>'head')))
+		`, repo, branch, MergeWindowReadinessBackstopChannel, MergeWindowRefreshChannel)
 	return err
 }
 

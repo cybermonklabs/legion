@@ -2721,6 +2721,7 @@ type headReadMode struct {
 	ownPullRequest  bool
 	accept          func(PullRequestHead) bool
 	readinessReadAt *time.Time
+	payloadSent     *bool
 }
 
 func refusalStands(read headRead) bool {
@@ -2731,7 +2732,7 @@ func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, mode headReadMode,
 ) (headRefresh, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
+	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode)
 	if stamp {
 		if !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
@@ -2785,7 +2786,7 @@ type headRead struct {
 
 func (a *Attributor) readPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client,
-	messages *CommitMessageReads, repoFull string, number int, now time.Time, forClose, ownPullRequest bool,
+	messages *CommitMessageReads, repoFull string, number int, now time.Time, mode headReadMode,
 ) (headRead, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
@@ -2811,7 +2812,7 @@ func (a *Attributor) readPullRequestHead(
 	}
 	commitsRepo, commitsToken := repoFull, token
 	var payload pullRequestPayload
-	if ownRepo != "" && readVia == "" && !ownPullRequest {
+	if ownRepo != "" && readVia == "" && !mode.ownPullRequest && !mode.forClose {
 		own, ownPayload, ownToken, err := a.readOwnRepository(ctx, waits, client, repoFull, ownRepo, number)
 		if err != nil {
 			return headRead{}, false, err
@@ -2821,7 +2822,16 @@ func (a *Attributor) readPullRequestHead(
 		}
 	}
 	if commitsRepo == repoFull {
-		if payload, err = fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number); err != nil {
+		payloadCtx := ctx
+		var attempt *githubreads.Attempt
+		if mode.payloadSent != nil {
+			payloadCtx, attempt = githubreads.Begin(ctx, githubreads.Read(mergewindow.GitHubCaller))
+		}
+		payload, err = fetchPullRequestPayload(payloadCtx, waits, client, token, owner, repo, number)
+		if mode.payloadSent != nil {
+			*mode.payloadSent, _, _ = attempt.Outcome()
+		}
+		if err != nil {
 			if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
 				return headRead{refusal: err}, true, nil
 			}
@@ -2833,7 +2843,7 @@ func (a *Attributor) readPullRequestHead(
 		return headRead{}, false, err
 	}
 	var closeCommitReadErr error
-	if forClose && attributed.ownHead && attributed.named && attributed.rank == rankSingleTitle {
+	if mode.forClose && attributed.ownHead && attributed.named && attributed.rank == rankSingleTitle {
 		_, closeCommitReadErr = messages.read(ctx, waits, client, func() (string, error) { return token, nil }, owner, repo, number)
 		if limited, ok := githubapp.AsRateLimit(closeCommitReadErr); ok {
 			return headRead{}, false, limited
@@ -2903,7 +2913,7 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now, false, false)
+	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now, headReadMode{})
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err

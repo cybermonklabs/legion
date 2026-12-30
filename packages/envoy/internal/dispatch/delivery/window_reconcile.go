@@ -801,7 +801,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
 			complete, queue.started, unknown, queue.private).Scan(&changed, &storedBase)
 		if err == nil && previousBase != nil && *previousBase != storedBase {
-			_, err = tx.Exec(writeCtx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, full)
+			err = recordWindowReadinessPush(writeCtx, tx, full, queue.branch)
 		}
 		return changed, err
 	})
@@ -870,7 +870,7 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		if err == nil && cost.queryShare > 0 {
 			wait := githubapp.GraphQLWait(times.GitHub, cost.queryShare)
 			cost.wait += wait
-			if waitErr := r.clock.Sleep(asked, wait); waitErr != nil {
+			if waitErr := r.clock.Sleep(asked, wait); waitErr != nil && !errors.Is(context.Cause(asked), errReadinessRepairBudget) {
 				err = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
 			}
 		}
