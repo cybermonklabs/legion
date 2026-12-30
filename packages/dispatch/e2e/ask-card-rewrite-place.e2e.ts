@@ -2038,6 +2038,7 @@ function mountedBlock(place: "document page" | "reading pane"): string {
 interface MountedRewriteFrame {
   readonly t: number;
   readonly stage: string;
+  readonly rewritten: boolean;
   readonly address: string;
   readonly mounted: boolean;
   readonly source: "portal" | "editor" | null;
@@ -2116,6 +2117,7 @@ function observeMountedRewrite(
         frames.push({
           t,
           stage: observation.stage,
+          rewritten: frame?.textContent?.includes("Rewritten") ?? false,
           address: address(),
           mounted,
           source: shown ? (shown === portal ? "portal" : "editor") : null,
@@ -2209,23 +2211,32 @@ const OTHER_DECISION = "audit-count";
 const INTERRUPTION_LEAD = `${Array.from({ length: 16 }, () => PARAGRAPHS[1]).join("\n\n")}\n\n`;
 const HELD_DRAFT_END = "The ledger mirror still needs a final comparison.";
 
-for (const { action, place } of [
-  { action: "Answer", place: "document page" },
-  { action: "Close", place: "reading pane" },
+for (const { action, place, fits } of [
+  { action: "Answer", place: "document page", fits: false },
+  { action: "Close", place: "reading pane", fits: false },
+  { action: "Close", place: "reading pane", fits: true },
 ] as const) {
   // SLOW(>=2s): scroll to the bottom of a grown draft held by the real model and interrupt it.
-  test(`${action} gives a running decision Rewrite back to the editor`, async ({ browser }) => {
+  test(`${action} gives a running decision Rewrite back to the editor${fits ? " in a fitting reading pane" : ""}`, async ({
+    browser,
+  }) => {
     await seedProject();
     const otherDecision = `:::ask{#${OTHER_DECISION} urgency="high" multiple="false"}\nWhich mirror count should the ledger team compare?\n\n${OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n")}\n:::\n\n`;
-    const seeded = await seedBlock(questionOf(PARAGRAPHS), otherDecision + INTERRUPTION_LEAD);
+    const seeded = await seedBlock(
+      questionOf(PARAGRAPHS),
+      otherDecision + (fits ? "" : INTERRUPTION_LEAD)
+    );
     const paneItem =
       place === "reading pane"
         ? { ...seeded, askId: (await indexedBlockAsk(seeded.issueKey, OTHER_DECISION)).id }
         : seeded;
+    const added = fits
+      ? Array.from({ length: 9 }, () => PARAGRAPHS[1]).join("\n\n")
+      : `${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}`;
     const reply = await longerDescription(
       seeded.askId,
       (question) =>
-        `${rewritten(question)}\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}\n\n${HELD_DRAFT_END}\n\nKeep this comparison with the audit.`
+        `${rewritten(question)}\n\n${added}\n\n${HELD_DRAFT_END}\n\nKeep this comparison with the audit.`
     );
     const pauseAfter = reply.indexOf(HELD_DRAFT_END) + HELD_DRAFT_END.length;
     expect(pauseAfter).toBeGreaterThan(HELD_DRAFT_END.length);
@@ -2235,7 +2246,7 @@ for (const { action, place } of [
     const page = await alice.newPage();
     try {
       const opened = await openPlace(page, place, seeded, paneItem);
-      await page.setViewportSize({ ...BLOCK_VIEWPORT, height: 1_400 });
+      await page.setViewportSize({ ...BLOCK_VIEWPORT, height: fits ? 1_800 : 1_400 });
       const frame = page.locator(mountedBlock(place));
       const content = frame.locator(":scope > [data-proof-block-content]");
       const portal = frame.locator(BLOCK_QUESTION);
@@ -2389,6 +2400,7 @@ for (const { action, place } of [
         before.scrollTop - natural,
         "the held offset exceeds the post-teardown range"
       ).toBeGreaterThan(STEP_PX);
+      if (fits) expect(natural, "Close restores the fitting pane's natural scroll range").toBe(0);
       expectMeasured(transition, transition.length - 1);
       for (const frame of transition.slice(1)) {
         expectMountedPlacement(before, frame, ["anchorTop", "questionTop", "scrollTop"], action);
@@ -2403,6 +2415,60 @@ for (const { action, place } of [
     }
   });
 }
+
+// SLOW(>=2s): the real document has to settle after the model adds a line to the second option.
+test("a decision hands the question back within one second when an option grows", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await setModelRules([rewriteRule(await longerDescription(seeded.askId, rewritten))]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  const page = await alice.newPage();
+  try {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const opened = await openPlace(page, "document page", seeded);
+    await page.setViewportSize({ ...BLOCK_VIEWPORT, height: 1_200 });
+    const options = opened.card.locator("fieldset:has([data-ask-option])");
+    const oldHeight = await options.evaluate((box) => box.getBoundingClientRect().height);
+    await opened.card
+      .locator("[data-ask-option]")
+      .first()
+      .evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+    await observeMountedRewrite(page, "document page", MARKER);
+    await pressRewrite(page, seeded.askId);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await page.waitForFunction(() => {
+      const current = window.__mountedRewrite?.frames.at(-1);
+      return current?.rewritten === true && current.source === "editor" && !current.portalAttached;
+    });
+    const frames = await mountedRewriteFrames(page);
+    const saved = frames.find((frame) => frame.rewritten && frame.portalAttached);
+    const editor = frames.find(
+      (frame) =>
+        saved !== undefined &&
+        frame.t > saved.t &&
+        frame.source === "editor" &&
+        !frame.portalAttached
+    );
+    if (saved === undefined || editor === undefined)
+      throw new Error("The sampler missed the saved badge or editor hand-back.");
+    expect(await options.evaluate((box) => box.getBoundingClientRect().height)).toBeGreaterThan(
+      oldHeight + STILL_PX
+    );
+    expect(
+      editor.t - saved.t,
+      "the editor takes over within one second of the saved badge"
+    ).toBeLessThan(1_000);
+  } finally {
+    try {
+      await attachMountedRewrite(page, "option growth hand-back frames", MARKER);
+    } finally {
+      await resetFakeModel();
+      await alice.close();
+    }
+  }
+});
 
 // SLOW(>=2s): pause a draft and hold the document room through the first visible saved wording.
 test("normal motion keeps decision placement on the first saved paint and editor hand-back", async ({

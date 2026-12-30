@@ -359,7 +359,7 @@ export function AskBody({
     slot: questionSlot,
   });
   const optionWording = original ?? placement.optionWording;
-  const optionsBox = useGrowingBox(!inBlock && drafting, drafting);
+  const optionsBox = useGrowingBox(!inBlock && drafting, !inBlock && drafting);
   const decisionQuestion =
     questionSlot === null ||
     (placement.wording === undefined && placement.savedQuestion === undefined)

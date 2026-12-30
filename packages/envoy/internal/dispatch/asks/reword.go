@@ -22,8 +22,7 @@ type Wording struct {
 	Urgency  string
 
 	// Rewrite is the model's rewording that the edit takes over. Its event tells nobody.
-	Rewrite       *model.AskRewriteEdit
-	BlockPrevious *model.AskEditPrevious
+	Rewrite *model.AskRewriteEdit
 
 	// Settled says that a settlement writes the words of the ask's block. The block index does
 	// not hold that block yet, so the ask's own block says that a document holds its links. The
@@ -75,9 +74,6 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	payload := model.NewAskEditEventPayload(ask.Wire(), previous, who, changes, current.scope)
 	if wording.Rewrite != nil {
 		payload.Rewrite, payload.Quiet = wording.Rewrite, true
-		if wording.BlockPrevious != nil {
-			payload.Previous = *wording.BlockPrevious
-		}
 	}
 	u.change(next)
 	return ask, u.handOut(ask, "ask.edited", who, payload, Event{stamps: true, facts: []*graphstore.Uncaused{&node}}), nil

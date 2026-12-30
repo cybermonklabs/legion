@@ -26,11 +26,13 @@ export class QuestionScroll {
     if (position === undefined) return;
     this.position = undefined;
     const { box, top, page } = position;
-    const missing = Math.ceil(top + box.clientHeight - box.scrollHeight);
-    if (missing > 0) {
-      const node = this.tail?.node ?? this.addTail(box, page);
-      node.style.height = `${node.offsetHeight + missing}px`;
-    }
+    const node = this.tail?.node ?? this.addTail(box, page);
+    // Give the spacer a full viewport so scrollHeight includes content shorter than the pane.
+    node.style.height = `${box.clientHeight}px`;
+    const naturalHeight = box.scrollHeight - node.offsetHeight;
+    const missing = Math.ceil(top + box.clientHeight - naturalHeight);
+    if (top > 0 && missing > 0) node.style.height = `${missing}px`;
+    else this.removeTail();
     putTheBoxAt(page ? null : box, top);
     this.anchoring.releaseAfterRendering();
   }
@@ -58,7 +60,8 @@ export class QuestionScroll {
     const tail = this.tail;
     if (
       tail !== undefined &&
-      tail.box.scrollHeight - tail.box.clientHeight - tail.box.scrollTop >= tail.node.offsetHeight
+      tail.box.scrollTop <=
+        Math.max(0, tail.box.scrollHeight - tail.node.offsetHeight - tail.box.clientHeight)
     ) {
       this.removeTail();
     }

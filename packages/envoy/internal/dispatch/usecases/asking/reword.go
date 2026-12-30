@@ -115,13 +115,12 @@ func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.O
 		if stored.Rewrite != nil && wording.Rewrite != nil {
 			record := *wording.Rewrite
 			record.BlockReceipt = &stored.Rewrite.Receipt
-			previous.Question = stored.Rewrite.Original
 			if record.Original == nil {
 				record.Original = &model.TextWording{
-					Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple,
+					Body: stored.Rewrite.Original, Options: previous.Options, Multiple: previous.Multiple,
 				}
 			}
-			wording.Rewrite, wording.BlockPrevious = &record, previous
+			wording.Rewrite = &record
 		}
 	}
 	written, event, err := asks.Reword(ctx, ledger.Asks, lock, ask.ID, wording, who)

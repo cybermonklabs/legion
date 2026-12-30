@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
 import { api } from "../../api/client";
+import { useModelDraft } from "../../api/model-draft";
 import type { Ask, AskRead, TextRewrite } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -488,5 +489,59 @@ test("every card of the ask on the page draws the draft of a run a press there s
     streams.readStream.mockRestore();
     rewriteAsk.mockRestore();
     getAsk.mockRestore();
+  }
+});
+
+test("a second accepted run keeps its draft while the first stream finishes on the same path", async () => {
+  const path = "/api/v1/asks/ask-1/rewrites/stream";
+  const firstRun = "2026-10-08T00:04:00Z";
+  const secondRun = "2026-10-08T00:06:00Z";
+  const firstRefresh = Promise.withResolvers<void>();
+  const streams = holdStreams();
+
+  function Reader({ run, id }: { run: string; id: string }) {
+    const draft = useModelDraft<{ body: string }>(
+      path,
+      run === firstRun ? () => firstRefresh.promise : undefined,
+      run
+    );
+    return <output data-testid={id}>{draft?.body ?? ""}</output>;
+  }
+
+  const cards = (second: boolean) => (
+    <>
+      <Reader id="old-run" run={firstRun} />
+      {second ? <Reader id="new-run" run={secondRun} /> : null}
+    </>
+  );
+  const { rerender, view } = renderCard(cards(false));
+  try {
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "The first run's words" })));
+    await waitFor(() =>
+      expect(screen.getByTestId("old-run")).toHaveTextContent("The first run's words")
+    );
+
+    rerender(cards(true));
+    await waitFor(() => expect(streams.reads.map((stream) => stream.path)).toEqual([path, path]));
+    expect(screen.getByTestId("new-run")).toBeEmptyDOMElement();
+    act(() => streams.reads[1]?.give(draftFrame({ body: "The second run's words" })));
+    await waitFor(() =>
+      expect(screen.getByTestId("new-run")).toHaveTextContent("The second run's words")
+    );
+
+    act(() => streams.reads[0]?.give(END_FRAME));
+    expect(screen.getByTestId("old-run")).toHaveTextContent("The first run's words");
+    firstRefresh.resolve();
+    await waitFor(() => expect(screen.getByTestId("old-run")).toBeEmptyDOMElement());
+    expect(screen.getByTestId("new-run")).toHaveTextContent("The second run's words");
+    act(() => streams.reads[1]?.give(draftFrame({ body: "The second run continues" })));
+    await waitFor(() =>
+      expect(screen.getByTestId("new-run")).toHaveTextContent("The second run continues")
+    );
+  } finally {
+    firstRefresh.resolve();
+    view.unmount();
+    streams.readStream.mockRestore();
   }
 });

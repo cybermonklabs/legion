@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -1358,6 +1359,60 @@ func TestARewriteOfADecisionBlockKeepsItsOptionLines(t *testing.T) {
 	}
 }
 
+func TestRewritePreservesTheHistoricalDecisionBlock(t *testing.T) {
+	t.Parallel()
+	options := []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}
+	for name, test := range map[string]struct{ markdown, question string }{
+		"plain": {"Ship the reviewer? We spin up the node.", "Ship the reviewer? We spin up the node."},
+		"link":  {"Ship the reviewer? See [the run](https://ci.test/runs/7)", "Ship the reviewer? See the run"},
+		"bold":  {"Ship the **reviewer** today?", "Ship the reviewer today?"},
+		"code":  {"Ship the `reviewer` today?", "Ship the reviewer today?"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body := "Ship it today or wait for a fix?"
+			if name == "link" {
+				body += " See [the run](https://ci.test/runs/7)"
+			}
+			rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
+				Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, body, false, options...)},
+			})
+			id := rig.UploadBlock("# Rollout\n\nThe plan for the rollout.\n\n:::ask{#rewrite-review urgency=\"med\"}\n" + test.markdown +
+				"\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n")
+			var cut time.Time
+			if err := rig.Database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&cut); err != nil {
+				t.Fatal(err)
+			}
+			read := func(when string) {
+				t.Helper()
+				response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/asks/"+id+"?as_of="+url.QueryEscape(cut.UTC().Format(time.RFC3339Nano)), nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s: historical GET returned %d: %s", when, response.Code, response.Body)
+				}
+				absent := strings.Split(response.Header().Get("Dispatch-As-Of-Absent"), ",")
+				for _, field := range []string{"/ask/question", "/ask/options", "/ask/multiple", "/ask/urgency"} {
+					if slices.Contains(absent, field) {
+						t.Errorf("%s: historical GET marked %s absent", when, field)
+					}
+				}
+				ask := apitest.DecodeBody[struct {
+					Ask struct {
+						Question string            `json:"question"`
+						Options  []model.AskOption `json:"options"`
+					} `json:"ask"`
+				}](t, response).Ask
+				if ask.Question != test.question || len(ask.Options) != 2 || ask.Options[0].Label != "Ship it" || ask.Options[1].Label != "Do not file" {
+					t.Errorf("%s: historical GET read question %q with options %+v", when, ask.Question, ask.Options)
+				}
+			}
+			read("before the Rewrite")
+			rig.Rewrite(id)
+			rig.WaitRewrite(id, model.RewriteRewritten)
+			read("after the Rewrite")
+		})
+	}
+}
+
 // A person's Rewrite of a decision block whose question holds a link and a picture reads the
 // question as the document holds it, in markdown, and writes the rewrite back as markdown: the
 // document's new version keeps the picture and the link, and the row takes the plain text. A
@@ -1422,7 +1477,7 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 			if err := json.Unmarshal(raw, &receipt); err != nil {
 				t.Fatalf("read saved block receipt: %v", err)
 			}
-			if previous != asked || receipt.Saved != test.body || receipt.BlockID != "rewrite-review" ||
+			if previous != "Ship the reviewer? See the run" || receipt.Saved != test.body || receipt.BlockID != "rewrite-review" ||
 				!receipt.RunAt.Equal(start.Rewrite.At) || receipt.Snapshot == "" || receipt.Unchanged != (name == "unchanged") {
 				t.Fatalf("edit previous %q, receipt %+v, accepted start %s", previous, receipt, start.Rewrite.At)
 			}
