@@ -393,8 +393,6 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, locks []turnLock, 
 	case err == nil:
 		return nil
 	case ctx.Err() != nil:
-	case cancelRequested(err):
-		return errTurnBusy
 	case limited && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
 		return w.expired(locks[0])
 	}
