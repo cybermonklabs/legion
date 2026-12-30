@@ -151,7 +151,7 @@ func TestTheRecipientsOfAnEventInAPayloadFormNotReadHereAreRefused(t *testing.T)
 		"a declared wait in another form":   {model.Event{Type: "workflow.wait.declared", Payload: json.RawMessage(`{"ask_id":"a-1"}`)}, true},
 		"a declared type that names nobody": {model.Event{Type: "workflow.wait.acknowledged", Payload: model.WorkflowWaitAcknowledgedEventPayload{WaitID: "w-1"}}, false},
 	} {
-		err := api.ServerAddRecordedWriteRecipientsForTest(new(core.Server), t.Context(), tc.event, func(recipient model.WriteRecipient) {
+		err := new(core.Server).AddRecordedWriteRecipients(t.Context(), tc.event, func(recipient model.WriteRecipient) {
 			t.Errorf("%s: named the recipient %+v", name, recipient)
 		})
 		if (err != nil) != tc.refused {
