@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -349,43 +351,144 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 }
 
 func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
+	const (
+		owner      = claim.RoleImplementer
+		taskKey    = "default/build"
+		branch     = "legion/LEGION-2604"
+		branchHead = "0123456789abcdef0123456789abcdef01234567"
+		work       = "Finish the decoder's cancellation handling."
+	)
 	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
 	until := time.Now().Add(time.Hour)
 	root := record.Issue{Key: builderLingeringRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: builderLingeringRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done",
 		Rank: "U", LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
 	parent := root.Key
-	r.put(root, record.Issue{Key: builderMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	child := record.Issue{Key: builderMember, Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
 		Project: builderProject, Tree: root.Key, Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "V"})
+		Status: "in_progress", Rank: "V"}
+	r.put(root, child)
 	r.openTree(root.Key)
-	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleArchitect), r.suspended(root.Key, builderMember, claim.RoleImplementer))
+	onTheClaimsStore(r.sup, r.st, false)
+	r.sup.deps.TaskClaim = r.st.HasTaskClaim
+	r.sup.deps.TaskProcessHeld = r.st.TaskProcessHeld
+	r.sup.deps.TaskSessionOwed = r.st.TaskSessionOwed
+	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleArchitect), r.suspended(root.Key, child.Key, owner))
 	for _, role := range others {
-		r.admitClaims(r.suspended(root.Key, builderMember, role))
+		r.admitClaims(r.suspended(root.Key, child.Key, role))
 	}
 	r.restoreClaims()
 
-	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
-	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
-		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
-	r.apply("tick-after-the-readmission", intake.ControllerTick{})
-	r.run()
-	r.boot(builderMember, claim.RoleImplementer)
-	for _, role := range others {
-		if resumed := len(resumesOf(r.rt, r.token(builderMember, role))); resumed != 1 {
-			r.t.Fatalf("the re-admission resumed the child's %s %d times, want its session brought back once by its own start", role, resumed)
+	childRead := make(chan struct{}, 1)
+	r.admission.UseTaskReader(func(issue string) {
+		if issue == child.Key {
+			select {
+			case childRead <- struct{}{}:
+			default:
+			}
 		}
-		r.boot(builderMember, role)
+	})
+	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
+	move := root.LastDispatchSeq + 1
+	r.apply("todo-again", asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{
+		Key: root.Key, ResolvedRepo: root.Repo, Seq: move, Type: "issue.updated",
+		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true,
+	}))
+	r.apply("tick-after-the-readmission", intake.ControllerTick{})
+	if got := readIssue(r.t, r.pool, root.Key); got == nil || got.Generation != root.Generation+1 || got.ReadmittedSeq != move {
+		r.t.Fatalf("root after the move to Todo = %+v, want generation %d re-admitted at revision %d", got, root.Generation+1, move)
+	}
+	if got := readIssue(r.t, r.pool, child.Key); got == nil || got.Tree != root.Key || got.Phase != child.Phase {
+		r.t.Fatalf("returning child = %+v, want it still %s under %s", got, child.Phase, root.Key)
+	}
+	select {
+	case <-childRead:
+	default:
+		r.t.Fatalf("readmission did not request a current task read for %s", child.Key)
 	}
 
-	want := resumeTaskOf(r.t, r.pool, r.engine, builderMember)
-	resume := r.heldTask(builderMember, claim.RoleImplementer)
-	if !implementerStartHolds(resume.Task, want, claim.IssueBranch(builderMember)) {
-		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q with its branch preparation", resume, want)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutSlot(ctx, tx, record.Slot{Issue: child.Key, Index: 1, AdmittedAt: time.Now()})
+	}); err != nil {
+		r.t.Fatalf("record native admission of the active child: %v", err)
 	}
-	r.wantSent(builderMember, claim.RoleImplementer, resume.ID)
+	pull := dispatch.WorkflowPull{Repository: child.Repo, Number: 17, Head: branchHead, State: "open", Base: child.DefaultBranch}
+	definition := dispatch.WorkflowTask{ID: "build", Role: string(owner), Agent: string(owner), Type: "implementation",
+		Text: work + " Continue on branch " + branch + ".", Repository: pull.Repository, PullRequest: pull.Number}
+	board := newReadmitTaskBoard(builderProject)
+	board.placement = report.Placement{Workspace: "issue", PlaceKey: child.Key, Repository: pull.Repository, Revision: pull.Head, PullRequest: pull.Number}
+	workflow := &workflowRuntime{pool: r.pool, bootStore: r.st, dispatch: board, dispatchProject: builderProject,
+		projectID: "legion", outbox: r.runner, log: quietLogger()}
+	snapshot := dispatch.WorkflowSnapshot{Issue: child.Key, Project: builderProject, Open: true, Status: child.Status, Revision: 1,
+		Parent: &dispatch.WorkflowTaskReference{Issue: root.Key}, Admission: dispatch.WorkflowAdmission{Eligible: true},
+		Plan: &dispatch.WorkflowPlan{Source: "default", Tasks: []dispatch.WorkflowTask{
+			{ID: "plan", Role: string(claim.RolePlanner)}, definition, {ID: "test", Role: string(claim.RoleTester), Needs: []string{definition.ID}},
+		}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "plan", Key: "default/plan", Role: string(claim.RolePlanner), CompletedWithoutCommit: true},
+			{ID: definition.ID, Key: taskKey, Role: definition.Role, Ready: true, ReadinessRevision: 1},
+			{ID: "test", Key: "default/test", Role: string(claim.RoleTester)},
+		},
+		PullRequests: []dispatch.WorkflowPull{pull},
+	}
+	reconcile := func(stage string) {
+		r.t.Helper()
+		if err := workflow.applyTaskSnapshot(r.ctx, snapshot, nil, nil); err != nil {
+			r.t.Fatalf("%s: %v", stage, err)
+		}
+		r.settle()
+	}
+	reconcile("take the ready task")
+	grants := board.granted()
+	if len(grants) != 1 || len(r.rt.CallsOf("Spawn"))+len(r.rt.CallsOf("Resume")) != 0 {
+		r.t.Fatalf("the ready snapshot gave %d grants, %d spawns and %d resumes, want one grant and no process before launch authority",
+			len(grants), len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume")))
+	}
+	team, err := r.st.TaskTeamRun(r.ctx, child.Key)
+	if err != nil || team == "" {
+		r.t.Fatalf("read the child's task team: %q, %v", team, err)
+	}
+	snapshot.Revision++
+	snapshot.Tasks[1] = dispatch.WorkflowTaskSlot{ID: definition.ID, Key: taskKey, Role: definition.Role,
+		TeamRun: team, Attempt: grants[0], LaunchReady: true, ReadinessRevision: snapshot.Revision}
+	snapshot.Attempts = []dispatch.WorkflowAttempt{{
+		ID: grants[0], Task: definition.ID, TaskKey: taskKey, TeamRun: team, Definition: definition, Current: true,
+	}}
+	reconcile("start the confirmed task")
+	identity := claim.TaskLaunch{Issue: child.Key, Task: taskKey, Attempt: grants[0], Launch: 1}
+	launch, err := r.st.ReadTaskLaunch(r.ctx, identity, team)
+	worker := r.token(child.Key, owner)
+	if err != nil || launch.Claim != worker || launch.ProcessLocator == nil || launch.BindingID == "" {
+		r.t.Fatalf("launch of the child's implementation = %+v (%v), want a bound process for %s", launch, err, worker)
+	}
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: identity.Launch, BindingID: launch.BindingID, Placement: &board.placement}}
+	r.boot(child.Key, owner)
+	reconcile("deliver to the ready implementer")
+	reconcile("reconcile the same authorized attempt again")
+
+	resume := r.heldTask(child.Key, owner)
+	if resume.TaskLaunch == nil || *resume.TaskLaunch != identity || resume.TaskLaunchProof != launch.TaskLaunchProof {
+		r.t.Fatalf("the implementer holds %+v, want task %+v under binding %s", resume, identity, launch.BindingID)
+	}
+	r.wantSent(child.Key, owner, launch.BindingID)
+	for _, prompt := range r.workers[worker].Prompts() {
+		for _, want := range []string{work, branch, pull.Repository, pull.Head, fmt.Sprintf("#%d", pull.Number)} {
+			if !strings.Contains(prompt.Message, want) {
+				r.t.Errorf("the implementer's task omitted %q: %s", want, prompt.Message)
+			}
+		}
+	}
+	restored, _ := builderSession(child.Key, owner)
+	bound, err := r.st.ReadTaskLaunch(r.ctx, identity, team)
+	if err != nil || bound.Session != restored {
+		r.t.Fatalf("the task launch bound session %q (%v), want the retained session %q", bound.Session, err, restored)
+	}
+	if resumes := resumesOf(r.rt, worker); len(resumes) != 1 || len(r.rt.CallsOf("Resume")) != 1 || len(r.rt.CallsOf("Spawn")) != 0 {
+		r.t.Fatalf("the child resumed its implementer %d times, resumed %d processes and spawned %d, want only the implementer's one resume",
+			len(resumes), len(r.rt.CallsOf("Resume")), len(r.rt.CallsOf("Spawn")))
+	}
 	for _, role := range others {
-		r.wantNothingSent(builderMember, role)
+		r.wantNothingSent(child.Key, role)
 	}
 }
 
