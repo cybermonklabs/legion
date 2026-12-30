@@ -119,7 +119,7 @@ func TestAnUnboundReceivableReadMakesARetryWaitForANewOldBuildBinding(t *testing
 	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: rig.consumer, DeliverSubject: subject, FilterSubject: consumerFilterAll,
 		AckPolicy: natsgo.AckExplicitPolicy, AckWait: consumerAckWait, MaxAckPending: consumerMaxAckPending,
-		MaxDeliver: durableMaxDeliver, InactiveThreshold: consumerInactiveThreshold,
+		MaxDeliver: -1, InactiveThreshold: consumerInactiveThreshold,
 	}); err != nil {
 		t.Fatalf("create the old build's durable: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestAnEndedTermsAcceptedResubscriptionCannotKeepTheDurableBound(t *testing.
 			if err != nil {
 				t.Fatalf("prepare the first receive term: %v", err)
 			}
-			if err := rig.receiver.begin(t.Context(), info.Name, info.Config.DeliverSubject, 0, rig.lease.Status().Term, nil); err != nil {
+			if err := rig.receiver.begin(t.Context(), info.Config.DeliverSubject, 0, rig.lease.Status().Term, nil); err != nil {
 				t.Fatalf("begin the first receive term: %v", err)
 			}
 			term := rig.term()
@@ -250,7 +250,7 @@ func TestAStopThatWinsALeaveKeepsNoEvidenceOfTheOldBuildsBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare the receive term: %v", err)
 	}
-	if err := rig.receiver.begin(t.Context(), info.Name, info.Config.DeliverSubject, 0, rig.lease.Status().Term, nil); err != nil {
+	if err := rig.receiver.begin(t.Context(), info.Config.DeliverSubject, 0, rig.lease.Status().Term, nil); err != nil {
 		t.Fatalf("begin the receive term: %v", err)
 	}
 	old := connectReleasedBuild(t, uri, rig.consumer, "")
