@@ -95,6 +95,11 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 		},
 	}
 	change(s, shifts)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(s.logs.String())
+		}
+	})
 	go func() {
 		ended <- runOn(ctx, address, shifts, slog.New(slog.NewJSONHandler(s.logs, nil)))
 	}()
@@ -104,6 +109,24 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 	})
 	awaitReady(t, s.base, http.StatusOK)
 	return s
+}
+
+// loses closes a connection that takes calls, and returns once the hub has dropped it. Until then the hub can
+// give it a request, and that one is never answered: its caller has to ask again.
+func (s *service) loses(t *testing.T, calls *nats.Conn) {
+	t.Helper()
+	id, err := calls.GetClientID()
+	require.NoError(t, err)
+	takers := func() (string, bool) {
+		listed := fmt.Sprint(testnats.Subscriptions(t, s.admin, native.RoleServicePrefix+native.RoleCallVerbClaim+".x"))
+		return listed, !strings.Contains(listed, fmt.Sprintf("(connection %d)", id))
+	}
+	listed, gone := takers()
+	require.False(t, gone, "the connection takes no calls: %s", listed)
+	calls.Close()
+	_, gone = takers()
+	t.Logf("at the first look the hub still listed the closed connection: %t", !gone)
+	testwait.Until(t, "the hub to drop the closed connection", takers)
 }
 
 func (s *service) ask(t *testing.T, subject, replies string, scope *native.CanonicalScope, request []byte) []byte {
@@ -475,9 +498,9 @@ func TestAShiftFollowsAlsoWhenItsFirstPassIsLong(t *testing.T) {
 	require.Equal(t, p.epoch, p.claim(t, "ses_holder", acme, &acme).HolderEpoch, p.logs.String())
 }
 
-var loseOne = map[string]func(p *heldPass){
-	"the calls":  func(p *heldPass) { p.calls.Close() },
-	"the stores": func(p *heldPass) { p.first.Close() },
+var loseOne = map[string]func(t *testing.T, p *heldPass){
+	"the calls":  func(t *testing.T, p *heldPass) { p.loses(t, p.calls) },
+	"the stores": func(_ *testing.T, p *heldPass) { p.first.Close() },
 }
 
 func TestAFirstPassEndsWithTheConnectionsThatServedBeside(t *testing.T) {
@@ -487,7 +510,7 @@ func TestAFirstPassEndsWithTheConnectionsThatServedBeside(t *testing.T) {
 			t.Parallel()
 			p := startHeldPass(t, 16*time.Second)
 			testwait.Receive(t, "the first pass of the next shift", p.cut)
-			lose(p)
+			lose(t, p)
 			testwait.Eventually(t, "the end of the pass", func() bool {
 				return strings.Contains(p.logs.String(), "the first pass on a new connection was not whole")
 			})
@@ -509,7 +532,7 @@ func TestNobodyWaitsForAPassAfterAConnectionWasLost(t *testing.T) {
 			t.Parallel()
 			p := startHeldPass(t, time.Hour)
 			lost := time.Now()
-			lose(p)
+			lose(t, p)
 			awaitReady(t, p.base, http.StatusOK)
 			require.Equal(t, p.epoch, p.holds(t, "ses_holder"), p.logs.String())
 			require.Less(t, time.Since(lost), firstPass/2, "the callers waited until the pass of the next shift was cut")
@@ -556,7 +579,7 @@ func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {
 	})
 	listener := newStandIn(t, s.url, accepted())
 	s.holds(t, "ses_holder")
-	first.Close()
+	s.loses(t, first)
 	awaitReady(t, s.base, http.StatusOK)
 	acme := named("ACME")
 	require.Equal(t, native.RoleClaimResultUnavailable, s.claim(t, "ses_holder", acme, &acme).Result, s.logs.String())

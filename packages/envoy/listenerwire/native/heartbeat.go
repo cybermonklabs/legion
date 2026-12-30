@@ -27,17 +27,18 @@ type HeartbeatMailRequest struct {
 	AtHost    map[string]uint64
 }
 
-// HeartbeatMail is known mail with every field except RetryAfterMs, or unknown mail with RetryAfterMs alone.
-// ListSeq is nil where no list is in force; Newest counts from 0 for each session's mailbox. ListRead is true
-// where fan-out copies by the list in ListSeq: only then is the list sure to have stood when the library sent
-// this heartbeat.
-// A mailbox absent from Newest is no longer read; the library forgets its number and drops its copies
-// that the host does not have yet.
+// HeartbeatMail is known mail or unknown mail with RetryAfterMs and optional GapsFull. ListWrite is the id
+// of the list in ListSeq, empty exactly where ListSeq is nil. Newest counts from 0 in each mailbox.
+// ListRead says fan-out read that number and id. Only with the library's own list and Gaps false does
+// this heartbeat confirm the list stood when sent. Unknown's GapsFull means the record has no room for
+// another gap, so its recorded gaps can be read and confirmed before the list is answered.
+// A mailbox absent from Newest is no longer read; its number and copies not yet at the host are dropped.
 type HeartbeatMail struct {
 	State          string
 	MailboxID      string
 	LogID          string
 	ListSeq        *uint64
+	ListWrite      string
 	ListRead       bool
 	Newest         map[string]uint64
 	TakenOff       map[string][]string
@@ -45,6 +46,7 @@ type HeartbeatMail struct {
 	GivenAgain     bool
 	ReplacesWanted bool
 	RetryAfterMs   uint64
+	GapsFull       bool
 }
 
 // HeartbeatRefusal is a refusal, with RetryAfterMs, at least 1, where its Code is unavailable and only
@@ -108,8 +110,8 @@ func (r *recordReader) heartbeatMailRequest() *HeartbeatMailRequest {
 		mail.AtHost = mailboxesOf(r, "at_host", func(members *recordReader, session string) uint64 {
 			return members.integerWithin(session, 1, JSONSequenceMax)
 		})
-		if len(mail.AtHost) > HeartbeatMailMaxMailboxes {
-			r.fail("at_host names more than %d mailboxes", HeartbeatMailMaxMailboxes)
+		if len(mail.AtHost) > SessionMaxMailboxes {
+			r.fail("at_host names more than %d mailboxes", SessionMaxMailboxes)
 		}
 	}
 	return mail
@@ -123,11 +125,18 @@ func (r *recordReader) heartbeatMail() *HeartbeatMail {
 	switch mail.State {
 	case HeartbeatMailStateUnknown:
 		mail.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
+		mail.GapsFull = r.gapsFull()
 	case HeartbeatMailStateKnown:
 		mail.MailboxID, mail.LogID = r.storeID("mailbox_id"), r.storeID("log_id")
 		if !isJSONNull(r.fields["list_seq"]) {
 			seq := r.integerWithin("list_seq", 1, JSONSequenceMax)
 			mail.ListSeq = &seq
+		}
+		if !isJSONNull(r.fields["list_write"]) {
+			mail.ListWrite = r.hexID("list_write")
+		}
+		if isJSONNull(r.fields["list_seq"]) != isJSONNull(r.fields["list_write"]) {
+			r.fail("only one of list_seq and list_write is null")
 		}
 		mail.ListRead = r.boolean("list_read")
 		mail.Newest = mailboxesOf(r, "newest", func(newest *recordReader, session string) uint64 {
@@ -139,28 +148,34 @@ func (r *recordReader) heartbeatMail() *HeartbeatMail {
 	return mail
 }
 
-func (m HeartbeatMailRequest) object() *jsonObject {
-	o := newJSONObject()
+func (m HeartbeatMailRequest) object() *markObject {
+	o := newMarkObject()
 	if m.MailboxID != "" {
 		o.text("mailbox_id", m.MailboxID)
 	}
 	if m.AtHost != nil {
-		o.object("at_host", mapObject(m.AtHost, func(o *jsonObject, session string, seq uint64) { o.number(session, seq) }))
+		o.object("at_host", mapObject(m.AtHost, func(o *markObject, session string, seq uint64) { o.number(session, seq) }))
 	}
 	return o
 }
 
-func (m HeartbeatMail) object() (*jsonObject, error) {
-	o := newJSONObject().text("state", m.State)
+func (m HeartbeatMail) object() (*markObject, error) {
+	o := newMarkObject().text("state", m.State)
 	switch m.State {
 	case HeartbeatMailStateUnknown:
-		if m.MailboxID != "" || m.LogID != "" || m.ListSeq != nil || m.ListRead || m.Newest != nil || m.TakenOff != nil || m.Gaps || m.GivenAgain || m.ReplacesWanted {
+		if m.MailboxID != "" || m.LogID != "" || m.ListSeq != nil || m.ListWrite != "" || m.ListRead || m.Newest != nil || m.TakenOff != nil || m.Gaps || m.GivenAgain || m.ReplacesWanted {
 			return nil, fmt.Errorf("native: heartbeat answer: known fields beside mail state unknown")
 		}
 		o.number("retry_after_ms", m.RetryAfterMs)
+		if m.GapsFull {
+			o.boolean("gaps_full", true)
+		}
 	case HeartbeatMailStateKnown:
 		if m.RetryAfterMs != 0 {
 			return nil, fmt.Errorf("native: heartbeat answer: retry_after_ms beside mail state known")
+		}
+		if m.GapsFull {
+			return nil, fmt.Errorf("native: heartbeat answer: gaps_full beside mail state known")
 		}
 		o.text("mailbox_id", m.MailboxID).text("log_id", m.LogID)
 		if m.ListSeq == nil {
@@ -168,9 +183,14 @@ func (m HeartbeatMail) object() (*jsonObject, error) {
 		} else {
 			o.number("list_seq", *m.ListSeq)
 		}
+		if m.ListWrite == "" {
+			o.raw("list_write", []byte("null"))
+		} else {
+			o.text("list_write", m.ListWrite)
+		}
 		o.boolean("list_read", m.ListRead).
-			object("newest", mapObject(m.Newest, func(o *jsonObject, session string, seq uint64) { o.number(session, seq) })).
-			object("taken_off", mapObject(m.TakenOff, func(o *jsonObject, reason string, topics []string) { o.texts(reason, topics) })).
+			object("newest", mapObject(m.Newest, func(o *markObject, session string, seq uint64) { o.number(session, seq) })).
+			object("taken_off", mapObject(m.TakenOff, func(o *markObject, reason string, topics []string) { o.texts(reason, topics) })).
 			boolean("gaps", m.Gaps).boolean("given_again", m.GivenAgain).boolean("replaces_wanted", m.ReplacesWanted)
 	}
 	return o, nil
@@ -276,9 +296,9 @@ func EncodeHeartbeatAnswer(answer HeartbeatAnswer) ([]byte, error) {
 	if answer.MailFault != "" || (answer.Mail != nil && (answer.Presence == "" || answer.Refusal != nil)) {
 		return nil, fmt.Errorf("native: heartbeat answer: mail fault or mail without presence")
 	}
-	o := newJSONObject().text("request_id", answer.RequestID)
+	o := newMarkObject().text("request_id", answer.RequestID)
 	if answer.Presence != "" {
-		result := newJSONObject().text("presence", string(answer.Presence))
+		result := newMarkObject().text("presence", string(answer.Presence))
 		if answer.Mail != nil {
 			mail, err := answer.Mail.object()
 			if err != nil {
@@ -295,7 +315,7 @@ func EncodeHeartbeatAnswer(answer HeartbeatAnswer) ([]byte, error) {
 		if refusal.Code != HeartbeatRefusalUnavailable && refusal.RetryAfterMs != 0 {
 			return nil, fmt.Errorf("native: heartbeat answer: retry_after_ms beside the code %s", refusal.Code)
 		}
-		reason := newJSONObject().text("code", string(refusal.Code))
+		reason := newMarkObject().text("code", string(refusal.Code))
 		if refusal.RetryAfterMs != 0 {
 			reason.number("retry_after_ms", refusal.RetryAfterMs)
 		}

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -79,6 +78,7 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
+	natsTries        bus.StartTries
 	natsClient       *bus.Client
 	replyPath        *bus.ReplyPath
 	outboxLaneWindow int

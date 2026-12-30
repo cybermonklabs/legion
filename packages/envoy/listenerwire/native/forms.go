@@ -66,7 +66,7 @@ func (r *recordReader) uintTexts(key string, max int, least uint64) []uint64 {
 }
 
 func writeUintTexts(values []uint64) []byte {
-	return jsonList(values, func(n uint64) []byte { return appendJSONString(nil, strconv.FormatUint(n, 10)) })
+	return markList(values, func(n uint64) []byte { return appendJSONString(nil, strconv.FormatUint(n, 10)) })
 }
 
 func (r *recordReader) holds(key, word string) bool {
@@ -114,7 +114,7 @@ func (r *recordReader) mentions(key string, max int) map[string]string {
 }
 
 func writeMentions(mentions map[string]string) []byte {
-	object := newJSONObject()
+	object := newMarkObject()
 	for _, session := range slices.Sorted(maps.Keys(mentions)) {
 		object.text(session, mentions[session])
 	}

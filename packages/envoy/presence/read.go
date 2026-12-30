@@ -165,13 +165,14 @@ func apiPrefix(options jetstream.JetStreamOptions) string {
 }
 
 type streamInfoPage struct {
-	Error   *jetstream.APIError `json:"error"`
-	Total   int                 `json:"total"`
-	Offset  int                 `json:"offset"`
-	Limit   int                 `json:"limit"`
-	Cluster *struct {
-		Leader string `json:"leader"`
-	} `json:"cluster"`
+	Error   *jetstream.APIError    `json:"error"`
+	Total   int                    `json:"total"`
+	Offset  int                    `json:"offset"`
+	Limit   int                    `json:"limit"`
+	Cluster *jetstream.ClusterInfo `json:"cluster"`
+	Config  struct {
+		Copies int `json:"num_replicas"`
+	} `json:"config"`
 	State struct {
 		streamState
 		Subjects map[string]uint64 `json:"subjects"`
@@ -183,7 +184,10 @@ type streamState struct {
 	LastSeq  uint64 `json:"last_seq"`
 }
 
-var errNoLeader = errors.New("a page of the presence stream's info names no leader")
+var (
+	errNoLeader  = errors.New("a page of the presence stream's info names no leader")
+	errNotLeader = errors.New("a server that does not lead the presence stream answered a page of its info")
+)
 
 func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byte) (streamInfoPage, error) {
 	reply, err := conn.RequestWithContext(ctx, request, body)
@@ -200,6 +204,8 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 		return streamInfoPage{}, page.Error
 	case page.Cluster == nil || page.Cluster.Leader == "":
 		return streamInfoPage{}, errNoLeader
+	case page.Config.Copies > 1 && page.Cluster.LeaderSince == nil || slices.ContainsFunc(page.Cluster.Replicas, func(peer *jetstream.PeerInfo) bool { return peer.Name == page.Cluster.Leader }):
+		return streamInfoPage{}, errNotLeader
 	}
 	return page, nil
 }

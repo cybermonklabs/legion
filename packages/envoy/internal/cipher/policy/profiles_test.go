@@ -110,9 +110,9 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 		{"a scope twice", `{"name": "GOOGLE_READ", "google": {"scopes": ["cloud-platform", "cloud-platform"]}}`, "google.scopes[1]", []string{"twice"}},
 		{"github and google together", `{"name": "GITHUB_WRITE", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}}, "google": {"scopes": ["cloud-platform"]}}`, "github and google", []string{"both"}},
 		{"a proxy string naming no kind of the file", adminPAT(`"gcs"`), "proxy", []string{`kind "gcs"`, "do not declare"}},
-		{"a proxy block of no kind, which the kinds replaced", adminPAT(`{"hosts": ["api.github.com"]}`), "proxy", []string{"no longer read", "kinds", "GITHUB_ADMIN_PAT", "proxy=<kind>"}},
-		{"an aws proxy block, which the kinds replaced", adminPAT(`{"hosts": ["sts.amazonaws.com"], "kind": "aws"}`), "proxy", []string{"no longer read", "kinds"}},
-		{"a judged proxy block of a profile of another source", `{"name": "GITHUB_ADMIN_READ", "source": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "judge": 300}}`, "proxy", []string{"no longer read", "the source, GITHUB_ADMIN_PAT"}},
+		{"a legacy proxy block with no hosts", `{"name":"EXAMPLE_TOKEN","proxy":{"headers":["Authorization"]}}`, "proxy.hosts", []string{"required"}},
+		{"an aws proxy block whose host includes a scheme", `{"name":"EXAMPLE_TOKEN","proxy":{"hosts":["https://api.example.test"],"kind":"aws"}}`, "proxy.hosts[0]", []string{"holds a scheme"}},
+		{"a judged proxy block of a profile of another source", `{"name":"EXAMPLE_READ","source":"EXAMPLE_TOKEN","proxy":{"hosts":["api.example.test"],"judge":300}}`, "proxy.judge", []string{policy.TagJudge + " tag", "the source, EXAMPLE_TOKEN"}},
 		{"a dpop block with no hosts", minted(`{"headers": ["x-api-key"], "kind": "dpop"}`), "proxy.hosts", []string{"required"}},
 		{"a dpop block with an empty hosts list", minted(`{"hosts": [], "kind": "dpop"}`), "proxy.hosts", []string{"required"}},
 		{"a dpop host with a scheme", minted(`{"hosts": ["dispatch.example.com", "https://github.com"], "kind": "dpop"}`), "proxy.hosts[1]", []string{"holds a scheme"}},
@@ -882,4 +882,70 @@ func TestLegionStatusOperationRequiresTheExactStatusPath(t *testing.T) {
 			t.Errorf("ParseProfiles accepted a status allow row with %s", name)
 		}
 	}
+}
+
+func TestParseProfilesWithLegacyBlockAndNamedKind(t *testing.T) {
+	t.Parallel()
+	const (
+		block  = `{"hosts":["legacy.example.test"],"headers":["Authorization"],"allow":[{"method":"GET","pathPrefix":"/v1/"}]}`
+		legacy = `{"name":"AUTO_TOKEN","proxy":` + block + `}`
+		named  = `{"name":"KUBE_READ_TOKEN","proxy":"kuberead"}`
+		kinds  = `[{"name":"kuberead","hosts":["kube.example.test"],"ways":["swap"],"allow":[{"method":"GET","pathPrefix":"/api/"}]}]`
+	)
+	var legacyDigest string
+	if !t.Run("legacy_only", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(legacy)))
+		if err != nil {
+			t.Fatalf("ParseProfiles with AUTO_TOKEN alone: %v", err)
+		}
+		legacyDigest = profiles.Digest("AUTO_TOKEN")
+		if legacyDigest == "" || profiles.LegacyProxy("AUTO_TOKEN") == nil {
+			t.Fatal("AUTO_TOKEN did not load as a legacy proxy block with a digest")
+		}
+	}) {
+		return
+	}
+	t.Run("named_kind_only", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, named)))
+		if err != nil {
+			t.Fatalf("ParseProfiles with kuberead alone: %v", err)
+		}
+		if p := profiles.Lookup("KUBE_READ_TOKEN"); p == nil || p.ProxyKind != "kuberead" {
+			t.Fatalf("Lookup(KUBE_READ_TOKEN) = %+v; want a profile behind kuberead", p)
+		}
+	})
+	t.Run("mixed_file", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, named, legacy)))
+		if err != nil {
+			t.Fatalf("ParseProfiles with kuberead and AUTO_TOKEN together: %v", err)
+		}
+		if got := profiles.Digest("AUTO_TOKEN"); got != legacyDigest {
+			t.Errorf("Digest(AUTO_TOKEN) in the mixed file = %q; want the legacy-only digest %q", got, legacyDigest)
+		}
+		if p := profiles.Lookup("KUBE_READ_TOKEN"); p == nil || p.ProxyKind != "kuberead" {
+			t.Errorf("Lookup(KUBE_READ_TOKEN) in the mixed file = %+v; want a profile behind kuberead", p)
+		}
+		if err := proxyrules.Validate(profiles.FileRules()); err != nil {
+			t.Errorf("the mixed file produced invalid proxy rules: %v", err)
+		}
+	})
+	for _, row := range []struct {
+		name, entry string
+	}{
+		{"block_then_name", `{"name":"AUTO_TOKEN","proxy":` + block + `,"proxy":"kuberead"}`},
+		{"name_then_block", `{"name":"AUTO_TOKEN","proxy":"kuberead","proxy":` + block + `}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, row.entry)))
+			if err == nil || !strings.Contains(err.Error(), "proxy") {
+				t.Fatalf("ParseProfiles with both proxy forms on AUTO_TOKEN = %v; want a refusal naming proxy", err)
+			}
+		})
+	}
+	t.Run("declared_kind_collides_with_legacy_kind", func(t *testing.T) {
+		const collision = `{"name":"KUBEREAD","proxy":` + block + `}`
+		if _, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, named, collision))); err == nil {
+			t.Fatal("ParseProfiles accepted KUBEREAD's legacy block with a declared kind of the same name, kuberead")
+		}
+	})
 }
