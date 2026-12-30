@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -22,12 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -147,9 +145,6 @@ func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.
 			if !changeKey {
 				startListenerDelivery(t, rig.deps)
 			}
-			const origin = "https://dispatch.example"
-			const path = "/api/v2/session-moves"
-			const sandbox = "019a0000-1234-7000-8000-000000000003"
 			first, next := rig.caller, rig.caller
 			if changeKey {
 				next = ciphertokentest.NewCaller(t)
@@ -205,25 +200,22 @@ func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.
 				rig.broker.Says(reservingToken, person)
 				proof = readProof(register(next, reservingToken, machineProof))
 			}
-			handler, account := dispatchsListener(t, rig.deps, rig.routes)
-			listener := httptest.NewServer(handler)
-			t.Cleanup(listener.Close)
-			verifier := listenerBrokerTokensOver(t, rig.broker.Server.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
-				o.Origins = []string{origin}
-			}).verifier.Load()
-			dispatch := roleRouteDispatchMux(t, migratedDispatchDatabase(t), listener.URL, rig.deps.client, func(in *dispatchapi.DepsInput) {
-				presentAccountToken(in, account)
-				in.BrokerTokens = verifier
-				in.SessionMoveConsumers = []core.ServiceSubject{{Subject: "system:serviceaccount:agent-sessions:watch"}}
-			})
-			body := mustJSON(t, map[string]string{"sandbox_uid": sandbox, "registration_proof": proof})
-			signed := next.Signed(t, http.MethodPost, origin+path, reservingToken)
-			req := httptest.NewRequest(http.MethodPost, origin+path, strings.NewReader(string(body)))
-			req.Header = signed.Header.Clone()
-			req.Header.Set("Content-Type", "application/json")
+			handler, token := listenerForDispatch(t, rig.deps, rig.routes)
+			req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+"?view="+listenerwire.LiveMoveRegistrationView, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
 			answer := httptest.NewRecorder()
-			dispatch.ServeHTTP(answer, req)
-			requireStatus(t, answer, http.StatusCreated, "the source's proof reserves its move")
+			handler.ServeHTTP(answer, req)
+			requireStatus(t, answer, http.StatusOK, "Dispatch reads the live move registration")
+			var registration listenerwire.LiveMoveRegistration
+			if err := json.Unmarshal(answer.Body.Bytes(), &registration); err != nil {
+				t.Fatalf("decode the live move registration: %v", err)
+			}
+			hash := sha256.Sum256([]byte(proof))
+			if registration.SessionID != registrationKeySession || registration.KeyThumbprint != next.JKT() ||
+				registration.ProofHash != hex.EncodeToString(hash[:]) || registration.RegistrationPrincipal != "person:ada@example.com" {
+				t.Fatalf("the live move registration = %+v, want the reserving key %q, the proof's hash and person:ada@example.com, the evidence Dispatch's reservation requires",
+					registration, next.JKT())
+			}
 			if !changeKey {
 				following := register(next, nextToken, proof)
 				if heartbeat["registration_proof"] != nil || following["registration_proof"] != nil {
@@ -253,15 +245,11 @@ func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T)
 	deps.known = reader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
-	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
-	accountToken, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatalf("read Dispatch's account token: %v", err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
 	requireRegistryKey := func(want string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+"?view=live-move-registration", nil)
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+		req.Header.Set("Authorization", "Bearer "+accountToken)
 		answer := httptest.NewRecorder()
 		dispatch.ServeHTTP(answer, req)
 		requireStatus(t, answer, http.StatusOK, "Dispatch reads the live registry")
@@ -302,11 +290,7 @@ func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	const token = "registry-session-token"
 	registerWithKey(t, rig, rig.caller, token)
-	dispatch, tokenFile := dispatchsListener(t, rig.deps, rig.routes)
-	accountToken, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatalf("read Dispatch's account token: %v", err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, rig.deps, rig.routes)
 	path := "/v1/registry/" + registrationKeySession + "?view=live-move-registration"
 	for _, row := range []struct {
 		name    string
@@ -320,7 +304,7 @@ func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.want != "" {
-				row.request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+				row.request.Header.Set("Authorization", "Bearer "+accountToken)
 			}
 			answer := httptest.NewRecorder()
 			row.handler.ServeHTTP(answer, row.request)
@@ -354,14 +338,10 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 	deps.known = reader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
-	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
-	accountToken, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
 	read := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+		req.Header.Set("Authorization", "Bearer "+accountToken)
 		answer := httptest.NewRecorder()
 		dispatch.ServeHTTP(answer, req)
 		return answer
@@ -1081,14 +1061,10 @@ func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {
 	deps.known = reader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
-	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
-	accountToken, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
 	path := "/v1/registry/" + registrationKeySession + "?view=live-move-registration"
 	request := httptest.NewRequest(http.MethodGet, path, nil)
-	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+	request.Header.Set("Authorization", "Bearer "+accountToken)
 	for _, row := range []struct {
 		name    string
 		handler http.Handler

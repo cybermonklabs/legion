@@ -864,3 +864,38 @@ func TestAKeyedRetryWhoseStoredCopyDoesNotDecodeLogsNoTextOfIt(t *testing.T) {
 		})
 	}
 }
+
+func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (status int, body, retryAfter string, err error) {
+	t.Helper()
+	routes, tokenFile := dispatchsListener(t, d, mux)
+	type answer struct {
+		status     int
+		body       string
+		retryAfter string
+	}
+	answered := make(chan answer, 1)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder := httptest.NewRecorder()
+		routes.ServeHTTP(recorder, r)
+		answered <- answer{recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After")}
+		for key, values := range recorder.Header() {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(recorder.Code)
+		_, _ = w.Write(recorder.Body.Bytes())
+	}))
+	t.Cleanup(func() {
+		testwait.Returns(t, "the HTTP listener to close after the send request ends", listener.Close)
+	})
+	clientDone := make(chan error, 1)
+	go func() {
+		_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithClock(clocktest.Held()), dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(t.Context(), dispatchenvoy.SendInput{
+			TargetSession: target, Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored-" + target,
+		})
+		clientDone <- err
+	}()
+	drive()
+	err = testwait.Receive(t, "Dispatch's send to "+target+" to return the listener's answer", clientDone)
+	got := testwait.Receive(t, "the HTTP listener to record the send's answer", answered)
+	return got.status, got.body, got.retryAfter, err
+}
