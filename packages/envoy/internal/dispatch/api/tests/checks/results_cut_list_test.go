@@ -3,8 +3,12 @@
 package checks_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -45,6 +50,11 @@ func wantNotKnownFor(t *testing.T, what string, check displaymodel.CheckBlock, i
 	if stands.Answer != model.PassStandsUnknown || stands.Reason != "" || len(stands.Roles) != 0 || len(stands.Results) != 0 ||
 		!strings.Contains(stands.Explanation, pull) || !strings.Contains(stands.Explanation, issue) {
 		t.Errorf("%s: %s answers %+v, want not known with a text that names %s and %s", what, check.BlockID, stands, pull, issue)
+	}
+	for _, subject := range stands.Subjects {
+		if subject.Basis.PullRequest != nil && strings.HasSuffix(pull, fmt.Sprintf("#%d", *subject.Basis.PullRequest)) && subject.Answer != model.PassStandsUnknown {
+			t.Errorf("%s: %s answers %q at %s, want not known there too", what, check.BlockID, subject.Answer, pull)
+		}
 	}
 }
 
@@ -235,4 +245,84 @@ func TestACutCommitListDecidesOnlyTheChecksThatNeedItsMerge(t *testing.T) {
 		}
 		wantNotKnownFor(t, "the newest result is at the own cut merge", cut["k5"], issue, cutListRepo+"#70")
 	})
+}
+
+// TestAResultsReadThatLearnsACutCommitListAnswersNotKnown: the read itself learns the merged pull
+// request at the result's commit, which only a commit message credits, and gets the commits that
+// GitHub lists of it. A writer stores what it learned, a read-only caller stores nothing, and both
+// answer alike. The list of 249 commits is whole.
+func TestAResultsReadThatLearnsACutCommitListAnswersNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
+	const number = 60
+	for _, row := range []struct {
+		name    string
+		commits int
+		read    string
+	}{
+		{"as many commits as GitHub lists", 250, "merged_cut"},
+		{"one commit fewer", 249, "merged"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newParityPair(t, appKey)
+			issue := pair.Issue(t, "RCL", parityBeforeMergeCheck)
+			pair.Record(t, issue, "k1", apitest.HeadCommit)
+			repoID, pullID := apitest.TestPullIDs(parityRepo, number)
+			pull := fmt.Sprintf(`[{"id":%d,"number":%d,"title":"Tidy the build","body":"","html_url":"https://github.com/%s/pull/%d",
+				"state":"closed","merged_at":"2026-11-14T00:00:00Z","merge_commit_sha":%q,"updated_at":"2026-11-14T00:00:00Z",
+				"head":{"ref":"topic","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+				pullID, number, parityRepo, number, apitest.MergeCommit, apitest.HeadCommit, repoID, parityRepo, repoID, parityRepo)
+			pair.github.answersPulls(func(sha string) string {
+				if sha != apitest.HeadCommit {
+					return ""
+				}
+				return pull
+			})
+			commits := make([]map[string]any, row.commits)
+			for i := range commits {
+				message := "feat: a step"
+				if i == 0 {
+					message += "\n\nDispatch: " + issue
+				}
+				commits[i] = map[string]any{"sha": fmt.Sprintf("%040x", i+1),
+					"commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-11-13T00:00:00Z"}}}
+			}
+			commits[row.commits-1]["sha"] = apitest.HeadCommit
+			pair.each(func(stack *parityStack) {
+				stack.github.intercepts(func(w http.ResponseWriter, r *http.Request, route string) bool {
+					if route != parityPullCommits {
+						return false
+					}
+					page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+					page = max(page, 1)
+					last := min(page*100, len(commits))
+					if last < len(commits) {
+						githubtest.LinkNextPage(w, r, page+1)
+					}
+					if err := json.NewEncoder(w).Encode(commits[(page-1)*100 : last]); err != nil {
+						t.Errorf("answer page %d of the commits: %v", page, err)
+					}
+					return true
+				})
+			})
+
+			read := pair.Read(t, issue, "the read that learns the pull request")
+			read.Calls(t, parityPullCommits, 3)
+			check := apitest.CheckOf(t, read.writer, "k1")
+			if row.read == "merged_cut" {
+				wantNotKnownFor(t, row.name, check, issue, fmt.Sprintf("%s#%d", parityRepo, number))
+			} else {
+				wantPassStands(t, row.name, check)
+			}
+			var stored string
+			if err := pair.writer.rig.Database.Pool.QueryRow(context.Background(),
+				`select coalesce(commit_list_read, 'unread') from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&stored); err != nil {
+				t.Fatalf("read what the writer stored of #%d: %v", number, err)
+			}
+			if stored != row.read {
+				t.Errorf("the writer stored the commit list of #%d as %s, want %s", number, stored, row.read)
+			}
+		})
+	}
 }

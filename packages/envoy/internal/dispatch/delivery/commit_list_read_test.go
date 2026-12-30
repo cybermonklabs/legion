@@ -13,7 +13,7 @@ import (
 )
 
 type servedCommits struct {
-	reads                  atomic.Int32
+	pages, pulls           atomic.Int32
 	pullStatus, listStatus atomic.Int32
 }
 
@@ -37,9 +37,7 @@ func (m *everyMove) serveCommits(number int, pull *firstSourcePull, total int, m
 		if err != nil {
 			m.t.Errorf("GitHub was asked %s, want a page number", r.URL)
 		}
-		if asked == 1 {
-			served.reads.Add(1)
-		}
+		served.pages.Add(1)
 		first := min((asked-1)*100, len(listed))
 		last := min(first+100, len(listed))
 		if last < len(listed) {
@@ -49,6 +47,7 @@ func (m *everyMove) serveCommits(number int, pull *firstSourcePull, total int, m
 	}
 	path := fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number)
 	m.fake.handle(path, func(w http.ResponseWriter, _ *http.Request) {
+		served.pulls.Add(1)
 		if status := served.pullStatus.Load(); status != 0 {
 			w.WriteHeader(int(status))
 			return
@@ -178,12 +177,12 @@ func TestAMergeKeepsTheWholeListReadWhileThePullRequestWasOpen(t *testing.T) {
 	m.refresh(number)
 	m.holds(number, "the read of the open pull request", m.issues.own, sourceCommitMessage, "open")
 
-	asked := served.reads.Load()
+	asked := served.pages.Load()
 	pull.merged, pull.updated = true, "2026-11-28T13:30:00Z"
 	m.event(number, "closed", *pull)
 	m.holds(number, "the merge event", m.issues.own, sourceCommitMessage, "merged")
-	if again := served.reads.Load() - asked; again != 0 {
-		t.Errorf("the merge event read #%d's commits %d times, want none: the open read stored its keys", number, again)
+	if again := served.pages.Load() - asked; again != 0 {
+		t.Errorf("the merge event read %d pages of #%d's commits, want none: the open read stored its keys", again, number)
 	}
 
 	listed := *pull
@@ -206,7 +205,7 @@ func TestAStoredMoveWithNoWordOnItsListIsReadOnceMore(t *testing.T) {
 	m := newEveryMove(t)
 	const number = 2612
 	pull := &firstSourcePull{title: "Do the work", branch: "topic", merged: true}
-	m.serveCommits(number, pull, 300, map[int]string{1: "feat: start\n\nDispatch: " + m.issues.own})
+	served := m.serveCommits(number, pull, 300, map[int]string{1: "feat: start\n\nDispatch: " + m.issues.own})
 	m.refresh(number)
 	if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set issue_key = $2, commit_list_read = 'merged' where number = $1`, number, m.issues.bystander); err != nil {
 		t.Fatalf("credit #%d to another issue: %v", number, err)
@@ -216,7 +215,11 @@ func TestAStoredMoveWithNoWordOnItsListIsReadOnceMore(t *testing.T) {
 	storeFirstSourceDelivery(t, m.ctx, m.pool, number, listed, &m.issues.bystander)
 	m.stored()
 	m.holds(number, "the walk of the stored rows", m.issues.own, sourceCommitMessage, "unread")
+	pages, pulls := served.pages.Load(), served.pulls.Load()
 	m.pass()
+	if pages, pulls = served.pages.Load()-pages, served.pulls.Load()-pulls; pages != 3 || pulls != 1 {
+		t.Errorf("the pass asked for %d pages of #%d's commits and %d times for the pull request, want 3 and once", pages, number, pulls)
+	}
 	m.holds(number, "the next pass", m.issues.own, sourceCommitMessage, "merged_cut")
 	if m.offered(number) {
 		t.Errorf("a pass still offers #%d after the read that answered for its list", number)
@@ -329,6 +332,29 @@ func TestRowsWhoseReadKeepsFailingHoldNoOtherRowBack(t *testing.T) {
 		}
 	}
 	t.Errorf("%d passes offered the same rows and never #%d", passes, last)
+}
+
+// TestAPullRequestReadThroughAForkIsNotReadAgainForItsList: the parent pass reads such a row, and a
+// merged one that it has read stays as it is.
+func TestAPullRequestReadThroughAForkIsNotReadAgainForItsList(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const own, parents = 2751, 2752
+	for number, via := range map[int]*string{own: nil, parents: new("acme/gadgets-fork")} {
+		if _, err := m.pool.Exec(m.ctx, `
+			insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source, checked_at, attribution_rule, read_via)
+			values ('acme/gadgets', $1, $2, 'main', 'merged', $3, 'commit_message', now() - interval '1 year', $4, $5)`,
+			number, firstSourceHead(number), m.issues.own, AttributionRuleVersion, via); err != nil {
+			t.Fatalf("store #%d: %v", number, err)
+		}
+	}
+	if !m.offered(own) || m.offered(parents) {
+		t.Errorf("a pass offers #%d = %t and #%d, read through a fork, = %t, want the first alone", own, m.offered(own), parents, m.offered(parents))
+	}
+	due, err := listDueParentPullRequests(m.ctx, m.pool, time.Now(), PullRequestHeadBatch)
+	if err != nil || len(due) != 0 {
+		t.Errorf("the parent pass is due %+v (%v), want no row", due, err)
+	}
 }
 
 // TestTheWriterAndTheReadOnlyFoldKeepTheSameCommitListAnswer lays one write on one stored row
