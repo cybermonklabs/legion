@@ -611,7 +611,7 @@ fn a_file_that_was_another_one_for_a_while_is_a_gap_for_the_unit_that_ran() {
 
 /// What somebody can make where a unit found nothing, or change in a directory that it listed, and take back: the question of the unit,
 /// both changes, and the path that the gap is about.
-const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 7] = [
+const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 14] = [
     ("a file", "read n", "echo z > n", "rm n", "n"),
     ("a file that is moved there", "read n", "echo z > old; mv old n", "mv n old", "n"),
     ("a link", "read n", "ln -s a.txt n", "rm n", "n"),
@@ -619,6 +619,37 @@ const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 7] = [
     ("one more name", "list dir", "echo z > dir/n", "rm dir/n", "dir"),
     ("a name less", "list dir", "mv dir/a old", "mv old dir/a", "dir"),
     ("a name less, by another way to the directory", "list way", "mv dir/a old", "mv old dir/a", "dir"),
+    (
+        "another directory in its place",
+        "read dir/a",
+        "mv dir old; mkdir dir; echo z > dir/a",
+        "rm -r dir; mv old dir",
+        "dir/a",
+    ),
+    ("the same, by a link", "read way/a", "mv dir old; mkdir dir; echo z > dir/a", "rm -r dir; mv old dir", "way/a"),
+    ("the same, and it is listed", "list dir", "mv dir old; mkdir dir; echo z > dir/n", "rm -r dir; mv old dir", "dir"),
+    (
+        "the same, where nothing was",
+        "read dir/n",
+        "mv dir old; mkdir dir; echo z > dir/n",
+        "rm -r dir; mv old dir",
+        "dir/n",
+    ),
+    ("the same one above", "read up/b/a", "mv up old; mkdir -p up/b; echo z > up/b/a", "rm -r up; mv old up", "up/b/a"),
+    (
+        "the same one above where a link leads",
+        "read far/a",
+        "mv up old; mkdir -p up/b; echo z > up/b/a",
+        "rm -r up; mv old up",
+        "far/a",
+    ),
+    (
+        "the same by two links",
+        "read two/b/a",
+        "mv up old; mkdir -p up/b; echo z > up/b/a",
+        "rm -r up; mv old up",
+        "two/b/a",
+    ),
 ];
 
 /// The unit can have met it in between, and at the end all is as before. No stamp says that somebody was there: that nothing is at a path
@@ -628,7 +659,10 @@ fn what_came_and_went_while_a_unit_ran_is_a_gap_for_that_unit() {
     for (number, (how, order, does, undoes, path)) in CAME_AND_WENT.iter().enumerate() {
         for is_known in [false, true] {
             let (scratch, settings) = ready(&format!("came-and-went-{number}-{is_known}"));
-            sh(&scratch.at, "mkdir dir; echo a > dir/a; ln -s dir way");
+            sh(
+                &scratch.at,
+                "mkdir -p dir up/b; echo a > dir/a; echo a > up/b/a; ln -s dir way; ln -s up/b far; ln -s up one; ln -s one two",
+            );
             let mut worker = start(&settings, &scratch.at);
             let mut gaps_of = |unit: &str, order: &str, comes: bool| {
                 assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
@@ -659,6 +693,71 @@ fn what_came_and_went_while_a_unit_ran_is_a_gap_for_that_unit() {
             worker.end();
         }
     }
+}
+
+/// After a directory on the way was replaced for good, the one below it is watched in the new one.
+#[test]
+fn a_directory_that_was_replaced_for_good_is_watched_again() {
+    let (scratch, settings) = ready("came-and-stayed");
+    sh(&scratch.at, "mkdir -p up/b/c; echo a > up/b/c/a");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read up/b/c/a", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    assert_eq!(worker.watched.seen("one", &[], &[]).gaps, Vec::<String>::new());
+    sh(&scratch.at, "mv up old; mkdir -p up/b/c; echo b > up/b/c/a");
+    for order in ["begin two", "read up/b/c/a"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    sh(&scratch.at, "mv up/b/c away; mkdir up/b/c; echo z > up/b/c/a");
+    assert_eq!(worker.ask("runs /bin/cat up/b/c/a"), "ok");
+    sh(&scratch.at, "rm -r up/b/c; mv away up/b/c");
+    assert_eq!(worker.ask("end two"), "ok");
+    let gaps = worker.watched.seen("two", &[], &[]).gaps;
+    assert!(gaps.iter().any(|gap| gap.starts_with("moved: up/b/c/a: ")), "{gaps:?}");
+    worker.end();
+}
+
+/// The kernel keeps only so many names for the recorder. Past that, nobody knows what came and went.
+#[test]
+fn more_names_than_the_kernel_keeps_are_a_gap() {
+    let room: usize =
+        std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap().trim().parse().unwrap();
+    let (scratch, settings) = ready("came-and-went-many");
+    sh(&scratch.at, "mkdir dir; echo a > dir/a");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read dir/a", "dir out", "list out"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    for number in 0..room / 2 + 1 {
+        let name = scratch.at.join(format!("other{number}"));
+        std::fs::write(&name, "").unwrap();
+        std::fs::remove_file(&name).unwrap();
+    }
+    // Nothing is asked in between, since the recorder would read the names then, and the second change would find room.
+    sh(&scratch.at, "mv dir old; mkdir dir; echo z > dir/a; rm -r dir; mv old dir");
+    assert_eq!(worker.ask("end one"), "ok");
+    let gaps = worker.watched.seen("one", &[scratch.at.join("out")], &[]).gaps;
+    assert!(gaps.iter().any(|gap| gap.starts_with("moved: dir/a: ")), "{gaps:?}");
+    assert!(gaps.iter().any(|gap| gap.contains("the kernel did not tell")), "{gaps:?}");
+    worker.end();
+}
+
+/// A directory that the unit made itself has no stamp to compare either.
+#[test]
+fn a_name_that_came_and_went_in_a_directory_of_the_unit_s_own_is_a_gap() {
+    let (scratch, settings) = ready("came-and-went-own");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "dir out", "make out/a", "list out"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    sh(&scratch.at, "echo z > out/n");
+    assert_eq!(worker.ask("list out"), "ok");
+    sh(&scratch.at, "rm out/n");
+    assert_eq!(worker.ask("end one"), "ok");
+    let gaps = worker.watched.seen("one", &[scratch.at.join("out")], &[]).gaps;
+    assert!(gaps.iter().any(|gap| gap.starts_with("moved: out: ")), "{gaps:?}");
+    worker.end();
 }
 
 /// Only the names that a unit asked for count, and what it does there itself never does.

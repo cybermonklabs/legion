@@ -477,6 +477,9 @@ impl World {
             Owner::Own if state.owned.is_alone_in(path, target) => {
                 state.use_own(path, who);
                 state.spans.targets[target].own_listed.insert(path.to_vec());
+                if self.is_watching {
+                    state.watch.lists_own(path, target);
+                }
                 drop(state);
                 self.links_to(tid, path, kind);
                 return false;
@@ -493,7 +496,10 @@ impl World {
             && state.answers[place].by != target
             && !state.answers[place].closed
         {
-            self.hears(&mut state);
+            // The stamp of what is there says the rest.
+            if state.answers[place].is_watched || state.answers[place].names.is_some() {
+                self.hears(&mut state);
+            }
             self.is_another_now(&mut state, place);
         }
         self.first.fetch_add(1, Relaxed);
@@ -513,6 +519,8 @@ impl World {
             if !had.is_watched && [had.file.as_ref(), had.link.as_ref(), had.may.as_ref()].contains(&absent) {
                 had.is_watched = true;
                 watched.watch.lacks(&had.path, place);
+            } else if !had.is_watched {
+                watched.watch.goes_through(if had.names.is_some() { &had.path } else { split(&had.path).0 });
             }
             watched.watch.counts.spent += from.elapsed();
         }
@@ -740,9 +748,12 @@ impl World {
         for news in state.watch.news() {
             let came = match news {
                 News::Name(came) => came,
-                News::Lost(all) => {
-                    for place in all {
-                        state.answers[place].moved |= !state.answers[place].closed;
+                News::Lost(of) => {
+                    state.answers.iter_mut().filter(|had| !had.closed).for_each(|had| had.moved = true);
+                    for target in of {
+                        let what =
+                            "the kernel did not tell of all names that came and went while the unit ran".to_owned();
+                        state.spans.gap(target, "moved", b"", what);
                     }
                     continue;
                 }
@@ -754,6 +765,18 @@ impl World {
             state.watch.counts.others += 1;
             if state.watch.counts.names.len() < 20 {
                 state.watch.counts.names.push(answer::text(&came.paths[0]));
+            }
+            if !came.through.is_empty() {
+                let is_it = |path: &[u8]| came.through.iter().any(|at| below(path, at));
+                state.answers.iter_mut().filter(|had| !had.closed && is_it(&had.path)).for_each(|had| had.moved = true);
+            }
+            for target in came.of {
+                // At no path: a gap at a result of the unit is none, and this one is about what the unit saw there.
+                let (dir, name) = (self.named(split(&came.paths[0]).0), answer::text(&came.name));
+                let what = format!(
+                    "{dir}: somebody else made or took away {name} there after the unit had made the directory"
+                );
+                state.spans.gap(target, "moved", b"", what);
             }
             for place in came.absent {
                 state.answers[place].moved |= !state.answers[place].closed;
@@ -1490,7 +1513,12 @@ impl World {
             Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
-                    let look = self.state().spans.look(tid, &path);
+                    let look = {
+                        let mut state = self.state();
+                        // What came and went before a unit begins is nothing that it met.
+                        self.hears(&mut state);
+                        state.spans.look(tid, &path)
+                    };
                     if let Some(look) = look {
                         // Without the state, since a call that it waits for can need that to end.
                         let held = mem::held(&look.of);

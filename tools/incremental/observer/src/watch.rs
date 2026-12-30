@@ -8,9 +8,9 @@
 //! somebody else's.
 
 use crate::answer;
-use crate::own::{join, split};
+use crate::own::{below, join, split};
 use libc::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
 use std::io::Error;
 use std::sync::Mutex;
@@ -29,6 +29,10 @@ struct Dir {
     listed: Vec<usize>,
     /// The answers that nothing is there, by the name in it on which that depends.
     absent: HashMap<Vec<u8>, Vec<usize>>,
+    /// The directories in it through which a path of the work went.
+    on_the_way: HashSet<Vec<u8>>,
+    /// The units that made it and listed it.
+    of: Vec<usize>,
 }
 
 /// A name that came or went.
@@ -38,11 +42,14 @@ pub struct Came {
     pub name: Vec<u8>,
     pub listed: Vec<usize>,
     pub absent: Vec<usize>,
+    /// The paths by which the work asked for something there, where it is a directory on the way.
+    pub through: Vec<Vec<u8>>,
+    pub of: Vec<usize>,
 }
 
 pub enum News {
     Name(Came),
-    /// The kernel had no room for more, so any name can have come and gone. These answers can be about one.
+    /// The kernel had no room for more, so any name can have come and gone. These units made and listed a directory themselves.
     Lost(Vec<usize>),
 }
 
@@ -50,6 +57,8 @@ pub enum News {
 pub struct Counts {
     pub watches: u64,
     pub refused: u64,
+    pub why: BTreeMap<i32, u64>,
+    pub ways: u64,
     pub reads: u64,
     pub events: u64,
     pub own: u64,
@@ -64,6 +73,10 @@ pub struct Watch {
     dirs: HashMap<i32, Dir>,
     /// The watch at each path.
     at: HashMap<Vec<u8>, i32>,
+    /// The directories whose way is watched up to the root.
+    ways: HashSet<Vec<u8>>,
+    /// Where a directory is that the work asked for by a link: the place, and the path by which it asked.
+    led: HashSet<(Vec<u8>, Vec<u8>)>,
     pub counts: Counts,
 }
 
@@ -91,6 +104,7 @@ impl Watch {
         if number < 0 {
             let error = Error::last_os_error().raw_os_error().unwrap_or(EIO);
             self.counts.refused += u64::from(error != ENOENT);
+            *self.counts.why.entry(error).or_default() += 1;
             return Err(error);
         }
         self.counts.watches += 1;
@@ -113,6 +127,40 @@ impl Watch {
         }
     }
 
+    /// A unit lists a directory that it made itself.
+    pub fn lists_own(&mut self, path: &[u8], target: usize) {
+        if let Ok(number) = self.dir(path)
+            && let Some(dir) = self.dirs.get_mut(&number)
+            && !dir.of.contains(&target)
+        {
+            dir.of.push(target);
+        }
+    }
+
+    /// The work asks for something in a directory that is there. Another one can be in its place for a while, or in that of one above
+    /// it, or above the one to which a link on the way leads.
+    pub fn goes_through(&mut self, dir: &[u8]) {
+        if self.ways.contains(dir) {
+            return;
+        }
+        let real = crate::mem::realpath(dir).filter(|real| real != dir);
+        self.led.extend(real.iter().map(|real| (real.clone(), dir.to_vec())));
+        for from in std::iter::once(dir).chain(real.as_deref()) {
+            let mut at = from;
+            while at.len() > 1 && !self.ways.contains(at) {
+                let (above, name) = split(at);
+                if let Ok(number) = self.dir(above)
+                    && let Some(dir) = self.dirs.get_mut(&number)
+                {
+                    self.counts.ways += 1;
+                    dir.on_the_way.insert(name.to_vec());
+                }
+                self.ways.insert(at.to_vec());
+                at = above;
+            }
+        }
+    }
+
     /// The answer `place` says that nothing is at a path. Whoever asked still waits. Where directories on the way are missing too, the
     /// first of them that comes says that this can be another answer.
     pub fn lacks(&mut self, path: &[u8], place: usize) {
@@ -126,7 +174,7 @@ impl Watch {
                     if let Some(dir) = self.dirs.get_mut(&number) {
                         dir.absent.entry(name.to_vec()).or_default().push(place);
                     }
-                    return;
+                    return self.goes_through(dir);
                 }
                 Err(ENOENT) if dir.len() > 1 => at = dir,
                 Err(_) => return,
@@ -137,6 +185,7 @@ impl Watch {
     /// The paths can lead elsewhere from now on.
     pub fn forget_paths(&mut self) {
         self.at.clear();
+        self.ways.clear();
     }
 
     /// The names that came or went since the last time.
@@ -163,8 +212,8 @@ impl Watch {
 
     fn one(&mut self, number: i32, mask: u32, name: &[u8]) -> Option<News> {
         if mask & IN_Q_OVERFLOW != 0 {
-            let all = self.dirs.values().flat_map(|dir| dir.listed.iter().chain(dir.absent.values().flatten()));
-            return Some(News::Lost(all.copied().collect()));
+            self.forget_paths();
+            return Some(News::Lost(self.dirs.values().flat_map(|dir| dir.of.iter().copied()).collect()));
         }
         if mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF) != 0 {
             self.at.retain(|_, at| *at != number);
@@ -175,11 +224,21 @@ impl Watch {
         }
         let dir = self.dirs.get(&number)?;
         let absent = dir.absent.get(name).cloned().unwrap_or_default();
-        if dir.listed.is_empty() && absent.is_empty() {
+        let is_on_the_way = dir.on_the_way.contains(name);
+        if dir.listed.is_empty() && absent.is_empty() && dir.of.is_empty() && !is_on_the_way {
             return None;
         }
-        let paths = dir.paths.iter().map(|dir| join(dir, name)).collect();
-        Some(News::Name(Came { paths, name: name.to_vec(), listed: dir.listed.clone(), absent }))
+        let paths: Vec<_> = dir.paths.iter().map(|dir| join(dir, name)).collect();
+        let (listed, of) = (dir.listed.clone(), dir.of.clone());
+        let mut through = Vec::new();
+        if is_on_the_way {
+            let is_there = |real: &[u8]| paths.iter().any(|path| below(real, path));
+            through.extend(self.led.iter().filter(|(real, _)| is_there(real)).map(|(_, asked)| asked.clone()));
+            through.extend(paths.iter().cloned());
+            // Another directory can be there from now on, and what is watched below it is in the old one.
+            self.forget_paths();
+        }
+        Some(News::Name(Came { paths, name: name.to_vec(), listed, absent, through, of }))
     }
 }
 
@@ -199,9 +258,11 @@ impl Drop for Watch {
             use std::io::Write;
             let all = &self.counts;
             let line = format!(
-                "watches {} refused {} reads {} events {} own {} others {} us {} names {:?}\n",
+                "watches {} ways {} refused {} {:?} reads {} events {} own {} others {} us {} names {:?}\n",
                 all.watches,
+                all.ways,
                 all.refused,
+                all.why,
                 all.reads,
                 all.events,
                 all.own,
