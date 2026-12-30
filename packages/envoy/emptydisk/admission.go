@@ -71,9 +71,19 @@ func DecodePermissions(data []byte) (Permissions, error) {
 }
 
 // Allows accepts only the named server's unexpired permission at most one hour ahead.
-func (p Permissions) Allows(server string, now time.Time) bool {
+func (p Permissions) Allows(server string, now time.Time) bool { return p.refusal(server, now) == "" }
+
+func (p Permissions) refusal(server string, now time.Time) string {
 	expiry, exists := p.Servers[server]
-	return exists && expiry.After(now) && !expiry.After(now.Add(time.Hour))
+	switch {
+	case !exists:
+		return "no permission for this server"
+	case !expiry.After(now):
+		return "permission has expired"
+	case expiry.After(now.Add(time.Hour)):
+		return "permission ends more than one hour ahead"
+	}
+	return ""
 }
 
 // HasMetadata checks for a nonempty metadata log or snapshot under NATS's configured store root.
@@ -146,15 +156,18 @@ type Source interface {
 }
 
 // Admission retains current-group and local-store passes for the same two peer processes.
+// OtherServers names another hub's servers, which a lacking-server entry may name without holding this hub.
 type Admission struct {
-	comparison hubcompare.Comparison
-	current    hubcompare.Current
+	OtherServers []string
+	comparison   hubcompare.Comparison
+	current      hubcompare.Current
 }
 
 // Reset cancels every accumulated pass.
 func (a *Admission) Reset() { a.comparison.Reset(); a.current.Reset() }
 
 // Observe permits an exact temporary permission, or two healthy, whole and current peer disks.
+// It compares the peers' readings also while a lacking-server entry refuses, so no hole goes unseen.
 func (a *Admission) Observe(now time.Time, server string, servers []string, evidence Evidence) []string {
 	if evidence.Permissions.Allows(server, now) {
 		return nil
@@ -173,14 +186,13 @@ func (a *Admission) Observe(now time.Time, server string, servers []string, evid
 		a.Reset()
 		return []string{"hub server names must be distinct"}
 	}
-	if evidence.Lacking == nil {
-		return []string{topology.LackingServers + " is unavailable"}
-	}
 	var unmet []string
-	knownServers := [9]string{"envoy-nats-0", "envoy-nats-1", "envoy-nats-2", "envoy-nats-accounts-0", "envoy-nats-accounts-1", "envoy-nats-accounts-2"}
-	copy(knownServers[6:], servers)
+	if evidence.Lacking == nil {
+		unmet = append(unmet, topology.LackingServers+" is unavailable")
+	}
+	knownServers := slices.Concat(servers, a.OtherServers)
 	for key, value := range evidence.Lacking {
-		entry, err := topology.ReadLackingEntry(value, knownServers[:])
+		entry, err := topology.ReadLackingEntry(value, knownServers)
 		if err != nil {
 			unmet = append(unmet, fmt.Sprintf("%s entry %s: %v", topology.LackingServers, key, err))
 			continue
@@ -189,12 +201,9 @@ func (a *Admission) Observe(now time.Time, server string, servers []string, evid
 			unmet = append(unmet, entry.Server+": named by "+topology.LackingServers+"/"+key)
 		}
 	}
-	if len(unmet) != 0 {
-		slices.Sort(unmet)
-		return unmet
-	}
+	slices.Sort(unmet)
 	if len(evidence.Peers) != 2 {
-		return []string{"both other servers' monitoring is required"}
+		return append(unmet, "both other servers' monitoring is required")
 	}
 	byName := make(map[string]hubcompare.Snapshot, 2)
 	for _, snapshot := range evidence.Peers {
@@ -203,25 +212,26 @@ func (a *Admission) Observe(now time.Time, server string, servers []string, evid
 	left, haveLeft := byName[peers[0]]
 	right, haveRight := byName[peers[1]]
 	if !haveLeft || !haveRight {
-		return []string{"monitor readings do not name both other servers"}
+		return append(unmet, "monitor readings do not name both other servers")
 	}
 	stores := a.comparison.Observe(now, left.Reading, right.Reading)
 	groups := a.current.Observe(evidence.Peers, peers)
 	if len(groups) != 0 {
 		stores = hubcompare.Differing(stores, left.Reading, right.Reading)
 	}
-	return append(hubcompare.UnmetText(stores), groups...)
+	return slices.Concat(unmet, hubcompare.UnmetText(stores), groups)
 }
 
 // Gate runs before nats-server and changes no disk, permission or Kubernetes object.
 type Gate struct {
-	StoreDir string
-	Server   string
-	Servers  []string
-	Source   Source
-	Log      *slog.Logger
-	Now      func() time.Time
-	Sleep    func(context.Context, time.Duration) error
+	StoreDir     string
+	Server       string
+	Servers      []string
+	OtherServers []string
+	Source       Source
+	Log          *slog.Logger
+	Now          func() time.Time
+	Sleep        func(context.Context, time.Duration) error
 }
 
 // Run returns only for a whole disk, satisfied admission, cancellation or a local setup error.
@@ -255,7 +265,7 @@ func (g Gate) Run(ctx context.Context) error {
 		}
 	}
 	began := now()
-	var admission Admission
+	admission := Admission{OtherServers: g.OtherServers}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

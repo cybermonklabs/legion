@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,19 @@ func TestCommandOnRealThreeReplicaStoreAndWatch(t *testing.T) {
 	var output bytes.Buffer
 	if exit := run(testwait.Context(t), args, &output); exit != 0 {
 		t.Fatalf("whole current peers refused an empty disk: exit %d, %s", exit, &output)
+	}
+	if err := os.WriteFile(filepath.Join(data, "person.other-hub-0"), []byte(`{"since":"2026-12-01T00:00:00Z","server":"other-hub-0"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	held := cancelCommandOutput{cancel: cancel}
+	if exit := run(ctx, args, &held); exit != 1 || !strings.Contains(held.output.String(), "other-hub-0") {
+		t.Fatalf("an entry for an undeclared server did not hold: exit %d, %s", exit, &held.output)
+	}
+	output.Reset()
+	if exit := run(testwait.Context(t), slices.Concat(args, []string{"--other-servers", "other-hub-0,other-hub-1"}), &output); exit != 0 {
+		t.Fatalf("the other hub's entry held this server: exit %d, %s", exit, &output)
 	}
 }
 

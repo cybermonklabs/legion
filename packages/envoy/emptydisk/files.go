@@ -26,6 +26,8 @@ type FileSource struct {
 }
 
 // Read returns a valid own permission before asking peers, so recovery can start without a quorum.
+// It refuses lacking-server entries whose ..data link changes while they are read: the kubelet moves the link
+// and then deletes the old version's files one by one, so a late listing can lack an entry.
 func (s FileSource) Read(ctx context.Context) (Evidence, error) {
 	var evidence Evidence
 	if s.Files == nil {
@@ -45,30 +47,21 @@ func (s FileSource) Read(ctx context.Context) (Evidence, error) {
 		evidence.PermissionRejection = "permission file is invalid"
 	} else {
 		evidence.Permissions = permissions
-		expiry, exists := permissions.Servers[s.Server]
-		switch {
-		case !exists:
-			evidence.PermissionRejection = "no permission for this server"
-		case !expiry.After(at):
-			evidence.PermissionRejection = "permission has expired"
-		case expiry.After(at.Add(time.Hour)):
-			evidence.PermissionRejection = "permission ends more than one hour ahead"
-		default:
+		evidence.PermissionRejection = permissions.refusal(s.Server, at)
+		if evidence.PermissionRejection == "" {
 			return evidence, nil
 		}
 	}
 	directory := strings.TrimPrefix(s.LackingDir, "/")
-	if links, ok := s.Files.(fs.ReadLinkFS); ok {
-		target, err := links.ReadLink(path.Join(directory, "..data"))
-		switch {
-		case err == nil:
-			directory = path.Join(directory, target)
-			if !fs.ValidPath(directory) {
-				return evidence, fmt.Errorf("envoy-lacking-servers projection has an invalid data directory")
-			}
-		case !errors.Is(err, fs.ErrNotExist):
-			return evidence, fmt.Errorf("resolve envoy-lacking-servers projection: %w", err)
+	link := path.Join(directory, "..data")
+	version, err := fs.ReadLink(s.Files, link)
+	if err == nil {
+		directory = path.Join(directory, version)
+		if !fs.ValidPath(directory) {
+			return evidence, fmt.Errorf("envoy-lacking-servers projection has an invalid data directory")
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return evidence, fmt.Errorf("resolve envoy-lacking-servers projection: %w", err)
 	}
 	entries, err := fs.ReadDir(s.Files, directory)
 	if err != nil {
@@ -81,7 +74,7 @@ func (s FileSource) Read(ctx context.Context) (Evidence, error) {
 	if string(presence) != topology.LackingPresenceValue {
 		return evidence, fmt.Errorf("envoy-lacking-servers presence marker is invalid")
 	}
-	evidence.Lacking = make(map[string]string, len(entries))
+	lacking := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), "..") || entry.Name() == topology.LackingPresenceKey {
 			continue
@@ -90,8 +83,12 @@ func (s FileSource) Read(ctx context.Context) (Evidence, error) {
 		if err != nil {
 			return evidence, fmt.Errorf("read lacking-server entry %s: %w", entry.Name(), err)
 		}
-		evidence.Lacking[entry.Name()] = string(data)
+		lacking[entry.Name()] = string(data)
 	}
+	if last, err := fs.ReadLink(s.Files, link); last != version || err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return evidence, fmt.Errorf("envoy-lacking-servers projection changed while it was read")
+	}
+	evidence.Lacking = lacking
 	evidence.Peers, err = s.Monitor.ReadAll(ctx, s.Peers)
 	if err != nil {
 		return evidence, err

@@ -50,6 +50,9 @@ The monitoring address of a peer is `http://<server>.<headless-service>.<namespa
 Two repeated `--peer=<server>=<http-or-https-origin>` arguments select explicit addresses instead of this DNS form.
 They must name both other servers exactly once.
 `--namespace` is required only for DNS-derived addresses.
+`--other-servers` is optional and takes the comma-separated server names of another hub, for example while accounts move from one hub to the other.
+An `envoy-lacking-servers` entry that names one of them does not hold this server.
+Without the flag such an entry holds it, like an entry with any other name that is not in `--servers`.
 
 Mount the ConfigMap `envoy-empty-disks` at `/etc/envoy-empty-disks` and `envoy-lacking-servers` at `/etc/envoy-lacking-servers`.
 Both mounts can be optional so a missing external object never holds a whole disk.
@@ -95,22 +98,41 @@ The comparison by content of the store that the alarm names shows whether they a
 
 The server that still fills counts as lost as well in two cases:
 
-- A group has no leader although both servers run, since the server that still fills holds nothing of that group.
+- A group has no leader although both servers run.
+  The log of the server that still fills can then hold the only copy of a confirmed message.
+  A server confirms a message once it is in its log of the group, which can be before its store has it.
 - Its filling has stopped: it still lacks messages of at least one store that the survivor has, and in ten minutes it has made up none of them in any such store.
   New messages that both servers take do not count as made up, and neither does a gap that shrinks only because messages end by their age.
 
-A permission for the empty server alone is then wrong: the two servers without all messages could elect each other.
-The person takes the order for two lost servers, with these steps before the half-filled server stops:
+**Write no permission in this state, empty nothing, and ask the hub's operator.**
+A permission for the empty server alone is wrong here: the two servers without all messages could elect each other.
+
+The operator takes the order for two lost servers, with these steps before the half-filled server stops:
 
 1. Hold the writers.
-2. Check that each group that has a leader, the metadata group included, shows the survivor current with lag 0, and that in no store the survivor's last sequence is below the half-filled server's.
-3. Compare the first sequence, the last sequence and the count of messages of each store on both servers, over two minutes where messages end by age.
+2. Check that each group that has a leader, the metadata group included, shows the survivor current with lag 0.
+   In no store may the survivor's last sequence be below the half-filled server's.
+3. For each group without a leader, compare the last place in the group's log on both servers: first `pterm`, and where it is equal `pindex`.
+   The survivor's place must not be behind the half-filled server's.
+   - `/raftz?acc=<account>` on each server's monitoring port shows both fields for the groups of one account, so ask it for each account.
+     `/raftz` without `acc` shows the metadata group.
+   - Do not use the field `term`: it was equal on both servers in every test run that read it, also where a confirmed message was at stake.
+   - Read twice, a few seconds apart, and use the places only where both readings agree.
+   - A missing value, or a group that cannot be read on one of the two, counts as not passed, also where that server does not start.
+4. Compare the first sequence, the last sequence and the count of messages of each store on both servers, over two minutes where messages end by age.
    Where they differ, compare that store by content: the survivor lacks nothing that the half-filled server has.
-4. Where step 2 or 3 does not hold, empty nothing and leave the alarm raised.
-5. Keep the half-filled server's old disk, or a snapshot of it, until the comparison at the end of the recovery is green.
+5. Where step 2, 3 or 4 does not pass, empty nothing and leave the alarm raised.
+   Where step 3 does not pass, name the group and both places, and let a person decide.
+6. Keep the half-filled server's old disk, or a snapshot of it, in every case, at least until the comparison at the end of the recovery is green.
+   Where step 3 did not pass and a person lets the recovery go on, keep it until that person has decided about those messages.
+   A green comparison does not settle them: in three test runs it was green, and a confirmed message was gone from all three servers.
 
-No run by hand has passed this recovery.
-Until one has, write no permission in this state, empty nothing, and ask INFRA-7052's architect.
+`/jsz?accounts=true&streams=true&consumers=true&raft=true` names the group of each store (`stream_raft_group`) and of each reader (`consumer_raft_groups`).
+Step 3 can also stop for a message that nobody confirmed, since the two servers do not show the difference.
+
+Neither this repository nor `nats-server` 2.15.4 has a command that reads such a message from the kept disk.
+The message stands there in the group's log, `<root>/jetstream/<system-account>/_js_/<group>`.
+In the test runs a small program read it back: it gave a copy of that folder to a separate `nats-server` as a stream's store, and decoded the log entries in it.
 
 `RecoveryPermissions` operates through the recovery's `PermissionStore` adapter.
 The adapter reads `PermissionConfigMap` and writes its data with the resource version it read; a conflict is an error.
@@ -122,11 +144,14 @@ The recovery calls `Remove` when that operation ends.
 Without a permission, an empty server requires both other servers' full `/healthz` to answer 200, successful leader evidence for every three-replica stream and reader and the metadata group, and the shared local-store comparison.
 
 An unmarked `envoy-lacking-servers` entry naming either other server makes that peer not whole.
+The gate compares the two peers in such a reading as well, so that it sees a hole, and its log names the stores beside the entry.
 The gate uses `topology.ReadLackingEntry`; malformed entries do not admit the server.
-Valid entries for the other hub's `envoy-nats-0..2` or `envoy-nats-accounts-0..2` names do not make this hub's peers lacking.
+It lists the entries of one projected version, and reads the `..data` link again after the last one: where the link has changed, that reading does not count.
 A one-replica watch is not a replicated reader and needs no follower evidence.
 Every required follower must be current, online and at lag zero in its group's leader's own reading.
 A peer restart cancels the accumulated passes.
+A group without a leader, or one whose status cannot be read, loses its pass and has to show it again.
+NATS can answer 200 on both peers' full `/healthz` again a minute after the leader has gone.
 
 While waiting, the JSON log message is `envoy_empty_disk_waiting`, with `server`, `permission`, `unmet` and `waited` fields.
 After ten minutes, the message is `envoy_empty_disk_alarm`, naming unmet stores and both servers' latest first, last, messages and gap figures, or the unavailable evidence.
@@ -143,25 +168,38 @@ Deployment alerts consume this fixed signal and distinguish this init container 
 
 `github.com/sjawhar/envoy/hubcompare` owns the comparison used by admission and recovery.
 `Monitor.ReadAll` returns each server's local store state, not a leader's aggregate copy, with all process identities read before and after both inventories.
-`Comparison.Observe` retains passes per store and resets them when either process start changes.
-A transient failed monitoring read prevents admission on that read but preserves completed passes.
-A later reading with equal ends and different counts invalidates a symmetric comparison's earlier pass.
-`Current.Observe` retains the leader's replicated-group passes, also reset by a required process's new start.
+`Comparison.Observe` judges each store on its own by the last minute, and starts anew when either process start changes.
+A store keeps its pass while each later minute agrees, and loses it once one does not.
+The gate opens in the first reading in which both servers are healthy and every store and group has its pass.
+It asks for no second such reading.
+A transient failed monitoring read prevents admission on that read but keeps the readings before it.
+`Current.Observe` retains the leader's replicated-group passes until a required process has a new start, or until the group has no leader or cannot be read.
 `Pair.Observe` is the reusable two-server, one-store rule for a recovery that supplies its own monitoring evidence.
-`Comparison.ObserveAtLeast(at, candidate, reference)` is directional for one-disk recovery: after at least one minute, within the trailing minute alone, the candidate's highest count must reach the reference's lowest and its lowest first sequence must not exceed the reference's highest.
+`Comparison.ObserveAtLeast(at, candidate, reference)` is directional for one-disk recovery, by the same readings.
+Once they span a minute, the candidate's highest count must reach the reference's lowest and its lowest first sequence must not exceed the reference's highest.
 Equal figures pass immediately; a damaged reference may have fewer messages or a shorter sequence range.
-Candidate restarts cancel those passes; a reference restart clears unfinished ranges only.
+There a store keeps its pass: a candidate restart cancels it, and a reference restart clears unfinished ranges only.
 The recovery resets every related comparison when either required surviving server restarts.
 Unreadable or unclassified stores are named and do not pass.
 
 For each store and pair, compare `first`, `last`, `messages` and `last-first+1-messages`.
-Equal figures in a reading pass immediately.
-Otherwise, at least one minute of readings is needed, each figure's observed ranges must overlap, and no reading may have equal ends but different counts.
+The readings that count are those of the last minute and the newest one that is at least a minute old.
+Equal figures in one of them pass the store.
+Otherwise they must span a minute, and each figure's ranges must overlap.
 For a store with `max_age` above zero, the reading with the nearest ends must also have a count difference no greater than the differences in the two ends added together.
-Where equally near readings disagree about a hole, the comparison does not pass.
+Among equally near readings, the smallest count difference is taken.
+A reading with equal ends but different counts holds the store until a later reading has equal figures, also once it is older than a minute.
 
 This compares aggregate figures, not message contents.
-A production replay measured one false alarm in 2,343 three-minute store windows.
+The last minute's rule was replayed on production's figures of 29 December, 00:35Z to 20:00Z, with one reading every 30 seconds.
+The replay had 20 of the 21 stores, without `KV_envoy_presence`.
+In each of its 1,156 runs of ten minutes, all stores of two servers agreed in at least one reading.
+The first such reading came after 60 seconds in the median, and after 210 seconds at the latest.
+Of the later readings, 91 to 98 % agreed.
+The hub was whole, so this does not show how a gate waits beside a server that fills.
+
+An earlier replay used every reading of its window, and not the last minute alone.
+It measured one false alarm in 2,343 three-minute store windows.
 For planted holes of 10, 100 and 1,000 messages in 213 windows per store, the missed counts were 169/0/0 in `ci_state`, 6/0/0 in `sessions`, 119/29/0 in `webhook_redelivery`, and 100/44/11 in `merge_state`.
 The same replay found all planted holes in ENVOY_NOTIFICATIONS, ENVOY_CI_EVENTS, `dpop_proofs`, `interests`, `known_sessions` and `roles`.
 The servers were scraped at different instants; simultaneous reads were not measured.

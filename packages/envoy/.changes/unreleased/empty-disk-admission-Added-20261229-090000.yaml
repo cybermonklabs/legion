@@ -4,10 +4,11 @@ body: |-
   metadata disk only with a short-lived named permission or two whole, healthy,
   current peers, using a shared store-comparison package for recovery commands.
   Require actual metadata log or snapshot data instead of peer identities alone.
-  Preserve complete evidence across failed reads, reject later count contradictions,
-  bound recovery comparisons to one minute, and name permission and store evidence
-  in waiting diagnostics. The alarm shows both servers' figures of each store that
-  differs, and names a group without a leader with the server that still fills.
+  Keep evidence across failed reads, judge each store by the readings of the last
+  minute, compare also while a lacking-server entry refuses, ask a group again once it
+  has no leader, and refuse a ConfigMap that changes while it is read. The alarm shows
+  both servers' figures of each store that differs, and names a group without a leader
+  with the server that still fills. The flag --other-servers names another hub's servers.
 time: 2026-12-29T09:00:00Z
 custom:
   Issue: INFRA-7052

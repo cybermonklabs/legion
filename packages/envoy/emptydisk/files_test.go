@@ -274,58 +274,78 @@ func TestGateLogsRejectedPermissionWithoutItsContents(t *testing.T) {
 	}
 }
 
-func TestFileSourceKeepsOneProjectedVersionAcrossSwap(t *testing.T) {
+func TestFileSourceRefusesProjectionThatChangesWhileItIsRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		deleted bool
+	}{
+		{"the link has moved", false},
+		{"an entry of the old version is already deleted", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			projectVersion(t, root, "..old")
+			projectVersion(t, root, "..new")
+			if err := os.Symlink("..old", filepath.Join(root, "lacking", "..data")); err != nil {
+				t.Fatal(err)
+			}
+			files := &movingProjection{FS: os.DirFS(root), root: root, deleted: tc.deleted}
+			source := FileSource{Files: files, PermissionFile: "missing", LackingDir: "lacking"}
+			if evidence, err := source.Read(t.Context()); err == nil || evidence.Lacking != nil || !files.moved {
+				t.Fatalf("a projection that changed counted as read: entries=%v moved=%v err=%v", evidence.Lacking, files.moved, err)
+			}
+			if evidence, err := source.Read(t.Context()); err != nil || evidence.Lacking["person.n1"] == "" {
+				t.Fatalf("the new version was not read: entries=%v err=%v", evidence.Lacking, err)
+			}
+		})
+	}
+}
+
+func TestFileSourceReadsEntryBeforeItsLinkIsMade(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	for _, version := range []string{"..old", "..new"} {
-		directory := filepath.Join(root, "lacking", version)
-		if err := os.MkdirAll(directory, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(directory, topology.LackingPresenceKey), []byte("v1"), 0600); err != nil {
+	projectVersion(t, root, "..new")
+	for name, target := range map[string]string{"..data": "..new", topology.LackingPresenceKey: "..data/" + topology.LackingPresenceKey} {
+		if err := os.Symlink(target, filepath.Join(root, "lacking", name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	old := `{"since":"2026-12-01T00:00:00Z","server":"n0"}`
-	newer := `{"since":"2026-12-01T00:00:00Z","server":"n1"}`
-	for version, value := range map[string]string{"..old": old, "..new": newer} {
-		if err := os.WriteFile(filepath.Join(root, "lacking", version, "person.peer"), []byte(value), 0600); err != nil {
-			t.Fatal(err)
-		}
+	source := FileSource{Files: os.DirFS(root), PermissionFile: "missing", LackingDir: "lacking"}
+	if evidence, err := source.Read(t.Context()); err != nil || evidence.Lacking["person.n1"] == "" {
+		t.Fatalf("an entry without its link was not read: entries=%v err=%v", evidence.Lacking, err)
 	}
-	if err := os.Symlink("..old", filepath.Join(root, "lacking", "..data")); err != nil {
+}
+
+func projectVersion(t *testing.T, root, version string) {
+	t.Helper()
+	directory := filepath.Join(root, "lacking", version)
+	if err := os.MkdirAll(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{topology.LackingPresenceKey, "person.peer"} {
-		if err := os.Symlink("..data/"+name, filepath.Join(root, "lacking", name)); err != nil {
+	for name, value := range map[string]string{topology.LackingPresenceKey: topology.LackingPresenceValue, "person.n1": `{"since":"2026-12-01T00:00:00Z","server":"n1"}`} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	files := &swappingProjection{FS: os.DirFS(root), root: root}
-	source := FileSource{Files: files, PermissionFile: "missing", LackingDir: "lacking"}
-	evidence, err := source.Read(t.Context())
-	if err != nil || !files.swapped || evidence.Lacking["person.peer"] != old {
-		t.Fatalf("mixed projected versions: evidence=%+v swapped=%v err=%v", evidence, files.swapped, err)
-	}
 }
 
-type swappingProjection struct {
+type movingProjection struct {
 	fs.FS
-	root    string
-	swapped bool
+	root           string
+	deleted, moved bool
 }
 
-func (s *swappingProjection) ReadLink(name string) (string, error) {
+func (s *movingProjection) ReadLink(name string) (string, error) {
 	return os.Readlink(filepath.Join(s.root, name))
 }
 
-func (s *swappingProjection) Lstat(name string) (fs.FileInfo, error) {
+func (s *movingProjection) Lstat(name string) (fs.FileInfo, error) {
 	return os.Lstat(filepath.Join(s.root, name))
 }
 
-func (s *swappingProjection) ReadDir(name string) ([]fs.DirEntry, error) {
-	entries, err := fs.ReadDir(s.FS, name)
-	if err == nil && !s.swapped {
+func (s *movingProjection) ReadDir(name string) ([]fs.DirEntry, error) {
+	if !s.moved {
 		next := filepath.Join(s.root, "lacking", "..next")
 		if err := os.Symlink("..new", next); err != nil {
 			return nil, err
@@ -333,7 +353,12 @@ func (s *swappingProjection) ReadDir(name string) ([]fs.DirEntry, error) {
 		if err := os.Rename(next, filepath.Join(s.root, "lacking", "..data")); err != nil {
 			return nil, err
 		}
-		s.swapped = true
+		if s.deleted {
+			if err := os.Remove(filepath.Join(s.root, "lacking", "..old", "person.n1")); err != nil {
+				return nil, err
+			}
+		}
+		s.moved = true
 	}
-	return entries, err
+	return fs.ReadDir(s.FS, name)
 }

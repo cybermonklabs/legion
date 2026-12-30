@@ -209,3 +209,78 @@ func TestPairKeepsCheckingAgeHoleAfterRangePass(t *testing.T) {
 		t.Fatalf("closer ends exposing an age-limited hole retained admission: passed=%v err=%v", passed, err)
 	}
 }
+
+func TestPairJudgesTheLastMinute(t *testing.T) {
+	t.Parallel()
+	type reading struct {
+		second      int
+		left, right State
+	}
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	whole, hole, headless := State{First: 1, Last: 200, Messages: 100}, State{First: 1, Last: 200, Messages: 80}, State{First: 21, Last: 200, Messages: 80}
+	aged := func(first, last, messages uint64) State {
+		return State{First: first, Last: last, Messages: messages, MaxAge: time.Hour}
+	}
+	busy := func(second int, ahead, missing, churn uint64) reading {
+		n := uint64(second) * 50
+		return reading{
+			second,
+			State{First: 1 + n + ahead, Last: 200 + n + ahead, Messages: 100 + churn},
+			State{First: 1 + n, Last: 200 + n, Messages: 100 + churn - missing},
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		readings []reading
+		want     bool
+	}{
+		{"a hole since it was whole", []reading{{0, whole, whole}, {170, whole, hole}}, false},
+		{"without its oldest messages since it was whole", []reading{{0, whole, whole}, {1, whole, headless}, {61, whole, headless}}, false},
+		{"a hole that began after equal readings", []reading{busy(0, 0, 0, 0), busy(30, 0, 0, 9), busy(35, 5, 20, 0), busy(65, 5, 20, 9), busy(95, 5, 20, 0)}, false},
+		{"a small hole that began after equal readings, in a store that changes nothing else", []reading{busy(0, 0, 0, 0), busy(1, 5, 4, 0), busy(31, 5, 4, 0), busy(61, 5, 4, 0)}, false},
+		{"a hole at equal ends more than a minute ago", []reading{busy(0, 0, 10, 0), busy(5, 1, 0, 0), busy(65, 1, 0, 0)}, false},
+		{"a hole at equal ends before an equal reading", []reading{busy(0, 0, 10, 0), busy(5, 0, 0, 3), busy(10, 1, 0, 0), busy(70, 1, 0, 0)}, true},
+		{"a hole at the closest ends more than a minute ago", []reading{
+			{0, aged(1, 100, 90), aged(2, 100, 85)}, {5, aged(1, 110, 95), aged(4, 110, 93)}, {65, aged(5, 120, 97), aged(3, 122, 98)},
+		}, true},
+		{"one of two equally close readings shows a hole", []reading{{0, aged(1, 100, 80), aged(2, 101, 84)}, {60, aged(2, 101, 84), aged(1, 100, 83)}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pair Pair
+			var passed bool
+			for _, r := range tc.readings {
+				var err error
+				if passed, err = pair.Observe(at.Add(time.Duration(r.second)*time.Second), r.left, r.right); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if passed != tc.want {
+				t.Fatalf("the last minute's readings gave passed=%v, want %v", passed, tc.want)
+			}
+		})
+	}
+}
+
+func TestComparisonRemembersHoleAcrossUnreadableReading(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store := Store{Account: "$G", Name: "KV_store"}
+	var comparison Comparison
+	for _, step := range []struct {
+		second      int
+		left, right State
+		want        int
+	}{
+		{0, State{First: 1, Last: 100, Messages: 80}, State{First: 1, Last: 100, Messages: 79}, 1},
+		{5, State{First: 1, Last: 100, Messages: 80}, State{Unreadable: "lost block"}, 1},
+		{10, State{First: 1, Last: 100, Messages: 80}, State{First: 2, Last: 103, Messages: 82}, 1},
+		{70, State{First: 2, Last: 105, Messages: 82}, State{First: 1, Last: 104, Messages: 80}, 1},
+		{75, State{First: 2, Last: 105, Messages: 82}, State{First: 2, Last: 105, Messages: 82}, 0},
+	} {
+		left := Reading{Server: "n0", Start: at, Stores: map[Store]State{store: step.left}}
+		right := Reading{Server: "n1", Start: at, Stores: map[Store]State{store: step.right}}
+		if unmet := comparison.Observe(at.Add(time.Duration(step.second)*time.Second), left, right); len(unmet) != step.want {
+			t.Fatalf("a hole was forgotten or never settled: at %ds unmet=%v, want %d", step.second, unmet, step.want)
+		}
+	}
+}

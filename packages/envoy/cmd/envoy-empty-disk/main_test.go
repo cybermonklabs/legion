@@ -26,4 +26,10 @@ func TestCommandWholeDiskAndWrongInput(t *testing.T) {
 	if exit := run(context.Background(), []string{"--store-dir", root, "--server", "n2", "--servers", "n0,n1,n1", "--namespace", "example"}, &output); exit != 2 {
 		t.Fatalf("wrong input exit%d: %s", exit, &output)
 	}
+	for _, others := range []string{"n0", "n3,", "Other"} {
+		output.Reset()
+		if exit := run(context.Background(), []string{"--store-dir", root, "--server", "n2", "--servers", "n0,n1,n2", "--other-servers", others, "--namespace", "example"}, &output); exit != 2 {
+			t.Fatalf("wrong other servers %q exit%d: %s", others, exit, &output)
+		}
+	}
 }

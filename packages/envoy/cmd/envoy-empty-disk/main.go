@@ -40,6 +40,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	server := flags.String("server", "", "this server's exact NATS server_name")
 	serverNames := flags.String("servers", "", "three comma-separated NATS server names")
+	otherNames := flags.String("other-servers", "", "optional comma-separated server names of another hub, whose lacking-server entries do not hold this server")
 	namespace := flags.String("namespace", "", "hub namespace for peer DNS")
 	headless := flags.String("headless-service", "envoy-nats-headless", "headless Service for peer DNS")
 	port := flags.Int("monitor-port", 8222, "each peer's monitoring port")
@@ -65,6 +66,15 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	for i, name := range servers {
 		if !dnsLabel(name) || slices.Contains(servers[:i], name) {
 			return refuse(errors.New("--servers requires three distinct DNS-label server names"))
+		}
+	}
+	var others []string
+	if *otherNames != "" {
+		others = strings.Split(*otherNames, ",")
+	}
+	for _, name := range others {
+		if !dnsLabel(name) || slices.Contains(servers, name) {
+			return refuse(errors.New("--other-servers requires DNS-label server names that are not in --servers"))
 		}
 	}
 	if *storeRoot == "" || !filepath.IsAbs(*storeRoot) {
@@ -110,7 +120,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	client := redirects.Refused(&http.Client{Timeout: 5 * time.Second})
 	defer client.CloseIdleConnections()
 	source := emptydisk.FileSource{Files: os.DirFS("/"), PermissionFile: *permissionFile, LackingDir: *lackingDir, Peers: peers, Monitor: hubcompare.Monitor{Client: client}, Server: *server}
-	gate := emptydisk.Gate{StoreDir: *storeRoot, Server: *server, Servers: servers, Source: source, Log: slog.New(slog.NewJSONHandler(stderr, nil))}
+	gate := emptydisk.Gate{StoreDir: *storeRoot, Server: *server, Servers: servers, OtherServers: others, Source: source, Log: slog.New(slog.NewJSONHandler(stderr, nil))}
 	if err := gate.Run(ctx); err != nil {
 		fmt.Fprintf(stderr, "envoy-empty-disk: %v\n", err)
 		return 1

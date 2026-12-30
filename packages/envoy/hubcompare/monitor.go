@@ -287,7 +287,8 @@ func consumerReplicas(consumer consumerDetail, stream *streamConfig) int {
 // NoLeader is in the reason of each group that has no leader although every required server runs.
 const NoLeader = "no leader although"
 
-// Current retains each group's successful leader reading until a required server restarts.
+// Current retains each group's successful leader reading until a required server restarts,
+// or until the group is read without a leader or cannot be read.
 type Current struct {
 	starts map[string]time.Time
 	passed map[string]bool
@@ -297,8 +298,10 @@ type Current struct {
 func (c *Current) Reset() { *c = Current{} }
 
 // Observe requires full health now and a leader's current, online, zero-lag evidence per group.
-// The reason of a group without a leader names the one server that fails its full health check,
-// since a server that holds nothing of such a group never passes it.
+// A group without a leader loses its pass and has to show it again: after a minute without one NATS
+// calls the group healthy, although one server's log can hold the only copy of a confirmed message.
+// The reason of such a group names the one server that fails its full health check.
+// NATS lists the replicas also of a group without a leader, so a group without either was not read.
 func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 	if c.starts == nil {
 		c.starts = make(map[string]time.Time)
@@ -375,9 +378,13 @@ func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 	}
 	groups["metadata"] = true
 	for name := range groups {
+		without, read := leaderless(name, snapshots, servers)
+		if without || !read {
+			delete(c.passed, name)
+		}
 		switch {
 		case c.passed[name]:
-		case running == len(servers) && leaderless(name, snapshots, servers):
+		case without && read && running == len(servers):
 			unmet = append(unmet, name+noLeader)
 		default:
 			unmet = append(unmet, name+": agreed leader has not shown both servers current, online and lag 0")
@@ -401,21 +408,21 @@ func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 	return unmet
 }
 
-// leaderless reports whether each server that lists the group reads it without a leader.
-// NATS lists the replicas of such a group; without them the group's status was not read.
-func leaderless(name string, snapshots []Snapshot, servers []string) bool {
-	listed := false
+func leaderless(name string, snapshots []Snapshot, servers []string) (without, read bool) {
+	without = true
 	for _, snapshot := range snapshots {
 		group, exists := snapshot.Groups[name]
 		if !exists || !slices.Contains(servers, snapshot.Reading.Server) {
 			continue
 		}
-		if group.Leader != "" || len(group.Replicas) == 0 {
-			return false
+		if group.Leader != "" {
+			without = false
+		} else if len(group.Replicas) == 0 {
+			return without, false
 		}
-		listed = true
+		read = true
 	}
-	return listed
+	return without, read
 }
 
 // UnmetText formats named stores for logs and recovery reports.

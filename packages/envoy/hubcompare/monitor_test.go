@@ -273,3 +273,40 @@ func TestMonitorReadAllFencesRestartBetweenPeerReadings(t *testing.T) {
 		t.Fatalf("restart between peer readings was not fenced: %v", err)
 	}
 }
+
+func TestCurrentAsksAgainOnceAGroupHasNoLeader(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	replicas := func(current bool) []Replica {
+		return []Replica{{Name: "n0"}, {Name: "n1", Current: current}, {Name: "n2", Offline: true}}
+	}
+	for _, tc := range []struct {
+		name  string
+		after Group
+	}{
+		{"no leader", Group{Replicas: replicas(false)}},
+		{"status not read", Group{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var current Current
+			for i, step := range []struct {
+				group Group
+				whole bool
+			}{
+				{Group{Leader: "n0", Replicas: replicas(true)}, true},
+				{Group{Leader: "n0", Replicas: replicas(false)}, true},
+				{tc.after, false},
+				{Group{Leader: "n0", Replicas: replicas(false)}, false},
+				{Group{Leader: "n0", Replicas: replicas(true)}, true},
+			} {
+				snapshots := []Snapshot{
+					{Reading: Reading{Server: "n0", Start: at}, Healthy: true, Groups: map[string]Group{"metadata": step.group}},
+					{Reading: Reading{Server: "n1", Start: at}, Healthy: true, Groups: map[string]Group{"metadata": step.group}},
+				}
+				if unmet := current.Observe(snapshots, []string{"n0", "n1"}); (len(unmet) == 0) != step.whole {
+					t.Fatalf("the group kept or lost its pass at reading %d: %v, want whole=%v", i, unmet, step.whole)
+				}
+			}
+		})
+	}
+}
