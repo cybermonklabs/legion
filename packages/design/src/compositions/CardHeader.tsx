@@ -249,7 +249,7 @@ function PriorityPlace({
         aria-describedby={source === undefined ? undefined : sourceId}
         aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
         className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-1 ${
-          reading ? "@max-card-head-full-gaps/cardhead:max-md:px-0!" : ""
+          reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
         } ${pending ? "opacity-50" : ""}`}
         render={<button type="button" />}
       >
@@ -269,7 +269,7 @@ function PriorityPlace({
         <span className={level === null ? "sr-only" : undefined}>{word}</span>
         {chevron ? (
           <span
-            className="max-md:hidden @max-card-head-priority-arrow/cardhead:hidden"
+            className="max-md:hidden @max-card-head-tight/cardhead:hidden"
             data-priority-chevron=""
           >
             <Icon name="chevron-down" />
@@ -386,7 +386,7 @@ function HeaderActions({
   });
   return (
     <div
-      className={`${CONTROL_ROW} ml-auto shrink-0 @max-card-head-full-gaps/cardhead:not-any-pointer-coarse:gap-x-1`}
+      className={`${CONTROL_ROW} ml-auto shrink-0 @max-card-head-tight/cardhead:not-any-pointer-coarse:gap-x-1`}
       data-place="actions"
       ref={place}
     >
@@ -410,7 +410,7 @@ function HeaderActions({
         </span>
       )}
       {actions.snooze === undefined ? null : (
-        <span className="inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-card-head-full-gaps/cardhead:[&>button]:px-1">
+        <span className="inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-card-head-tight/cardhead:[&>button]:px-0 @max-card-head-tight/cardhead:not-any-pointer-coarse:[&>button]:w-7">
           <HeadButton action={actions.snooze}>
             <Icon name="clock" />
             <span className="max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only">
@@ -420,7 +420,7 @@ function HeaderActions({
         </span>
       )}
       {dismiss === undefined ? null : (
-        <span className="inline-flex [&>button]:border-0 [&>button]:px-0 [&>button]:max-md:min-w-9 max-md:any-pointer-coarse:[&>button]:min-w-11 @max-card-head-full-gaps/cardhead:max-md:any-pointer-coarse:not-first:-ml-1 @max-card-head-full-gaps/cardhead:max-md:any-pointer-coarse:not-last:-mr-1">
+        <span className="inline-flex [&>button]:border-0 [&>button]:px-0 [&>button]:max-md:min-w-9 max-md:any-pointer-coarse:[&>button]:min-w-11 @max-card-head-tight/cardhead:max-md:any-pointer-coarse:not-first:-ml-1 @max-card-head-tight/cardhead:max-md:any-pointer-coarse:not-last:-mr-1">
           <HeadButton action={dismiss}>{dismiss.label}</HeadButton>
         </span>
       )}
@@ -761,7 +761,7 @@ export function CardHeader({
               : ""
           } ${reading ? "max-md:py-0" : ""} ${
             reading && kind !== undefined
-              ? "@max-card-head-full-gaps/cardhead:max-md:any-pointer-coarse:gap-x-1"
+              ? "@max-card-head-tight/cardhead:max-md:any-pointer-coarse:gap-x-1"
               : ""
           }`}
           data-card-head-line=""
@@ -769,7 +769,7 @@ export function CardHeader({
         >
           {stacked ? issuePlace : null}
           <div
-            className={`flex w-full min-w-0 flex-wrap items-center gap-2 @max-card-head-full-gaps/cardhead:gap-x-1 md:flex-nowrap ${
+            className={`flex w-full min-w-0 flex-wrap items-center gap-2 @max-card-head-tight/cardhead:gap-x-1 md:flex-nowrap ${
               stacked ? "col-span-2 row-start-2" : ""
             }`}
             ref={controls}
@@ -777,7 +777,7 @@ export function CardHeader({
             {stacked ? null : markPlace}
             {urgency === undefined ? null : (
               <div
-                className="flex shrink-0 items-center gap-2 max-md:gap-1 @max-card-head-full-gaps/cardhead:gap-1"
+                className="flex shrink-0 items-center gap-2 max-md:gap-1 @max-card-head-tight/cardhead:gap-1"
                 data-place="urgency"
               >
                 <PriorityPlace issueKey={issueKey} reading={reading} value={urgency} />
@@ -794,7 +794,7 @@ export function CardHeader({
             )}
             {statusGlyph === undefined && record === undefined ? null : (
               <div
-                className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-card-head-full-gaps/cardhead:gap-1"
+                className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-card-head-tight/cardhead:gap-1"
                 data-place="status"
               >
                 {statusGlyph === undefined ? null : <Status value={statusGlyph} />}
@@ -831,7 +831,7 @@ export function CardHeader({
           </div>
           {kind === undefined ? null : (
             <div
-              className="col-start-2 row-start-1 inline-flex h-7 items-center gap-2 justify-self-end text-sm font-semibold whitespace-nowrap pointer-coarse:h-9 @max-card-head-full-gaps/cardhead:gap-1"
+              className="col-start-2 row-start-1 inline-flex h-7 items-center gap-2 justify-self-end text-sm font-semibold whitespace-nowrap pointer-coarse:h-9 @max-card-head-tight/cardhead:gap-1"
               data-place="kind"
               title={tooltips && (!phone || compactKind) ? kind.word : undefined}
             >

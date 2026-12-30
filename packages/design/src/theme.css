@@ -50,9 +50,8 @@
   --container-card-head-kind-word: 51rem;
   --container-card-head-snooze-word: 40rem;
   --container-card-head-snooze-date: 36rem;
-  --container-card-head-priority-arrow: 33rem;
   --container-card-head-pin: 28rem;
-  --container-card-head-full-gaps: 26rem;
+  --container-card-head-tight: 37rem;
 }
 
 @theme {

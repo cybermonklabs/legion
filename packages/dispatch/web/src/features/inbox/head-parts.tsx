@@ -203,7 +203,7 @@ function KindLabel({
   const tooltips = useTooltips();
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap @max-card-head-full-gaps/cardhead:gap-1 text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
+      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap @max-[26rem]/cardhead:gap-1 text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
       data-ask-kind={kind}
       title={tooltips && (compact || !phone) ? KIND_WORDS[kind] : undefined}
       {...page?.pageChrome}
@@ -486,8 +486,8 @@ export function HeadControlsPlace({
     <span
       className={
         wrap
-          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-card-head-full-gaps/cardhead:gap-x-1 pointer-coarse:gap-y-2 md:flex-nowrap ${place}`
-          : `flex min-w-0 items-center gap-2 @max-card-head-full-gaps/cardhead:gap-x-1 ${place}`
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/cardhead:gap-x-1 pointer-coarse:gap-y-2 md:flex-nowrap ${place}`
+          : `flex min-w-0 items-center gap-2 @max-[26rem]/cardhead:gap-x-1 ${place}`
       }
       data-ask-head-controls=""
       ref={controlsRef}
@@ -495,7 +495,7 @@ export function HeadControlsPlace({
       {stacked || mark === undefined ? null : <Mark mark={mark} moved={drawn.moved} />}
       {urgency.priority === undefined ? null : (
         <span
-          className="inline-flex shrink-0 md:-mx-2 md:@max-card-head-full-gaps/cardhead:-mr-1"
+          className="inline-flex shrink-0 md:-mx-2 md:@max-[26rem]/cardhead:-mr-1"
           data-ask-head-priority=""
           data-ask-priority=""
         >
@@ -514,7 +514,7 @@ export function HeadControlsPlace({
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
       {status === undefined ? null : (
         <span
-          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-card-head-full-gaps/cardhead:gap-1"
+          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-[26rem]/cardhead:gap-1"
           data-ask-head-status=""
         >
           {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
@@ -545,8 +545,8 @@ export function HeadControlsPlace({
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-card-head-full-gaps/cardhead:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
-            : "ml-auto flex shrink-0 items-center gap-2 @max-card-head-full-gaps/cardhead:gap-x-1"
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/cardhead:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
+            : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/cardhead:gap-x-1"
         }
       >
         {assign === undefined ? null : (

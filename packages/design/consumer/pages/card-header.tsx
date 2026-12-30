@@ -55,10 +55,11 @@ export function Page() {
   const closed = surface === "closed";
   const head = params.get("head");
   const settled = head === "settled" || head === "restore";
+  const pane = params.get("host") === "pane" || head === "restore";
   const word = states[current];
   const urgency = {
     level: inherited && priority === null ? (0 as const) : priority,
-    ...(!closed
+    ...(!closed && !settled
       ? {
           urgency: params.get("urgency") === "blocking" ? ("blocking" as const) : ("high" as const),
         }
@@ -151,7 +152,7 @@ export function Page() {
         <CardHeader
           {...(headerIssue === undefined ? {} : { issue: headerIssue })}
           placement={reading ? "phone-strip" : "head"}
-          {...(reading
+          {...(reading || pane
             ? {}
             : { mark: { label: "Mark CORE-1", checked: marked, onCheckedChange: setMarked } })}
           urgency={urgency}
@@ -160,7 +161,7 @@ export function Page() {
             ...(settled || closed ? { record: { word: params.get("record") ?? "Answered" } } : {}),
             ...byline,
           }}
-          {...(reading ? {} : { replied: "Rae" })}
+          {...(reading || pane ? {} : { replied: "Rae" })}
           actions={{
             ...(reading
               ? {}

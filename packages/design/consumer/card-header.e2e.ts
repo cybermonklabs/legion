@@ -172,14 +172,6 @@ const LIMITS: readonly {
     },
   },
   {
-    rule: "the priority keeps its arrow, and drops it below",
-    rem: 33,
-    drawn: async (_page, card, full) => {
-      const arrow = place(card, "urgency").locator("[data-priority-chevron]");
-      await (full ? expect(arrow).toBeVisible() : expect(arrow).toBeHidden());
-    },
-  },
-  {
     rule: "Pin stands in the head, and in More below",
     rem: 28,
     drawn: async (page, card, full) => {
@@ -194,14 +186,18 @@ const LIMITS: readonly {
     },
   },
   {
-    rule: "the head keeps 8 px between its parts, and 4 px below",
-    rem: 26,
+    rule: "the head keeps 8 px gaps, Snooze's frame and the priority's arrow, and goes tight below",
+    rem: 37,
     drawn: async (_page, card, full) => {
       const gap = full ? "8px" : "4px";
       await expect(place(card, "urgency").locator("..")).toHaveCSS("column-gap", gap);
       await expect(place(card, "status")).toHaveCSS("column-gap", gap);
       await expect(place(card, "actions")).toHaveCSS("column-gap", gap);
       await expect(place(card, "kind")).toHaveCSS("column-gap", gap);
+      const arrow = place(card, "urgency").locator("[data-priority-chevron]");
+      await (full ? expect(arrow).toBeVisible() : expect(arrow).toBeHidden());
+      const snooze = place(card, "actions").getByRole("button", { name: "Snooze" });
+      if (!full) await expect(snooze).toHaveCSS("width", "28px");
     },
   },
 ];
@@ -224,63 +220,85 @@ const WIDEST_HEADS = [
   ["an open head, Blocking", "&urgency=blocking"],
   ["a settled head, Answered", "&head=settled"],
   ["a settled head, Withdrawn", "&head=settled&record=Withdrawn"],
-  ["a settled head with Move to Inbox", "&head=restore"],
 ] as const;
 
-for (const width of [438, 413]) {
-  for (const [head, query] of WIDEST_HEADS) {
-    test(`at ${width} px ${head} is one line inside the head, its parts apart, the title a quarter of the head`, async ({
-      page,
-    }) => {
-      const card = await open(page, 1440, `outside&cardWidth=${width}${query}`);
-      const drawn = await card.locator("[data-card-head-line]").evaluate((line, order) => {
-        const of = (node: Element | null | undefined) => {
-          if (node == null || node.getClientRects().length === 0) return null;
-          const { x, y, width, height } = node.getBoundingClientRect();
-          return { x, y, width, height, right: x + width, bottom: y + height };
-        };
-        return {
-          line: of(line),
-          padding: Number.parseFloat(getComputedStyle(line).paddingRight),
-          parts: order.flatMap((name) => {
-            const part = of(line.querySelector(`[data-place="${name}"]`));
-            return part === null ? [] : [{ name, ...part }];
-          }),
-          title: of(line.querySelector("[data-card-issue-title]")),
-          replied: of(line.querySelector('[data-place="replied"] [aria-hidden="true"]')),
-          chip: of(line.querySelector('[data-place="replied"]')),
-        };
-      }, HEAD_ORDER);
-      const widths = JSON.stringify(
-        drawn.parts.map(({ name, x, width }) => ({ name, x, width: Math.round(width * 10) / 10 }))
-      );
-      const line = drawn.line;
-      if (line === null) throw new Error("No head line");
-      let right = line.x;
-      for (const part of drawn.parts) {
-        expect
-          .soft(part.y, `${part.name} is on the line: ${widths}`)
-          .toBeGreaterThanOrEqual(line.y);
-        expect
-          .soft(part.bottom, `${part.name} is on the line: ${widths}`)
-          .toBeLessThanOrEqual(line.bottom);
-        expect
-          .soft(part.x, `${part.name} clears the part before it: ${widths}`)
-          .toBeGreaterThanOrEqual(right);
-        right = part.right;
-      }
+const HEAD_HOSTS = [
+  ["in the drawer", "", 0.25],
+  ["in the reading pane", "&host=pane", 0.3],
+] as const;
+
+const NARROWEST_HEADS = [
+  ...WIDEST_HEADS.flatMap(([head, query]) =>
+    HEAD_HOSTS.map(
+      ([host, hostQuery, share]) => [`${head} ${host}`, `${query}${hostQuery}`, share] as const
+    )
+  ),
+  ["a settled head with Move to Inbox in the reading pane", "&head=restore", 0.3] as const,
+];
+
+for (const [head, query, share] of NARROWEST_HEADS) {
+  test(`at 477 px ${head} is one line inside the head, its parts apart, its key whole and the issue ${share * 100}% of the head`, async ({
+    page,
+  }) => {
+    const width = 477;
+    const card = await open(page, 1440, `outside&cardWidth=${width}${query}`);
+    const drawn = await card.locator("[data-card-head-line]").evaluate((line, order) => {
+      const of = (node: Element | null | undefined) => {
+        if (node == null || node.getClientRects().length === 0) return null;
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return { x, y, width, height, right: x + width, bottom: y + height };
+      };
+      const key = line.querySelector("[data-card-issue-key]");
+      return {
+        line: of(line),
+        padding: Number.parseFloat(getComputedStyle(line).paddingRight),
+        parts: order.flatMap((name) => {
+          const part = of(line.querySelector(`[data-place="${name}"]`));
+          return part === null ? [] : [{ name, ...part }];
+        }),
+        key: of(key),
+        keyRoom: of(key?.parentElement),
+        chip: of(line.querySelector('[data-place="replied"]')),
+      };
+    }, HEAD_ORDER);
+    const widths = JSON.stringify(
+      drawn.parts.map(({ name, x, width }) => ({ name, x, width: Math.round(width * 10) / 10 }))
+    );
+    const line = drawn.line;
+    if (line === null) throw new Error("No head line");
+    let right = line.x;
+    for (const part of drawn.parts) {
+      expect.soft(part.y, `${part.name} is on the line: ${widths}`).toBeGreaterThanOrEqual(line.y);
       expect
-        .soft(right, `the parts stay inside the head: ${widths}`)
-        .toBeLessThanOrEqual(line.right - drawn.padding + 0.5);
+        .soft(part.bottom, `${part.name} is on the line: ${widths}`)
+        .toBeLessThanOrEqual(line.bottom);
       expect
-        .soft(drawn.title?.width ?? 0, `the title against a quarter of ${width} px: ${widths}`)
-        .toBeGreaterThanOrEqual(width / 4);
-      expect.soft(drawn.replied?.width ?? 0, `the replied chip's icon: ${widths}`).toBe(20);
+        .soft(part.x, `${part.name} clears the part before it: ${widths}`)
+        .toBeGreaterThanOrEqual(right);
+      right = part.right;
+    }
+    expect
+      .soft(right, `the parts stay inside the head: ${widths}`)
+      .toBeLessThanOrEqual(line.right - drawn.padding + 0.5);
+    const issue = drawn.parts.find((part) => part.name === "issue");
+    expect
+      .soft(
+        issue?.width ?? 0,
+        `the issue's key and title against ${share * 100}% of ${width} px: ${widths}`
+      )
+      .toBeGreaterThanOrEqual(width * share);
+    expect.soft(drawn.key?.width ?? 0, `the issue's key is drawn: ${widths}`).toBeGreaterThan(0);
+    expect
+      .soft(drawn.key?.right ?? Number.POSITIVE_INFINITY, `the issue's key is never cut: ${widths}`)
+      .toBeLessThanOrEqual((drawn.keyRoom?.right ?? 0) + 0.5);
+    if (query.includes("host=pane") || query.includes("head=restore")) {
+      expect.soft(drawn.chip, "a pane head draws no replied chip").toBeNull();
+    } else {
       expect
         .soft(drawn.chip?.width ?? 0, `the replied chip keeps its icon's width: ${widths}`)
         .toBeGreaterThanOrEqual(20);
-    });
-  }
+    }
+  });
 }
 
 test("on a phone the mark and the issue have a line of their own, the kind at its end, and the controls follow below in the card's order", async ({
@@ -544,19 +562,15 @@ for (const surface of ["outside", "item"] as const) {
     const kind = place(card, "kind");
     const word = kind.getByText("Approval request", { exact: true });
     await expect(word).toHaveCSS("position", "static");
-    const approvalWidth = (await box(kind)).width;
     const issue = place(card, "issue");
     const beside = (await box(issue.locator("[data-card-issue-title]"))).x - (await box(issue)).x;
-    let kindWidth = approvalWidth;
-    if (surface === "item") {
-      await card.evaluate((node) => {
-        node.style.width = "415px";
-      });
-      kindWidth = (await box(kind)).width;
-    }
+    await card.evaluate((node) => {
+      node.style.width = "591px";
+    });
+    const kindWidth = (await box(kind)).width;
     const minimum = Math.ceil(
       surface === "outside"
-        ? 2 * (approvalWidth + beside + 8) + 4 * sidePadding
+        ? 2 * (kindWidth + beside + 8) + 4 * sidePadding
         : 2 * kindWidth + 2 * sidePadding
     );
     const line = card.locator("[data-card-head-line]");
