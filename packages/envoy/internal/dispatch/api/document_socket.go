@@ -30,7 +30,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(core.DocumentSocketPattern, observeUpgradeAuth(checks)))
 	decide := s.decideBrokerToken(trackTransactions(s.socketGate(core.DocumentSocketPattern, caller)))
 	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
-	return accesslog.HandlerOn(core.DocumentSocketPattern, nameDocumentSocketProcess(process, serve), s.Clock(), s.Deps.Logger, s.Deps.Shares)
+	return NameCaller(accesslog.HandlerOn(core.DocumentSocketPattern, nameDocumentSocketProcess(process, serve), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
 type documentSocketReaderKey struct{}

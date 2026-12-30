@@ -110,7 +110,8 @@ The three share one module, which pins their dependency versions, and one image;
   `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
-  The keyword fill and the BM25 counts fill run in `api`, where the latency they pause on is measured.
+  The BM25 counts fill runs in `api`, where the latency it pauses on is measured.
+  The keyword fill runs in `api` too, and pauses on the load of the whole database.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
@@ -139,7 +140,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
-  Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
+  A private API edit and its events are published only after a successful commit, by the caller of `Commit` and not by the queue.
+  A commit proven unsent releases that private edit without failing the shared room or consuming another editor's pending update and author credit; an unknown outcome fails and reloads the room.
+  Settlement can expose a repair before its commit, so a repair not stored still requires failure and reload even when COMMIT was unsent.
 
 - `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
@@ -216,7 +219,8 @@ The three share one module, which pins their dependency versions, and one image;
   A read of one ask or one comment asks the document service, once, for the block that its anchor stands at (`docs.PositionOf`), which can read the database; no list does.
   A page that holds asks sends its reply-side stage even where no ask has a reply; only the read of one ask skips an empty one.
   The read of the listener's stored answer, which judges the asks' routes, is the last statement of that stage: where it alone fails, every other row is already read, so the read answers with the routes unknown although its transaction has ended.
-  Where PostgreSQL does not prepare that statement, since it refuses it or the connection is lost, none of the stage has run: the stage goes again without it, on a connection of its own after the transaction, so its rows can be newer than the read's snapshot.
+  Where PostgreSQL does not prepare that statement, since it refuses it or the connection is lost, none of the stage has run.
+  A read whose stages share a snapshot, `GET /api/v1/inbox` or `GET /api/v2/asks`, then runs whole once more in a new transaction without that statement, so its rows still come from one snapshot; any other read sends that stage again without it.
   A call to the listener itself waits until the transaction is over.
   This holds for `GET /api/v1/inbox`; `GET /api/v2/me/inbox` still reads that answer in a round trip of its own.
   It also reads when the failed deliveries of its replies were tried in one more round trip, where a reply on the page has one.
@@ -230,6 +234,17 @@ The three share one module, which pins their dependency versions, and one image;
 - Text decoding in an unnamed one-trip batch, which is one at a cut, depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.
   `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.
   PostgreSQL applies options before named startup settings; `ISO` preserves the DateOrder then in effect, not a database or role DateOrder applied later or a named DSN DateStyle that setup replaces.
+
+- Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
+  The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
+  Both agents lists, `/api/v1/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
+  An issue-list stream without `route_status` also waits for storage before it opens its cursor, so a one-connection pool can store the answer without waiting for the stream's connection.
+  A process stores one answer at a time and keeps only the newest answer waiting behind it; readers of a superseded answer wait for its successor's storage.
+  A storage reader takes the answer it waited for if that answer was valid at its first query, and otherwise reads the stored answer again and waits for one that was fetched after that query.
+  Before an ordinary fetch calls the listener, it reads the stored answer once more outside a transaction, so it makes no call where another process stored a newer answer behind a read's snapshot.
+  Dispatch waits for that read and for each store only up to a limit: after the read's, the fetch calls the listener, and after the store's, the readers that wait for it go on.
+  A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
+  A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
 
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
@@ -300,6 +315,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Remove a route in the release after its last caller stops using it.
   Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
+  `20261229070052_owner_lock_gate_contract` drops what the replaced `owner_lock` body uses, and a call that began before the replacement committed runs that body to its end.
+  So before that drop the runner waits for each transaction that is open in the database and can have begun by then, and after five minutes it refuses, with nothing dropped and no version recorded (`awaitOwnerLockGateDrain` in `internal/dispatch/store`).
+  It reads open transactions, not the registry of processes, since neither an absent row nor an old heartbeat proves that a call ended.
+  The migration's SQL refuses for itself unless the retirement is recorded and either its transaction carries the runner's drain or no other user transaction is open, since a runner can be older than the migrations it reads from a directory.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
@@ -467,7 +486,7 @@ The three share one module, which pins their dependency versions, and one image;
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
 - A results read discovers whole-read requests before persisting them in one conditional batch.
-  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
+  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
@@ -923,7 +942,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the calls of session mail, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
-  `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
   `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
@@ -996,6 +1015,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
+
+- A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before the write has any effect, the raise of the fence excepted.
+  A refusal of a layer outside that check comes first, the early part of the route's caller gate among them, and stores nothing of the write at any epoch.
+  `POST /api/v2/me/capability-checks` names no fence rule for a step: the check is itself a write, so a daemon's epoch is judged before any step is, and no command raises a fence.
+  Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.
+  The key's own row, which never keeps the fence's refusal; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
+  The short-card replica slot is server-owned scheduling state in `duty_holds`: its acquisition carries the card's cancellation and deadline but no request values, and its renewal and release stay independent of a refused daemon write.
+  The records that a card's own run writes (its request, frame, sources and end) keep their request-derived Legion fence context.
+  A raise to a higher epoch returns only after each transaction of that project that passed its check under an older epoch has committed or rolled back; when that wait is longer than 5 s, it answers `503 FENCE_BUSY` and changes nothing.
+  The options of the store package that add or remove another commit step leave the check on a daemon write's transaction.
+  The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.
+  No raise to a higher epoch passes while any registry row of a build without the fence stands, live or not yet pruned, and a trigger of the database refuses such a build's registration while a fence is above 0.
+  A pruned process of an earlier build whose registry connection alone failed still commits unfenced writes until it stops.
 
 - Migration runners, and the auto-deployer's `schema_applied`, poll their session advisory key rather than waiting in a blocking statement: a waiting statement keeps a snapshot that a concurrent index build under the key may need to outlive.
   The broker uses a separate session key for non-transactional builds so an older broker can finish its transaction-key wait without holding that build behind its snapshot.
@@ -1128,6 +1160,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch's existing actor record keeps the subject session as author and the acting daemon in `act`.
   Ownership and reviewer readers credit the subject, not the daemon.
 
+- The auth service refuses a session's login when the session's name is longer than the broker enrols (`exchange.MaxSessionBytes`), because the hub writes a client's authenticated name whole in its log, and a reader of that log needs a limit on the length of a line.
+  It checks the length alone: a name that the broker would refuse today for its characters keeps its login.
+  The limit holds for the names in a hub's log once every auth service that answers the hub has the check and each connection that an older one admitted has ended.
+
 - The secrets broker alone knows by which path a session takes its mail, `legacy` or `native` (`internal/cipher/sessionpath`): it stores the path, tells it to the session's program in the token answer, and gives the session's login at the hub the rights of the stored one.
   Where it cannot read the path, or a later release stored a word that it does not know, it refuses the login and tells the program to try again, and never takes the session for one on `legacy`.
   No setting changes a stored path; only the operator's or the move tool's request does, and each change is recorded.
@@ -1195,6 +1231,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
+
+- Broker replicas reserve a protected Google account in their shared PostgreSQL database before minting.
+  The reservation holds no database connection across the secret-store read or the upstream mint.
+  The committed grant-use record and Google's token expiry are written in the same transaction before the broker releases the token.
 
 - An ask write, a review and a handoff on its own route take an ask block unrefused, where a comment, a message or a broadcast with one is refused `DECISION_BLOCK_IN_BODY` (`blockBoundError`, `internal/dispatch/api/server.go`).
   An ask already reaches a person, so a block in its words is ugly and not silent, and refusing a person's answer would stop them from answering.
