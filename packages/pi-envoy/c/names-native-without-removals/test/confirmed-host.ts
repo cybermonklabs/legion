@@ -1,0 +1,693 @@
+import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import {
+  AGENT_STREAM_PROTOCOL,
+  type AgentStreamInterruptAnswer,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+  isAgentStreamTurnFrame,
+  parseAgentStreamInterruptAnswer,
+} from "@legion/contracts";
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { recordsOutage } from "@legion/envoy-client/host/records-outage";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
+import type { PiApi } from "@legion/pi-shared/pi-types";
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import type { EnvoyModule } from "./envoy-module";
+import { createPi, rowSessionShutdown, sessionContext, settle } from "./extension-harness";
+import { natsState, response, rowCheck, standInFetch, stillOn } from "./listener-stand-in";
+import type { SessionContext } from "./stand-in-host";
+import type { StandInEnvoy } from "./stand-in-envoy";
+
+export const RECORDED_SESSION = "ses_recorded";
+export const RECORDED_AGENT = `notifications.agent.${RECORDED_SESSION}`;
+export const RECORDED_STREAM = "stream-recorded";
+export const RECORDED_MESSAGE = "44444444-4444-4444-8444-444444444444";
+
+export interface JournalRow {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly timestamp: string;
+  readonly type: string;
+  readonly [field: string]: unknown;
+}
+
+interface HostMessage {
+  readonly customType: string;
+  readonly content: string;
+  readonly display: boolean;
+  readonly details?: Readonly<Record<string, unknown>>;
+  readonly tag?: string;
+}
+
+export class ConfirmedJournal {
+  readonly rows: JournalRow[];
+  readonly #stored = new Set<string>();
+  readonly #offBranch = new Set<string>();
+  readonly #released = new Set<string>();
+  readonly #waiting = new Map<string, JournalRow>();
+  #holds: ((row: JournalRow) => boolean) | undefined;
+  #failure: Error | undefined;
+  #fails: (row: Readonly<Record<string, unknown>>) => boolean = () => true;
+  #failsReads: (() => boolean) | undefined;
+  #refusals = 0;
+  #written = true;
+  #changed = Promise.withResolvers<void>();
+
+  constructor(
+    rows: readonly JournalRow[] = [],
+    readonly sessionId = RECORDED_SESSION
+  ) {
+    this.rows = [...rows];
+    for (const row of rows) this.#stored.add(row.id);
+  }
+
+  get journalId(): string {
+    return this.sessionId;
+  }
+
+  append(type: string, fields: Readonly<Record<string, unknown>>): JournalRow {
+    const row: JournalRow = {
+      ...fields,
+      id: randomUUID(),
+      parentId: this.rows.at(-1)?.id ?? null,
+      timestamp: new Date().toISOString(),
+      type,
+    };
+    if (this.#written) this.rows.push(row);
+    return row;
+  }
+
+  async save(): Promise<void> {
+    while (this.#written) {
+      const next = this.rows.find((row) => !this.#stored.has(row.id));
+      if (next === undefined) return;
+      this.refuse(next);
+      if (this.#isHeld(next)) {
+        this.#waiting.set(next.id, next);
+        await this.#changed.promise;
+        continue;
+      }
+      this.#waiting.delete(next.id);
+      this.#stored.add(next.id);
+    }
+  }
+
+  branch(): JournalRow[] {
+    return this.rows.filter((row) => !this.#offBranch.has(row.id));
+  }
+
+  leaveBranch(): void {
+    for (const row of this.rows) this.#offBranch.add(row.id);
+  }
+
+  cards(text: string): JournalRow[] {
+    return this.rows.filter(
+      (row) => row.customType === "envoy-message" && JSON.stringify(row.content).includes(text)
+    );
+  }
+
+  hold(holds: (row: JournalRow) => boolean): void {
+    this.#holds = holds;
+    this.#released.clear();
+    this.#wake();
+  }
+
+  release(row?: JournalRow): void {
+    if (row === undefined) this.#holds = undefined;
+    else this.#released.add(row.id);
+    this.#wake();
+  }
+
+  waiting(): JournalRow[] {
+    return [...this.#waiting.values()];
+  }
+
+  fail(
+    failure: Error | undefined,
+    fails: (row: Readonly<Record<string, unknown>>) => boolean = () => true
+  ): void {
+    this.#failure = failure;
+    this.#fails = fails;
+    this.#wake();
+  }
+
+  refuse(row: Readonly<Record<string, unknown>>): void {
+    if (this.#failure !== undefined && this.#fails(row)) throw this.refusal(this.#failure);
+  }
+
+  failReads(fails: (() => boolean) | undefined): void {
+    this.#failsReads = fails;
+  }
+
+  isReadable(): boolean {
+    return this.#failsReads?.() !== true;
+  }
+
+  refusal(failure = new Error("the journal could not be read")): Error {
+    this.#refusals += 1;
+    return failure;
+  }
+
+  refusals(): number {
+    return this.#refusals;
+  }
+
+  leave(): void {
+    this.#written = false;
+    this.#wake();
+  }
+
+  reopened(rows: "confirmed" | "all" = "confirmed"): ConfirmedJournal {
+    const kept = this.rows.filter((row) => rows === "all" || this.#stored.has(row.id));
+    return new ConfirmedJournal(JSON.parse(JSON.stringify(kept)) as JournalRow[], this.sessionId);
+  }
+
+  #isHeld(row: JournalRow): boolean {
+    return this.#holds?.(row) === true && !this.#released.has(row.id);
+  }
+
+  #wake(): void {
+    const changed = this.#changed;
+    this.#changed = Promise.withResolvers<void>();
+    changed.resolve();
+  }
+}
+
+export function earlierRow(
+  type: string,
+  fields: Readonly<Record<string, unknown>>,
+  at = Date.now() - 60 * 60_000
+): JournalRow {
+  return {
+    ...fields,
+    id: randomUUID(),
+    parentId: null,
+    timestamp: new Date(at).toISOString(),
+    type,
+  };
+}
+
+export const untoldOutage = () => recordsOutage({ show: () => undefined, stopping: () => true });
+
+export function sessionMail(
+  label: string,
+  envelope: Readonly<Record<string, unknown>> = {}
+): string {
+  const digest = createHash("sha256").update(label).digest("hex").slice(0, 32);
+  return JSON.stringify({
+    event_id: `evt-${label}`,
+    source: "agent",
+    source_event_id: `source-${label}`,
+    source_session: "ses_sender",
+    topic: RECORDED_AGENT,
+    dedupe_key: `agent.ses_sender.${digest}`,
+    issued_at: Date.now(),
+    payload_summary: `words ${label}`,
+    trace_id: `trace-${label}`,
+    ...envelope,
+  });
+}
+
+export interface PersonMail {
+  readonly attempt?: number;
+  readonly body?: string;
+  readonly editedAt?: string;
+  readonly event?: string;
+  readonly issuedAt?: number;
+  readonly message?: string;
+  readonly mode?: "aside" | "btw" | "steer";
+  readonly post?: boolean;
+  readonly session?: string;
+}
+
+export function personMail(mail: PersonMail = {}): string {
+  const attempt = mail.attempt ?? 1;
+  const mode = mail.mode ?? "steer";
+  const body = mail.body ?? "Where is the dashboard?";
+  const issuedAt = mail.issuedAt ?? Date.now();
+  const message = mail.message ?? RECORDED_MESSAGE;
+  const person = { id: "alice", kind: "user" };
+  const session = mail.session ?? RECORDED_SESSION;
+  const target = `session:${session}`;
+  const post = mail.post === true;
+  const owner = post
+    ? {
+        artifact_id: null,
+        artifact_name: "",
+        ask_id: null,
+        direct_session_id: session,
+        mentions: [{ target, delivery: mode, session_id: session }],
+        reply_to: null,
+      }
+    : { in_reply_to: null, target };
+  return JSON.stringify({
+    event_id: mail.event ?? `dispatch-send-${attempt}`,
+    source: "dispatch",
+    source_event_id: String(attempt),
+    topic: `notifications.agent.${session}`,
+    dedupe_key: `agent.${session}.${message}:${mode}`,
+    issued_at: issuedAt,
+    payload_summary: body,
+    trace_id: `trace-send-${attempt}`,
+    payload: JSON.stringify({
+      event: {
+        actor: person,
+        issue_key: null,
+        payload: {
+          author: person,
+          body,
+          created_at: new Date(issuedAt).toISOString(),
+          deliveries: [],
+          ...(mail.editedAt !== undefined && { edited_at: mail.editedAt }),
+          id: message,
+          issue_key: null,
+          ...owner,
+        },
+        type: post ? "comment.created" : "message.created",
+      },
+      delivery: { attempt, mode, ...(post && { comment_id: message, target }) },
+    }),
+  });
+}
+
+export interface RecordedHostOptions {
+  readonly abort?: () => void;
+  readonly dropsCardTags?: boolean;
+  readonly tellsSaves?: boolean;
+  readonly cwd?: string;
+  readonly dispatch?: RecordedDispatch;
+  readonly followedAtListener?: readonly string[];
+  readonly leaving?: Promise<void>;
+  readonly mode?: "rpc";
+  readonly native?: StandInEnvoy;
+  readonly roleHolder?: string;
+  readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
+  readonly sendUserInput?: PiApi["sendUserInput"];
+  readonly serverAheadMs?: number;
+  readonly sessionDirectory?: string;
+  readonly subagentDirect?: boolean;
+}
+
+export async function useTool(
+  { tools }: Pick<ReturnType<typeof createPi>, "tools">,
+  context: SessionContext,
+  name: string,
+  parameters: Record<string, unknown>,
+  signal?: AbortSignal
+) {
+  const tool = tools.find((each) => each.name === name);
+  if (tool === undefined) throw new Error(`${name} was not registered`);
+  return await tool.execute("", parameters, signal, undefined, context);
+}
+
+export const NO_HOLDER = "no holder for role reviewer";
+
+interface QueuedInput {
+  readonly kind: "card" | "typed";
+  readonly tag: string | undefined;
+  readonly write: () => Promise<void>;
+}
+
+export async function bootRecordedHost(
+  label: string,
+  first: ConfirmedJournal,
+  options: RecordedHostOptions = {}
+) {
+  const ownRow = rowCheck();
+  stillOn(ownRow, "booting a session on its journal");
+  process.env.DISPATCH_URL = "http://dispatch.test";
+  process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+  const tellsSaves = options.tellsSaves !== false;
+  const { sessionDirectory = "/sessions" } = options;
+  const dispatch = options.dispatch ?? new RecordedDispatch();
+  const listed = new Map([[first.sessionId, new Set(options.followedAtListener)]]);
+  const registrations: {
+    readonly session: string;
+    readonly topics: readonly string[];
+    readonly confirmedGap: unknown;
+  }[] = [];
+  const publishedTo: string[] = [];
+  const answerCall: Parameters<typeof standInFetch>[0] = async (input, init) => {
+    const url = new URL(input.toString());
+    const answered = dispatch.answer(url, init);
+    if (answered !== undefined) return answered;
+    if (init?.method === "DELETE") await options.leaving;
+    const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+      readonly delivery?: { readonly confirmed_gap?: unknown };
+      readonly dir?: string;
+      readonly role?: string;
+      readonly session_id?: string;
+      readonly topic?: string;
+      readonly topics?: readonly string[];
+    };
+    const id = body.session_id ?? decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
+    const row = { session_id: id, machine_id: "test", dir: body.dir ?? "/tmp" };
+    if (url.pathname === "/v1/interests/subscribe") {
+      const topics = body.topics ?? [];
+      registrations.push({ session: id, topics, confirmedGap: body.delivery?.confirmed_gap });
+      const kept = listed.get(id) ?? new Set<string>();
+      listed.set(id, kept);
+      for (const topic of topics) kept.add(topic);
+      return response({
+        ...row,
+        topics,
+        delivery: consumerDelivery(id, { streamID: RECORDED_STREAM }),
+        ...(options.subagentDirect && { subagent_direct: true }),
+      });
+    }
+    if (url.pathname === "/v1/interests/unsubscribe") {
+      for (const topic of body.topics ?? []) listed.get(id)?.delete(topic);
+      return response({});
+    }
+    if (url.pathname.startsWith("/v1/interests/")) {
+      return response({ ...row, topics: [...(listed.get(id) ?? [])] });
+    }
+    if (url.pathname === "/v1/messages/publish") {
+      if (body.topic !== undefined) publishedTo.push(body.topic);
+      return Response.json({ error: NO_HOLDER, reason: "unclaimed" }, { status: 404 });
+    }
+    const holder = options.roleHolder;
+    if (url.pathname === "/v1/roles/set") {
+      return holder === undefined
+        ? response({ ...row, topics: [`notifications.role.${body.role}`] })
+        : Response.json({ error: "held", role: body.role, holder }, { status: 409 });
+    }
+    if (url.pathname.startsWith("/v1/roles/")) {
+      return holder === undefined
+        ? Response.json({ error: "no live holder" }, { status: 404 })
+        : response({ role: id, holder, last_seen: Date.now(), state: "live" });
+    }
+    return response({});
+  };
+  globalThis.fetch = standInFetch(async (input, init) => {
+    const answered = await answerCall(input, init);
+    const { serverAheadMs } = options;
+    if (serverAheadMs !== undefined) {
+      answered.headers.set("Date", new Date(Date.now() + serverAheadMs).toUTCString());
+    }
+    return answered;
+  });
+
+  const { default: envoyExtension }: EnvoyModule = await import(
+    `../extensions/envoy.ts?recorded-${label}`
+  );
+  stillOn(ownRow, "starting the session on its journal");
+  const fixture = createPi();
+  let journal = first;
+  const { native } = options;
+  if (native !== undefined) native.session = first.sessionId;
+  let aborts = 0;
+  let started = false;
+  let busy = false;
+  let inboxes = 0;
+  const queued: QueuedInput[] = [];
+  const taken = new Set<string>();
+  const takenByRun = new Set<string>();
+  const intervals: (() => void)[] = [];
+  const typed: { readonly text: string; readonly tag: string | undefined }[] = [];
+  const onDisk = new Set<string>();
+
+  const base = sessionContext(first.sessionId, false);
+  const sessionManager = {
+    ...base.sessionManager,
+    getBranch: () => journal.branch(),
+    getEntries: () => [...journal.rows],
+    getEntry: (id: string) => journal.rows.find((row) => row.id === id),
+    getLeafId: () => journal.branch().at(-1)?.id ?? null,
+    getSessionFile: () => join(sessionDirectory, `${journal.sessionId}.jsonl`),
+    getSessionId: () => journal.sessionId,
+    isHistoryLoaded: () => journal.isReadable(),
+    loadHistory: () => Promise.reject(journal.refusal()),
+    ensureOnDisk: async () => {
+      onDisk.add(journal.sessionId);
+    },
+    ...(tellsSaves && {
+      flushSyncThenConfirm: async () => {
+        if (onDisk.has(journal.sessionId)) await journal.save();
+      },
+    }),
+  };
+  const context: SessionContext = {
+    ...base,
+    cwd: options.cwd ?? base.cwd,
+    sessionManager,
+    abort: () => {
+      aborts += 1;
+      options.abort?.();
+    },
+    ...(options.mode !== undefined && { mode: options.mode }),
+    hasPendingMessages: () => queued.length > 0,
+    isIdle: () => !busy,
+    setInterval: (callback) => {
+      intervals.push(callback);
+    },
+    withdrawQueued: (tags, withdrawal) => {
+      const withdrawn = queued.flatMap(({ tag }) =>
+        tag !== undefined && tags.includes(tag) ? [{ tag }] : []
+      );
+      if (withdrawal?.forInterrupt === true) {
+        for (const tag of tags) if (takenByRun.delete(tag)) withdrawn.push({ tag });
+      }
+      for (let index = queued.length - 1; index >= 0; index -= 1) {
+        const tag = queued[index]?.tag;
+        if (tag !== undefined && tags.includes(tag)) queued.splice(index, 1);
+      }
+      return { withdrawn, taken: tags.filter((tag) => taken.has(tag) || takenByRun.has(tag)) };
+    },
+    ...(options.dropsCardTags !== true && { withdrawsQueuedCards: true as const }),
+    ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
+  };
+  const emit = async (name: string, event: unknown = {}): Promise<void> => {
+    await fixture.handlers.get(name)?.(event, context);
+  };
+  const takeOrQueue = (input: QueuedInput): Promise<void> => {
+    if (!busy) return input.write();
+    queued.push(input);
+    return Promise.resolve();
+  };
+
+  const insert = async (message: HostMessage, sendOptions: unknown, row: JournalRow) => {
+    fixture.pi.sendMessage(message, sendOptions);
+    const timestamp = Date.parse(row.timestamp);
+    await emit("message_end", { message: { ...message, role: "custom", timestamp } });
+  };
+  const sendMessage = async (sent: HostMessage, sendOptions: unknown): Promise<void> => {
+    const { tag, ...untagged } = sent;
+    const keepsTag = options.dropsCardTags !== true;
+    const message: HostMessage = keepsTag ? sent : untagged;
+    await takeOrQueue({
+      kind: "card",
+      tag: keepsTag ? tag : undefined,
+      write: () => insert(message, sendOptions, journal.append("custom_message", { ...message })),
+    });
+  };
+  const sendUserInput: NonNullable<PiApi["sendUserInput"]> = async (text, sendOptions) => {
+    const tag = sendOptions?.tag;
+    typed.push({ text, tag });
+    await takeOrQueue({
+      kind: "typed",
+      tag,
+      write: async () => {
+        const message = {
+          role: "user",
+          content: [{ type: "text", text }],
+          timestamp: Date.now(),
+          ...(tag === undefined ? {} : { tag }),
+        };
+        journal.append("message", { message });
+        await emit("message_start", { message });
+        await emit("message_end", { message });
+      },
+    });
+    return { handled: "prompt" };
+  };
+
+  await envoyExtension(
+    {
+      ...fixture.pi,
+      appendEntry: (customType: string, data: unknown) => {
+        if (!tellsSaves) journal.refuse({ customType });
+        journal.append("custom", { customType, data });
+      },
+      getCommands: () => [],
+      sendMessage,
+      sendUserInput: options.sendUserInput ?? sendUserInput,
+    } as unknown as PiApi,
+    native?.nativePath
+  );
+  const stop = rowSessionShutdown(fixture, context);
+  started = true;
+  await emit("session_start");
+  await settle();
+
+  const published = (subject: string): string[] => [
+    ...natsState.published
+      .filter((packet) => packet.subject === subject)
+      .map((packet) => new TextDecoder().decode(packet.data)),
+    ...(native?.sent(subject) ?? []),
+  ];
+  const control = (): { readonly push: (data: string, inbox?: string) => void } => {
+    if (native?.isInUse() === true) return { push: (data, inbox) => native.order(data, inbox) };
+    const subscribed = natsState.controls.get(agentStreamControlSubject(journal.sessionId));
+    if (subscribed === undefined) throw new Error("the live view was never subscribed");
+    return subscribed;
+  };
+  const leaveQueue = (tag: string): void => {
+    const index = queued.findIndex((input) => input.tag === tag);
+    if (index === -1) throw new Error(`the host queued nothing under ${tag}`);
+    queued.splice(index, 1);
+  };
+  let stopInbox: string | undefined;
+  const stopAnswers = (inbox: string): AgentStreamInterruptAnswer[] =>
+    published(inbox).map((packet) => {
+      const answer = parseAgentStreamInterruptAnswer(JSON.parse(packet));
+      if (answer === null) throw new Error(`invalid Stop answer ${packet}`);
+      return answer;
+    });
+
+  return {
+    dispatch,
+    registrations,
+    typed,
+    aborts: () => aborts,
+    journal: () => journal,
+    shown: (text: string) =>
+      fixture.deliveries.filter(
+        ({ content, customType }) => customType === "envoy-message" && content.includes(text)
+      ),
+    listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
+    queued: (tag: string) => queued.some((input) => input.tag === tag),
+    queuedCards: () => queued.filter(({ kind }) => kind === "card").length,
+    replies: published,
+    settled: (inbox: string) =>
+      published(inbox).filter((reply) => reply === "done" || reply === "nak"),
+    relay: (
+      sequence: number,
+      raw: string,
+      frame: {
+        readonly delivered?: number;
+        readonly gap?: { readonly stream_id: string; readonly sequence: number };
+        readonly storedAt?: number;
+        readonly subject?: string;
+      } = {}
+    ): string => {
+      stillOn(ownRow, `relaying stored message ${sequence}`);
+      dispatch.stores(raw);
+      const relayed = natsState.controls.get(deliverSubject(journal.sessionId));
+      if (relayed === undefined) throw new Error("the relay subject was never subscribed");
+      inboxes += 1;
+      const inbox = `_INBOX.recorded.${label}.${inboxes}`;
+      relayed.push(raw, inbox, {
+        [RelayHeader.subject]: frame.subject ?? `notifications.agent.${journal.sessionId}`,
+        [RelayHeader.streamSeq]: String(sequence),
+        [RelayHeader.streamID]: RECORDED_STREAM,
+        [RelayHeader.delivered]: String(frame.delivered ?? 1),
+        [RelayHeader.storedAt]: new Date(frame.storedAt ?? Date.now()).toISOString(),
+        ...(frame.gap !== undefined && {
+          [RelayHeader.gap]: "true",
+          [RelayHeader.gapStreamID]: frame.gap.stream_id,
+          [RelayHeader.gapStreamSeq]: String(frame.gap.sequence),
+        }),
+      });
+      return inbox;
+    },
+    startTurn: async (
+      request: "announced" | "answered" | "not sent" = "announced"
+    ): Promise<void> => {
+      busy = true;
+      control().push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+      await settle();
+      await emit("agent_start");
+      if (request === "announced") await emit("before_provider_request");
+      if (request === "answered") {
+        await emit("message_start", { message: { role: "assistant", content: [] } });
+      }
+      await settle();
+    },
+    step: async (): Promise<void> => {
+      const steer = queued.findIndex(({ kind }) => kind === "typed");
+      const steered = steer === -1 ? [] : queued.splice(steer, 1);
+      const cards = queued.filter(({ kind }) => kind === "card");
+      queued.splice(0, queued.length, ...queued.filter(({ kind }) => kind === "typed"));
+      for (const input of [...steered, ...cards]) await input.write();
+      await settle();
+    },
+    endTurn: async (): Promise<void> => {
+      for (const input of queued.splice(0)) await input.write();
+      busy = false;
+      await emit("agent_end", {
+        messages: [{ role: "assistant", stopReason: "stop", content: [] }],
+      });
+      await settle();
+    },
+    abortTurn: async (): Promise<void> => {
+      busy = false;
+      await emit("agent_end", {
+        messages: [{ role: "assistant", stopReason: "aborted", content: [] }],
+      });
+      await settle();
+    },
+    dropQueuedCards: (): void => {
+      queued.splice(0, queued.length, ...queued.filter(({ kind }) => kind === "typed"));
+    },
+    loseQueued: (tag: string): void => {
+      leaveQueue(tag);
+      taken.add(tag);
+    },
+    takeIntoRun: (tag: string): void => {
+      leaveQueue(tag);
+      takenByRun.add(tag);
+    },
+    pressStop: async (): Promise<() => readonly string[]> => {
+      const turn = published(agentStreamFramesSubject(journal.sessionId))
+        .map((packet): unknown => JSON.parse(packet))
+        .filter(isAgentStreamTurnFrame)
+        .at(-1);
+      if (turn?.running !== true) throw new Error("the live view shows no running turn");
+      inboxes += 1;
+      const inbox = `_INBOX.recorded.${label}.stop.${inboxes}`;
+      stopInbox = inbox;
+      const { turnId } = turn;
+      control().push(
+        JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }),
+        inbox
+      );
+      await settle();
+      return () => stopAnswers(inbox).flatMap((answer) => answer.withdrawn ?? []);
+    },
+    stopAnswers: () => (stopInbox === undefined ? [] : stopAnswers(stopInbox)),
+    publishedTo,
+    setRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
+    getRole: (role: string) => useTool(fixture, context, "envoy_role_get", { role }),
+    publish: (topic: string) =>
+      useTool(fixture, context, "envoy_publish", { topic, message: "done" }),
+    follow: (topic: string, signal?: AbortSignal) =>
+      useTool(fixture, context, "envoy_subscribe", { topics: [topic] }, signal),
+    unfollow: (topic: string, signal?: AbortSignal) =>
+      useTool(fixture, context, "envoy_unsubscribe", { topics: [topic] }, signal),
+    announceSwitch: () => emit("session_before_switch", { reason: "new" }),
+    switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+      if (native !== undefined) await emit("session_before_switch", { reason });
+      journal.leave();
+      queued.length = 0;
+      busy = false;
+      journal = next;
+      if (native !== undefined) native.session = next.sessionId;
+      await emit("session_switch", { reason });
+      await settle();
+    },
+    beat: async (): Promise<void> => {
+      stillOn(ownRow, "ticking the heartbeat");
+      for (const interval of intervals) interval();
+      await settle();
+    },
+    shutDown: stop,
+    kill: async (): Promise<void> => {
+      journal.leave();
+      await stop();
+    },
+  };
+}

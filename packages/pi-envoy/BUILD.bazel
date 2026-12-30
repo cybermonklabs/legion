@@ -5,6 +5,7 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 _SRCS = glob(
     [
         "bin/**",
+        "c/**",
         "extensions/**",
         "scripts/**",
         "src/**",
@@ -54,6 +55,8 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
@@ -502,3 +505,212 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_names_native_without_tags",
+    size = "small",
+    srcs = ["c/names-native-without-tags/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a program without tags on its cards names only the relay'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_leaves_the_relay_without_a_path",
+    size = "small",
+    srcs = ["c/leaves-the-relay-without-a-path/extensions/nats-broker-trade.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a session names no path in its trades, and stays on the relay whatever the broker says'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_names_native_without_removals",
+    size = "small",
+    srcs = ["c/names-native-without-removals/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a build that carries out no removal of a topic names only the relay'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_follows_at_the_listener",
+    size = "small",
+    srcs = ["c/follows-at-the-listener/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a follow and an unfollow go to Envoy, and none to the listener'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_forgets_borrowed_topics",
+    size = "small",
+    srcs = ["c/forgets-borrowed-topics/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a topic that only a subagent follows is not the session.s own, also after a move to the relay'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_ends_the_sessions_own_follows",
+    size = "small",
+    srcs = ["c/ends-the-sessions-own-follows/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a topic followed on the native path is registered when the session moves to the relay'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_invents_a_holder",
+    size = "small",
+    srcs = ["c/invents-a-holder/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a claim that Envoy does not allow names no holder'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_keeps_the_role_at_a_resume",
+    size = "small",
+    srcs = ["c/keeps-the-role-at-a-resume/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a session that a resume leaves gives its role back'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_takes_a_role_that_it_comes_back_to",
+    size = "small",
+    srcs = ["c/takes-a-role-that-it-comes-back-to/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a session that comes back asks for its role, and takes it from nobody'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_keeps_a_refused_claim",
+    size = "small",
+    srcs = ["c/keeps-a-refused-claim/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a refused claim names the session that holds the role, and is given back'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_forgets_a_subagents_repeat",
+    size = "small",
+    srcs = ["c/forgets-a-subagents-repeat/src/host-records-native.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a subagent that may have had a message before a restart gets it marked as a possible repeat'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_ends_a_session_at_a_resume",
+    size = "small",
+    srcs = ["c/ends-a-session-at-a-resume/src/host-records-native-stops.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a resumed conversation names no session before it, and the one it leaves stays'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_ends_no_session_at_a_new",
+    size = "small",
+    srcs = ["c/ends-no-session-at-a-new/src/host-records-native-stops.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'a new conversation names the old session and ends it'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_asks_without_the_running_turn",
+    size = "small",
+    srcs = ["c/asks-without-the-running-turn/src/host-records-native-stops.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'one that is taken by the run and not shown comes back, and the Stop names it'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_tells_nothing_at_the_stop",
+    size = "small",
+    srcs = ["c/tells-nothing-at-the-stop/src/host-records-native-stops.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'one whose fate waits for the end of the session before is told in time as not known'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_tells_nothing_at_the_opening",
+    size = "small",
+    srcs = ["c/tells-nothing-at-the-opening/src/host-records-native-stops.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'one whose end is not known is told at the next start where Dispatch gave no answer'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_names_although_the_turn_goes_on",
+    size = "small",
+    srcs = ["c/names-although-the-turn-goes-on/src/host-records-native-stops.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'one that a Stop took back is told as withdrawn where the turn could not be ended'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_forgets_what_it_did_not_name",
+    size = "small",
+    srcs = ["c/forgets-what-it-did-not-name/src/host-records-native-stops.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'one whose withdrawal is saved after the Stop.s answer is told at a later heartbeat'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_gives_the_role_back_at_the_end",
+    size = "small",
+    srcs = ["c/gives-the-role-back-at-the-end/src/host-records-native-stops.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'the end of the program closes the mail and keeps the session.s role'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)

@@ -97,7 +97,7 @@ func requireUnchangedHeartbeatRefused(t *testing.T, c *causeCase, s *causeSessio
 	defer func() { s.body = kept }()
 	s.body = kept.with("holder_epochs", map[string]uint64{role: stated})
 	what := fmt.Sprintf("the unchanged heartbeat stating epoch %d for %s, whose claim carries %d", stated, role, before.HolderEpoch())
-	answer, _ := requireHeartbeatRequests(t, c, s, what, statedHeartbeatRequests(s.id, []string{role}, nil))
+	answer, _ := requireHeartbeatRequests(t, c, s, what, statedHeartbeatRequests(t, s.id, holdingProcess, []string{role}, nil))
 	if want := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}; !slices.Equal(heartbeatRefusals(t, what, answer), want) {
 		t.Errorf("%s answered %s, want role_refusals %+v", what, strings.TrimSpace(answer.raw), want)
 	}
@@ -112,7 +112,7 @@ func requireUnchangedHeartbeatRenews(t *testing.T, c *causeCase, s *causeSession
 	defer func() { s.body = kept }()
 	s.body = kept.with("holder_epochs", map[string]uint64{role: before.HolderEpoch()})
 	what := fmt.Sprintf("the unchanged heartbeat stating %s's epoch %d", role, before.HolderEpoch())
-	answer, _ := requireHeartbeatRequests(t, c, s, what, statedHeartbeatRequests(s.id, nil, []string{role}))
+	answer, _ := requireHeartbeatRequests(t, c, s, what, statedHeartbeatRequests(t, s.id, holdingProcess, nil, []string{role}))
 	if refusals := heartbeatRefusals(t, what, answer); refusals != nil || strings.Contains(answer.raw, `"role_refusals"`) {
 		t.Errorf("%s answered %s, want no role_refusals", what, strings.TrimSpace(answer.raw))
 	}
