@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -543,28 +544,13 @@ func historyTransaction(ctx context.Context, pool *store.Pool, broker *events.Br
 
 func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool, broker *events.Broker, read *verifiedHistory, completion *DeliveryPullRequest, listed []DeliveryPullRequest, mergeEventAt *time.Time) (written headWritten, err error) {
 	defer func() { noteHistoryApplication(ctx, read, written, err) }()
-	for _, expected := range listed {
-		found := false
-		for _, row := range read.deliveries {
-			found = found || row.Repo == expected.Repo && row.UpdatedAt.Equal(expected.UpdatedAt)
-		}
-		if !found {
-			return written, errWholeReadNotApplied
-		}
+	if !standAsListed(read.deliveries, listed) {
+		return written, errWholeReadNotApplied
 	}
 	return historyTransaction(ctx, pool, broker, read.repo, read.number, read.prior, func(tx pgx.Tx, held headCredit) (headWritten, error) {
 		if completion != nil {
-			orderedAt := mergeEventAt
-			if orderedAt == nil {
-				orderedAt = completion.MergedAt
-			}
-			var reopened bool
-			if err := tx.QueryRow(ctx, `select coalesce(bool_or(reopen_event_at > $3::timestamptz), false)
-				from pull_request_heads where lower(repo) = lower($1) and number = $2`, read.repo, read.number, orderedAt).Scan(&reopened); err != nil {
+			if reopened, err := reopenedAfter(ctx, tx, *completion, mergeEventAt); err != nil || reopened {
 				return headWritten{}, err
-			}
-			if reopened {
-				return headWritten{}, nil
 			}
 		}
 		if held.readVia == "" && (held.state == "merged" || held.ids.heldToHead) {
@@ -601,6 +587,24 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 		written.delivered = len(won) > 0
 		return written, nil
 	})
+}
+
+func standAsListed(rows, listed []DeliveryPullRequest) bool {
+	return !slices.ContainsFunc(listed, func(expected DeliveryPullRequest) bool {
+		return !slices.ContainsFunc(rows, func(row DeliveryPullRequest) bool {
+			return row.Repo == expected.Repo && row.UpdatedAt.Equal(expected.UpdatedAt)
+		})
+	})
+}
+
+func reopenedAfter(ctx context.Context, tx pgx.Tx, completion DeliveryPullRequest, mergeEventAt *time.Time) (reopened bool, err error) {
+	orderedAt := mergeEventAt
+	if orderedAt == nil {
+		orderedAt = completion.MergedAt
+	}
+	err = tx.QueryRow(ctx, `select coalesce(bool_or(reopen_event_at > $3::timestamptz), false)
+		from pull_request_heads where lower(repo) = lower($1) and number = $2`, completion.Repo, completion.Number, orderedAt).Scan(&reopened)
+	return reopened, err
 }
 
 func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, read *verifiedHistory, held headCredit) (headWritten, deliveryCredit, AttributionInputs, error) {
@@ -740,6 +744,67 @@ func writeHistoryCompletion(ctx context.Context, tx pgx.Tx, row DeliveryPullRequ
 	}
 	return spelling, nil
 }
+
+type refusedCompletion struct {
+	row          DeliveryPullRequest
+	listed       []DeliveryPullRequest
+	mergeEventAt *time.Time
+}
+
+func (a *Attributor) writeRefusedCompletion(ctx context.Context, tx pgx.Tx, completion refusedCompletion, held headCredit, payload pullRequestPayload) (bool, error) {
+	row := completion.row
+	if reopened, err := reopenedAfter(ctx, tx, row, completion.mergeEventAt); err != nil || reopened {
+		return false, err
+	}
+	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
+		return false, err
+	}
+	heldTo, headRepo := row.Repo, heldHeadRepository(payload, row.Repo, row.Repo)
+	if held.readVia != "" {
+		heldTo, headRepo = held.readVia, headRepositoryOf(payload, row.Repo)
+	}
+	facts := heldFacts(heldTo, row.Repo, payload)
+	before, err := attributionBefore(ctx, tx, row.Repo, row.Number)
+	if err != nil {
+		return false, err
+	}
+	credit := deliveryCredit{issue: before.issue, stale: true}
+	inputs := attributionInputsFrom(facts)
+	inputs.HeadRepo = &headRepo
+	rows, err := historyDeliveryRows(ctx, tx, row.Repo, row.Number)
+	if err != nil {
+		return false, err
+	}
+	stored := false
+	for _, prior := range rows {
+		own := prior.Repo == row.Repo
+		stored = stored || own
+		switch {
+		case prior.Partial || own && prior.Attribution == nil:
+			_, err = writeHistoryCompletion(ctx, tx, row, &prior, inputs, nil, credit, completion.mergeEventAt)
+		case own:
+			_, err = tx.Exec(ctx, refreshCompleteRow, row.Repo, row.Number, row.Title, row.URL, row.Author, row.CreatedAt, row.MergedAt,
+				row.FirstCommitAt, row.MergeCommitSHA, row.Additions, row.Deletions, row.Rework, completion.mergeEventAt)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	if !stored {
+		if _, err := writeHistoryCompletion(ctx, tx, row, nil, inputs, nil, credit, completion.mergeEventAt); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+const refreshCompleteRow = `
+	update delivery_pull_requests
+	set title = $3, url = $4, author = $5, created_at = $6, merged_at = $7, first_commit_at = $8, merge_commit_sha = $9,
+		additions = $10, deletions = $11, rework = $12, merge_event_at = greatest($13::timestamptz, merge_event_at),
+		unfetchable_at = null, unfetchable_reason = null,
+		updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
+	where repo = $1 and number = $2`
 
 func appendAttributionMoves(ctx context.Context, tx pgx.Tx, broker *events.Broker, moves []model.Event) ([]model.Event, error) {
 	if err := broker.LockOwners(ctx, tx, moves...); err != nil {

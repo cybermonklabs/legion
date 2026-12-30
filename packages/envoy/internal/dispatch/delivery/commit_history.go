@@ -585,16 +585,23 @@ func (a *Attributor) prepareHistory(ctx context.Context, waits pageClock, logger
 	local := scopeWholeRead(ctx, repo, number)
 	reuseLocal := local.read.matches(repo, number, payload) &&
 		local.read.source != historyCached && local.failure() == nil
-	if !reuseLocal {
-		if err := memo.deferral(); err != nil {
-			return nil, 0, err
-		}
-	} else {
+	var refusal error
+	if reuseLocal {
 		memo = local
+	} else if err := memo.deferral(); historyRefusedForGood(err) {
+		refusal = err
+	} else if err != nil {
+		return nil, 0, err
 	}
 	prior, deliveries, err := identifiedPullRequest(ctx, pool, repo, number, payload)
 	if err != nil {
 		return nil, 0, err
+	}
+	failed := func(cause error) *historyReadFailure {
+		return &historyReadFailure{cause: cause, prior: prior, payload: payload, unreadMarks: payload.unreadMarks}
+	}
+	if refusal != nil {
+		return nil, 0, failed(refusal)
 	}
 	if memo.read.matches(repo, number, payload) && memo.read.source != historyCached {
 		read, err := newIdentifiedHistory(repo, number, payloadCommitHead(payload), heldIdentity(repo, repo, payload),
@@ -611,7 +618,7 @@ func (a *Attributor) prepareHistory(ctx context.Context, waits pageClock, logger
 	messages, calls, err := readPullRequestHistory(ctx, waits, logger, client,
 		func() (string, error) { return client.RepositoryToken(ctx, owner, name) }, owner, name, number, historyOf(payload), reserve)
 	if err != nil {
-		err = &historyReadFailure{cause: errors.Join(errHistoryUnread, err), prior: prior, payload: payload, unreadMarks: payload.unreadMarks}
+		err = failed(errors.Join(errHistoryUnread, err))
 		noteWholeReadFailed(ctx, repo, number, err)
 		return nil, calls, err
 	}

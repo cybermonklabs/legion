@@ -332,7 +332,7 @@ var (
 
 func timelineFinal(err error) bool {
 	return errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound) || historyRefusedForGood(err)
+		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound)
 }
 
 func timelineRetry(err error) error {
@@ -756,7 +756,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, l
 	if err != nil {
 		return false, err
 	}
-	if !claimed && historyErr != nil {
+	if !claimed && historyErr != nil && !historyRefusedForGood(historyErr) {
 		return false, fmt.Errorf("complete merged PR %s#%d: its head write failed to read its commits: %w", repoFull, number, historyErr)
 	}
 
@@ -809,15 +809,21 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 }
 
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, repoFull string, number int, fetched FetchedPullRequest, listed []DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
-	history, _, err := a.prepareHistory(ctx, waits, logger, pool, github, repoFull, number, fetched.payload, nil)
-	if err != nil {
-		return false, a.storeHistoryFailure(ctx, pool, broker, repoFull, number, err)
-	}
 	pr := DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
 		Rework: IsRework(fetched.Title),
+	}
+	history, _, err := a.prepareHistory(ctx, waits, logger, pool, github, repoFull, number, fetched.payload, nil)
+	if historyRefusedForGood(err) {
+		logger.Info("dispatch delivery: a merged pull request's whole history is refused for good; its row is stored without its commits",
+			"repo", repoFull, "number", number, "error", err)
+		written, err := a.applyHistoryFailure(ctx, pool, broker, repoFull, number, err, &refusedCompletion{row: pr, listed: listed, mergeEventAt: mergeEventAt})
+		return written.delivered, err
+	}
+	if err != nil {
+		return false, a.storeHistoryFailure(ctx, pool, broker, repoFull, number, err)
 	}
 	written, err := a.applyVerifiedHistory(ctx, pool, broker, history, &pr, listed, mergeEventAt)
 	return written.delivered, err

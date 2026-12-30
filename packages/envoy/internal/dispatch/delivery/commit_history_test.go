@@ -908,11 +908,12 @@ func TestMainsCutListKeysAndKeptReadDecideNoMergedHead(t *testing.T) {
 // while the write's transaction keeps its time. On each path nothing is credited from the
 // partial list and no keys are filed. The intake and the refresh each leave a head row that held
 // own complete and read incomplete and still crediting own: unread for a cause that may pass, so
-// a later pass reads it, and stamped for good otherwise; the intake stores no delivery row, owed
-// for a cause that may pass and not owed otherwise, and its error and the refresh's noted failure
-// carry the deadline. The backfill keeps the row's inputs, listed again for a cause that may pass
-// and backed off otherwise; partial completion leaves the row partial, or marks it unfetchable
-// for good; each asks comparison page 1 once and, for the 502, page 2 at each of its three tries.
+// a later pass reads it, and stamped for good otherwise; the intake stores no delivery row and is
+// owed for a cause that may pass, and otherwise stores the row without its commits, and its error
+// and the refresh's noted failure carry the deadline. The backfill keeps the row's inputs, listed
+// again for a cause that may pass and backed off otherwise; partial completion leaves the row
+// partial for a cause that may pass and completes it otherwise; each asks comparison page 1 once
+// and, for the 502, page 2 at each of its three tries.
 func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 	t.Parallel()
 	commits := func(n int) *int { return &n }
@@ -966,16 +967,20 @@ func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 					}
 					wrote, err := r.intake.handlePullRequestEnvelope(ctx, &r.settings, r.h.envelope(t, "closed"))
 					switch {
-					case wrote || err == nil:
-						t.Errorf("the merge stored a delivery row %t and answered %v; want none and an error", wrote, err)
+					case wrote == cause.transient || (err != nil) != cause.transient:
+						t.Errorf("the merge stored a delivery row %t and answered %v; want one stored %t, and an error otherwise", wrote, err, !cause.transient)
 					case errors.Is(err, errTimelineNotStored) != cause.transient:
 						t.Errorf("the merge answered %v, owed %t; want owed %t", err, errors.Is(err, errTimelineNotStored), cause.transient)
 					case cause.deadline && !errors.Is(err, context.DeadlineExceeded):
 						t.Errorf("the merge answered %v; want the history read's deadline", err)
 					}
 					wantHead("after the merge")
-					if n := count(t, r.ctx, r.pool, `select count(*) from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, number); n != 0 {
-						t.Errorf("#%d has %d delivery rows, want none", number, n)
+					if cause.transient {
+						if n := count(t, r.ctx, r.pool, `select count(*) from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, number); n != 0 {
+							t.Errorf("#%d has %d delivery rows, want none", number, n)
+						}
+					} else {
+						r.wantRefusedRow(t, "after the merge", r.issues.own)
 					}
 				case "backfill":
 					seedHistoryHead(t, r, false)
@@ -1030,9 +1035,9 @@ func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 						gadgetsRepo, number).Scan(&partial, &unfetchable, &issue); err != nil {
 						t.Fatalf("read #%d's delivery row: %v", number, err)
 					}
-					if !partial || unfetchable == cause.transient || issue != nil {
-						t.Errorf("#%d's delivery row is partial %t, unfetchable %t, credited to %q; want partial, unfetchable %t, nobody",
-							number, partial, unfetchable, creditedTo(issue), !cause.transient)
+					if partial != cause.transient || unfetchable || issue != nil {
+						t.Errorf("#%d's delivery row is partial %t, unfetchable %t, credited to %q; want partial %t, not unfetchable, nobody",
+							number, partial, unfetchable, creditedTo(issue), cause.transient)
 					}
 				case "refresh":
 					seedHistoryHead(t, r, false)
@@ -2322,9 +2327,7 @@ func TestARefusedWholeReadClearsACutListCredit(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "merge":
-				if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, r.h.envelope(t, "closed")); wrote || err == nil {
-					t.Errorf("the merge stored a delivery row %t and answered %v; want none and the refusal", wrote, err)
-				}
+				r.closed(t, "merge")
 			}
 			for range 2 {
 				if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
@@ -2358,27 +2361,28 @@ func (r *wholeHistoryRig) wantRefusalNotStored(t *testing.T, step string) {
 	if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != r.issues.bystander {
 		t.Errorf("%s: #%d's head row is %+v; want the cut list's %s, whose clear was lost", step, r.h.number, head, r.issues.bystander)
 	}
-	r.wantDeliveryEnd(t, step, false, false)
+	r.wantDeliveryEnd(t, step, false)
 }
 
-func (r *wholeHistoryRig) wantRefusalStored(t *testing.T, step string, unfetchable, backedOff bool) {
+func (r *wholeHistoryRig) wantRefusalStored(t *testing.T, step string) {
 	t.Helper()
 	if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != "" || head.complete || !head.read {
 		t.Errorf("%s: #%d's head row is %+v; want nobody, incomplete and read", step, r.h.number, head)
 	}
 	r.wantNoBystander(t, step)
-	r.wantDeliveryEnd(t, step, unfetchable, backedOff)
+	r.wantDeliveryEnd(t, step, true)
 }
 
-func (r *wholeHistoryRig) wantDeliveryEnd(t *testing.T, step string, unfetchable, backedOff bool) {
+func (r *wholeHistoryRig) wantDeliveryEnd(t *testing.T, step string, refused bool) {
 	t.Helper()
-	var gone, waits bool
-	if err := r.pool.QueryRow(r.ctx, `select unfetchable_at is not null, attribution_retry_after is not null
-		from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number).Scan(&gone, &waits); err != nil {
+	var partial, unfetchable, waits bool
+	if err := r.pool.QueryRow(r.ctx, `select partial, unfetchable_at is not null, attribution_retry_after is not null
+		from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number).Scan(&partial, &unfetchable, &waits); err != nil {
 		t.Fatal(err)
 	}
-	if gone != unfetchable || waits != backedOff {
-		t.Errorf("%s: #%d's delivery row is unfetchable %t and backed off %t; want %t and %t", step, r.h.number, gone, waits, unfetchable, backedOff)
+	if unfetchable || waits != refused || refused && partial {
+		t.Errorf("%s: #%d's delivery row is partial %t, unfetchable %t and backed off %t; want it backed off %t, never unfetchable, and complete once refused",
+			step, r.h.number, partial, unfetchable, waits, refused)
 	}
 }
 
@@ -2424,10 +2428,10 @@ func TestARefusalWhoseWriteIsLostIsReadAgain(t *testing.T) {
 					t.Errorf("the read whose write was lost answered %v; want the merge owed and the pass whole", err)
 				}
 				r.wantRefusalNotStored(t, "after the lost write")
-				if err := read(); errors.Is(err, errTimelineNotStored) || (err != nil) != merge {
-					t.Errorf("the next read answered %v; want the merge's final refusal and the pass whole", err)
+				if err := read(); err != nil {
+					t.Errorf("the next read answered %v; want the refusal stored", err)
 				}
-				r.wantRefusalStored(t, "after the next read", partial, true)
+				r.wantRefusalStored(t, "after the next read")
 			})
 		}
 	}
@@ -2462,7 +2466,7 @@ func TestARefusalWhoseHeadWriteFailsEndsNoDeliveryInItsPass(t *testing.T) {
 			pass()
 			r.wantRefusalNotStored(t, "after the pass whose head write failed")
 			pass()
-			r.wantRefusalStored(t, "after the next pass", partial, !partial)
+			r.wantRefusalStored(t, "after the next pass")
 		})
 	}
 }
@@ -2528,7 +2532,7 @@ func TestACutBodyAfterACutListStampCreditsNothing(t *testing.T) {
 // commits. The merge's `closed` envelope arrives with a body the listener cut and no body inputs, so
 // its head write reads no commits and leaves the head row incomplete and unread. Its delivery step
 // reads the history, meets the refusal, and stamps the head row read, as the refresh stamps a
-// refusal: the reconcile's next pass does not read it again.
+// refusal: the reconcile's next pass does not read it again. It stores the delivery row.
 func TestACompletionRefusalAfterACutBodyStampsTheHeadRow(t *testing.T) {
 	t.Parallel()
 	r := newWholeHistoryRig(t, 8623, true)
@@ -2536,9 +2540,10 @@ func TestACompletionRefusalAfterACutBodyStampsTheHeadRow(t *testing.T) {
 	payload := r.h.envelope(t, "closed")
 	payload["body_truncated"] = "true"
 	delete(payload, "body_inputs")
-	if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, payload); wrote || err == nil {
-		t.Errorf("the merge stored a delivery row %t and answered %v; want none and the refusal", wrote, err)
+	if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, payload); err != nil || !wrote {
+		t.Errorf("the merge stored a delivery row %t and answered %v; want true, nil", wrote, err)
 	}
+	r.wantRefusedRow(t, "after the refused merge", "")
 	if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != "" || head.complete || !head.read {
 		t.Errorf("after the refused merge #%d's head row is credited to %q, complete %t, read %t; want nobody, incomplete and read",
 			r.h.number, head.issue, head.complete, head.read)
@@ -2549,6 +2554,143 @@ func TestACompletionRefusalAfterACutBodyStampsTheHeadRow(t *testing.T) {
 	}
 	if slices.ContainsFunc(stale, func(head PullRequestHead) bool { return head.Number == r.h.number }) {
 		t.Errorf("the reconcile's next pass offers #%d, whose whole history GitHub refuses for good; want it stamped", r.h.number)
+	}
+}
+
+func (r *wholeHistoryRig) deliveryRow(t *testing.T) DeliveryPullRequest {
+	t.Helper()
+	row, err := ScanPullRequest(r.pool.QueryRow(r.ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number))
+	if err != nil {
+		t.Fatalf("read #%d's delivery row: %v", r.h.number, err)
+	}
+	return row
+}
+
+func (r *wholeHistoryRig) wantGitHubsFacts(t *testing.T, step string, row DeliveryPullRequest) {
+	t.Helper()
+	created, merged := time.Date(2026, 11, 27, 12, 57, 0, 0, time.UTC), time.Date(2026, 11, 28, 12, 57, 0, 0, time.UTC)
+	commit, lines := fmt.Sprintf("%040x", r.h.number), 1
+	sameCount := func(got *int) bool { return got != nil && *got == lines }
+	if row.Title != r.h.titleNow() || row.URL != r.h.url() || row.Author != "octocat" || row.Rework != IsRework(r.h.titleNow()) ||
+		!sameMoment(row.CreatedAt, &created) || !sameMoment(row.MergedAt, &merged) || !sameMoment(row.FirstCommitAt, &created) ||
+		!sameText(row.MergeCommitSHA, &commit) || !sameCount(row.Additions) || !sameCount(row.Deletions) || row.Partial || row.UnfetchableAt != nil {
+		t.Errorf("%s: #%d's delivery row is %s; want every fact GitHub's answer gives, complete and fetchable", step, r.h.number, mustMarshal(t, row))
+	}
+}
+
+func (r *wholeHistoryRig) wantRefusedRow(t *testing.T, step, issue string) {
+	t.Helper()
+	row, inputs := r.deliveryRow(t), deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number)
+	r.wantGitHubsFacts(t, step, row)
+	if row.Attribution == nil || len(row.Attribution.CommitKeys) != 0 || len(inputs.trailers) != 0 || len(row.Sessions) != 0 || !inputs.stale || inputs.issue != issue || !r.legacyBackedOff(t) {
+		t.Errorf("%s: #%d's delivery row is %s with inputs stale %t, backed off %t; want it credited to %q, nothing of the cut commit list, stale and backed off",
+			step, r.h.number, mustMarshal(t, row), inputs.stale, r.legacyBackedOff(t), issue)
+	}
+	waiting, err := ListPullRequestsWaitingAt(r.ctx, r.pool, gadgetsRepo, time.Now())
+	if err != nil {
+		t.Fatalf("list the pull requests that wait for a deploy: %v", err)
+	}
+	if !slices.ContainsFunc(waiting, func(pr DeliveryPullRequest) bool { return pr.Number == r.h.number }) {
+		t.Errorf("%s: the pull requests that wait for a deploy do not hold #%d", step, r.h.number)
+	}
+}
+
+func TestAMergeWhoseHistoryIsRefusedForGoodStoresItsDeliveryRow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		titled, replays bool
+	}{
+		{name: "its head write meets the refusal"},
+		{name: "only its delivery step meets the refusal", titled: true},
+		{name: "the reconcile replays it", replays: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22641, true)
+			r.refuseTheWholeHistory()
+			issue := ""
+			if row.titled {
+				issue = r.issues.own
+				r.h.retitle(issue + ": a long history")
+			}
+			pass := func() { r.legacyReconcile().runOnce(r.ctx) }
+			if row.replays {
+				oweEnvelope(t, r.ctx, r.pool, "merge", contracts.GithubResourceSubject("acme", "gadgets", "pr", strconv.Itoa(r.h.number)),
+					string(mustMarshal(t, r.h.envelope(t, "closed"))), "a rate limit")
+				pass()
+				if owed := count(t, r.ctx, r.pool, `select count(*) from delivery_owed_envelopes`); owed != 0 {
+					t.Errorf("the replay left %d owed deliveries, want none", owed)
+				}
+			} else {
+				r.closed(t, "merge")
+			}
+			r.wantRefusedRow(t, "after the merge", issue)
+			read := r.calls.counts()
+			if read.compare != 1 {
+				t.Errorf("the merge asked %d comparison pages, want 1: its steps read a refused history once", read.compare)
+			}
+
+			if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, r.h.envelope(t, "closed")); wrote || err != nil {
+				t.Errorf("the merge delivered again stored a delivery row %t and answered %v; want false, nil", wrote, err)
+			}
+			pass()
+			pass()
+			r.wantRefusedRow(t, "after the same delivery and two passes", issue)
+			if again := r.calls.counts(); again.list != read.list || again.compare != read.compare {
+				t.Errorf("the same delivery and two passes made calls up to %s, from %+v; want no read of the refused history", r.calls, read)
+			}
+			r.closed(t, "another delivery")
+			r.wantRefusedRow(t, "after another delivery of the merge", issue)
+		})
+	}
+}
+
+func TestARefusedMergeKeepsWhatACompleteDeliveryRowHolds(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22642, true)
+	r.closed(t, "merge")
+	r.wantBothRows(t, "after the merge", r.issues.own)
+	held := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number)
+	if !r.legacyProved(t) || len(held.sessions) == 0 || held.stale {
+		t.Fatalf("the merge left #%d's delivery row %+v, proved %t; want the whole history's sessions and proof", r.h.number, held, r.legacyProved(t))
+	}
+
+	r.refuseTheWholeHistory()
+	r.h.retitle("fix: a long history")
+	compared := r.calls.counts().compare
+	r.closed(t, "another delivery")
+	if got := r.calls.counts().compare - compared; got != 1 {
+		t.Fatalf("the other delivery asked %d comparison pages, want the one GitHub refuses", got)
+	}
+	r.wantBothRows(t, "after the refused merge", r.issues.own)
+	r.wantGitHubsFacts(t, "after the refused merge", r.deliveryRow(t))
+	if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !r.legacyProved(t) || row.stale ||
+		!slices.Equal(row.sessions, held.sessions) || !slices.Equal(row.trailers, held.trailers) {
+		t.Errorf("the refused merge left #%d's delivery row %+v, proved %t; want %+v with its proof", r.h.number, row, r.legacyProved(t), held)
+	}
+}
+
+func TestARefusedMergeOlderThanAReopenStoresNoDeliveryRow(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22643, true)
+	r.refuseTheWholeHistory()
+	reopened := firstSourceMerged.Add(time.Hour)
+	if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: r.h.number, HeadSHA: r.h.headSHA(), HeadRef: "topic", BaseRef: "main", State: "open",
+		AttributionSource: string(sourceNone), Title: r.h.title, URL: r.h.url(), EventAt: &reopened, FromEvent: true, Reopened: true,
+		PullRepositoryID: testRepositoryID(gadgetsRepo), PullRequestID: testPullRequestID(gadgetsRepo, r.h.number),
+	}); err != nil {
+		t.Fatalf("store #%d's reopened head row: %v", r.h.number, err)
+	}
+	if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, r.h.envelope(t, "closed")); wrote || err != nil {
+		t.Errorf("the merge before the reopen stored a delivery row %t and answered %v; want false, nil", wrote, err)
+	}
+	if r.calls.counts().compare != 1 {
+		t.Errorf("the merge made %s; want the one comparison GitHub refuses", r.calls)
+	}
+	if n := count(t, r.ctx, r.pool, `select count(*) from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number); n != 0 {
+		t.Errorf("#%d has %d delivery rows after a merge older than its reopen, want none", r.h.number, n)
 	}
 }
 

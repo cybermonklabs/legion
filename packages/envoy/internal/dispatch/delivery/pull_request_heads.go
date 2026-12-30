@@ -1673,30 +1673,41 @@ const stampRefusedHistoryHead = `
 	where repo = $1 and number = $2`
 
 func (a *Attributor) storeHistoryFailure(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, number int, cause error) error {
-	failure := a.applyHistoryFailure(ctx, pool, broker, repo, number, cause)
+	if _, err := a.applyHistoryFailure(ctx, pool, broker, repo, number, cause, nil); err != nil {
+		return err
+	}
+	return cause
+}
+
+func (a *Attributor) applyHistoryFailure(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, number int, cause error, completion *refusedCompletion) (headWritten, error) {
+	var failed *historyReadFailure
+	if !errors.As(cause, &failed) {
+		return headWritten{}, nil
+	}
+	written, failure := historyTransaction(ctx, pool, broker, repo, number, failed.prior,
+		func(tx pgx.Tx, held headCredit) (headWritten, error) {
+			return a.applyFailedHistory(ctx, tx, broker, repo, number, held, failed, completion)
+		})
 	if failure == nil {
-		return cause
+		return written, nil
 	}
 	noteRefusalNotStored(ctx, repo, number, failure)
 	if limited, ok := githubapp.AsRateLimit(cause); ok {
-		return errors.Join(limited, failure)
+		return headWritten{}, errors.Join(limited, failure)
 	}
-	return fmt.Errorf("store the failed history read of %s#%d (%s): %w", repo, number, cause.Error(), failure)
+	return headWritten{}, fmt.Errorf("store the failed history read of %s#%d (%s): %w", repo, number, cause.Error(), failure)
 }
 
-func (a *Attributor) applyHistoryFailure(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, number int, cause error) error {
-	var failed *historyReadFailure
-	if !errors.As(cause, &failed) {
-		return nil
+func (a *Attributor) applyFailedHistory(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, held headCredit, failed *historyReadFailure, completion *refusedCompletion) (headWritten, error) {
+	if completion != nil && len(completion.listed) > 0 {
+		rows, err := historyDeliveryRows(ctx, tx, repo, number)
+		if err != nil {
+			return headWritten{}, err
+		}
+		if !standAsListed(rows, completion.listed) {
+			return headWritten{}, errWholeReadNotApplied
+		}
 	}
-	_, err := historyTransaction(ctx, pool, broker, repo, number, failed.prior,
-		func(tx pgx.Tx, held headCredit) (headWritten, error) {
-			return a.applyFailedHistory(ctx, tx, broker, repo, number, held, failed)
-		})
-	return err
-}
-
-func (a *Attributor) applyFailedHistory(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, held headCredit, failed *historyReadFailure) (headWritten, error) {
 	if held.found {
 		repo = held.repo
 	}
@@ -1741,6 +1752,11 @@ func (a *Attributor) applyFailedHistory(ctx context.Context, tx pgx.Tx, broker *
 		}
 	}
 	if refused {
+		if completion != nil {
+			if written.delivered, err = a.writeRefusedCompletion(ctx, tx, *completion, held, failed.payload); err != nil {
+				return headWritten{}, err
+			}
+		}
 		rows, err := historyDeliveryRows(ctx, tx, repo, number)
 		if err != nil {
 			return headWritten{}, err

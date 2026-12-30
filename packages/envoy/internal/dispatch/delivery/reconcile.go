@@ -586,8 +586,8 @@ func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []Deli
 		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if failed := wholeReadOf(ctx, pr.Repo, pr.Number).deferral(); failed != nil {
-		r.leavePartialPullRequests(ctx, rows, failed)
+	if failed := wholeReadOf(ctx, pr.Repo, pr.Number).deferral(); failed != nil && !historyRefusedForGood(failed) {
+		slog.Info("dispatch delivery: a partial pull request's history is left for a later pass", "repo", pr.Repo, "number", pr.Number, "error", failed)
 		return nil
 	}
 	marks, err := unreadMarksMade(ctx, r.pool)
@@ -632,26 +632,9 @@ func (r *Reconcile) partialCompletionFailed(ctx context.Context, rows []Delivery
 		r.leaveAttributionInputs(ctx, rows, err)
 		return nil
 	}
-	if historyRefusedForGood(err) {
-		r.leavePartialPullRequests(ctx, rows, err)
-		return nil
-	}
 	slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", rows[0].Repo, "number", rows[0].Number, "error", err)
 	githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", rows[0].Repo, rows[0].Number, err)
 	return nil
-}
-
-func (r *Reconcile) leavePartialPullRequests(ctx context.Context, rows []DeliveryPullRequest, cause error) {
-	if !historyRefusedForGood(cause) {
-		slog.Info("dispatch delivery: a partial pull request's history is left for a later pass", "repo", rows[0].Repo, "number", rows[0].Number, "error", cause)
-		return
-	}
-	slog.Info("dispatch delivery: a partial pull request's whole history is refused for good; it is marked unfetchable", "repo", rows[0].Repo, "number", rows[0].Number, "error", cause)
-	for _, pr := range rows {
-		if err := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, cause.Error()); err != nil {
-			slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", err)
-		}
-	}
 }
 
 const runsWindow = 100
