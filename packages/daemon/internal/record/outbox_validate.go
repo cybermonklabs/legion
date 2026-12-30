@@ -201,7 +201,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
 		}
-		if value.ReleaseGeneration != 0 && (!value.BareRootRestart(issue) || value.Claim != "") {
+		if value.ReleaseGeneration != 0 && !value.BareRootRestart(issue) {
 			return fmt.Errorf("a release-stopped generation belongs to a bare restart of its root architect")
 		}
 		if value.Branch != "" {
