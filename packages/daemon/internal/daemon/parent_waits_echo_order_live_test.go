@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
@@ -93,7 +95,21 @@ func (r *parentWaitsCloseLive) eventHandled(subject string) {
 	if err != nil {
 		r.t.Fatalf("read the last envelope on %s: %v", subject, err)
 	}
-	dispatchHandled(r.t, r.js, r.cfg.Project, message.Sequence)
+	name := "legion-go-" + r.cfg.Project + "-dispatch"
+	var info *jetstream.ConsumerInfo
+	if !testwait.Holds(20*time.Second, 100*time.Millisecond, func() bool {
+		consumer, err := r.js.Consumer(r.t.Context(), "ENVOY_NOTIFICATIONS", name)
+		if err != nil {
+			return false
+		}
+		if info, err = consumer.Info(r.t.Context()); err != nil {
+			return false
+		}
+		return info.AckFloor.Stream >= message.Sequence
+	}) {
+		r.t.Fatalf("the Dispatch consumer %s did not acknowledge stream message %d, the envelope on %s, within 20s: %+v",
+			name, message.Sequence, subject, info)
+	}
 	r.note("the daemon's Dispatch consumer acknowledged stream message %d, the envelope on %s", message.Sequence, subject)
 }
 
