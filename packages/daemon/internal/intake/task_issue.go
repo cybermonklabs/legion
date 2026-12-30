@@ -1112,7 +1112,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
-		if notStored, ok := eventNotStoredAlone(err, hint); ok {
+		if notStored, ok := eventNotStoredAlone(err, hint); ok && false {
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message,
 				"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", notStored.Answer)
 		} else if err != nil {
