@@ -89,7 +89,7 @@ func (Options) GoString() string { return "listenerclient.Options" }
 // could not be confirmed. Code is the listener's code, or one of this package's (KEPT, KEY_TAKEN,
 // TRANSPORT, INVALID_ANSWER, NOT_SIGNED_IN, FORBIDDEN, SERVER_LACKS_OPERATION, SERVER_REFUSED,
 // RATE_LIMITED, CREDENTIAL_SESSION_MISMATCH, INVALID_IDEMPOTENCY_KEY, INVALID_INVOCATION_ID,
-// INVALID_LISTENER_URL, INVALID_REQUEST, ALL_NEEDS_ONE_PAGE, INVALID_SESSION_TOTAL,
+// INVALID_LISTENER_URL, INVALID_REQUEST, ALL_NEEDS_ONE_PAGE, INVALID_SESSION_TOTAL, UNPAGED_ANSWER,
 // INVALID_SESSION_LINK). RequestID is the answer's X-Request-Id header, which the listener itself
 // does not set; a proxy in front of it may. Kept is the 202 answer of a send.
 type Error struct {
