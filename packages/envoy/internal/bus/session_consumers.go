@@ -389,7 +389,11 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
+			start, err := s.startFor(ctx, sessionID, name, startSeq, wasStopped)
+			if err != nil {
+				return SessionConsumerStart{}, err
+			}
+			created, err := s.create(ctx, sessionID, name, filters, start)
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
 			}
@@ -420,17 +424,47 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	}
 }
 
-func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopped bool) consumerStart {
+func (s *SessionConsumers) startFor(ctx context.Context, sessionID, name string, startSeq uint64, wasStopped bool) (consumerStart, error) {
 	start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped}
-	if kept > 0 && (start.seq == 0 || kept <= start.seq) {
-		start.seq, start.caller = kept, false
+	pending, ok, err := s.latestPendingStart(ctx, sessionID, name)
+	if err != nil {
+		return consumerStart{}, err
 	}
-	if pending, ok := s.pendingStart(name); ok {
+	if ok {
 		if pastEnd := s.isPendingPastEnd(name); pastEnd || start.seq == 0 || pending <= start.seq {
 			start.seq, start.caller, start.pastEnd = pending, false, pastEnd
 		}
 	}
-	return start
+	return start, nil
+}
+
+// A resume record from after the read that the pending start came from ends that start: another
+// listener wrote it, and it knows what the session confirmed there. The record that the failed restart
+// wrote itself can be later than that read too, and ends nothing.
+func (s *SessionConsumers) latestPendingStart(ctx context.Context, sessionID, name string) (uint64, bool, error) {
+	pending, ok := s.pendingStart(name)
+	if !ok {
+		return 0, false, nil
+	}
+	last, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return pending, true, nil
+	}
+	var record SessionResumeRecord
+	if err == nil {
+		err = json.Unmarshal(last.Data, &record)
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+	}
+	s.pendingMu.Lock()
+	read, own := s.pendingRead[name], s.restartRecords[name]
+	s.pendingMu.Unlock()
+	if last.Time.After(read.At) && (record.Restart == "" || record.Restart != own.mark) {
+		s.setPendingStart(name, 0)
+		return 0, false, nil
+	}
+	return pending, true, nil
 }
 
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
@@ -440,7 +474,7 @@ func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name stri
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
 }
 
-func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
+func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
 	if s.fresh != nil {
 		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
 		return start, nil, err
@@ -451,7 +485,11 @@ func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjec
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
-		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
+		start, err := s.startFor(ctx, sessionID, name, startSeq, wasStopped)
+		if err != nil {
+			return SessionConsumerStart{}, nil, err
+		}
+		create, err := s.planCreate(ctx, sessionID, name, filters, start)
 		return SessionConsumerStart{}, create, err
 	}
 	if err != nil {
@@ -487,8 +525,9 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
 // or while the filter changes. It deletes only the consumer that it read: where another call made
 // the consumer again meanwhile, it starts over from that one. After a create that brought no answer it
-// also makes the consumer again where that starts later than the session's record promises (SetOwed),
-// and while such a create is under way it leaves a consumer alone (ErrSessionConsumerCreating).
+// also makes the consumer again where that starts later than the session's record promises (SetOwed).
+// While such a create is under way it deletes no consumer, and it keeps only one that starts no later
+// than that create (ErrSessionConsumerCreating).
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -611,16 +650,26 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
-	if _, underWay := s.createUnderWay(name); underWay {
-		return SessionConsumerStart{}, fmt.Errorf("%w: %s", ErrSessionConsumerCreating, name)
+	var creating error
+	if sent, underWay := s.createUnderWay(name); underWay {
+		creating = fmt.Errorf("%w: %s", ErrSessionConsumerCreating, name)
+		if info.Config.OptStartSeq > sent.start.StartSeq {
+			return SessionConsumerStart{}, creating
+		}
+	}
+	recreate := func(cause recreateCause, start consumerStart) (SessionConsumerStart, error) {
+		if creating != nil {
+			return SessionConsumerStart{}, creating
+		}
+		s.logRecreate(sessionID, info, cause)
+		return s.makeAgain(ctx, sessionID, name, filters, info, start)
 	}
 	promised, err := s.promisedBefore(ctx, sessionID, name, info)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	if promised > 0 {
-		s.logRecreate(sessionID, info, recreateStartsLater)
-		return s.makeAgain(ctx, sessionID, name, filters, info, consumerStart{seq: promised})
+		return recreate(recreateStartsLater, consumerStart{seq: promised})
 	}
 	var judged *judgedEnd
 	cause := s.recreateBeforeKeep(info, filters, drops)
@@ -633,14 +682,13 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			return start, err
 		}
 	}
-	s.logRecreate(sessionID, info, cause)
 	again := consumerStart{seq: ackFloor(info) + 1, judged: judged, pastEnd: pastEnd, gone: cause == recreateConsumerGone}
 	if again.gone {
 		if read, err := stream.wait(ctx); err == nil {
 			again.streamID = read.id
 		}
 	}
-	return s.makeAgain(ctx, sessionID, name, filters, info, again)
+	return recreate(cause, again)
 }
 
 var errConsumerReplaced = errors.New("bus: another call made the session's consumer again since this call read it")
@@ -973,9 +1021,9 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 }
 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
-	pending, ok := s.pendingStart(name)
-	if !ok {
-		return 0, nil
+	pending, ok, err := s.latestPendingStart(ctx, sessionID, name)
+	if err != nil || !ok {
+		return 0, err
 	}
 	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.isPendingPastEnd(name))
 	if err != nil {
@@ -1560,9 +1608,9 @@ type consumerStart struct {
 // past the stream's end, and without the record it would be clamped again, to the stream's first
 // sequence, and handed again every message the stream holds on its filters, the ones it acked
 // included; the record's floor is where the messages stored while it was away begin. A pending
-// start reads no record: it is the floor of the consumer the restart deleted, which is newer than
-// any record. A read of the record that fails, for a start of 0 or a caller's, fails the create
-// (resumeFloor).
+// start is not lowered to the record: it is the floor of the consumer the restart deleted, which is
+// newer than any record that leaves it pending (latestPendingStart). A read of the record that
+// fails fails the create (resumeFloor).
 //
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
 // the end of the read it was fixed from is held to later reads, made until one catches it up or
@@ -1766,7 +1814,7 @@ func (s *SessionConsumers) settleCreate(name string, sent sentCreate) {
 }
 
 func (s *SessionConsumers) findCreate(name string, sent sentCreate, start uint64) {
-	if start > sent.start.StartSeq && s.client.ownClock().Now().Sub(sent.at) < unansweredCreateSettles {
+	if start != sent.start.StartSeq && s.client.ownClock().Now().Sub(sent.at) < unansweredCreateSettles {
 		return
 	}
 	s.pendingMu.Lock()
@@ -1804,12 +1852,12 @@ func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
 // A create was sent once the NATS client took it without an error. nats.go returns an error only for a
 // message that it did not write whole, which no server takes.
 //
-// A read settles the create that finds the consumer, or that finds none 60 s or more after the create
-// was sent. In the second case the create was lost, and its start becomes the pending start at which the
-// next RestartAtFloor or registration makes the consumer, unless an earlier one is pending already. A
-// consumer that starts later than the create is another call's, so a read that finds one settles nothing
-// before those 60 s have passed: the next RestartAtFloor can have to make that consumer again (SetOwed),
-// and its create would run beside this one. A younger "not found" proves nothing:
+// A read settles the create where it finds a consumer with the create's own start, and each read does
+// 60 s or more after the create was sent. One that finds no consumer then shows that the create was
+// lost, and its start becomes the pending start at which the next RestartAtFloor or registration makes
+// the consumer, unless an earlier one is pending already. A consumer with another start is another
+// call's, so it settles nothing before those 60 s have passed: to make it again would send a second
+// create beside this one. A younger "not found" proves nothing:
 // nats-server also answers it for a consumer that it is still making, for a create that its meta group
 // has still to apply, and from a new meta leader that has still to catch up.
 //

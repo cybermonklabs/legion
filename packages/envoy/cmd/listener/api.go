@@ -3108,6 +3108,9 @@ func (d *listenerDeps) registerPass(
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.AdmissionToken = id.New()
+	if outcome.relayed() && outcome.consumerCreatedAt.IsZero() {
+		entry.MarkConsumerUnconfirmed()
+	}
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var written uint64
 	var registeredAt int64
@@ -3125,6 +3128,9 @@ func (d *listenerDeps) registerPass(
 	registered.entryRevision, registered.registeredAt = written, registeredAt
 	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written {
 		registered.entry = stored
+		if outcome.relayed() {
+			outcome.answer.ConsumerStart = stored.ConsumerStart
+		}
 	}
 	if outcome.relayed() {
 		d.consumers.failed.forgetOwed(body.SessionID)

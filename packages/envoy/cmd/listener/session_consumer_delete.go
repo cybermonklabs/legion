@@ -260,7 +260,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		_, absent, err := d.sessions.RefreshNewestFromLeader(locked, sessionID)
 		registered := err == nil
 		if errors.Is(err, nats.ErrKeyNotFound) {
-			m.forgetKept(sessionID)
+			m.forgetCreateFailure(sessionID)
 			if m.beforeConsumerDelete != nil {
 				m.beforeConsumerDelete(sessionID)
 			}

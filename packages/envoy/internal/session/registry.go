@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,17 +65,20 @@ type SessionEntry struct {
 	// rewritten the start, ConsumerHoldsStored answers that the consumer holds it. Zero for a
 	// session on the core path, and for one whose entry an earlier release wrote, which the
 	// fan-out reads as today: the consumer holds every stored message of it.
-	ConsumerStart     uint64           `json:"consumer_start,omitempty"`
-	ConsumerCreatedAt time.Time        `json:"consumer_created_at,omitzero"`
-	Plugin            string           `json:"plugin,omitempty"`
-	PluginVersion     string           `json:"plugin_version,omitempty"`
-	ClientInstanceID  string           `json:"client_instance_id,omitempty"`
-	Projects          []string         `json:"projects"`
-	BrokerToken       bool             `json:"broker_token,omitempty"`
-	CredentialAt      int64            `json:"credential_at,omitempty"`
-	RepositoryGap     string           `json:"repository_gap,omitempty"`
-	ToldResumeGap     *ToldResumePoint `json:"told_resume_gap,omitempty"`
-	ConfirmsGap       bool             `json:"confirms_gap,omitempty"`
+	ConsumerStart     uint64    `json:"consumer_start,omitempty"`
+	ConsumerCreatedAt time.Time `json:"consumer_created_at,omitzero"`
+	// ConsumerUnconfirmed marks a registration that was answered ConsumerStart before it knew its
+	// consumer (MarkConsumerUnconfirmed, PromisedStart).
+	ConsumerUnconfirmed string           `json:"consumer_unconfirmed,omitempty"`
+	Plugin              string           `json:"plugin,omitempty"`
+	PluginVersion       string           `json:"plugin_version,omitempty"`
+	ClientInstanceID    string           `json:"client_instance_id,omitempty"`
+	Projects            []string         `json:"projects"`
+	BrokerToken         bool             `json:"broker_token,omitempty"`
+	CredentialAt        int64            `json:"credential_at,omitempty"`
+	RepositoryGap       string           `json:"repository_gap,omitempty"`
+	ToldResumeGap       *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConfirmsGap         bool             `json:"confirms_gap,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -152,6 +156,27 @@ func (e SessionEntry) ConsumerHoldsStored(storedSeq uint64) bool {
 
 func (e SessionEntry) HostOrMachine() string {
 	return cmp.Or(e.Host, e.MachineID)
+}
+
+// MarkConsumerUnconfirmed records that e's registration is answered its ConsumerStart while its
+// consumer is not known yet.
+func (e *SessionEntry) MarkConsumerUnconfirmed() {
+	e.ConsumerUnconfirmed = e.unconfirmedMark()
+}
+
+// PromisedStart is the stream sequence that the session was told and that its consumer must start no
+// later than, and 0 where its registration knew its consumer. The mark counts only for the
+// registration and the start that it names: an earlier build carries the mark over as a field that it
+// does not know when it writes a registration of its own.
+func (e SessionEntry) PromisedStart() uint64 {
+	if e.Delivery != DeliveryConsumer || e.ConsumerUnconfirmed == "" || e.ConsumerUnconfirmed != e.unconfirmedMark() {
+		return 0
+	}
+	return e.ConsumerStart
+}
+
+func (e SessionEntry) unconfirmedMark() string {
+	return e.AdmissionToken + "/" + strconv.FormatUint(e.ConsumerStart, 10)
 }
 
 type SessionRegistryOption func(*sessionRegistryOpts)
@@ -760,8 +785,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // (SessionEntry.ToldResumeGap) where entry records none: only a registration whose answer told a
 // resume point's gap records one, so every other write, a heartbeat's among them, keeps the point
 // its session was told. It also carries the fields this build does not know of a registration
-// bound to sessionID (stampClaim). Every other field is entry's, so against another listener's
-// write it is last-writer-wins, as it always was.
+// bound to sessionID (stampClaim), and an earlier start that the registration it replaces promised
+// (SessionEntry.PromisedStart), marked again. Every other field is entry's, so against another
+// listener's write it is last-writer-wins, as it always was.
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an

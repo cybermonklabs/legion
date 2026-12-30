@@ -1315,6 +1315,25 @@ func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption
 	return rig, clock, relay, clock.Now()
 }
 
+func (rig *sessionConsumerRig) subscribeBeforeItsCreateFails(t *testing.T, sessionID, body string) subscribeAnswer {
+	t.Helper()
+	clock := clocktest.New(time.Now())
+	rig.deps.clock, rig.deps.consumers.clock = clock, clock
+	landed := make(chan string, 1)
+	rig.deps.consumers.afterLand = func(id string) { landed <- id }
+	held := holdCreates(t, rig, sessionID, errors.New("the hub lost the create in this test"))
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(rig, body, answers)
+	testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+	grace := clock.Now().Add(consumerCreateGrace)
+	clock.AwaitArmedAt(t, "the registration's grace for its create", grace)
+	clock.Set(grace)
+	answer := decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer while its create is held", answers))
+	held.let()
+	testwait.Receive(t, "the landing of the create that failed", landed)
+	return answer
+}
+
 func registerInBackground(rig *sessionConsumerRig, sessionID string, answers chan<- *httptest.ResponseRecorder) {
 	subscribeInBackground(rig, consumerRegistration(sessionID, "epoch-1"), answers)
 }
@@ -1484,6 +1503,54 @@ func TestASessionThatAsksForAnEarlierStartWhileItsCreateIsInFlightGetsIt(t *test
 			}
 			rig.awaitPending(t, sessionID, 2)
 		})
+	}
+}
+
+func TestAnEarlierStartToldWhileACreateIsInFlightOutlivesTheCreate(t *testing.T) {
+	t.Parallel()
+	rig, clock, _, start := heldCreateRig(t)
+	const sessionID = "ses_earlier_before_the_landing"
+	delivery, streamID := rig.deps.consumers, rig.streamID(t)
+	landed := make(chan string, 1)
+	delivery.afterLand = func(id string) { landed <- id }
+	rig.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	asked, later := rig.store(t, contracts.LegacyAgentSubject(sessionID)), rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	held := holdCreates(t, rig, sessionID, nil)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(rig, consumerResumeRegistration(sessionID, "epoch-1", streamID, asked), answers)
+	testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+	clock.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
+	clock.Advance(consumerCreateGrace)
+	first := decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer while its create is held", answers))
+	requireLateCreateAnswer(t, first, sessionID, streamID, later)
+	again := rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", streamID, asked-1))
+	requireLateCreateAnswer(t, again, sessionID, streamID, asked)
+
+	reached, proceed := make(chan struct{}), make(chan struct{})
+	delivery.beforeRegister = sync.OnceFunc(func() {
+		close(reached)
+		<-proceed
+	})
+	subscribeInBackground(rig, consumerRegistration(sessionID, "epoch-2"), answers)
+	testwait.Receive(t, "the next registration to reach its consumer call", reached)
+	unlock := delivery.locks.lock(sessionID)
+	close(proceed)
+	awaitLockUsers(t, &delivery.locks, sessionID, 2)
+	held.let()
+	awaitLockUsers(t, &delivery.locks, sessionID, 3)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	if made := rig.startSeq(t, sessionID); made != later {
+		t.Fatalf("control: the create that was in flight made the consumer of %s at %d, want %d", sessionID, made, later)
+	}
+	unlock()
+
+	next := decodeSubscribed(t, "the registration before the landing", testwait.Receive(t, "the answer of the registration before the landing", answers))
+	testwait.Receive(t, "the create's landing to return", landed)
+	if told := next.Delivery.ConsumerStart; told != asked {
+		t.Errorf("the registration of %s before the landing was told the start %d, want %d, as the one before it", sessionID, told, asked)
+	}
+	if made := rig.startSeq(t, sessionID); made != asked {
+		t.Errorf("the consumer of %s starts at %d, want %d, the start that the session was told while the create was in flight", sessionID, made, asked)
 	}
 }
 

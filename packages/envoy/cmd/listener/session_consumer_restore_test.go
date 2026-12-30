@@ -777,3 +777,224 @@ func TestASessionWhoseCreateMeetsTheConsumerOfARestartStartsWhereItAsks(t *testi
 		})
 	}
 }
+
+func (rig *sessionConsumerRig) subscribeUnconfirmed(t *testing.T, body string) subscribeAnswer {
+	t.Helper()
+	delivery := rig.deps.consumers
+	delivery.beforeRepairPlan = func() {
+		delivery.consumers.SetInfoFault(func(string) error { return errors.New("the consumer read faulted") })
+	}
+	answer := rig.subscribe(t, body)
+	delivery.beforeRepairPlan = nil
+	delivery.consumers.SetInfoFault(nil)
+	return answer
+}
+
+func (rig *sessionConsumerRig) subscribeRefusedACreate(t *testing.T, sessionID string) {
+	t.Helper()
+	consumers := rig.deps.consumers.consumers
+	consumers.SetCreateFault(func(string) error { return errors.New("the hub refused the create in this test") })
+	rig.refusedSubscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	consumers.SetCreateFault(nil)
+}
+
+func TestAStartToldAtOneListenerEndsWhenTheSessionStopsAtAnother(t *testing.T) {
+	t.Parallel()
+	for _, first := range []struct {
+		name, sessionID string
+		registers       func(t *testing.T, here *sessionConsumerRig, sessionID string)
+	}{
+		{"control: a registration that confirmed its consumer", "ses_told_confirmed", func(t *testing.T, here *sessionConsumerRig, sessionID string) {
+			here.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		}},
+		{"a registration that could not confirm its consumer", "ses_told_unconfirmed", func(t *testing.T, here *sessionConsumerRig, sessionID string) {
+			here.subscribeUnconfirmed(t, consumerRegistration(sessionID, "epoch-1"))
+		}},
+		{"a registration whose create failed after its answer", "ses_told_create_failed", func(t *testing.T, here *sessionConsumerRig, sessionID string) {
+			here.subscribeBeforeItsCreateFails(t, sessionID, consumerRegistration(sessionID, "epoch-1"))
+		}},
+		{"a refused registration after one whose create failed", "ses_told_refused", func(t *testing.T, here *sessionConsumerRig, sessionID string) {
+			here.subscribeBeforeItsCreateFails(t, sessionID, consumerRegistration(sessionID, "epoch-1"))
+			here.subscribeRefusedACreate(t, sessionID)
+		}},
+	} {
+		for _, returned := range []bool{true, false} {
+			name, sessionID := first.name+", and the session stopped elsewhere", first.sessionID+"_stopped"
+			if returned {
+				name, sessionID = first.name+", and the session returned elsewhere", first.sessionID+"_returned"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				url := testnats.URL(t)
+				client := relayRigClient(t, url)
+				here := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+				there := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+				agent := contracts.LegacyAgentSubject(sessionID)
+				here.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+				first.registers(t, here, sessionID)
+
+				there.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+				const confirmed = 3
+				var last uint64
+				for range confirmed {
+					last = there.store(t, agent)
+				}
+				there.settle(t, sessionID, confirmed)
+				awaitAckState(t, there.consumers, sessionID, 0, last)
+				awaitSessionConsumerStored(t, there.harness.client.Conn, sessionID)
+				there.deregister(t, sessionID, "")
+
+				back := consumerRegistration(sessionID, "epoch-3")
+				if returned {
+					back = consumerResumeRegistration(sessionID, "epoch-3", here.streamID(t), last)
+					there.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", there.streamID(t), last))
+					if start := there.startSeq(t, sessionID); start != last+1 {
+						t.Fatalf("control: the consumer of %s starts at %d at the other listener, want %d", sessionID, start, last+1)
+					}
+					awaitSessionConsumerStored(t, there.harness.client.Conn, sessionID)
+				}
+				here.subscribe(t, back)
+				if start := here.startSeq(t, sessionID); start != last+1 {
+					t.Errorf("the consumer of %s starts at %d, want %d, after the last message that the session confirmed at the other listener", sessionID, start, last+1)
+				}
+			})
+		}
+	}
+}
+
+func TestAStartToldAtOneListenerSkipsNoMessageThatTheSessionAskedForAtAnother(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_told_later"
+	url := testnats.URL(t)
+	client := relayRigClient(t, url)
+	here := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+	there := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+	agent, streamID := contracts.LegacyAgentSubject(sessionID), here.streamID(t)
+	before := here.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	first, second, third := here.store(t, agent), here.store(t, agent), here.store(t, agent)
+	here.subscribeUnconfirmed(t, consumerResumeRegistration(sessionID, "epoch-1", streamID, second))
+	if start := here.startSeq(t, sessionID); start != third {
+		t.Fatalf("control: the consumer of %s starts at %d, want %d", sessionID, start, third)
+	}
+	awaitSessionConsumerStored(t, there.harness.client.Conn, sessionID)
+	there.deregister(t, sessionID, "")
+
+	there.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", streamID, before))
+	there.settle(t, sessionID, 1)
+	awaitAckState(t, there.consumers, sessionID, 0, first)
+	awaitSessionConsumerStored(t, there.harness.client.Conn, sessionID)
+	there.deregister(t, sessionID, "")
+
+	here.subscribe(t, consumerRegistration(sessionID, "epoch-3"))
+	if start := here.startSeq(t, sessionID); start != second {
+		t.Errorf("the consumer of %s starts at %d, want %d, after the one message that the session confirmed at the other listener", sessionID, start, second)
+	}
+}
+
+func TestAStartThatWasToldOutlivesARefusedRegistration(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		elsewhere       bool
+	}{
+		{name: "the session comes back to the listener that told it", sessionID: "ses_told_then_refused"},
+		{name: "the session comes back to the listener that refused it", sessionID: "ses_told_then_refused_elsewhere", elsewhere: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sessionID, url := row.sessionID, testnats.URL(t)
+			client := relayRigClient(t, url)
+			here := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+			there := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+			before := here.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+			told := here.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+			own := here.store(t, contracts.LegacyAgentSubject(sessionID))
+			answer := here.subscribeBeforeItsCreateFails(t, sessionID, consumerResumeRegistration(sessionID, "epoch-1", here.streamID(t), before))
+			if start := answer.Delivery.ConsumerStart; start != told || told >= own {
+				t.Fatalf("control: the registration of %s was told the start %d, want %d, before the session's own first message at %d", sessionID, start, told, own)
+			}
+			there.subscribeRefusedACreate(t, sessionID)
+
+			back := here
+			if row.elsewhere {
+				back = there
+			}
+			back.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			if start := back.startSeq(t, sessionID); start != told {
+				t.Errorf("the consumer of %s starts at %d, want %d, the start that the session was told", sessionID, start, told)
+			}
+		})
+	}
+}
+
+func TestARegistrationKeepsTheStartThatAnotherListenerToldDuringIt(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_told_meanwhile"
+	url := testnats.URL(t)
+	client := relayRigClient(t, url)
+	here := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+	there := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+	told := here.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	here.store(t, contracts.LegacyAgentSubject(sessionID))
+	here.deps.consumers.beforeRepairPlan = func() { awaitSessionConsumerStored(t, here.harness.client.Conn, sessionID) }
+	wrote := false
+	here.deps.consumers.afterRegisterFilter = func() {
+		if wrote {
+			return
+		}
+		wrote = true
+		entry := session.SessionEntry{MachineID: "another-listener", AdmissionToken: "told-elsewhere", Delivery: session.DeliveryConsumer, ConsumerStart: told, Projects: []string{}}
+		entry.MarkConsumerUnconfirmed()
+		if err := there.harness.sessions.Put(sessionID, entry); err != nil {
+			t.Errorf("write the other listener's registration of %s: %v", sessionID, err)
+		}
+	}
+	answer := here.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if !wrote {
+		t.Fatalf("control: nothing was written during the registration of %s", sessionID)
+	}
+	if start := answer.Delivery.ConsumerStart; start != told {
+		t.Errorf("the registration of %s was told the start %d, want %d, as the other listener told it", sessionID, start, told)
+	}
+	if promised := here.entry(t, sessionID).PromisedStart(); promised != told {
+		t.Errorf("the record of %s promises the start %d, want %d", sessionID, promised, told)
+	}
+	if start := here.startSeq(t, sessionID); start != told {
+		t.Errorf("the consumer of %s starts at %d, want %d, the start that the other listener told the session", sessionID, start, told)
+	}
+}
+
+func TestARecordOfAnEarlierBuildStartsNoConsumerAtItsStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		earlier         func(*session.SessionEntry)
+		promises        bool
+	}{
+		{"control: this build wrote it", "ses_record_of_this_build", func(*session.SessionEntry) {}, true},
+		{"it holds no mark", "ses_record_with_no_mark", func(entry *session.SessionEntry) { entry.ConsumerUnconfirmed = "" }, false},
+		{"it carries the mark of the registration that it replaced", "ses_record_with_an_old_mark", func(entry *session.SessionEntry) { entry.AdmissionToken = "earlier-build" }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			old := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
+			confirmed := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
+			next := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
+			entry := session.SessionEntry{MachineID: "another-listener", AdmissionToken: "this-build", Delivery: session.DeliveryConsumer, ConsumerStart: old, Projects: []string{}}
+			entry.MarkConsumerUnconfirmed()
+			row.earlier(&entry)
+			if err := rig.harness.sessions.Put(row.sessionID, entry); err != nil {
+				t.Fatalf("write the record of %s: %v", row.sessionID, err)
+			}
+			want := next
+			if row.promises {
+				want = old
+			}
+			rig.subscribe(t, consumerResumeRegistration(row.sessionID, "epoch-1", rig.streamID(t), confirmed))
+			if start := rig.startSeq(t, row.sessionID); start != want {
+				t.Errorf("the consumer of %s starts at %d, want %d", row.sessionID, start, want)
+			}
+		})
+	}
+}

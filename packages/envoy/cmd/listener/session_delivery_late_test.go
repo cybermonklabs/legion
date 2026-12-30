@@ -102,8 +102,14 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 		t.Fatal("the failed detached create is still in flight after its landing returned")
 	}
 	cause := context.DeadlineExceeded.Error()
-	if kept := delivery.keptStart(sessionID); kept.start != fixed || kept.cause != cause {
-		t.Fatalf("failed create kept %+v, want answered start %d and cause %q", kept, fixed, cause)
+	delivery.createsMu.Lock()
+	failure := delivery.createFailures[sessionID]
+	delivery.createsMu.Unlock()
+	if failure.start != fixed || failure.cause != cause {
+		t.Fatalf("failed create kept %+v, want answered start %d and cause %q", failure, fixed, cause)
+	}
+	if promised := rig.entry(t, sessionID).PromisedStart(); promised != fixed {
+		t.Fatalf("the session's record promises the start %d after the failed create, want the answered start %d", promised, fixed)
 	}
 	if original.Sent() != 1 || retries.Sent() != 1 || confirmation.Sent() != 2 {
 		t.Fatalf("after the failed landing, retained creates=%d submitted creates=%d consumer reads=%d; want 1, 1, 2", original.Sent(), retries.Sent(), confirmation.Sent())
@@ -427,6 +433,116 @@ func TestASessionThatAsksForAnEarlierStartWhileItsCreateIsUnderWayGetsIt(t *test
 	}
 }
 
+type cutOffCreate struct {
+	*relayRig
+	sessionID, streamID string
+	asked, later        uint64
+	answer              subscribeAnswer
+}
+
+func startCutOffCreate(t *testing.T, sessionID string, asksLater bool, whileSent func(c *cutOffCreate)) *cutOffCreate {
+	t.Helper()
+	url, subject := testnats.URL(t), contracts.LegacyAgentSubject(sessionID)
+	create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, sessionID))
+	rig := startUnownedRelayRig(t, newSessionConsumerRigWithConnectionsAt(t, relayRigClient(t, url), url, create.URL(), nil, nil, time.Now), url, nil)
+	fake := clocktest.New(time.Now())
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
+	rig.relays.clock = clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
+	c := &cutOffCreate{relayRig: rig, sessionID: sessionID, streamID: rig.streamID(t)}
+	rig.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	c.asked, c.later = rig.store(t, subject), rig.store(t, subject)
+	resume := c.asked - 1
+	if asksLater {
+		resume = c.asked
+	}
+	create.Arm(1)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(rig.sessionConsumerRig, consumerResumeRegistration(sessionID, "epoch-1", c.streamID, resume), answers)
+	testwait.Until(t, "the registration's create to be sent", func() (int, bool) {
+		sent := create.Sent()
+		return sent, sent == 1
+	})
+	if whileSent != nil {
+		whileSent(c)
+	}
+	create.Drop()
+	c.answer = decodeSubscribed(t, "the registration whose create was cut off", testwait.Receive(t, "the registration's answer", answers))
+	requireLateCreateAnswer(t, c.answer, sessionID, c.streamID, resume+1)
+	return c
+}
+
+func (c *cutOffCreate) makeAt(t *testing.T, start uint64) {
+	t.Helper()
+	made, err := c.consumers.Ensure(testwait.Context(t), c.sessionID, []string{contracts.LegacyAgentSubject(c.sessionID)}, start)
+	if err != nil || !made.Created || made.StartSeq != start {
+		t.Fatalf("make the consumer of %s at %d: %+v, %v", c.sessionID, start, made, err)
+	}
+	awaitSessionConsumerStored(t, c.harness.client.Conn, c.sessionID)
+}
+
+func TestASessionThatAsksForAnEarlierStartOnceItsLateConsumerStandsGetsIt(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_earlier_once_made", true, nil)
+	met := metrics.New()
+	c.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
+	c.makeAt(t, c.later)
+
+	again := c.subscribe(t, consumerResumeRegistration(c.sessionID, "epoch-2", c.streamID, c.asked-1))
+	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked)
+	if start := c.startSeq(t, c.sessionID); start != c.asked {
+		t.Errorf("the consumer of %s starts at %d, want %d, the start that the session asked for", c.sessionID, start, c.asked)
+	}
+	requireCounts(t, met, outcomeCounts{consumerRestartsMetric + `{reason="repair"}`: 1, consumerRestartsMetric + `{reason="lost"}`: 0})
+}
+
+func TestASessionUsesAnEarlierConsumerOfAnotherCallWhileItsOwnCreateIsUnderWay(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		relayed         bool
+	}{
+		{name: "its relay finds the consumer", sessionID: "ses_other_call_relayed", relayed: true},
+		{name: "its next registration finds the consumer", sessionID: "ses_other_call_registered"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := startCutOffCreate(t, row.sessionID, true, nil)
+			c.makeAt(t, c.asked)
+			if row.relayed {
+				run, ctx := &relayRun{sessionID: c.sessionID, resume: make(chan uint64, 1)}, testwait.Context(t)
+				if _, pull, outcome := c.relays.restart(ctx, run); pull != nil || outcome != relayMissing {
+					t.Fatalf("control: the relay's first look = %v, pulling: %t; want it to look again", outcome, pull != nil)
+				}
+				_, pull, outcome := c.relays.restart(ctx, run)
+				if pull == nil {
+					t.Fatalf("the relay's restart that finds the consumer of %s ended %v with no pull", c.sessionID, outcome)
+				}
+				pull.Stop()
+			} else {
+				next := c.subscribe(t, consumerRegistration(c.sessionID, "epoch-1"))
+				requireLateCreateAnswer(t, next, c.sessionID, c.streamID, c.asked)
+				if slices.ContainsFunc(next.Warnings, warnsStarting) {
+					t.Errorf("the registration that found the consumer of %s warned %q", c.sessionID, next.Warnings)
+				}
+			}
+			if !c.deps.consumers.consumers.CreateUnderWay(c.sessionID) {
+				t.Errorf("the other call's consumer settled the create of %s, which the server can still make", c.sessionID)
+			}
+		})
+	}
+}
+
+func TestARegistrationWhoseCreateMeetsALaterConsumerIsToldThatItsOwnIsStarting(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_cut_off_beside_a_later_one", false, func(c *cutOffCreate) { c.makeAt(t, c.later) })
+	if !c.deps.consumers.consumers.CreateUnderWay(c.sessionID) {
+		t.Fatalf("control: the create of %s is not under way", c.sessionID)
+	}
+	if !slices.ContainsFunc(c.answer.Warnings, warnsStarting) {
+		t.Errorf("the registration of %s whose create is under way beside a later consumer warned %q, want that the consumer is still starting", c.sessionID, c.answer.Warnings)
+	}
+}
+
 func noGrantFault(string) error {
 	return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, bus.ErrPublishDenied)
 }
@@ -521,8 +637,8 @@ func TestARegistrationWhoseCreateWasCutOffIsToldThatItsConsumerIsStarting(t *tes
 	if !slices.ContainsFunc(answer.Warnings, warnsStarting) {
 		t.Errorf("the registration whose create was cut off warned %q, want that the consumer is still starting", answer.Warnings)
 	}
-	if kept := delivery.keptStart(sessionID).start; kept != start.StartSeq {
-		t.Errorf("the listener keeps start %d for the next registration, want the told start %d", kept, start.StartSeq)
+	if promised := rig.entry(t, sessionID).PromisedStart(); promised != start.StartSeq {
+		t.Errorf("the session's record promises the start %d to the next registration, want the told start %d", promised, start.StartSeq)
 	}
 	if sent := create.Sent(); sent != 1 {
 		t.Errorf("%d creates of the consumer were sent, want one", sent)

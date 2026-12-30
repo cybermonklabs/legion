@@ -122,14 +122,20 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The server deletes by name alone, so a session that stops and returns through another listener after that second read can still lose its new consumer to the delete.
   So between its delete and its create the restart reads the session's record at the bucket's leader, and where a registration came after its last read of the consumer, it creates the consumer no later than the start that the record names (`sessionRelays.owedSince`).
   A registration that writes its record after that read confirms its consumer after the restart's delete, and a consumer that starts later than the record's start is then made again at that start (`sessionDelivery.confirmRegistered`, `bus.SessionConsumers.EnsureNoLater`).
-  Where that confirmation fails, the session's next registration at the same listener starts the consumer no later than that start.
+  A registration can be answered before it knows its consumer: NATS still makes it, or the one that the registration's create met starts later than the session was told.
+  Such a registration marks its start in the session's record as a promise (`consumer_unconfirmed`, `session.SessionEntry.PromisedStart`).
+  Until a later registration finds its consumer, each registration of the session, at any listener, starts the consumer no later than that start (`sessionDelivery.promisedStart`).
+  A registration that replaces the record without having read the promise carries it over in the same write (`session.stampClaim`).
+  The mark names its registration and its start, so it no longer counts once a listener of an earlier build has registered the session, though that listener keeps the field.
+  The promise ends with the record, at the session's stop.
   Both checks tell the consumers of a session apart by their creation time (`recordedOrder`), as a late delete's repair does.
-  A session that returns with a resume point and finds a consumer that starts later, while the bucket holds no registration of it, gets the consumer made again at its own start (`sessionDelivery.owedBefore`).
+  A session that returns with a resume point and finds a consumer that starts later, while the bucket holds no registration of it or one with such a mark, gets the consumer made again at its own start (`sessionDelivery.owedBefore`).
   A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile.
   The listener then creates that consumer again at the start that the session's record names, and after the recorded floor only where that record, read at the bucket's leader, names the creation time of the consumer that the floor was read from (`consumer_created_at`).
   A relay restart that makes the consumer again leaves that time as it was until the session's next registration, so a late delete before then starts the consumer at the record's own start, which can repeat messages and skips none.
   A resume record, a restart's too, only lowers a start that a registration or a repair asks for.
   The start that a failed restart left does the same, except one past the stream's end, which replaces the start asked for.
+  It counts for the session's registrations until the stream holds a later resume record of the session from another writer (`bus.SessionConsumers.latestPendingStart`).
   The inactive threshold (`inactiveThresholdFor`, `bus.InactiveThresholdFor`) is the longer of the session record's lifetime and the gone horizon, plus one reap interval, one sweep interval and `inactiveThresholdMargin`, with a floor of `bus.SessionConsumerInactiveThreshold`.
   That threshold lets the server remove a consumer the listener did not delete. That removal records no resume floor; only the listener records one, before a delete of its own.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
@@ -1682,7 +1688,9 @@ A create of a session's consumer that brought no answer can still be made, also 
 While one is under way (`bus.SessionConsumers.CreateUnderWay`), this listener sends no second create of that consumer: a registration is answered with a warning that the consumer is still starting, and the relay looks for it.
 The first look comes 2 to 3 s after the listener stopped to wait, at a time that depends on the session's id, and each next wait is twice as long, up to 30 s.
 The looks end when the consumer is there or the session has ended, and a consumer that is there is delivered to at once.
-A consumer that starts later than the create is another call's, and the listener leaves it alone until 60 s after the create was sent, since to make it again would send a second create beside the first.
+A consumer with another start than the create's is another call's, so it does not show that the create has ended.
+Where it starts no later than the create, the session gets its messages from it at once.
+The listener makes no such consumer again until 60 s after the create was sent, since that would send a second create beside the first.
 A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
 That look sends the create again, at the start that the lost one carried or at an earlier one that a failed restart had left, so the session needs no new registration and gets every message from the start that it was told.
 A registration that asks for an earlier start than the create's is answered with its own start.
@@ -1709,7 +1717,7 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 
 - `lost`: a session whose relay found no consumer, and whose next registration, or that relay, made it again.
 
-- `repair`: `repairRegistered` made a consumer the session's entry lacked.
+- `repair`: `repairRegistered` made a consumer the session's entry lacked, or a registration made a consumer again that starts later than the session asks (`owedBefore`).
 
 - `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after a pull of this listener's relay itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`).
 

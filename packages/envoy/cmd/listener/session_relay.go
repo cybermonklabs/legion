@@ -1615,7 +1615,8 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // was removed after its inactive threshold, or was deleted by another listener's restart, which
 // creates it again: the relay looks again (lookAgain) and pauses until the next registration only
 // once the consumer has been missing for relayMissingBound. While a create of it is unanswered
-// (bus.SessionConsumers.CreateUnderWay), the relay looks without that bound.
+// (bus.SessionConsumers.CreateUnderWay), the relay looks without that bound, and a consumer that it
+// finds is used only where it starts no later than that create.
 //
 // Between its delete and its create the restart asks owedSince for the start that a registration
 // made meanwhile was promised, and creates the consumer no later than that. It asks too where it
@@ -1799,10 +1800,12 @@ func (m *sessionRelays) createSettled(ctx context.Context, run *relayRun) (settl
 	}
 	look, cancel := clock.WithShownTimeout(m.clk(), ctx, relayCreateLookWait)
 	defer cancel()
-	if _, err := consumers.Info(look, run.sessionID); consumerGrantRefused(err) {
+	info, err := consumers.Info(look, run.sessionID)
+	if consumerGrantRefused(err) {
 		return false, err
 	}
-	return !consumers.CreateUnderWay(run.sessionID), nil
+	start, underWay := consumers.StartUnderWay(run.sessionID)
+	return !underWay || err == nil && info.Config.OptStartSeq <= start.StartSeq, nil
 }
 
 func (m *sessionRelays) owedSince(ctx context.Context, sessionID string, read bus.ConsumerRead) (uint64, error) {

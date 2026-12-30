@@ -759,3 +759,129 @@ func TestALostCreateOfARegistrationKeepsWhatAnEarlierRestartRead(t *testing.T) {
 		t.Errorf("the restarts asked for registrations since %+v, want twice since the read of the consumer created at %s", r.asked, r.replaced)
 	}
 }
+
+func TestAnEarlierConsumerOfAnotherCallLeavesAnUnansweredCreateUnderWay(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, session string
+		early         bool
+	}{
+		{name: "it starts later than the session is owed", session: "ses_beside_an_earlier_one"},
+		{name: "it starts early enough", session: "ses_beside_an_early_one", early: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			filters := []string{contracts.LegacyAgentSubject(row.session)}
+			r, ctx := newLostRestart(t, row.session, filters), testwait.Context(t)
+			standing, err := r.observer.Ensure(ctx, row.session, filters, r.confirmed)
+			if err != nil || !standing.Created || standing.StartSeq != r.confirmed {
+				t.Fatalf("control: the other call's consumer = %+v, %v; want one at %d, before the create under way", standing, err, r.confirmed)
+			}
+			waitForStoredState(t, r.observer.client, row.session)
+			if !row.early {
+				r.owed = r.confirmed - 1
+			}
+
+			start, err := r.consumers.RestartAtFloor(ctx, row.session, filters)
+			switch {
+			case row.early && (err != nil || start.Created):
+				t.Errorf("the restart beside the unanswered create = %+v, %v; want the other call's consumer kept", start, err)
+			case !row.early && !errors.Is(err, ErrSessionConsumerCreating):
+				t.Errorf("the restart beside the unanswered create = %+v, %v; want ErrSessionConsumerCreating", start, err)
+			}
+			if sent := r.relay.Sent(); sent != 1 || !r.consumers.CreateUnderWay(row.session) {
+				t.Errorf("%d creates of the consumer were sent, one under way: %t; want one, which the server can still make", sent, r.consumers.CreateUnderWay(row.session))
+			}
+			if info := consumerInfo(t, r.observer, row.session); !info.Created.Equal(standing.CreatedAt) {
+				t.Errorf("the consumer of %s was created at %s, want the other call's of %s", row.session, info.Created, standing.CreatedAt)
+			}
+
+			r.settles()
+			if _, err := r.consumers.RestartAtFloor(ctx, row.session, filters); err != nil {
+				t.Fatalf("the restart once the create can no longer be made: %v", err)
+			}
+			want := r.confirmed
+			if !row.early {
+				want = r.owed
+			}
+			requireConsumerStart(t, r.observer, row.session, want, "the start that the session is owed")
+		})
+	}
+}
+
+func TestAStartThatAFailedRestartLeftOutlivesTheRecordOfThatRestart(t *testing.T) {
+	t.Parallel()
+	const session = "ses_left_start_and_its_record"
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx, other := testwait.Context(t), anotherListener(t)
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	confirmed := confirmedThenHeld(t, owner, consumers, session, filters[0])
+	consumers.SetOwed(func(context.Context, string, ConsumerRead) (uint64, error) { return confirmed, nil })
+	deleted := false
+	consumers.recordFault = func(string) (err error) {
+		deleted, err = other.delete(ctx, fixedName(t, session))
+		return err
+	}
+	restartWhoseCreateFails(t, consumers, session, filters)
+	consumers.recordFault = nil
+	if !deleted {
+		t.Fatal("control: the consumer was not deleted between the two reads of the restart")
+	}
+	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("the session's next registration: %v", err)
+	}
+	requireConsumerStart(t, consumers, session, confirmed, "the start that the failed restart owed the session")
+}
+
+func TestAStartThatAFailedRestartLeftEndsWithALaterResumeRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, session string
+		confirms      bool
+	}{
+		{name: "the session confirmed more at another listener", session: "ses_left_start_repeats", confirms: true},
+		{name: "the session asked for an earlier message at another listener", session: "ses_left_start_skips"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			ctx, other := testwait.Context(t), anotherListener(t)
+			filters := []string{contracts.LegacyAgentSubject(row.session)}
+			if _, err := consumers.Ensure(ctx, row.session, filters, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			confirmed := confirmedThenHeld(t, owner, consumers, row.session, filters[0])
+			restartWhoseCreateFails(t, consumers, row.session, filters)
+
+			asked, want := confirmed, confirmed
+			if row.confirms {
+				asked = 0
+			}
+			returned, err := other.Ensure(ctx, row.session, filters, asked)
+			if err != nil || !returned.Created {
+				t.Fatalf("the session's return at another listener = %+v, %v; want a new consumer", returned, err)
+			}
+			if row.confirms {
+				pull := pullSession(t, other, row.session)
+				if err := requireNext(t, pull, returned.StartSeq, "the message that the restart found awaiting an ack").Ack(); err != nil {
+					t.Fatalf("ack: %v", err)
+				}
+				waitForAckFloor(t, other, row.session, returned.StartSeq)
+				pull.Stop()
+				want = returned.StartSeq + 1
+			}
+			waitForStoredState(t, owner, row.session)
+			if _, err := other.Delete(ctx, row.session, nil); err != nil {
+				t.Fatalf("stop the session at another listener: %v", err)
+			}
+
+			if _, err := consumers.Ensure(ctx, row.session, filters, 0); err != nil {
+				t.Fatalf("the session's return: %v", err)
+			}
+			requireConsumerStart(t, consumers, row.session, want, "the first message that the session did not confirm at the other listener")
+		})
+	}
+}

@@ -210,8 +210,9 @@ func (s *SessionConsumers) forgetRestartRecord(name string) {
 // no record at all, which is the ordinary answer (nats.ErrMsgNotFound) for a session whose
 // consumer was never deleted. Any other failure of the read is returned, and the create that read
 // it fails rather than create a consumer that could skip every message stored since the floor:
-// both creates that read the record, one at start 0 and one at a caller's start (a pending start
-// reads none), fail when the read fails (SessionConsumers.create). A registration is then refused
+// both creates that read the record, one at start 0 and one at a caller's start, fail when the read
+// fails (SessionConsumers.create), and so does a registration's create that a pending start is held
+// against the record for (latestPendingStart). A registration is then refused
 // 503 (cmd/listener sessionDelivery.refused): consumer_error, no_grant where the server refused
 // the read for want of a grant, or the bus-unavailable 503 where the read failed as
 // ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
