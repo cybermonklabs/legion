@@ -649,17 +649,23 @@ func TestEveryKubernetesChildWaitsForTheNamespaceTheComponentCreates(t *testing.
 	}
 }
 
+func workerPoolSizeOverrides() map[string]int {
+	sizes := map[string]int{}
+	for _, row := range store.PoolTable() {
+		if row.Configurable {
+			sizes[row.Setting] = row.DefaultFor(roles.Of(roles.Worker)) + 1
+		}
+	}
+	sizes["DISPATCH_POOL_SIZE_SHARED"] = 16
+	return sizes
+}
+
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	t.Parallel()
 	mask := roles.Of(roles.Worker)
 	settings := gcp.DispatchPoolSettings()
 	require.Len(t, settings, 8)
-	defaults := make(map[string]int, len(settings))
-	for _, row := range store.PoolTable() {
-		if row.Configurable {
-			defaults[row.Setting] = row.DefaultFor(mask)
-		}
-	}
+	overrides := workerPoolSizeOverrides()
 	check := func(t *testing.T, sizes *gcp.DispatchPoolSizesArgs, want map[string]string) {
 		t.Helper()
 		args := dispatchRoleArgs()
@@ -701,10 +707,7 @@ func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	allSizes := &gcp.DispatchPoolSizesArgs{}
 	allEnv := make(map[string]string, len(settings))
 	for _, row := range settings {
-		size := defaults[row.Setting] + 1
-		if row.Setting == "DISPATCH_POOL_SIZE_SHARED" {
-			size = 16
-		}
+		size := overrides[row.Setting]
 		row.Set(allSizes, &size)
 		allEnv[row.Setting] = strconv.Itoa(size)
 		t.Run(row.Setting, func(t *testing.T) {
