@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -236,6 +238,7 @@ func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, da
 	stream.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
 		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, apitest.PlannerSessionID)))
 	return testserver.TestServerOptions{
+		Register:                 apptest.RegisterModules,
 		Store:                    database,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -272,6 +275,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	return testserver.TestServerOptions{
+		Register:                 apptest.RegisterModules,
 		Store:                    database,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -399,6 +403,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := testserver.NewFakeListener(t, nil, nil)
+	moveRegistrations := &sync.Map{}
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
@@ -408,7 +413,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	)
 	fakes := callerFakes{
 		GitHub:        callerWritesGitHub(t, github),
-		Envoy:         testserver.TourDeliveryListener(t, fakeURL),
+		Envoy:         testserver.TourDeliveryListener(t, fakeURL, moveRegistrations),
 		AgentSecrets:  secrets.Server.URL,
 		Broker:        brokerTokens.Server.URL,
 		ServiceIssuer: service.URL(),
@@ -425,14 +430,14 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		callerHookedDocuments(t, served, &deps, database)
 	}
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range testserver.ServedRoutes(served) {
 		if core.ApiRouteV2BoundForTest(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
 	tour := &testserver.RouteTour{
 		Handler: handler, Database: traced, Served: served, Routes: routes,
-		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  service,
 		AgentStream:    options.AgentStream.(*agentstream.Memory),
 		PersonToken:    testserver.PersonalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
@@ -469,14 +474,14 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 			deps.Identity = identities.iap
 		}
 		mux := http.NewServeMux()
-		served := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(w.served)), deps)
+		served := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(w.served)), deps)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 		copy := *w
 		copy.handler, copy.served, copy.deps = mux, served, deps
 		selected = &copy
 		w.signIns[name] = selected
 	}
-	for _, route := range api.ServerRoutesForTest(selected.served) {
+	for _, route := range testserver.ServedRoutes(selected.served) {
 		if route.Method == mount.method && route.Pattern == mount.pattern {
 			mount.route = route
 			return selected, mount

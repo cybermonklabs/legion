@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -361,7 +362,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 		signedDeps := (*api.ServerDepsForTest(registered))
 		signedDeps.Identity = signIn
 		mux := http.NewServeMux()
-		signedServer := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(registered)), signedDeps)
+		signedServer := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(registered)), signedDeps)
 		world.tags.Watch(signedServer)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, signedServer) })
 		world.urls[name] = sideBySideListen(t, mux)
