@@ -1003,11 +1003,12 @@ await runCase("message-direct-during-registration", async () => {
     for (;;) {
       const relayed = countOf(sessionA, pending) !== 0;
       earlyRelay ||= relayed && !registeredBeside(known);
+      earlyHold ||= outboxHoldRow() && !registeredBeside(known);
       const log = logSince();
       const registered = log.indexOf(registeredLine);
       if (registered !== -1) {
         const held = log.indexOf(outboxHoldLine);
-        earlyHold = held !== -1 && held < registered;
+        earlyHold ||= held !== -1 && held < registered;
         break;
       }
       if (restarted.exitCode !== null || Date.now() >= admittedBy) {
