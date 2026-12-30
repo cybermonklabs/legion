@@ -194,7 +194,8 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 	}
 	lines := strings.SplitN(item.Payload, "\n", 4)
 	return len(lines) == 4 && lines[1] == "The event ID of the message is "+item.SourceEventID+"." &&
-		lines[2] == originSizeNoticeExplanation && strings.HasSuffix(item.PayloadSummary, ": it is too large for the message bus.")
+		(lines[2] == originSizeNoticeExplanation || lines[2] == outgrownCopyNoticeExplanation) &&
+		strings.HasSuffix(item.PayloadSummary, ": it is too large for the message bus.")
 }
 
 func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {

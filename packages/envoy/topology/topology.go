@@ -1,8 +1,9 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). A serving program makes three of them for itself where the
-// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the webhook listener the CI events
-// stream with ClickHouse's durable and the merge-state bucket, and Dispatch the webhook redelivery
-// bucket. Each call to Declared returns fresh values that callers may change.
+// source of its settings (Declared). A serving program makes four of them for itself where the
+// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the listener its state bucket, the
+// webhook listener the CI events stream with ClickHouse's durable and the merge-state bucket, and
+// Dispatch the webhook redelivery bucket. Each call to Declared returns fresh values that callers
+// may change.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.
@@ -26,6 +27,8 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
+	PrivacyAnswerBucket = "envoy_privacy_answer"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -67,6 +70,10 @@ const (
 	// MarkedExpiryDurable is the sole consumer of marked expiry notices.
 	MarkedExpiryDurable = "dispatch-marked-expiries"
 )
+
+// ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
+// listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
+const ListenerStateMaxAge = 20 * time.Minute
 
 const measureSubjects = "envoy-measure.>"
 
@@ -170,7 +177,7 @@ func Declared() []Store {
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
 				History:  1,
-				TTL:      20 * time.Minute,
+				TTL:      ListenerStateMaxAge,
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
@@ -208,6 +215,16 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-9386",
 			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivacyAnswerBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-10021",
+			Source: "internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
 		},
 		{
 			Stream: &nats.StreamConfig{

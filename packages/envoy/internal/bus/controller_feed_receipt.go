@@ -122,7 +122,9 @@ type ControllerFeedReceipt struct {
 func (c *Client) ReadControllerFeedReceipt(ctx context.Context, id ControllerFeedID) (ControllerFeedReceipt, time.Time, error) {
 	var receipt ControllerFeedReceipt
 	subject := id.receiptSubject()
-	stored, err := c.JS().GetLastMsg(topology.ControllerFeedReceiptsStream, subject, nats.Context(ctx))
+	stored, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+		return c.JS().GetLastMsg(topology.ControllerFeedReceiptsStream, subject, nats.Context(ctx))
+	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return receipt, time.Time{}, nil
 	}

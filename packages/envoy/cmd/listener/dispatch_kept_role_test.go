@@ -89,20 +89,21 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool, configure ...func(*outbox.Deps)) func() {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
-	var claims roles.ClaimStore = holders
-	if !watch {
-		claims = struct{ roles.ClaimStore }{holders}
+	deps := outbox.Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+		RoleClaims: holders, Sessions: holders, KeptLanes: harness.client, Intents: intents,
+	}
+	if watch {
+		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
+			return roles.WatchControllerClaims(ctx, harness.client, wake)
+		}
+	}
+	for _, apply := range configure {
+		apply(&deps)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		deps := outbox.Deps{
-			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client, Intents: intents,
-		}
-		for _, apply := range configure {
-			apply(&deps)
-		}
 		outbox.New(deps).Run(ctx)
 		close(stopped)
 	}()
@@ -979,7 +980,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	t.Helper()
 	const role, holder = "legion-tt-controller", "ses_claim_wakes_feed"
 	seed, public := testnats.User(t)
-	grant := natsgrant.Dispatch("claim-wake-test")
+	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test"), natsgrant.FamilyGrantListener)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},

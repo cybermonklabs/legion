@@ -59,7 +59,7 @@ func TestTheReportOfAnUnsubscribeNamesNobody(t *testing.T) {
 		event := appendEvent(t, rig.database, rig.broker, model.Event{
 			IssueKey: new("T-1"), Type: "subscription.removed", Actor: tc.actor, Payload: payload,
 		})
-		chosen, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+		chosen, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 		if err != nil || len(chosen) != 1 {
 			t.Fatalf("%s: %+v (%v), want the destinations of one event", tc.name, chosen, err)
 		}
@@ -208,7 +208,7 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 		t.Fatalf("private fact recorded its unreadable route as reached: %v", reached)
 	}
 	exec(`update issues set route = 'session:replacement-route' where key = 'TT-1'`)
-	selected, err := SelectWriteDestinations(ctx, deps, []int64{fact.ID})
+	selected, err := SelectWriteDestinations(ctx, t.Context, deps, []int64{fact.ID})
 	if err != nil || len(selected) != 1 {
 		t.Fatalf("read the fact's pending recipients: %+v, %v", selected, err)
 	}
@@ -334,7 +334,7 @@ func TestATopLevelWorkCommentWaitsForANonControllerArchitect(t *testing.T) {
 	if !slices.Equal(owed, []string{model.OwedIssueArchitect}) || next == nil || attempts != 0 || publishedAt(t, rig.database, event.ID) != nil {
 		t.Fatalf("work comment owes %v with next attempt %v after %d failures, want unpublished and waiting only for an architect", owed, next, attempts)
 	}
-	selected, err := SelectWriteDestinations(ctx, deps, []int64{event.ID})
+	selected, err := SelectWriteDestinations(ctx, t.Context, deps, []int64{event.ID})
 	if err != nil || len(selected) != 1 || !selected[0].AwaitingArchitect || len(selected[0].Items) != 0 {
 		t.Fatalf("write selection = %+v (%v), want an architect wait and no direct recipient", selected, err)
 	}
@@ -462,7 +462,7 @@ func TestAnAgentCommentAnswerReachesItsAuthorWhoClaimsTheFirstControllerRoleBefo
 		Payload: map[string]any{"id": reply, "reply_to": question, "answers": question, "body": "The change can ship."},
 	})
 	deps := rig.deps()
-	selected, err := SelectWriteDestinations(ctx, deps, []int64{answer.ID})
+	selected, err := SelectWriteDestinations(ctx, t.Context, deps, []int64{answer.ID})
 	if err != nil || len(selected) != 1 || !reflect.DeepEqual(selected[0].Items, []model.WriteRecipient{{Kind: "session", ID: feedHolder, State: "routed"}}) {
 		t.Fatalf("write selection before the first controller claim = %+v (%v), want the addressed author's session", selected, err)
 	}

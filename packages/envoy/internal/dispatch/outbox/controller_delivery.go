@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -115,6 +116,13 @@ func publishAutomaticCopy(ctx context.Context, deps Deps, holder, subject string
 	}
 	answer := make(chan error, 1)
 	go func() {
+		if fenced, ok := publisher.(interface {
+			PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, bus.Keep, func() time.Time) (bus.StoredAck, error)
+		}); ok {
+			_, err := fenced.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, messageID, bus.Keep{}, deps.holdDeadline)
+			answer <- err
+			return
+		}
 		_, err := publisher.PublishAutomaticEnvelope(ctx, holder, subject, item, messageID, bus.Keep{})
 		answer <- err
 	}()

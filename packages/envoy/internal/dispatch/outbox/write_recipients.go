@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,7 +53,10 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 	})
 }
 
-func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
+// SelectWriteDestinations reads where the stored events go, without publishing them.
+// It uses ctx for database reads and starts the caller's Envoy budget when it needs
+// session or role information.
+func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	items, err := readEvents(ctx, deps.Store.Pool, ids)
 	if err != nil {
 		return nil, err
@@ -83,25 +86,57 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if err != nil {
 		return nil, err
 	}
-	found.checkChildArchitectScopes(ctx, deps.readArchitectScope, want.childArchitects)
-	resolved := prepareRecipientRoles(ctx, deps, want, found)
-	if resolved == nil {
-		resolved = map[string]roleResolution{}
+	found.checkChildArchitectScopes(ctx, func(ctx context.Context, holder string) architectSessionScope {
+		if deps.Sessions != nil {
+			ctx = envoy()
+		}
+		return deps.readArchitectScope(ctx, holder)
+	}, want.childArchitects)
+	roleCtx := ctx
+	if deps.RoleClaims != nil && (want.copyPolicy || len(found.documents) != 0 || len(found.threads) != 0 ||
+		len(found.primaries) != 0 || len(found.roots) != 0 || len(found.messages) != 0) {
+		roleCtx = envoy()
+	}
+	resolved := prepareRecipientRoles(roleCtx, deps, want, found)
+	selected := make([]*destinations, len(items))
+	var failures []error
+	var routed []string
+	for index, item := range items {
+		if item.owner == "" {
+			continue
+		}
+		chosen, err := eventDestinations(item, found)
+		if err != nil {
+			failures = append(failures, err)
+		}
+		selected[index] = chosen
+		for _, dest := range chosen.list {
+			_, known := resolved[dest.role]
+			if dest.role != "" && !known && !slices.Contains(routed, dest.role) {
+				routed = append(routed, dest.role)
+			}
+		}
+	}
+	if len(routed) > 0 {
+		added := resolveRoles(envoy(), deps, routed)
+		if resolved == nil {
+			resolved = added
+		} else {
+			for role, resolution := range added {
+				resolved[role] = resolution
+			}
+		}
 	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
-	var failures []error
-	for _, item := range items {
+	for index, item := range items {
 		answer := model.WriteEventDestinations{Event: item.event}
-		if item.owner == "" {
+		chosen := selected[index]
+		if chosen == nil {
 			result = append(result, answer)
 			continue
 		}
-		selected, selectErr := eventDestinations(item, found)
-		answer.AwaitingArchitect = selected.awaitingArchitect != architectAvailable
-		if selectErr != nil {
-			failures = append(failures, selectErr)
-		}
-		for _, dest := range selected.list {
+		answer.AwaitingArchitect = chosen.awaitingArchitect != architectAvailable
+		for _, dest := range chosen.list {
 			if dest.messageReplyID != "" {
 				sessionID, _ := subjectnames.AgentSession(dest.subject)
 				decision, err := decideMessageReplyCopy(ctx, deps, item.event.ID, dest.messageReplyID, sessionID)
@@ -121,12 +156,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				routedTo(&answer, dest.subject)
 				continue
 			}
-			resolution, ok := resolved[dest.role]
-			if !ok {
-				resolution.resolution, resolution.err = resolveRole(ctx, deps, dest.role)
-				resolution.at = time.Now()
-				resolved[dest.role] = resolution
-			}
+			resolution := resolved[dest.role]
 			forward := eventRoleForward(deps, item.event, dest.role, item.item, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {

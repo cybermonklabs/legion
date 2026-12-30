@@ -11,6 +11,7 @@ import {
 import { matchesInboxSearch } from "../inbox/inbox-search";
 import { type InboxListRow, rowId } from "../inbox/list-row";
 import { INBOX_FILTER_VOCABULARY, type InboxSort } from "../refs/routes";
+import { type HandoffRow, handoffSearchHaystack, type ThreadsRow } from "./handoff-rows";
 
 export const THREADS_SECTIONS = ["all", "mine", "waiting", "agents"] as const;
 export type ThreadsSection = (typeof THREADS_SECTIONS)[number];
@@ -47,7 +48,7 @@ export function threadsValueLabel(field: ThreadsFilterField, value: string): str
   return field === "state" ? (STATE_LABELS[value] ?? value) : dimensionValueLabel(field, value);
 }
 
-export type ClosedOf = (row: InboxListRow) => boolean;
+export type ClosedOf = (row: ThreadsRow) => boolean;
 
 export type AtOf = (row: InboxListRow) => string;
 
@@ -102,18 +103,27 @@ export function threadsSearch(search: string, view: ThreadsView): string {
 }
 
 function inField(
-  row: InboxListRow,
+  row: ThreadsRow,
   field: ThreadsFilterField,
   chosen: readonly string[] | undefined,
   viewer: string,
   closedOf: ClosedOf
 ): boolean {
-  if (field !== "state") return inFieldFilter(row, field, chosen, viewer);
-  return chosen === undefined || chosen.includes(closedOf(row) ? "closed" : "open");
+  if (field === "state") {
+    return chosen === undefined || chosen.includes(closedOf(row) ? "closed" : "open");
+  }
+  if (row.kind === "handoff") return chosen === undefined;
+  return inFieldFilter(row, field, chosen, viewer);
+}
+
+function matchesThreadsSearch(row: ThreadsRow, words: readonly string[]): boolean {
+  if (row.kind !== "handoff") return matchesInboxSearch(row, words);
+  const haystack = handoffSearchHaystack(row.handoff);
+  return words.every((word) => haystack.includes(word));
 }
 
 export function inThreadsFilters(
-  row: InboxListRow,
+  row: ThreadsRow,
   filters: ThreadsFilters,
   viewer: string,
   closedOf: ClosedOf,
@@ -147,21 +157,22 @@ function sortThreads(
 }
 
 export function shownThreads(
-  rows: readonly InboxListRow[],
+  rows: readonly ThreadsRow[],
   view: ThreadsView,
   viewer: string,
   closedOf: ClosedOf,
   atOf: AtOf,
   factsOf: FactsOf = (row) => row
-): readonly InboxListRow[] {
+): readonly ThreadsRow[] {
   const words = searchWords(view.q);
   const narrowed = rows.filter((row) => {
-    const facts = factsOf(row);
+    const facts = row.kind === "handoff" ? row : factsOf(row);
     return (
-      matchesInboxSearch(facts, words) && inThreadsFilters(facts, view.filters, viewer, closedOf)
+      matchesThreadsSearch(facts, words) && inThreadsFilters(facts, view.filters, viewer, closedOf)
     );
   });
-  return view.sort === "newest"
-    ? narrowed
-    : sortThreads(narrowed, view.sort, viewer, atOf, factsOf);
+  if (view.sort === "newest") return narrowed;
+  const posts = narrowed.filter((row): row is InboxListRow => row.kind !== "handoff");
+  const handoffs = narrowed.filter((row): row is HandoffRow => row.kind === "handoff");
+  return [...sortThreads(posts, view.sort, viewer, atOf, factsOf), ...handoffs];
 }

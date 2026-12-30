@@ -73,7 +73,25 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine)))
 	add("Dispatch", listener(natsgrant.Dispatch(machine)))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
+	add("Host without family denies", natsgrant.Host(machine))
 	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
+	listeners, dispatchAndListeners := six[:4], six[:5]
+	const permit, duplicate = "notifications.envoy.kept.delivery-permit.p", "notifications.envoy.kept.delivery-duplicate.p"
+	controllerSamples := []struct {
+		pattern, subject string
+		writers          []string
+	}{
+		{"envoy.dispatch.marked-expiry.v1", "envoy.dispatch.marked-expiry.v1", dispatchAndListeners},
+		{"envoy.controller-feed.receipt.>", "envoy.controller-feed.receipt.fixture-controller.1.2.digest", listeners},
+		{"notifications.envoy.kept.delivery-permit.*", permit, dispatchAndListeners},
+		{"notifications.envoy.kept.delivery-duplicate.*", duplicate, dispatchAndListeners},
+		{"envoy.dispatch.controller-delivery.*", "envoy.dispatch.controller-delivery.reserve", dispatchAndListeners},
+		{"envoy.dispatch.controller-delivery-reply.*", "envoy.dispatch.controller-delivery-reply.answer", []string{"Dispatch"}},
+		{"envoy.dispatch.edge-controller-claim.*.*", "envoy.dispatch.edge-controller-claim.FIXTURE.fixture", []string{"Edge"}},
+		{"envoy.dispatch.edge-controller-claim-reply.>", "envoy.dispatch.edge-controller-claim-reply.fixture.answer", listeners},
+		{"envoy.controller-feed.intake.*.*", "envoy.controller-feed.intake.FIXTURE.fixture", []string{"Edge"}},
+		{"envoy.controller-feed.intake-answers.>", "envoy.controller-feed.intake-answers.fixture.answer", listeners},
+	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
 	for _, builder := range natsgrant.Builders() {
@@ -85,7 +103,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
-		Subjects: []string{"notifications.envoy.>", "notifications.legion.*.wake", "private.>"}})
+		Subjects: []string{"notifications.envoy.>", "notifications.legion.*.wake", "private.>", "envoy.dispatch.>", "envoy.controller-feed.>"}})
 	require.NoError(t, err)
 	stored := func(subject string) bool {
 		_, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
@@ -94,12 +112,16 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 		return err == nil
 	}
-	publish := func(conn *nats.Conn, errs <-chan error, name, subject string) {
+	requireStored := func(name, subject string) {
 		t.Helper()
-		require.NotNil(t, publishAnswer(t, conn, errs, subject, name), "%s is refused %s", name, subject)
 		last, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
 		require.Equal(t, name, string(last.Data), "%s", subject)
+	}
+	publish := func(conn *nats.Conn, errs <-chan error, name, subject string) {
+		t.Helper()
+		require.NotNil(t, publishAnswer(t, conn, errs, subject, name), "%s is refused %s", name, subject)
+		requireStored(name, subject)
 	}
 
 	for _, name := range six {
@@ -154,6 +176,20 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"notifications.legion.*.wake":           {"notifications.legion.INFRA.wake"},
 		"private.*.notifications.legion.*.wake": {"private.INFRA.notifications.legion.INFRA.wake"},
 	}
+	host, hostErrs := intakeSeedConnection(t, server.URL(), seeds["Host"])
+	hostControl, hostControlErrs := intakeSeedConnection(t, server.URL(), seeds["Host without family denies"])
+	for _, sample := range controllerSamples {
+		samples[sample.pattern] = []string{sample.subject}
+		control := "writer"
+		if sample.subject == permit || sample.subject == duplicate {
+			control = "Host without family denies"
+			publish(hostControl, hostControlErrs, control, sample.subject)
+		} else {
+			publish(writer, writerErrs, control, sample.subject)
+		}
+		require.Nil(t, publishAnswer(t, host, hostErrs, sample.subject, "Host"), "Host publishes %s", sample.subject)
+		requireStored(control, sample.subject)
+	}
 	published := make(map[string]bool)
 	for _, row := range earlyFamilyRows() {
 		candidates := slices.Concat(samples[row.deny], subjects[row.deny])
@@ -178,10 +214,18 @@ func TestEarlyFamilyServer(t *testing.T) {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 			} else if name == "kind:"+natsgrant.KindBrokerWake {
 				options = append(options, nats.CustomInboxPrefix(bus.BrokerWakeInbox))
+			} else if name == "Edge" {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("fixture")))
 			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
+		}
+	}
+	for _, name := range append(slices.Clone(dispatchAndListeners), "Edge") {
+		for _, sample := range controllerSamples {
+			require.Equal(t, slices.Contains(sample.writers, name), published[name+" "+sample.subject],
+				"%s publishing %s", name, sample.subject)
 		}
 	}
 	for _, name := range six[:5] {

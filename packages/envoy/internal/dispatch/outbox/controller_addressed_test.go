@@ -123,7 +123,7 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 				`, id, feedHolder, event.ID, event.Seq, id == deliveredReply); err != nil {
 					t.Fatal(err)
 				}
-				selected, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+				selected, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 				if err != nil || len(selected) != 1 {
 					t.Fatalf("select the already delivered reply's destinations: %+v, %v", selected, err)
 				}
@@ -442,7 +442,7 @@ func TestAControllerReplyWaitsForTheLegacyWritersPendingAttempt(t *testing.T) {
 	if got := recv.receivedNow(t, rig.client); len(got) != 0 || publishedAt(t, rig.database, event.ID) != nil {
 		t.Fatalf("outbox forwarded %v while the legacy attempt was pending, want no extra copy and the event still owed", got)
 	}
-	selected, err := SelectWriteDestinations(ctx, deps, []int64{event.ID})
+	selected, err := SelectWriteDestinations(ctx, t.Context, deps, []int64{event.ID})
 	if err != nil || len(selected) != 1 || !slices.ContainsFunc(selected[0].Items, func(item model.WriteRecipient) bool {
 		return item.ID == feedHolder && item.State == "pending"
 	}) {

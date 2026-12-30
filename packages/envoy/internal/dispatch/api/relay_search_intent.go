@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,7 +20,7 @@ func (s *server) searchIntakePrecheck(
 	if intent.Reason != model.IntentReasonSearchIntake {
 		return model.IntentOutcome{}, false, nil
 	}
-	err := s.checkSearchIntakeRecipient(ctx, intent.Target, deref(send.target.SessionID))
+	err := s.checkSearchIntakeRecipient(ctx, intent.Target, core.Deref(send.target.SessionID))
 	if err == nil {
 		return model.IntentOutcome{}, false, nil
 	}
@@ -48,7 +49,7 @@ func unconfirmedSearchDelivery(intent model.DeliveryIntent) string {
 	if intent.Reason != model.IntentReasonSearchIntake {
 		return ""
 	}
-	switch failure := deref(intent.LastError); failure {
+	switch failure := core.Deref(intent.LastError); failure {
 	case storeUnconfirmedText, receiptTimeoutText:
 		return failure
 	default:
@@ -57,10 +58,10 @@ func unconfirmedSearchDelivery(intent model.DeliveryIntent) string {
 }
 
 func (s *server) checkSearchIntakeRecipient(ctx context.Context, requested, resolved string) error {
-	if s.deps.ControllerHolders == nil {
+	if s.Deps.ControllerHolders == nil {
 		return errSearchIntakeClaimsUnread
 	}
-	holders, err := s.deps.ControllerHolders(ctx)
+	holders, err := s.Deps.ControllerHolders(ctx)
 	if err != nil {
 		return errSearchIntakeClaimsUnread
 	}

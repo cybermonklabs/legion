@@ -54,8 +54,8 @@ func (startup *startupState) buildAppContext() bool {
 			return resolution.Holder, nil
 		}
 	}
-	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
+	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)
 	}
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",

@@ -3,7 +3,6 @@
 package natsgrant_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,15 +86,7 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	}
 	held := proxy.WithholdPublishAck(bus.Stream, uint64(len(items)))
 	defer held.Drop()
-	sendBatch := func(t *testing.T, items []contracts.Envelope) <-chan bus.BatchOutcome {
-		t.Helper()
-		window, sendsBatches := client.WindowUntil(nil).(interface {
-			PublishBatchAsync(context.Context, []contracts.Envelope) bus.BatchSends
-		})
-		require.True(t, sendsBatches, "the client's window sends no fast batch")
-		return window.PublishBatchAsync(t.Context(), items).Outcome
-	}
-	answer := sendBatch(t, items)
+	answer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome
 	testwait.Receive(t, "the stream's commit answer held at the proxy", held.Held())
 	pings := proxy.Withhold("", "")
 	defer pings.Drop()
@@ -174,7 +165,7 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 		}
 		controlHeld := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+uint64(len(controlItems)))
 		defer controlHeld.Drop()
-		controlAnswer := sendBatch(t, controlItems)
+		controlAnswer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), controlItems).Outcome
 		testwait.Receive(t, "the control window's commit answer held at the proxy", controlHeld.Held())
 		controlPings := proxy.Withhold("", "")
 		defer controlPings.Drop()
@@ -194,8 +185,11 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 
 	t.Run("the outbox's role forward and reads are answered on its connection", func(t *testing.T) {
 		agent := contracts.LegacyAgentSubject("s1")
-		forward := contracts.Envelope{EventID: "outbox-inbox-forward", DedupeKey: "outbox-inbox-forward", Source: "dispatch",
-			SourceEventID: "outbox-inbox-forward", Topic: contracts.RoleTopicPrefix + "reviewer", Payload: `{}`}
+		forward := contracts.Envelope{
+			EventID: "outbox-inbox-forward", DedupeKey: "outbox-inbox-forward", Source: "dispatch",
+			SourceEventID: "outbox-inbox-forward", Topic: contracts.RoleTopicPrefix + "reviewer", Payload: `{}`,
+			ControllerDelivery: contracts.ControllerDeliveryDeliberate,
+		}
 		id := bus.ForwardMsgID(forward.DedupeKey, agent)
 		require.NoError(t, testwait.Receive(t, "the role forward's answer",
 			client.WindowUntil(nil).Request(agent, forward, bus.RequestOptions{MsgID: id, Timeout: 5 * time.Second})))

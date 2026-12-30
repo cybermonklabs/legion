@@ -145,6 +145,11 @@ func handOverMail(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerC
 func writeHandoverMailRecord(t *testing.T, ctx context.Context, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) string {
 	t.Helper()
 	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+	passHandover(t, client, cfg, role, previous, successor)
+}
+
+func passHandover(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
+	t.Helper()
 	subject := bus.HandoverSubject(role, previous, successor)
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
 	if err := client.WriteHandoverRecord(ctx, subject, record); err != nil {

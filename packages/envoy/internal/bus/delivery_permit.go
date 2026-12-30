@@ -62,10 +62,10 @@ func deliveryPermitSubject(p DeliveryPermit) (string, error) {
 
 // CommitDeliveryPermit stores the effect and the permit's final verdict in one JetStream commit.
 func (c *Client) CommitDeliveryPermit(ctx context.Context, permit DeliveryPermit, effect nats.Msg) (StoredAck, error) {
-	return c.commitDeliveryPermit(ctx, permit, effect, "", nil, time.Time{})
+	return c.commitDeliveryPermit(ctx, permit, effect, "", nil, time.Time{}, nil)
 }
 
-func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit, effect nats.Msg, duplicateSubject string, fit func(*nats.Msg) error, forwardDeadline time.Time) (StoredAck, error) {
+func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit, effect nats.Msg, duplicateSubject string, fit func(*nats.Msg) error, forwardDeadline time.Time, beforePublish func() error) (StoredAck, error) {
 	subject, err := deliveryPermitSubject(permit)
 	if err != nil {
 		return StoredAck{}, err
@@ -114,6 +114,7 @@ func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit
 	if err != nil {
 		return StoredAck{}, err
 	}
+	watch.beforePublish = beforePublish
 	var forwardRemaining time.Duration
 	if !forwardDeadline.IsZero() {
 		forwardRemaining = time.Until(forwardDeadline)
@@ -137,7 +138,7 @@ func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit
 	}
 	last, err := c.requestConfirmedOn(ctx, watch, &effect, false, 0)
 	if err != nil {
-		return StoredAck{}, unacknowledged(err, !RequestUnsent(err))
+		return StoredAck{}, unacknowledged(err, !RequestUnsent(err) && !errors.Is(err, ErrUnsent))
 	}
 	ack, err := parseDeliveryPermitAck(last.Data, permit.ID, count)
 	if err != nil {
