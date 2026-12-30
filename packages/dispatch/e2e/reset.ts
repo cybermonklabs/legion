@@ -120,7 +120,6 @@ const tables = [
   "embedding_window_states",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
-  // Deleting vectors queues their owners here; the next reset pass empties this table.
   "meaning_vectors_repeat_queue",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",

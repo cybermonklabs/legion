@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -63,7 +64,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	if startup.embedder != nil {
 		runner.startJob(jobMeaningVectorPrewarm, func() {
-			api.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
+			core.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
 		})
 	}
 	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
@@ -89,7 +90,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
 	runner.startJob(jobTermStatisticsRefresh, func() {
-		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, api.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
+		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, core.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)

@@ -46,13 +46,8 @@ var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meani
 // GraphBuildBudget is what the meaning graph builds of one pass use together. Its zero value is
 // the defaults, which build one graph at a time, serially, at no more than 1 GB.
 type GraphBuildBudget struct {
-	// MemoryBytes is the most maintenance_work_mem the builds hold together, and so the most one
-	// build gets (DISPATCH_MEANING_GRAPH_BUILD_MEMORY); 0 is DefaultGraphBuildMemory.
 	MemoryBytes int64
-	// CPUs is the most CPUs the builds use together, each build counting 1 + Workers
-	// (DISPATCH_MEANING_GRAPH_BUILD_CPUS); 0 is 1.
-	CPUs int
-	// Workers is each build's max_parallel_maintenance_workers (DISPATCH_MEANING_GRAPH_BUILD_WORKERS).
+	CPUs        int
 	Workers     int
 	lockTimeout time.Duration
 	inFlight    int

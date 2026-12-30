@@ -321,7 +321,7 @@
 //
 // envoy_dispatch_meaning_graph_misses{kind} is, for each graph kind, the blocks of the kind's meaning
 // graphs that the prewarm records warm read from outside shared buffers between the prewarm's last
-// two readings, a pass apart (api.RegisterMeaningGraphMisses). A kind that keeps missing has graphs
+// two readings, a pass apart (core.RegisterMeaningGraphMisses). A kind that keeps missing has graphs
 // that shared buffers no longer hold. It names no graph: a graph's name holds its project's key, which
 // is private, and the prewarm's log line names the graphs.
 //
@@ -495,8 +495,8 @@
 //
 // # Meaning slots
 //
-// A process has DISPATCH_MEANING_SLOTS meaning slots, or api.DefaultMeaningSlots with it unset, and
-// the holder of one can have api.MeaningSlotConnections connections of the shared pool at once.
+// A process has DISPATCH_MEANING_SLOTS meaning slots, or core.DefaultMeaningSlots with it unset, and
+// the holder of one can have core.MeaningSlotConnections connections of the shared pool at once.
 // Where the slots could hold more than the pool's size (DISPATCH_POOL_SIZE_SHARED), a process whose
 // roles include api refuses to start and names the settings that are set. With
 // DISPATCH_MEANING_SLOTS unset it starts and logs one WARN line,
