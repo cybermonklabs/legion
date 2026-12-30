@@ -87,6 +87,7 @@ export interface ThreadCardProps {
   reopenControl?: string;
   replyMutationKey?: MutationKey;
   replyOpen?: boolean;
+  replyTarget?: ThreadComment;
   showReference?: boolean;
   pulseOrphanBlock?: boolean;
   selected?: boolean;
@@ -352,6 +353,7 @@ export function ThreadCard({
   reopenControl,
   replyMutationKey,
   replyOpen = true,
+  replyTarget,
   thread,
   viewerLogin,
   editingCommentId: editingId,
@@ -459,6 +461,8 @@ export function ThreadCard({
         Edit
       </Button>
     ) : null;
+  const replyParent = replyTarget ?? root;
+  const replyDeleted = rootDeleted ?? postDeletion(replyParent);
   const heldReply = useHeldSend(replyMutationKey);
   const unsentReply = useUnsentDrafts().useKept(
     (expanded && replyOpen) || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
@@ -473,7 +477,7 @@ export function ThreadCard({
     onToggle();
   };
   const replyComposer =
-    expanded && replyOpen && rootDeleted === null && !decidedWithNoSend ? (
+    expanded && replyOpen && replyDeleted === null && !decidedWithNoSend ? (
       <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
         <MentionComposer
           box="margin-thread-reply"
@@ -487,25 +491,25 @@ export function ThreadCard({
           onClose={closeReply}
           onSent={() => {}}
           owner={composerOwner(owner)}
-          replyParent={root}
+          replyParent={replyParent}
           replyTo={{
-            actor: root.author,
+            actor: replyParent.author,
             excerpt: "",
-            id: root.id,
+            id: replyParent.id,
             parentKind: "comment",
-            questionDocument: root.question_document,
+            questionDocument: replyParent.question_document,
           }}
         />
       </div>
     ) : null;
   const keptReply =
-    rootDeleted === null &&
+    replyDeleted === null &&
     (!expanded || !replyOpen) &&
     !decidedWithNoSend &&
     (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
-          <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
+          <KeptReply actor={replyParent.author} press={reopenControl ?? "Reply"} />
         </p>
         {!expanded && reopenControl === undefined ? (
           <Button onClick={onToggle} variant="link">
@@ -515,8 +519,12 @@ export function ThreadCard({
       </div>
     ) : null;
   const keptReplyToDeleted =
-    rootDeleted === null || replyMutationKey === undefined ? null : (
-      <KeptReplyToDeleted actor={root.author} mutationKey={replyMutationKey} parentKind="comment" />
+    replyDeleted === null || replyMutationKey === undefined ? null : (
+      <KeptReplyToDeleted
+        actor={replyParent.author}
+        mutationKey={replyMutationKey}
+        parentKind="comment"
+      />
     );
   const keptReplyToDecided =
     !decidedWithNoSend || replyMutationKey === undefined ? null : (
@@ -679,7 +687,7 @@ export function ThreadCard({
                 ) : null}
                 {isClosed ? null : editButton(root)}
                 {canOpenReply ? (
-                  <Button onClick={onToggle} ref={expandButton} variant="link">
+                  <Button data-thread-reply="" onClick={onToggle} ref={expandButton} variant="link">
                     Reply
                   </Button>
                 ) : null}

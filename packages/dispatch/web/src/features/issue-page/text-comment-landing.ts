@@ -39,7 +39,8 @@ export function useAddressedTextThread(
   comments: IssueTreeReads["comments"],
   readsSettled: boolean,
   root: TreeNode,
-  memo: string | undefined
+  memo: string | undefined,
+  kept?: AddressedTextThread
 ): {
   readonly pending: boolean;
   readonly landing?: AddressedTextThread;
@@ -56,13 +57,18 @@ export function useAddressedTextThread(
   const artifact = issue.artifacts?.find((document) => document.id === anchor?.artifact_id);
   const block = anchor?.block_id ?? undefined;
   const document = artifact?.kind === "doc" ? artifact.slug : undefined;
-  const direct =
-    block === undefined || document === undefined
-      ? undefined
-      : pathInConversation(root, document, block, memo);
+  const direct = useMemo(
+    () =>
+      block === undefined || document === undefined
+        ? undefined
+        : pathInConversation(root, document, block, memo),
+    [block, document, memo, root]
+  );
   const needsPosition = direct === undefined && block !== undefined && document !== undefined;
+  const comment = commentQuery(thread?.key);
   const position = useQuery({
-    ...commentQuery(thread?.key),
+    ...comment,
+    meta: { ...comment.meta, positionArtifactId: artifact?.id },
     ...EVENT_FRESH,
     enabled: needsPosition && readsSettled,
   });
@@ -74,7 +80,6 @@ export function useAddressedTextThread(
   const positionKey = JSON.stringify([thread?.key, anchor?.artifact_id, block]);
   const [held, setHeld] = useState<{ key: string; path: typeof latestPath }>();
   const answered = position.isSuccess && stored?.anchor_block_error === undefined;
-  // An answered read without a path clears a previously held location.
   if (needsPosition && answered && (held?.key !== positionKey || held.path !== latestPath)) {
     setHeld({ key: positionKey, path: latestPath });
   }
@@ -83,29 +88,35 @@ export function useAddressedTextThread(
     id !== undefined &&
     ((comments === undefined && !readsSettled) ||
       (needsPosition && (!readsSettled || position.isPending)));
+  const reveal = useMemo(() => {
+    if (direct !== undefined || parents == null || document === undefined) return direct;
+    for (const parent of [...parents].reverse()) {
+      const path = pathInConversation(root, document, parent.id, memo);
+      if (path !== undefined) return path;
+    }
+    return undefined;
+  }, [direct, document, memo, parents, root]);
+  const landing = useMemo(() => {
+    if (thread === undefined || id === undefined) return undefined;
+    if (kept?.issueKey === issue.key && kept.thread.key === thread.key) {
+      return kept.thread === thread && kept.named === id ? kept : { ...kept, named: id, thread };
+    }
+    return document === undefined || reveal === undefined
+      ? undefined
+      : { artifactSlug: document, issueKey: issue.key, named: id, reveal, thread };
+  }, [document, id, issue.key, kept, reveal, thread]);
+  if (landing !== undefined) return { landing, pending: false };
   if (thread === undefined || id === undefined || document === undefined) return { pending };
   const failed = standsFailed(position) || stored?.anchor_block_error !== undefined;
   if (needsPosition && readsSettled && parents === undefined && failed) {
     return {
       pending,
       unavailable: {
-        failure: position.errorUpdatedAt || position.dataUpdatedAt,
+        failure: Math.max(position.errorUpdatedAt, position.dataUpdatedAt),
         retry: () => void position.refetch(),
         retrying: position.isFetching,
       },
     };
   }
-  let reveal = direct;
-  if (reveal === undefined && parents !== undefined && parents !== null) {
-    for (const parent of [...parents].reverse()) {
-      reveal = pathInConversation(root, document, parent.id, memo);
-      if (reveal !== undefined) break;
-    }
-  }
-  return reveal === undefined
-    ? { pending }
-    : {
-        landing: { artifactSlug: document, issueKey: issue.key, named: id, reveal, thread },
-        pending: false,
-      };
+  return { pending };
 }

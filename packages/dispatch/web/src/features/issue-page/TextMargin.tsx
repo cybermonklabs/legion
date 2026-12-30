@@ -4,21 +4,34 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useState,
 } from "react";
 
 import { issueCommentsKey, whoAmIQuery } from "../../api/queries";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
-import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { marginReplySendKey } from "../margin/margin-context";
+import {
+  heldMarginReply,
+  marginReplySendKey,
+  useMarginHeldReplyIds,
+} from "../margin/margin-context";
 import { ThreadCard } from "../margin/ThreadCard";
-import { type MarginOwner, useMarginCommentActions } from "../margin/useMarginItems";
+import {
+  type MarginOwner,
+  type ThreadComment,
+  useMarginCommentActions,
+  useMarginCommentEdit,
+} from "../margin/useMarginItems";
+import { postDeletion } from "../refs/post-marks";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { quoteInto } from "../threads/quote-reply";
 import type { AddressedTextThread } from "./text-comment-landing";
 
 export const TextMarginThread = createContext<AddressedTextThread | undefined>(undefined);
+export const KeepTextMargin = createContext<(landing?: AddressedTextThread) => void>(() => {});
 
 function quoteLine(words: HTMLElement, quote: string): DOMRect | undefined {
   if (quote === "") return undefined;
@@ -95,16 +108,48 @@ export function TextMargin({
   const actions = useMarginCommentActions(owner, issueCommentsKey(issueKey));
   const viewerLogin = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login ?? "";
   const [editing, setEditing] = useState<string>();
-  const [saving, setSaving] = useState<string>();
-  const [replyOpen, setReplyOpen] = useState(false);
-  const edit: SaveCommentEdit = async (id, save) => {
-    setSaving(id);
-    try {
-      return await actions.editComment(id, save);
-    } finally {
-      setSaving(undefined);
+  const { onEdit, savingCommentEditId } = useMarginCommentEdit(actions.editComment);
+  const keep = useContext(KeepTextMargin);
+  const held = heldMarginReply(thread, useMarginHeldReplyIds());
+  const [replyOpenByReader, setReplyOpen] = useState<boolean>();
+  const replyOpen = replyOpenByReader ?? (held !== undefined && postDeletion(held) === null);
+  const [replyTo, setReplyTo] = useState<{ address: string; post: ThreadComment | undefined }>();
+  const addressedReply = thread.replies.find(
+    (reply) => reply.id === named && postDeletion(reply) === null
+  );
+  const selected =
+    replyTo !== undefined && (replyOpen || replyTo.address === named)
+      ? replyTo.post
+      : (held ?? addressedReply);
+  const replyTarget = thread.replies.find((reply) => reply.id === selected?.id) ?? selected;
+  const replyMutationKey = marginReplySendKey(replyTarget?.id ?? thread.key);
+  const openReply = () => {
+    const focused = window.document.activeElement?.getAttribute("data-issue-comment-result");
+    const focusedReply = thread.replies.find((reply) => reply.id === focused);
+    const target = focused === thread.key ? undefined : (focusedReply ?? replyTarget);
+    if (target !== undefined && postDeletion(target) !== null) return undefined;
+    setReplyTo({ address: named, post: target });
+    setReplyOpen(true);
+    return marginReplySendKey(target?.id ?? thread.key);
+  };
+  const toggleReply = () => {
+    if (replyOpen) {
+      setReplyTo({ address: named, post: replyTarget });
+      setReplyOpen(false);
+    } else {
+      openReply();
     }
   };
+  const quoteReply = (blocks: readonly string[]) => {
+    const key = replyOpen ? replyMutationKey : openReply();
+    if (key !== undefined) quoteInto(key, blocks);
+  };
+  const editorOpen = replyOpen || editing !== undefined;
+  useLayoutEffect(() => {
+    if (!editorOpen) return;
+    keep(landing);
+    return () => keep();
+  }, [editorOpen, keep, landing]);
   const quote = thread.anchor?.orphaned === false ? thread.anchor.quote : undefined;
   const top = useQuoteTop(row, words, quote, thread.anchor?.block_id);
   const { drawn, holdThroughPress } = useHeldThroughPress(top);
@@ -125,16 +170,18 @@ export function TextMargin({
         hovered={false}
         isClosed={isClosed}
         onAction={(id, kind) => actions.mutateItem({ id, kind })}
-        onEdit={edit}
+        onEdit={onEdit}
         onEditingChange={setEditing}
+        onQuoteReply={quoteReply}
         onRetryAction={actions.retryItem}
-        onToggle={() => setReplyOpen((open) => !open)}
+        onToggle={toggleReply}
         owner={owner}
         pendingAction={actions.pendingActionIds.has(thread.key)}
         pulseOrphanBlock={false}
-        replyMutationKey={marginReplySendKey(thread.key)}
+        replyMutationKey={replyMutationKey}
         replyOpen={replyOpen}
-        savingCommentEditId={saving}
+        replyTarget={replyTarget}
+        savingCommentEditId={savingCommentEditId}
         thread={thread}
         viewerLogin={viewerLogin}
       />

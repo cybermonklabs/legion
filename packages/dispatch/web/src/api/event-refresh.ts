@@ -1458,6 +1458,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
         queryKey: ["artifact", artifactId],
       });
+      targets.push({
+        queryKey: ["comment"],
+        when: (data, query) =>
+          query.meta?.positionArtifactId === artifactId ||
+          field(field(field(data, "comment"), "anchor"), "artifact_id") === artifactId,
+      });
       targets.push({ queryKey: ["decisions", key] });
     } else {
       targets.push(referencePanel(issueReference));

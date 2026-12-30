@@ -8,8 +8,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, IssueDetails } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
-import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
-import type { SaveCommentEdit } from "../conversation/send-request";
+import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
@@ -24,11 +23,12 @@ import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
 import {
-  MARGIN_REPLY_SEND_KEY,
+  heldMarginReply,
   marginComposeKeptKey,
   marginComposeSendKey,
   marginReplySendKey,
   useMargin,
+  useMarginHeldReplyIds,
   useMarginHover,
 } from "./margin-context";
 import {
@@ -39,7 +39,9 @@ import {
   marginItemBlockId,
   marginItemId,
   marginItemMarkId,
+  type ThreadComment,
   threadMarkId,
+  useMarginCommentEdit,
   useMarginItems,
   useMarginOwner,
 } from "./useMarginItems";
@@ -140,7 +142,6 @@ export function useMarginSheet(
   const [expandedOwnerId, setExpandedOwnerId] = useState<string>();
   const [expandedThreadKey, setExpandedThreadKey] = useState<string>();
   const [editingCommentId, setEditingCommentId] = useState<string>();
-  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
   const [reachedIssue, setReachedIssue] = useState<string>();
@@ -158,26 +159,7 @@ export function useMarginSheet(
     readerClosed.current.thread = false;
     setSheetThreadKey(key);
   }, []);
-  const heldReplies = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
-  const heldReplyKeys = useMemo(
-    () =>
-      new Set(
-        heldReplies.flatMap((held) =>
-          held.request.replyTo === null ? [] : [held.request.replyTo.id]
-        )
-      ),
-    [heldReplies]
-  );
-  const sheetReplyKey = useMemo(() => marginReplySendKey(sheetThreadKey ?? ""), [sheetThreadKey]);
-  const { sending: sheetReplySending, sendingNow: sheetReplySendingNow } = useSending(
-    sheetReplyKey,
-    { untilDeadline: true }
-  );
-  const closeThread = useCallback(() => {
-    if (sheetReplySendingNow()) return;
-    readerClosed.current.thread = true;
-    setSheetThreadKey(undefined);
-  }, [sheetReplySendingNow]);
+  const heldReplyKeys = useMarginHeldReplyIds();
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({
     ...issueQuery(issueKey, newPage),
@@ -280,17 +262,7 @@ export function useMarginSheet(
     newPage,
     pathname,
   });
-  const onEdit = useCallback<SaveCommentEdit>(
-    async (id, save) => {
-      setSavingCommentEditId(id);
-      try {
-        return await editComment(id, save);
-      } finally {
-        setSavingCommentEditId(undefined);
-      }
-    },
-    [editComment]
-  );
+  const { onEdit, savingCommentEditId } = useMarginCommentEdit(editComment);
 
   const askItems = useMemo(
     () =>
@@ -333,6 +305,29 @@ export function useMarginSheet(
     () => new Map([...threads, ...resolvedThreads].map((thread) => [thread.key, thread])),
     [resolvedThreads, threads]
   );
+  const heldRepliesByThread = useMemo(() => {
+    const replies = new Map<string, ThreadComment>();
+    for (const thread of threadsByKey.values()) {
+      const held = heldMarginReply(thread, heldReplyKeys);
+      if (held !== undefined) replies.set(thread.key, held);
+    }
+    return replies;
+  }, [heldReplyKeys, threadsByKey]);
+  const sheetReplyTarget =
+    sheetThreadKey === undefined ? undefined : heldRepliesByThread.get(sheetThreadKey);
+  const sheetReplyKey = useMemo(
+    () => marginReplySendKey(sheetReplyTarget?.id ?? sheetThreadKey ?? ""),
+    [sheetReplyTarget?.id, sheetThreadKey]
+  );
+  const { sending: sheetReplySending, sendingNow: sheetReplySendingNow } = useSending(
+    sheetReplyKey,
+    { untilDeadline: true }
+  );
+  const closeThread = useCallback(() => {
+    if (sheetReplySendingNow()) return;
+    readerClosed.current.thread = true;
+    setSheetThreadKey(undefined);
+  }, [sheetReplySendingNow]);
   const openCompactSheet = useCallback(() => {
     if (ownerId !== undefined && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
       openReview(ownerId);
@@ -480,18 +475,30 @@ export function useMarginSheet(
     if (answersArrival && (store.get(sendKey) !== undefined || pendingCompose !== undefined)) {
       revealCompose(visibleArtifactId);
     }
-    const heldThread = [...heldReplyKeys].find((key) => threadsByKey.has(key));
-    if (answersArrival && heldThread !== undefined) selectMarginItem(heldThread);
     setArrivedOn(visibleArtifactId);
+  }, [addressActs, commentsPending, pendingCompose, revealCompose, store, visibleArtifactId]);
+  const heldReplyArrival = useRef<string | undefined>(undefined);
+  const showsDocumentReply =
+    !newPage || (placementsPublished && drawerItem?.besideDocument !== false);
+  useEffect(() => {
+    if (!showsDocumentReply || visibleArtifactId === undefined) {
+      heldReplyArrival.current = undefined;
+      return;
+    }
+    const visit = `${locationKey}:${visibleArtifactId}`;
+    if (heldReplyArrival.current === visit || commentsPending) return;
+    heldReplyArrival.current = visit;
+    const heldThread = heldRepliesByThread.keys().next().value;
+    if (heldThread !== undefined && addressActs.current?.signal.aborted !== true) {
+      selectMarginItem(heldThread);
+    }
   }, [
     addressActs,
     commentsPending,
-    heldReplyKeys,
-    pendingCompose,
-    revealCompose,
+    heldRepliesByThread,
+    locationKey,
     selectMarginItem,
-    store,
-    threadsByKey,
+    showsDocumentReply,
     visibleArtifactId,
   ]);
   const arriving = visibleArtifactId !== undefined && arrivedOn !== visibleArtifactId;
@@ -695,6 +702,7 @@ export function useMarginSheet(
       commentsPending,
       decisions,
       historicalAsks,
+      heldRepliesByThread,
       keptDrafts,
       marginRef,
       isClosed,
@@ -740,6 +748,7 @@ export function useMarginSheet(
       expanded: sheetExpanded,
       reach,
       replySending: sheetReplySending,
+      replyTarget: sheetReplyTarget,
       thread: sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey),
       toggle: toggleSheet,
     },

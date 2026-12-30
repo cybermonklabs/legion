@@ -12,6 +12,7 @@ import {
   type MarginOwner,
   type MarkPlacement,
   type Thread,
+  type ThreadComment,
   threadMarkId,
 } from "./useMarginItems";
 
@@ -22,6 +23,7 @@ interface ThreadListProps {
   editingCommentId: string | undefined;
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
+  heldRepliesByThread?: ReadonlyMap<string, ThreadComment>;
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
   isClosed: boolean;
@@ -89,6 +91,7 @@ export function ThreadList({
   editingCommentId,
   savingCommentEditId,
   onEditingChange,
+  heldRepliesByThread,
   hoveredItemId,
   hoveredMarkId,
   isClosed,
@@ -144,7 +147,8 @@ export function ThreadList({
       owner={owner}
       selected={selectedItemId === thread.key}
       pendingAction={pendingActionIds.has(thread.key)}
-      replyMutationKey={marginReplySendKey(thread.key)}
+      replyMutationKey={marginReplySendKey(heldRepliesByThread?.get(thread.key)?.id ?? thread.key)}
+      replyTarget={heldRepliesByThread?.get(thread.key)}
       thread={thread}
       viewerLogin={viewerLogin}
     />

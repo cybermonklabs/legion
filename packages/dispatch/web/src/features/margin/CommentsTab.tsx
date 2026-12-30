@@ -30,6 +30,7 @@ import type {
   MarginOwner,
   MarkPlacement,
   Thread,
+  ThreadComment,
 } from "./useMarginItems";
 
 export interface MarginComposer {
@@ -53,6 +54,7 @@ interface CommentsTabProps {
   editingCommentId: string | undefined;
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
+  heldRepliesByThread?: ReadonlyMap<string, ThreadComment>;
   historicalAsks: Ask[];
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
@@ -235,6 +237,7 @@ export function CommentsTab({
   editingCommentId,
   savingCommentEditId,
   onEditingChange,
+  heldRepliesByThread,
   hoveredItemId,
   hoveredMarkId,
   isClosed,
@@ -327,6 +330,7 @@ export function CommentsTab({
               editingCommentId={editingCommentId}
               savingCommentEditId={savingCommentEditId}
               onEditingChange={onEditingChange}
+              heldRepliesByThread={heldRepliesByThread}
               hoveredItemId={hoveredItemId}
               hoveredMarkId={hoveredMarkId}
               isClosed={isClosed}

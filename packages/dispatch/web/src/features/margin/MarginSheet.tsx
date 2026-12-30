@@ -39,6 +39,7 @@ import type {
   MarkPlacement,
   PinnedConversationCard,
   Thread,
+  ThreadComment,
 } from "./useMarginItems";
 
 type MarginDialog = "review" | "thread";
@@ -71,6 +72,7 @@ export interface MarginSheetModel {
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
+    heldRepliesByThread?: ReadonlyMap<string, ThreadComment>;
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
     issueError: boolean;
@@ -112,6 +114,7 @@ export interface MarginSheetModel {
     expanded: boolean;
     reach: () => void;
     replySending: boolean;
+    replyTarget?: ThreadComment | undefined;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
   };
@@ -152,6 +155,7 @@ export function MarginSheet({
       commentsFetching,
       commentsPending,
       decisions,
+      heldRepliesByThread,
       historicalAsks,
       marginRef,
       isClosed,
@@ -473,6 +477,7 @@ export function MarginSheet({
               editingCommentId={selection.editingCommentId}
               savingCommentEditId={selection.savingCommentEditId}
               onEditingChange={actions.onEditingChange}
+              heldRepliesByThread={heldRepliesByThread}
               historicalAsks={historicalAsks}
               hoveredItemId={selection.hoveredItemId}
               hoveredMarkId={selection.hoveredMarkId}
@@ -543,7 +548,8 @@ export function MarginSheet({
                 onToggle={sheet.closeThread}
                 owner={owner}
                 pendingAction={pendingActionIds.has(phoneThread.key)}
-                replyMutationKey={marginReplySendKey(phoneThread.key)}
+                replyMutationKey={marginReplySendKey(sheet.replyTarget?.id ?? phoneThread.key)}
+                replyTarget={sheet.replyTarget}
                 thread={phoneThread}
                 viewerLogin={viewerLogin}
               />

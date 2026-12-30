@@ -408,6 +408,21 @@ test("Resolve is held while a write on its card is out: it keeps the focus, says
   }
 });
 
+test("an expanded text thread can keep its posts visible with Reply closed", async () => {
+  const user = userEvent.setup();
+  const onToggle = jest.fn();
+  const view = renderCard(undefined, { onToggle, replyOpen: false });
+  try {
+    expect(screen.getByText("Root comment")).toBeVisible();
+    expect(screen.getByText("First reply")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a press begun on a held Resolve and let go after the thread is resolved does not reopen it", async () => {
   const user = userEvent.setup();
   const actions: string[] = [];

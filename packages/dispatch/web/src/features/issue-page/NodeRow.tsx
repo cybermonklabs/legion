@@ -79,6 +79,7 @@ import { RowText, useOutOfTabOrder } from "./RowText";
 import { rowDepthGuides } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
 import { TextMargin, TextMarginThread } from "./TextMargin";
+import { rowPathKey } from "./tree-keys";
 
 export function NodeRow({
   answerer,
@@ -140,7 +141,10 @@ export function NodeRow({
   const stage = useDocumentStage(editing);
   const addressedThread = useContext(TextMarginThread);
   const thread =
-    addressedThread?.reveal.map(({ id }) => id).join(">") === rowKey ? addressedThread : undefined;
+    addressedThread !== undefined &&
+    rowPathKey(addressedThread.reveal.map(({ id }) => id)) === rowKey
+      ? addressedThread
+      : undefined;
   const writer = useOutlineWriter();
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   const own = author.reader && (node.type === "comment" || node.type === "message");
@@ -190,11 +194,7 @@ export function NodeRow({
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className={`relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)] ${
-        thread === undefined
-          ? ""
-          : "grid gap-3 @min-[56rem]/issue-tree:grid-cols-[minmax(0,1fr)_minmax(260px,30%)]"
-      }`}
+      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -205,6 +205,7 @@ export function NodeRow({
       data-node-state={node.state}
       data-node-type={node.type}
       data-row-key={rowKey}
+      data-text-margin-row={thread === undefined ? undefined : ""}
       onFocus={onFocus}
       onPointerDown={press}
       ref={row}

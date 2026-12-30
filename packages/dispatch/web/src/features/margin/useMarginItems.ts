@@ -39,6 +39,7 @@ import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/pag
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
+import { heldMarginReply } from "./margin-context";
 import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -52,6 +53,22 @@ export function composerOwner(owner: MarginOwner): ComposerOwner {
   return owner.kind === "issue"
     ? { issueKey: owner.key, kind: "issue" }
     : { artifactId: owner.artifactId, kind: "artifact", project: owner.project };
+}
+
+export function useMarginCommentEdit(editComment: SaveCommentEdit) {
+  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
+  const onEdit = useCallback<SaveCommentEdit>(
+    async (id, save) => {
+      setSavingCommentEditId(id);
+      try {
+        return await editComment(id, save);
+      } finally {
+        setSavingCommentEditId(undefined);
+      }
+    },
+    [editComment]
+  );
+  return { onEdit, savingCommentEditId };
 }
 
 export function useMarginOwner(): MarginOwner | undefined {
@@ -574,7 +591,7 @@ export function useMarginItems(
   const placement = useMemo(() => {
     const next = new Map<string, boolean>();
     for (const thread of sortedThreads) {
-      if (held.has(thread.key)) {
+      if (heldMarginReply(thread, held) !== undefined) {
         next.set(thread.key, heldPlacement.get(thread.key) ?? thread.resolved);
       }
     }

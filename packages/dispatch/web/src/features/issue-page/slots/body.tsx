@@ -1,8 +1,15 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { useDelayedFocus } from "../../../components/reader-acts";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,
@@ -35,9 +42,9 @@ import { presetView } from "../presets";
 import { ContinuedRedirect, useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
-import { TextMarginThread } from "../TextMargin";
-import { useAddressedTextThread } from "../text-comment-landing";
-import { FailedLineLeaves, FailedReadLine } from "./failed-read-line";
+import { KeepTextMargin, TextMarginThread } from "../TextMargin";
+import { type AddressedTextThread, useAddressedTextThread } from "../text-comment-landing";
+import { FailedLineLeaves, FailedReadLine, useRetryFocus } from "./failed-read-line";
 import { useFollowing } from "./following";
 
 export function BodySlot({
@@ -57,13 +64,15 @@ export function BodySlot({
   const point = useCurrentPoint(root);
   const addressed = useAddressTarget(root, address);
   const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
+  const [keptLanding, keepTextMargin] = useState<AddressedTextThread>();
   const { landing, pending, unavailable } = useAddressedTextThread(
     outlineItemRoute(route, search, address),
     issue,
     reads.comments,
     readsSettled,
     root,
-    memo
+    memo,
+    keptLanding
   );
   const fallback = useAddressFallback({
     address,
@@ -89,20 +98,9 @@ export function BodySlot({
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
   const followingActs = useFollowingReaderActs();
-  const watchPositionRetry = useDelayedFocus();
-  const positionActs = useRef<AbortController | undefined>(undefined);
-  const positionRetryFollowing = useRef<string | undefined>(undefined);
-  useEffect(
-    () => () => {
-      if (positionRetryFollowing.current !== following) return;
-      positionActs.current?.abort();
-      positionActs.current = undefined;
-      positionRetryFollowing.current = undefined;
-    },
-    [following]
-  );
+  const [positionActs, armPositionRetry] = useRetryFocus(following);
   const acts = retryActs?.current === undefined ? followingActs : retryActs;
-  const addressActs = positionRetryFollowing.current === following ? positionActs : acts;
+  const addressActs = positionActs ?? acts;
   const box = useRef<HTMLDivElement>(null);
   const retried = useLeavingWatch();
   const retry = useCallback(
@@ -113,8 +111,7 @@ export function BodySlot({
     [retried]
   );
   const retryPosition = (again: () => void) => {
-    positionRetryFollowing.current = following;
-    positionActs.current = watchPositionRetry(() => false);
+    armPositionRetry();
     retry(again);
   };
   const retrying = unavailable?.retrying ?? (fallback?.kind === "landing" && fallback.retrying);
@@ -142,17 +139,17 @@ export function BodySlot({
       >
         {unavailable !== undefined ? (
           <FailedLineLeaves value={undefined}>
-            {/* The addressed post takes focus when Retry removes this line. */}
             <ItemReadFailed
               {...ADDRESS_FALLBACK_WORDS.items.comment.unreadable}
               failure={unavailable.failure}
               key={following}
               onRetry={() => retryPosition(unavailable.retry)}
               retrying={unavailable.retrying}
-              takesFocus={takesFocus}
+              takesFocus={keepOutlineFocus}
             />
           </FailedLineLeaves>
-        ) : fallback?.kind === "landing" ? (
+        ) : null}
+        {fallback?.kind === "landing" ? (
           <ItemFallback fallback={fallback} key={following} retry={retry} takesFocus={takesFocus} />
         ) : fallback?.kind === "absent" ? (
           <NotFoundLine
@@ -177,6 +174,7 @@ export function BodySlot({
             failedReads={failed}
             filtering={view.filtering}
             focusReveal={!pending}
+            keepAddressedMargin={keptLanding !== undefined && landing !== undefined}
             holdsEscape={address.filter !== ""}
             isClosed={isClosed}
             {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
@@ -195,8 +193,14 @@ export function BodySlot({
       {panels}
     </NoTooltips>
   );
-  return <TextMarginThread value={landing}>{body}</TextMarginThread>;
+  return (
+    <KeepTextMargin value={keepTextMargin}>
+      <TextMarginThread value={landing}>{body}</TextMarginThread>
+    </KeepTextMargin>
+  );
 }
+
+const keepOutlineFocus = () => false;
 
 function ItemFallback({
   fallback,

@@ -14,8 +14,12 @@ import { causedByReader, firstFocusableIn, focusLost } from "../../components/fo
 import { useFocusGrant } from "../../components/reader-acts";
 import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
-import type { HeldSend, HeldSends } from "../conversation/held-sends";
-import { heldSends } from "../conversation/held-sends";
+import {
+  type HeldSend,
+  type HeldSends,
+  heldSends,
+  useHeldSendsUnder,
+} from "../conversation/held-sends";
 import { awayDraftOf, type UnsentDrafts, unsentDraftsOf } from "../conversation/unsent-drafts";
 import type {
   RecordMarkPlacement,
@@ -27,7 +31,7 @@ import type {
 } from "../doc/editor";
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { SendStoppedError } from "../writes/keyed-write";
-import type { MarkPlacement } from "./useMarginItems";
+import type { MarkPlacement, Thread, ThreadComment } from "./useMarginItems";
 
 export interface DocumentBridge {
   artifactId: string;
@@ -129,6 +133,24 @@ export const MARGIN_REPLY_SEND_KEY: MutationKey = ["margin-thread-reply"];
 
 export function marginReplySendKey(key: string): MutationKey {
   return [...MARGIN_REPLY_SEND_KEY, key];
+}
+
+export function useMarginHeldReplyIds(): ReadonlySet<string> {
+  const held = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
+  return useMemo(
+    () =>
+      new Set(
+        held.flatMap(({ request }) => (request.replyTo === null ? [] : [request.replyTo.id]))
+      ),
+    [held]
+  );
+}
+
+export function heldMarginReply(
+  thread: Thread,
+  held: ReadonlySet<string>
+): ThreadComment | undefined {
+  return held.has(thread.key) ? thread.root.comment : thread.replies.find(({ id }) => held.has(id));
 }
 
 interface OpenCompose extends MarkComposeRequest {
