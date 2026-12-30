@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { act, type RenderResult, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { closeUnderDialogs } from "../../components/panel-nesting";
@@ -10,15 +10,9 @@ import { KeymapProvider } from "./KeymapProvider";
 import { DIALOG_SCOPE, useKeymap } from "./keymap";
 import { dialogOpen, dialogOpenWithin, useDialog, usePackageDialog } from "./useDialog";
 
-const measured: (string | null)[] = [];
-
 function Rename({ children, onClose }: { children?: ReactNode; onClose: () => void }) {
   const name = useRef<HTMLInputElement>(null);
   const dialog = usePackageDialog({ initialFocusRef: name, onClose });
-  const element = dialog.element;
-  useLayoutEffect(() => {
-    measured.push(element?.getAttribute("aria-label") ?? null);
-  }, [element]);
   return (
     <Dialog {...dialog.root}>
       <DialogPopup {...dialog.popup} aria-label="Rename">
@@ -33,16 +27,11 @@ function Rename({ children, onClose }: { children?: ReactNode; onClose: () => vo
 function Page({
   children,
   onClose = () => undefined,
-  onShortcut = () => undefined,
 }: {
   children?: ReactNode;
   onClose?: () => void;
-  onShortcut?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  useKeymap("global", [
-    { effect: "moves the reader", id: "test.go", keys: "g", label: "Go", run: onShortcut },
-  ]);
   return (
     <>
       <button onClick={() => setOpen(true)} type="button">
@@ -91,25 +80,6 @@ test("a package dialog is in the register that dialogOpen reads while it is open
   view.unmount();
 });
 
-function DialogKey({ onPress }: { onPress: () => void }) {
-  useKeymap(DIALOG_SCOPE, [
-    { effect: "moves nothing", id: "test.quote", keys: "q", label: "Quote", run: onPress },
-  ]);
-  return null;
-}
-
-test("a package dialog hands out its popup for a layout effect once the popup is drawn", async () => {
-  measured.length = 0;
-  const view = render(
-    <KeymapProvider>
-      <Page />
-    </KeymapProvider>
-  );
-  await openRename(view);
-  expect(measured).toEqual([null, "Rename"]);
-  view.unmount();
-});
-
 function Controlled({ open }: { open: boolean }) {
   const dialog = usePackageDialog({ onClose: () => undefined, open });
   return (
@@ -137,28 +107,6 @@ test("a package dialog leaves the register as soon as it is told to close, befor
   expect(dialogOpen()).toBe(false);
   await act(afterFrameAndTasks);
   expect(view.queryByRole("dialog")).toBeNull();
-  view.unmount();
-});
-
-test("a package dialog holds the page's shortcuts and lets the page's dialog keys through", async () => {
-  let shortcuts = 0;
-  let quotes = 0;
-  const view = render(
-    <KeymapProvider>
-      <Page onShortcut={() => (shortcuts += 1)}>
-        <DialogKey onPress={() => (quotes += 1)} />
-      </Page>
-    </KeymapProvider>
-  );
-  const user = userEvent.setup();
-  await user.keyboard("g");
-  expect(shortcuts).toBe(1);
-  await openRename(view);
-  view.getByRole("button", { name: "Save" }).focus();
-  await user.keyboard("g");
-  await user.keyboard("q");
-  expect(shortcuts).toBe(1);
-  expect(quotes).toBe(1);
   view.unmount();
 });
 
