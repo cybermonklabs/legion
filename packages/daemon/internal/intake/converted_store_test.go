@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type failingReads struct {
@@ -45,7 +46,7 @@ type failedRow struct{ err error }
 
 func (r failedRow) Scan(...any) error { return r.err }
 
-//nolint:paralleltest // its third-try rows need the marker's third read, 750 ms in, answered inside the row's 2 s context, a wall-clock bound the load of tests beside it can cross.
+//nolint:paralleltest // its refused-read row needs the marker's second read inside the row's 2 s context, a wall-clock bound the load of tests beside it can cross.
 func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 	unreachable := errors.New("failed to connect to `host=127.0.0.1 user=legion database=legion`: dial error (dial tcp 127.0.0.1:5432: connect: connection refused)")
 	refused := &pgconn.PgError{Code: "42501", Message: "permission denied for table intake_consumers"}
@@ -55,12 +56,13 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 		fails  int64
 		marker string
 		want   string
+		limit  time.Duration
 	}{
 		{name: "no table", err: &pgconn.PgError{Code: "42P01", Message: `relation "intake_consumers" does not exist`}, fails: 1 << 30},
-		{name: "a refused read", err: refused, fails: 1 << 30, want: "read the cutover marker"},
+		{name: "a refused read", err: refused, fails: 1 << 30, want: "read the cutover marker", limit: 2 * time.Second},
 		{name: "a read that answers on its third try, a marker done", err: unreachable, fails: 2, marker: consumernames.CutoverDone, want: "consumer_names"},
 		{name: "a read that answers on its third try, no marker", err: unreachable, fails: 2},
-		{name: "a read that never answers", err: context.DeadlineExceeded, fails: 1 << 30, want: "read the cutover marker"},
+		{name: "a read that never answers", err: context.DeadlineExceeded, fails: 1 << 30, want: "read the cutover marker", limit: 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -69,8 +71,12 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 				cutover(t, pool, tc.marker)
 			}
 			reads := &failingReads{Pool: pool, err: tc.err, fails: tc.fails}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
+			if tc.limit > 0 {
+				expiring, cancel := context.WithTimeout(ctx, tc.limit)
+				defer cancel()
+				ctx = expiring
+			}
 			err := refuseConvertedStore(ctx, reads, consumerSpec(&lockedBuffer{}).Project)
 			switch {
 			case tc.want == "" && err != nil:
@@ -81,7 +87,7 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 			if tc.fails == 2 && reads.reads.Load() != 3 {
 				t.Fatalf("the boot read the marker %d times, want the two failed reads and the one that answered", reads.reads.Load())
 			}
-			if tc.want == "read the cutover marker" && !errors.Is(err, tc.err) {
+			if tc.limit > 0 && !errors.Is(err, tc.err) {
 				t.Fatalf("refuseConvertedStore = %v, want the last read's error in it", err)
 			}
 			if tc.err == refused && reads.reads.Load() < 2 {
@@ -91,7 +97,7 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its control needs the marker's one read answered inside the row's 1 s context, a wall-clock bound the load of tests beside it can cross.
+//nolint:paralleltest // its malformed row needs the marker's first read answered inside the row's 1 s context, a wall-clock bound the load of tests beside it can cross.
 func TestFixedNamesNeverOpenOverAMalformedSentinel(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -105,8 +111,12 @@ func TestFixedNamesNeverOpenOverAMalformedSentinel(t *testing.T) {
 			if tc.malformed {
 				plantSentinel(t, pool, consumernames.StoreState{Family: familyOf(t, "OTHER"), Cutover: consumernames.CutoverRolledBack})
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
+			if tc.malformed {
+				expiring, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				ctx = expiring
+			}
 			err := refuseConvertedStore(ctx, pool, consumerSpec(&lockedBuffer{}).Project)
 			if !tc.malformed {
 				if err != nil {
