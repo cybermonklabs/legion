@@ -1283,9 +1283,9 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 					return
 				}
 			case <-broke:
-				consuming.Drain()
+				consuming.Stop()
 			case <-silent:
-				consuming.Drain()
+				consuming.Stop()
 			}
 			var err error
 			for {
