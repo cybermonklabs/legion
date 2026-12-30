@@ -34,6 +34,7 @@ import {
   pageNeedsReplay,
   pauseHistory,
   rejectHistoryPage,
+  rowsSince,
 } from "./agent-history";
 import type { PictureReadReports } from "./agent-images-part";
 import {
@@ -86,11 +87,13 @@ export interface AgentStreamState {
   readonly hasReplayOrCommands: boolean;
   readonly responding: boolean | undefined;
   readonly history: AgentHistoryView;
+  readonly rowsSince: number | undefined;
   readonly pictureReports: PictureReadReports;
 }
 
 interface Heard {
   readonly conversation: AgentConversation;
+  readonly conversationId: string | undefined;
   readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
   readonly responding: boolean | undefined;
@@ -102,6 +105,7 @@ interface Heard {
 const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
+  conversationId: undefined,
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
   refused: false,
@@ -272,6 +276,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             if (frame.kind === "message") replayedIds.add(frame.message.id);
           }
           const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
+          const conversationId = activeChain?.id;
           let freshRecovery = false;
           if (
             "unwatchedThrough" in replay &&
@@ -304,6 +309,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               ...previous,
               answered: true,
               ...rebuilt,
+              conversationId,
               replayedIds,
               replays,
             };
@@ -328,6 +334,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
                 ...previous,
                 answered: true,
                 conversation: resetStreamedTurns(previous.conversation, next.seq),
+                conversationId: next.id,
                 history: { ...EMPTY_HISTORY, beforeReplay: EMPTY_CONVERSATION.messages },
                 responding: true,
               }));
@@ -588,6 +595,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     replayedIds,
     replays,
     responding: heard.responding,
+    rowsSince:
+      status === "live"
+        ? rowsSince(history, heard.conversation.messages, heard.conversationId, sessionID)
+        : undefined,
     status,
   };
 }
