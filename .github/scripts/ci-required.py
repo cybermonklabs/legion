@@ -135,6 +135,9 @@ def changed_inputs(base, head):
             packages.add(package)
             if is_guide(path, package):
                 script_tests.add('bun_test_semantic_line_breaks_guides')
+            if ((package == 'packages/dispatch' and path.startswith('packages/dispatch/web/src/')) or
+                    (package == 'packages/proof-editor' and path.startswith('packages/proof-editor/src/'))):
+                script_tests.add('check_biome_design')
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         if path in ('go.mod', 'go.sum') and root_module(paths):

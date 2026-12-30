@@ -318,6 +318,46 @@ class RequiredTest(RequiredFixture):
         self.git('checkout', '-q', '--detach', changed)
         self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
 
+    def test_design_sources_select_only_the_design_check_in_required_ci(self):
+        design = '//scripts:check_biome_design'
+        guides = '//scripts:bun_test_semantic_line_breaks_guides'
+        self.results(f'source file //scripts:BUILD\nbun_test rule {design}\nbun_test rule {guides}\n'
+                     'bun_test rule //scripts:other', path='script_tests')
+        web = 'packages/dispatch/web/src'
+        editor = 'packages/proof-editor/src'
+        for directory in ('packages/dispatch', 'packages/proof-editor', web + '/child'):
+            self.write(directory + '/BUILD')
+        self.write(web + '/panel.tsx')
+        self.base = self.commit()
+        self.write(web + '/panel.tsx', 'changed')
+        changed = self.commit()
+        self.write(web + '/panel.tsx')
+        self.write(editor + '/style.css')
+        added = self.commit()
+        self.write(web + '/panel.tsx', 'changed')
+        self.write('CONTRIBUTING.md')
+        both = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        for path in (web + '-old/panel.tsx', editor + '2/style.css', web + '/child/unit.ts', 'packages/design/theme.ts'):
+            self.write(path)
+        unrelated = self.commit()
+        dispatch = 'source file //packages/dispatch:BUILD\n'
+        proof = 'source file //packages/proof-editor:BUILD\n'
+        combined = dispatch + proof + 'source file //:BUILD.bazel\n'
+        workspace = self.comparison('')
+        for head, rows, tests in (
+            (changed, dispatch, [design]),
+            (added, proof, [design]),
+            (both, combined, [guides, design]),
+            (unrelated, combined + f'source file //{web}/child:BUILD\n', []),
+        ):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(tests, self.select(head, rows).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', both)
+        self.assertEqual('', self.select(both, combined, mode=('larger',)).stdout)
+
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
