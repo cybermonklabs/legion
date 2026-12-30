@@ -297,6 +297,8 @@ func HeadStatesRepoForTest(v *headStates) string { return v.repo }
 
 func HeadStatesStatesForTest(v *headStates) *[]checkStateAt { return &v.states }
 
+var HeldV2AnswersForTest = &heldV2Answers
+
 var HoldListedProjectForTest = holdListedProject
 
 var HoldsForForTest = holdsFor
@@ -638,6 +640,8 @@ func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v
 var RouteLayerTableForTest = routeLayerTable
 
 var RouteMountedAtForTest = routeMountedAt
+
+var RoutePolicyReportForTest = &routePolicyReport
 
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 

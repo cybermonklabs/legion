@@ -217,6 +217,11 @@ const ServerTransactionBoundForTest = ServerTransactionBound
 
 var SocketRouteForTest = SocketRoute
 
+type StatusChangeRefusalForTest = StatusChangeRefusal
+
+const TestHookTimeoutForTest = testHookTimeout
+
+type TestHookWaitForTest = TestHookWait
 type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed

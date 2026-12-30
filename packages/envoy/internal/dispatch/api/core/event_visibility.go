@@ -23,24 +23,26 @@ func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer model.Viewer) error {
+func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer) error {
 	seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
+	hides, hidesInPlans := !access.SeesEveryRow(viewer), !access.SeesEveryRow(planViewer)
 	var plans []recordedPlan
 	for i := range events {
-		if events[i].Type != model.PlanRecordedEventType {
+		switch isPlan := events[i].Type == model.PlanRecordedEventType; {
+		case isPlan && hidesInPlans:
+			hideWorkflowEventActor(&events[i], planViewer)
+			plan, err := decodeRecordedPlan(&events[i])
+			if err != nil {
+				return err
+			}
+			plans = append(plans, plan)
+		case !isPlan && hides:
 			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
 				return err
 			}
-			continue
 		}
-		hideWorkflowEventActor(&events[i], viewer)
-		plan, err := decodeRecordedPlan(&events[i])
-		if err != nil {
-			return err
-		}
-		plans = append(plans, plan)
 	}
-	_, err := s.projectRecordedPlans(ctx, plans, viewer)
+	_, err := s.projectRecordedPlans(ctx, plans, planViewer)
 	return err
 }
 
@@ -267,6 +269,11 @@ func VisibleVersionAuthors(ctx context.Context, source string, authors []model.A
 	return slices.DeleteFunc(slices.Clone(authors), hidden)
 }
 
+func visibleArtifactVersion(ctx context.Context, project string, version model.Version) model.Version {
+	version.Authors = VisibleVersionAuthors(ctx, project, version.Authors)
+	return version
+}
+
 func VisibleArtifactAttribution(ctx context.Context, artifact model.Artifact) model.Artifact {
 	if artifact.Project == "" || !ViewerHidesRows(ctx) {
 		return artifact
@@ -280,15 +287,15 @@ func VisibleArtifactAttribution(ctx context.Context, artifact model.Artifact) mo
 	artifact.Approval = visibleArtifactApproval(ctx, artifact.Project, artifact.Approval)
 	var copied bool
 	for i, version := range artifact.Versions {
-		authors := VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
-		if len(authors) == len(version.Authors) {
+		visible := visibleArtifactVersion(ctx, artifact.Project, version)
+		if len(visible.Authors) == len(version.Authors) {
 			continue
 		}
 		if !copied {
 			artifact.Versions = slices.Clone(artifact.Versions)
 			copied = true
 		}
-		artifact.Versions[i].Authors = authors
+		artifact.Versions[i] = visible
 	}
 	return artifact
 }

@@ -185,7 +185,7 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 		if !named || !node.Named {
 			t.Fatalf("ask %s names no graph node after the restore", id)
 		}
-		var read model.Ask
+		var read asks.Ask
 		node.ApplyTo(&read)
 		if want := "The answer to " + id + "."; read.State != asks.StateAnswered || read.Answer == nil ||
 			read.Answer.User != "alice" || read.Answer.Text == nil || *read.Answer.Text != want {

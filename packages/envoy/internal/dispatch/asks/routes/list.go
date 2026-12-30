@@ -55,7 +55,7 @@ func (h *Routes) read(ctx context.Context, who model.Actor, id string, trees boo
 	if err != nil {
 		return AskRead{}, err
 	}
-	ask := found.Asks[0].Ask
+	ask := found.Asks[0].Wire()
 	if ask.AnchorPosition, err = h.Asks.PositionOf(ctx, ask.Anchor, "/ask", found.UndatedBlocks[ask.ID]); err != nil {
 		return AskRead{}, err
 	}
@@ -193,7 +193,7 @@ func (h *Routes) rows(ctx context.Context, list asks.Case, shape rowShape) ([]di
 	reader := h.Kit.Trees(ctx, shape.trees)
 	rows := make([]displaymodel.IssueAskRow, len(listed.Asks))
 	for index, read := range listed.Asks {
-		rows[index].ShapedAsk.Ask, rows[index].LastReply = read.Ask, read.LastReply
+		rows[index].ShapedAsk.Ask, rows[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&rows[index].ShapedAsk)
 		if shape.threads {
 			rows[index].Thread = new(shapedThreadOf(ctx, listed.Threads, read.ID, reader))

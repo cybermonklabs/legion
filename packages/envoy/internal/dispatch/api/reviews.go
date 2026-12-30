@@ -318,7 +318,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		approval displaymodel.ArtifactApprovalWithTree
 	}
 	shaped, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (shapedApproval, error) {
-		return shapedApproval{ask: texttrees.NewShapedAsk(ctx, ask, trees),
+		return shapedApproval{ask: texttrees.NewShapedAsk(ctx, ask.Wire(), trees),
 			approval: newArtifactApprovalRead(ctx, approvalAfterRequest(*artifact.Approval, ask), trees)}, nil
 	})
 	if err != nil {
@@ -430,7 +430,7 @@ func (s *server) approvalRequestDocuments(ctx context.Context, q core.Queryer, a
 	return documents, nil
 }
 
-func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.ArtifactApproval {
+func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.ArtifactApproval {
 	requester := ask.Author
 	id := ask.ID
 	approval.State = "awaiting"

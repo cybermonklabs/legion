@@ -348,7 +348,7 @@ func rowsV2(shown []asks.Shown, marked bool) []displaymodel.AskV2 {
 	rows := make([]displaymodel.AskV2, len(shown))
 	for index, read := range shown {
 		row := &rows[index]
-		row.Ask, row.LastReply, row.ScopeArtifactID = read.Ask, read.LastReply, textOf(read.ScopeDocument)
+		row.Ask, row.LastReply, row.ScopeArtifactID = read.Wire(), read.LastReply, textOf(read.ScopeDocument)
 		if issue := read.Issue; issue != nil {
 			row.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
 			row.Priority = issue.Priority
