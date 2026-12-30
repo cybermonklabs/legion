@@ -346,7 +346,7 @@ push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 hooks_reset="${DISPATCH_E2E_NO_TEST_HOOKS-}"
 
 # DISPATCH_INBOX_MUTE_ENABLED ships off (cmd/dispatch/settings_server.go). The suite's servers
-# turn it on for the mute rows of inbox-dismiss.e2e.ts and two-builds.multiprocess.e2e.ts.
+# turn it on for the mute rows of inbox-dismiss.e2e.ts and cross-build.multiprocess.e2e.ts.
 # e2e/visual-run.sh asks for off, since its baselines picture the product as it ships. The scrub
 # below drops every inherited DISPATCH_ variable, so the product's own name cannot ask for it.
 inbox_mute="${DISPATCH_E2E_INBOX_MUTE:-on}"

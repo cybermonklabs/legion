@@ -26,6 +26,9 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  dashboardOrigin,
+  dismissInbox,
+  getAgentStates,
   getAsk,
   getComment,
   getCommentBlocks,
@@ -33,7 +36,9 @@ import {
   getIssueEvents,
   getMyState,
   listComments,
+  listMyReplies,
   putIssueState,
+  replyToMessageDelivery,
   rotateLiveSockets,
   userHeaders,
 } from "./api";
@@ -54,6 +59,17 @@ import {
   responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
+import { inboxPane, selectRow } from "./inbox-pane";
+import {
+  agentRowId,
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  sessionActor,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { type SavedEditDocument, type StoredEditRow, seedRows } from "./kept-edits";
 import {
@@ -2179,4 +2195,226 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
     await outline.close();
   }
   expect(typeErrors, "TypeErrors the pages raised").toEqual([]);
+});
+
+const mutePath = "/api/v2/me/inbox/mute";
+const dismissPath = "/api/v1/me/inbox/dismiss";
+const muteStatusUnknown = "This server cannot show mute status.";
+
+function answeredBy(response: { headers(): Record<string, string> } | null): unknown {
+  return JSON.parse(response?.headers()[responseAttributionHeader.toLowerCase()] ?? "{}");
+}
+
+async function bKnowsMute(context: BrowserContext): Promise<boolean> {
+  const response = await context.request.get(
+    new URL("/api/v1/me/replies?state=dismissed", baseUrl).href,
+    { headers: pinnedTo("b") }
+  );
+  expect(answeredBy(response)).toMatchObject({ process: "b" });
+  expect(response.status()).toBe(200);
+  return typeof (await response.json()).mute_held === "boolean";
+}
+
+// SLOW(>=2s): the Inbox on both builds' pages, real replies, an earlier page that waits out four
+// refused reads of a route this tree no longer has, and a reload.
+test("an earlier web client that knows Mute labels and restores a muted thread, and on this tree's server says it cannot show mute status", async ({
+  browser,
+}) => {
+  test.skip(
+    binaryB === undefined,
+    "Requires the earlier server executable as well as its web build"
+  );
+  test.setTimeout(120_000);
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release status" });
+  const root = await seedCommentThread(issue.key, "Replay window", "One hour.");
+  const agentRoot = await seedAgentThread({ body: "Is the rollout ready?", replies: ["Yes."] });
+  const current = await splitContext(browser, "a", "a");
+  const earlier = await splitContext(browser, "b", "b");
+  const earlierOnThisServer = await splitContext(browser, "b", "a");
+  try {
+    test.skip(!(await bKnowsMute(earlier)), "Process B predates Mute");
+    const page = await current.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    const reply = replyRowId(root);
+    const agent = agentRowId(agentRoot);
+    const producer = pinnedTo("b");
+    expect(
+      (await getAgentStates({ headers: producer }))[THREAD_SESSION.session_id]?.unread_replies
+    ).toBe(1);
+    for (const id of [reply, agent]) {
+      await selectRow(page, id);
+      const control = inboxPane(page).locator(`[data-inbox-mute="${id}"]`);
+      const answer = answerTo(page, "POST", mutePath);
+      await control.click();
+      await page.mouse.move(0, 0);
+      expect(await (await answer).json()).toMatchObject({ dismissed: 1 });
+    }
+
+    const writeReplies = async (body: string) => {
+      await createComment(
+        issue.key,
+        { body, reply_to: root },
+        { ...asSession(), headers: producer }
+      );
+      await replyToMessageDelivery(agentRoot, { attempt: 1, body }, sessionActor(), {
+        followUp: true,
+        headers: producer,
+      });
+    };
+    await writeReplies("A reply while muted.");
+    const { rows: dismissed } = await listMyReplies(
+      { kind: ["reply", "agent"], state: "dismissed" },
+      { headers: pinnedTo("a") }
+    );
+    expect(dismissed).toHaveLength(2);
+    for (const id of [root, agentRoot]) {
+      expect(dismissed?.find((row) => row.thread_id === id)).toMatchObject({
+        muted: true,
+        reply: { first_line: "A reply while muted." },
+        unread: false,
+        unread_count: 0,
+      });
+    }
+    expect(
+      (await getAgentStates({ headers: producer }))[THREAD_SESSION.session_id]?.unread_replies ?? 0
+    ).toBe(0);
+
+    const skewed = await earlierOnThisServer.newPage();
+    await holdReadMarks(skewed);
+    const doneReads: string[] = [];
+    skewed.on("response", (response) => {
+      const url = new URL(response.url());
+      if (
+        url.pathname === "/api/v2/me/inbox/dismissed" ||
+        (url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "dismissed")
+      ) {
+        doneReads.push(`${response.status()} ${url.pathname}`);
+      }
+    });
+    expect(answeredBy(await skewed.goto("/?show=done"))).toMatchObject({ process: "b" });
+    const unknown = skewed.getByRole("status").filter({ hasText: muteStatusUnknown });
+    await expect(unknown).toBeVisible({ timeout: 20_000 });
+    for (const id of [reply, agent]) {
+      const row = skewed.locator(`[data-inbox-row="${id}"]`);
+      await expect(row.getByText("Muted", { exact: true })).toBeVisible();
+      await expect(row.getByRole("button", { name: /^Mute:/ })).toHaveCount(0);
+      await expect(row.getByRole("button", { name: /^Move to Inbox/ })).toBeVisible();
+    }
+    await test.info().attach("an earlier page's Done on this tree's server", {
+      body: await skewed.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+    expect(doneReads).toEqual([
+      "404 /api/v2/me/inbox/dismissed",
+      "404 /api/v2/me/inbox/dismissed",
+      "404 /api/v2/me/inbox/dismissed",
+      "404 /api/v2/me/inbox/dismissed",
+      "200 /api/v1/me/replies",
+    ]);
+    await earlierOnThisServer.addCookies([{ name: pagePinCookie, url: baseUrl, value: "a" }]);
+    expect(answeredBy(await skewed.reload())).toMatchObject({ process: "a" });
+    await expect(
+      skewed.locator(`[data-inbox-row="${reply}"]`).getByText("Muted", { exact: true })
+    ).toBeVisible();
+    await expect(skewed.getByText(muteStatusUnknown)).toHaveCount(0);
+
+    const oldPage = await earlier.newPage();
+    await holdReadMarks(oldPage);
+    expect(answeredBy(await oldPage.goto("/?show=done"))).toMatchObject({ process: "b" });
+    const oldRow = oldPage.locator(`[data-inbox-row="${reply}"]`);
+    await expect(oldRow).toBeVisible();
+    await expect(oldRow.getByText("Muted", { exact: true })).toBeVisible();
+    const restored = answerTo(oldPage, "POST", dismissPath);
+    await oldRow.getByRole("button", { name: /^Move to Inbox/ }).click();
+    const response = await restored;
+    expect(answeredBy(response)).toMatchObject({ process: "b" });
+    expect(await response.json()).toMatchObject({ dismissed: 1 });
+    const restoredAgent = await dismissInbox(
+      { restore: true, threads: [agent] },
+      { headers: producer }
+    );
+    expect(restoredAgent.dismissed).toBe(1);
+    const restoredRows = await listMyReplies(
+      { kind: ["reply", "agent"], state: "inbox" },
+      { headers: pinnedTo("a") }
+    );
+    expect(restoredRows.rows?.map((row) => [row.thread_id, row.muted ?? false]).sort()).toEqual(
+      [
+        [root, false],
+        [agentRoot, false],
+      ].sort()
+    );
+    await writeReplies("A reply after Move to Inbox.");
+    const unread = await listMyReplies(
+      { kind: ["reply", "agent"], state: "unread" },
+      { headers: producer }
+    );
+    expect(unread.rows?.map((row) => row.thread_id).sort()).toEqual([root, agentRoot].sort());
+  } finally {
+    await earlierOnThisServer.close();
+    await earlier.close();
+    await current.close();
+  }
+});
+
+test("the original server refuses a valid Mute and its Inbox offers only Dismiss", async ({
+  browser,
+}) => {
+  test.skip(
+    binaryB === undefined,
+    "Requires the earlier server executable as well as its web build"
+  );
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const id = await seedCommentThread(issue.key, "How long is the replay?", "One hour.");
+  const alice = await splitContext(browser, "a", "b");
+  try {
+    test.skip(await bKnowsMute(alice), "Process B already knows Mute");
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    const name = "How long is the replay?";
+    const row = page.locator(`[data-inbox-row="${replyRowId(id)}"]`);
+    await expect(row).toBeVisible();
+    await row.hover();
+    await expect(row.getByRole("button", { name: `Dismiss: ${name}` })).toBeVisible();
+    await expect(row.getByRole("button", { name: `Mute: ${name}` })).toHaveCount(0);
+    await selectRow(page, replyRowId(id));
+    await expect(inboxPane(page).getByRole("button", { name: `Dismiss: ${name}` })).toBeVisible();
+    await expect(inboxPane(page).getByRole("button", { name: `Mute: ${name}` })).toHaveCount(0);
+    const dismissed = watchWrites(page, "POST", dismissPath);
+    const muted = watchWrites(page, "POST", mutePath);
+    await row.focus();
+    await page.keyboard.press("m");
+    expect(muted).toEqual([]);
+    const earlier = await listMyReplies(
+      { kind: ["reply"], state: "inbox" },
+      { headers: pinnedTo("b") }
+    );
+    const drawn = earlier.rows?.find((thread) => thread.thread_id === id);
+    if (!drawn || typeof drawn.version !== "number") {
+      throw new Error("The original server did not return a drawn Reply version.");
+    }
+    const rowId = replyRowId(id);
+    const response = await alice.request.post(new URL(mutePath, baseUrl).href, {
+      data: { seen_replies: { [rowId]: { version: drawn.version } }, threads: [rowId] },
+      headers: { ...pinnedTo("b"), Origin: dashboardOrigin },
+    });
+    expect(response.status()).toBe(404);
+    expect(await response.json()).toMatchObject({ code: "NO_ROUTE" });
+    expect(answeredBy(response)).toMatchObject({ process: "b" });
+    await expect(row).toBeVisible();
+    expect(dismissed).toEqual([]);
+    const inbox = await listMyReplies(
+      { kind: ["reply"], state: "inbox" },
+      { headers: pinnedTo("a") }
+    );
+    expect(inbox.rows?.map((thread) => thread.thread_id)).toEqual([id]);
+  } finally {
+    await alice.close();
+  }
 });
