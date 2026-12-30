@@ -264,10 +264,10 @@ export function AskRecordRow({
         {selected ? (
           <span
             aria-label={ASK_RECORD_WORDS.option_selected}
-            className={`w-5 shrink-0 text-center font-semibold ${BARE_TONES[palette].tick}`}
+            className={`flex h-5 w-5 shrink-0 items-center justify-center ${BARE_TONES[palette].tick}`}
             role="img"
           >
-            ✓
+            <Icon name="check" />
           </span>
         ) : (
           <span aria-hidden className="w-5 shrink-0" />
