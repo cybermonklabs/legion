@@ -272,6 +272,9 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 		if parseErr != nil || created.IsZero() || !created.Before(cutover) {
 			return "", fmt.Errorf("%w: the Pod must predate the configured owner-label cutover", ErrNotRostered)
 		}
+		if held.Deleting {
+			return "", ErrPodGone
+		}
 		if born != nil {
 			*born = created
 		}
