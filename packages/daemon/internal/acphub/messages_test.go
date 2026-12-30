@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
@@ -124,6 +125,31 @@ func updateOf(t *testing.T, params json.RawMessage) string {
 		t.Fatal(err)
 	}
 	return string(update)
+}
+
+func TestASavedMessageComesAgainWithWhatIsKnownOfIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		writer string
+		want   string
+	}{
+		"with its writer": {ana, `{"_meta":{"dev.theorem.legion/at":1798609014204,"dev.theorem.legion/line":1,"n":1},"sessionId":"ses-1","update":{"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com","dev.theorem.legion/deliveryId":"m-81","own":2},"content":{"type":"text","text":"Use main."},"messageId":"its-7","sessionUpdate":"user_message_chunk"}}`},
+		"without one":     {"", `{"_meta":{"dev.theorem.legion/at":1798609014204,"dev.theorem.legion/line":1,"n":1},"sessionId":"ses-1","update":{"_meta":{"dev.theorem.legion/deliveryId":"m-81","own":2},"content":{"type":"text","text":"Use main."},"messageId":"its-7","sessionUpdate":"user_message_chunk"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				again := json.RawMessage(`{"sessionId":"ses-1","_meta":{"n":1},"update":{"sessionUpdate":"user_message_chunk","messageId":"its-7","content":{"type":"text","text":"Use main."},"_meta":{"own":2}}}`)
+				r.hub.Again(again, acphub.Message{ID: "m-81", Actor: tc.writer}, time.UnixMilli(1798609014204))
+				r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
+				r.hub.Message(acphub.Message{ID: "m-81", Actor: tc.writer, Blocks: []acp.ContentBlock{acp.TextBlock("Use main.")}})
+				c, state := r.join("watch")
+				part := call[legionacp.SessionHistoryResult[json.RawMessage]](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 1})
+				if state.Meta.Last != 1 || len(part.Updates) != 1 || string(part.Updates[0]) != tc.want {
+					t.Fatalf("there are %d lines, the first %s\nwant only %s", state.Meta.Last, part.Updates, tc.want)
+				}
+			})
+		})
+	}
 }
 
 func TestTheLineOfAMessageNamesItsWriter(t *testing.T) {

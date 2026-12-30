@@ -316,6 +316,8 @@ func (l *live) replay(row row) {
 		})
 	case row.Type == "user" && row.Origin.Kind == "human":
 		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(row.text())})
+	case row.Attachment.Type == "queued_command":
+		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.Attachment.ID, "content": acp.TextBlock(textOf(row.Attachment.Prompt))})
 	case row.Type == "user":
 		for _, part := range row.parts() {
 			if part.Type == "tool_result" {

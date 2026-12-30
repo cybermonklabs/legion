@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,7 +153,7 @@ func (r *runner) another(last journal.End, failed *turn) (message string, blocks
 
 func (r *runner) unsent(t *turn) bool {
 	q := launcherwire.TurnRequest{Message: t.message, Blocks: t.blocks}
-	return r.absent(q, r.journal.Message(t.message))
+	return r.absent(q, r.journal.Message(t.message), "")
 }
 
 func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcherwire.TurnAnswer, bool) {
@@ -165,7 +166,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 		changed := r.changed
 		r.mu.Unlock()
 		if message := r.journal.Message(q.Message); !absent || message.Window != looked {
-			looked, absent = message.Window, r.absent(q, message)
+			looked, absent = message.Window, r.absent(q, message, "")
 		}
 		r.mu.Lock()
 		known := absent && r.journal.Message(q.Message).Window == looked
@@ -237,7 +238,7 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 	return launcherwire.TurnBusy{ID: q.ID, Turn: open}, false
 }
 
-func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) bool {
+func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message, actor string) bool {
 	window := message.Window
 	if window.Conversation == "" {
 		return message.State != journal.MessageStarted
@@ -261,7 +262,7 @@ func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) boo
 	} {
 		shown, read := r.shows(window.Conversation, sought)
 		if shown {
-			r.prove(message.Turn, q.Message)
+			r.prove(message.Turn, written{Conversation: window.Conversation, Delivery: q.Message, Actor: actor}, sought)
 		}
 		if shown || !read {
 			return false
@@ -378,30 +379,34 @@ func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 		if message.Turn != t.id {
 			return false, true
 		}
-		shown, read = r.shows(t.conversation, Sought{Blocks: t.blocks, Since: message.Window.Since, Until: message.Window.Until})
-		return shown && r.prove(t.id, t.message), read
+		sought := Sought{Blocks: t.blocks, Since: message.Window.Since, Until: message.Window.Until}
+		shown, read = r.shows(t.conversation, sought)
+		return shown && r.prove(t.id, written{Conversation: t.conversation, Delivery: t.message}, sought), read
 	}
 	return slices.ContainsFunc(took, func(id string) bool {
-		shown, _ := r.shows(t.conversation, Sought{ID: id})
-		return shown
-	}) && r.prove(t.id, t.message), false
+		sought := Sought{ID: id}
+		shown, _ := r.shows(t.conversation, sought)
+		return shown && r.prove(t.id, written{Conversation: t.conversation, Delivery: t.message}, sought)
+	}), false
 }
 
-func (r *runner) prove(id, message string) bool {
+func (r *runner) prove(id string, message written, sought Sought) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	proven := r.journal.Message(message).State == journal.MessageStarted
-	if err := r.failure(r.journal.Shown(id, message)); err != nil {
+	proven := r.journal.Message(message.Delivery).State == journal.MessageStarted
+	if err := r.failure(r.journal.Shown(id, message.Delivery)); err != nil {
 		r.log.Error("the proof of a message is not saved", "turn", id, "error", err)
 		return false
 	}
-	for _, t := range []*turn{r.turn, r.unshown[message]} {
+	for _, t := range []*turn{r.turn, r.unshown[message.Delivery]} {
 		if t != nil && t.id == id {
 			t.shown = true
 		}
 	}
 	if !proven {
-		r.hub.MessageState(message, legionacp.MessageSaved)
+		r.hub.MessageState(message.Delivery, legionacp.MessageSaved)
+		message.Actor = cmp.Or(message.Actor, r.writer(message.Delivery))
+		r.watchers.Go(func() { r.keepWriter(message, sought) })
 	}
 	r.notify()
 	return true
@@ -469,7 +474,9 @@ func (t *turn) lasts(ctx context.Context, wait time.Duration) bool {
 type handler struct{ *runner }
 
 func (h handler) Update(update acpclient.Update) {
-	h.hub.Update(h.offered(update))
+	if !h.again(update) {
+		h.hub.Update(h.offered(update))
+	}
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.mu.Lock()

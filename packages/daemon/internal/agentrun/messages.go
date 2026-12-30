@@ -165,7 +165,7 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 			}
 		case looked:
 			return false, internal(errors.New("the conversation cannot be read"))
-		case a.absent(launcherwire.TurnRequest{Message: m.ID, Blocks: m.Blocks}, saved):
+		case a.absent(launcherwire.TurnRequest{Message: m.ID, Blocks: m.Blocks}, saved, m.Actor):
 			return false, nil
 		default:
 			looked = true
@@ -179,7 +179,7 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 	for wait := firstLook; ; {
 		over := !t.runs()
 		shown, read := r.shows(t.conversation, sought)
-		if shown && r.prove(t.id, m.ID) {
+		if shown && r.prove(t.id, written{Conversation: t.conversation, Delivery: m.ID, Actor: m.Actor}, sought) {
 			return
 		}
 		most := slowestLook

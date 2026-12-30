@@ -28,6 +28,11 @@ type row struct {
 	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+	Attachment struct {
+		Type   string             `json:"type"`
+		ID     string             `json:"source_uuid"`
+		Prompt []acp.ContentBlock `json:"prompt"`
+	} `json:"attachment"`
 }
 
 type part struct {

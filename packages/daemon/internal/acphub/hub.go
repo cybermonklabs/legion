@@ -138,6 +138,22 @@ func (h *Hub) Update(params json.RawMessage) {
 	h.add(params)
 }
 
+// Again adds the params of a message that the program sends again from its saved conversation, with what
+// is still known of it: its writer, its ID, and when it went in.
+func (h *Hub) Again(params json.RawMessage, message Message, at time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.told[message.ID] = true
+	meta := metaOf(legionacp.KeyDeliveryID, message.ID)
+	maps.Copy(meta, writtenBy(message.Actor))
+	known, err := inUpdate(params, meta)
+	if err != nil {
+		h.log.Error("the agent's clients do not see who wrote a message", "message", message.ID, "error", err)
+		known = params
+	}
+	h.addAt(known, at)
+}
+
 // TurnStarted adds the start of a turn. message is the ID of the message that the turn is for, and is
 // empty when the program started the turn itself.
 func (h *Hub) TurnStarted(turn, message string) {
@@ -256,14 +272,18 @@ func (h *Hub) say(update any) {
 }
 
 func (h *Hub) add(params json.RawMessage) {
+	var at time.Time
+	if h.session != "" {
+		at = time.Now()
+	}
+	h.addAt(params, at)
+}
+
+func (h *Hub) addAt(params json.RawMessage, at time.Time) {
 	line := about(params)
 	name, now, changes := h.change(line, params)
 	if h.closed || !changes {
 		return
-	}
-	var at time.Time
-	if h.session != "" {
-		at = time.Now()
 	}
 	numbered, err := number(params, h.lines.last()+1, at)
 	if err != nil {

@@ -16,12 +16,14 @@ go_library(
         "tell.go",
         "turns.go",
         "withheld.go",
+        "writers.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentrun",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/acphub",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/backoff",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
@@ -54,6 +56,7 @@ go_test(
         "start_test.go",
         "stop_test.go",
         "turn_test.go",
+        "writers_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/launcher/lines.json",  # keep

@@ -128,6 +128,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.items = lostItems(kept.Held())
 	}
+	r.readWriters()
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
@@ -166,6 +167,7 @@ type runner struct {
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
+	writers      map[string]written
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool
