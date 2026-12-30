@@ -539,7 +539,7 @@ func TestTheCarrysAnswerAndTheRequestsMoveTakeARevisionEach(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the request's edited_at %q: %v", *answered.EditedAt, err)
 	}
-	if changed := apitest.AskPartChangedAt(t, database, request.ID, "b1"); !changed.Equal(edited) {
+	if changed := askPartChangedAt(t, database, request.ID, "b1"); !changed.Equal(edited) {
 		t.Fatalf("the question part changed at %v, want the rewording's own time %v", changed, edited)
 	}
 }
