@@ -3,10 +3,10 @@
 # must fail: TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -452,6 +452,10 @@
- 	introspectionNow, err := introspectionClock(cfg)
+@@ -453,6 +453,10 @@
  	fatal(err)
  	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
+ 	paths.store.PoolReadsByKey = cfg.NATS.Enabled()
 +	_, err = st.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
 +		projects text[] not null, identity text not null, ends_at timestamptz not null)`)
 +	fatal(err)
