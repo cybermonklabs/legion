@@ -100,12 +100,14 @@ describe("a text flag whose whole value is a stdin path", () => {
 });
 
 describe("a planted spec, parsed by the real parser in a fresh process", () => {
-  test("its text pair gets the rule and its JSON pair keeps the value", () => {
-    const argvs = [
-      ["planted", "--planted-note", "/dev/stdin"],
-      ["planted", "--planted-note", prose],
-      ["planted", "--planted-shape-json", "/dev/stdin"],
-      ["planted", "--planted-shape-json", '"/dev/stdin"'],
+  test("its text pair gets the rule and its JSON pair keeps the value, each with a working file twin", () => {
+    const cases = [
+      [["planted", "--planted-note", "/dev/stdin"], ""],
+      [["planted", "--planted-note", prose], ""],
+      [["planted", "--planted-note-file", "-"], "/dev/stdin"],
+      [["planted", "--planted-shape-json", "/dev/stdin"], ""],
+      [["planted", "--planted-shape-json", '"/dev/stdin"'], ""],
+      [["planted", "--planted-shape-json-file", "-"], '"/dev/stdin"'],
     ];
     const script = `
       import { dispatchToolSpecs } from ${JSON.stringify(Bun.resolveSync("@legion/contracts", import.meta.dir))};
@@ -121,33 +123,37 @@ describe("a planted spec, parsed by the real parser in a fresh process", () => {
           return { planted_note: real.question, planted_shape: real.anchor };
         },
       });
-      const noFiles = { readText: (path) => { throw new Error("unexpected read " + path); } };
-      process.stdout.write(JSON.stringify(${JSON.stringify(argvs)}.map((argv) => parseCommand(argv, noFiles))));
+      const stdinHolds = (text) => ({
+        readText: (path) => {
+          if (path === "-") return text;
+          throw new Error("unexpected read " + path);
+        },
+      });
+      process.stdout.write(JSON.stringify(${JSON.stringify(cases)}.map(([argv, text]) => parseCommand(argv, stdinHolds(text)))));
     `;
     const child = Bun.spawnSync([process.execPath, "-e", script], {
       env: { PATH: process.env.PATH ?? "", ...bunCacheOff },
     });
     expect(child.stderr.toString()).toBe("");
-    const [path, words, jsonPath, jsonText] = JSON.parse(
+    const [path, words, noteFile, jsonPath, jsonText, jsonFile] = JSON.parse(
       child.stdout.toString()
     ) as ParsedCommand[];
-    expect(words).toEqual({
+    const planted = (args: Record<string, unknown>) => ({
       kind: "call",
       tool: "dispatch_planted",
-      args: { planted_note: prose },
+      args,
       dryRun: false,
     });
+    expect(words).toEqual(planted({ planted_note: prose }));
     expect(path?.kind).toBe("refused");
     expect(
       problemsNaming(path as ParsedCommand, "/dev/stdin", "--planted-note-file -")
     ).toHaveLength(1);
+    expect(noteFile).toEqual(planted({ planted_note: "/dev/stdin" }));
+    expect(jsonPath?.kind).toBe("refused");
     expect(problemsNaming(jsonPath as ParsedCommand, "--planted-shape-json-file -")).toEqual([]);
-    expect(jsonText).toEqual({
-      kind: "call",
-      tool: "dispatch_planted",
-      args: { planted_shape: "/dev/stdin" },
-      dryRun: false,
-    });
+    expect(jsonText).toEqual(planted({ planted_shape: "/dev/stdin" }));
+    expect(jsonFile).toEqual(planted({ planted_shape: "/dev/stdin" }));
   });
 });
 
