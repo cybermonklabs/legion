@@ -20,6 +20,7 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
 import { DismissControl, RowDismissContext } from "./DismissControl";
+import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
@@ -385,6 +386,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { actions, mark, replied, status, urgency } = head;
   const { assign, more, snooze } = actions;
   const dismiss = useContext(RowDismissContext) === undefined ? undefined : actions.dismiss;
+  const headActs = useContext(HeadActsContext);
   const inIssue = head.issue !== undefined;
   const wrap = head.flow === "wrap";
   const ofThread =
@@ -453,6 +455,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       >
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
+        {actions.dismiss === undefined ? null : headActs(actions.dismiss.thread_id)}
         <AskMoreMenu
           {...more}
           assign={assign?.inMenu === true ? assign.facts : undefined}

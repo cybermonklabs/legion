@@ -324,6 +324,7 @@ function rootRead(deleted: boolean): CommentRead {
       edited_at: null,
       id: "comment-1",
       issue_key: "CORE-7",
+      suggestion: null,
     },
     replies: [
       {
@@ -333,6 +334,7 @@ function rootRead(deleted: boolean): CommentRead {
         edited_at: null,
         id: "comment-2",
         issue_key: "CORE-7",
+        suggestion: null,
       },
     ],
   } as unknown as CommentRead;
@@ -394,6 +396,7 @@ for (const { draw, item, words } of [
     getComment.mockResolvedValue(rootRead(item === "deleted comment"));
     const getAsk = mockAskReads([issueAsk({ issue_key: "CORE-7" })]);
     const getHandoff = spyOn(api, "getHandoff").mockRejectedValue(new Error("no handoff is read"));
+    const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
     const page = renderThread(<PaintMark value={PAGE_PAINT}>{draw("CORE-7")}</PaintMark>);
     try {
       await waitFor(() => expect(named(page.view.container, PAGE_PAINT).at(0)).toStartWith(words));
@@ -411,6 +414,7 @@ for (const { draw, item, words } of [
       inbox.view.unmount();
       getAsk.mockRestore();
       getHandoff.mockRestore();
+      getMyState.mockRestore();
     }
   });
 }
@@ -442,6 +446,7 @@ const posted = (id: string, body: string, at: string, by = "bob") => ({
   edited_at: null,
   id,
   issue_key: "CORE-7",
+  suggestion: null,
   target: null,
 });
 

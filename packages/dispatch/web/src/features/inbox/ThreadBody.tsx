@@ -71,6 +71,7 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName } from "../refs/AgentName";
 import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -292,7 +293,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
           </span>
           {unread ? <UnreadDot /> : null}
           {actions == null ? null : (
-            <span className="ml-auto flex shrink-0 items-center gap-1" data-inbox-turn-actions="">
+            <span
+              className="relative ml-auto flex shrink-0 items-center gap-1"
+              data-inbox-turn-actions=""
+            >
               {actions}
             </span>
           )}
@@ -324,7 +328,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
           </span>
         ) : null}
         {actions == null ? null : (
-          <span className="ml-auto flex shrink-0 items-center gap-1" data-inbox-turn-actions="">
+          <span
+            className="relative ml-auto flex shrink-0 items-center gap-1"
+            data-inbox-turn-actions=""
+          >
             {actions}
           </span>
         )}
@@ -693,6 +700,7 @@ function commentTurn(comment: CommentWithTrees): ThreadTurn {
     kind: "comment",
     questionDocument: comment.question_document,
     tree: comment.body_tree,
+    ...(comment.suggestion === null ? {} : { note: <TurnSuggestion comment={comment} /> }),
   };
 }
 
