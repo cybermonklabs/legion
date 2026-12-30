@@ -466,10 +466,11 @@ reaches you as a follower, an author or the issue's route arrives once.
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
 
-One exception. When a mention's receipt times out, Dispatch records it as failed though it may have
-reached you, so the comment can arrive twice: once as the mention and once directly. Treat the
-second copy as the same comment. While a new comment waits until its mention has arrived or failed,
-its edit, resolution or reopening waits behind it.
+A comment can reach you more than once. When a mention's receipt times out, Dispatch records it as
+failed though it may have reached you, so the comment can arrive as the mention and also directly. A
+Retry of a mention also sends you the comment again, with a higher attempt number: that is a new
+request. Treat every other further copy as the same comment. While a new comment waits until its
+mention has arrived or failed, its edit, resolution or reopening waits behind it.
 
 Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
 A higher number means a new request for the same post, as **Retry** sends.
@@ -615,8 +616,8 @@ no refusal codes for them, a query key they do not declare is not refused, and t
 `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging at both versions.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
-The test hooks under `/api/v2/_test/`, which a server serves
-only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
+The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
+tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 
 `/api/v1` is deprecated. An answer of its routes
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
