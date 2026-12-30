@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -203,7 +204,7 @@ func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator, podTo
 	}
 	g, ok := w.watches[key]
 	if !ok {
-		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(context.Background(), podToken))
+		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(podperson.WithEstablishedConnection(context.Background()), podToken))
 		g = &grantWatch{
 			key:         key,
 			placeholder: placeholder,
