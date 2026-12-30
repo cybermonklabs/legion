@@ -75,6 +75,8 @@ type BroadcastTargetForTest = broadcastTarget
 
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
+var CallerHeaderValueForTest = callerHeaderValue
+
 var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
@@ -207,8 +209,6 @@ var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
 
-var DocumentSubscriberBaseForTest = documentSubscriberBase
-
 var DueMarksOfForTest = dueMarksOf
 
 var EndGoingRunForTest = endGoingRun
@@ -293,6 +293,8 @@ func HeadStatesRepoForTest(v *headStates) string { return v.repo }
 
 func HeadStatesStatesForTest(v *headStates) *[]checkStateAt { return &v.states }
 
+var HeldV2AnswersForTest = &heldV2Answers
+
 var HoldListedProjectForTest = holdListedProject
 
 var HoldsForForTest = holdsFor
@@ -336,8 +338,6 @@ type IssueRoleHolderRecordForTest = issueRoleHolderRecord
 type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
 
 type IssueRoleHoldersForTest = issueRoleHolders
-
-var IssueSubscriberBaseForTest = issueSubscriberBase
 
 type IssueWorkflowSnapshotForTest = issueWorkflowSnapshot
 
@@ -637,6 +637,8 @@ var RouteLayerTableForTest = routeLayerTable
 
 var RouteMountedAtForTest = routeMountedAt
 
+var RoutePolicyReportForTest = &routePolicyReport
+
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 
 type RunReportReturnInputForTest = runReportReturnInput
@@ -871,6 +873,8 @@ var ServerReadGoingStreamForTest = (*server).readGoingStream
 
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
 
+var AnswerCompatibilityCurrencyForTest = answerCompatibilityCurrency
+
 var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
 
 var ServerReadPrioritiesForTest = (*server).readPriorities
@@ -1017,7 +1021,7 @@ var SweepGoingRequestsForTest = sweepGoingRequests
 
 var SweepRequestKeysForTest = sweepRequestKeys
 
-const TaggedAnswerCacheControlForTest = taggedAnswerCacheControl
+const TaggedAnswerCacheControlForTest = core.TaggedAnswerCacheControl
 
 type TaskGateResultFieldsForTest struct {
 	Basis      workflowstore.MergeEvidenceBasis

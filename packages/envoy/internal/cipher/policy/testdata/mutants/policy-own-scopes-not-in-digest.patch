@@ -5,21 +5,21 @@
 
 --- a/packages/envoy/internal/cipher/policy/load.go
 +++ b/packages/envoy/internal/cipher/policy/load.go
-@@ -619,7 +619,7 @@
+@@ -742,7 +742,7 @@
  	}
  	raw, tagged := tags[TagProxy]
  	if !tagged {
--		s.ProfileDigest = scopesDigest(s.Scopes)
-+		// MUTANT: a secret by its own name behind no proxy is fingerprinted without its scopes.
+-		s.ProfileDigest = requesterRoleDigest(scopesDigest(s.Scopes), s.RequesterRole)
++		s.ProfileDigest = requesterRoleDigest("", s.RequesterRole) // MUTANT: omit the stored scopes.
  		return "", ""
  	}
  	kind := proxyrules.Rules{Kinds: file.Kinds()}.Kind(raw)
-@@ -634,7 +634,7 @@
+@@ -757,7 +757,7 @@
  		return ReasonProxyMaxGrant, why
  	}
  	s.Proxy, s.Way = kind.Name, way
--	s.ProfileDigest = proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes)
-+	s.ProfileDigest = proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), "") // MUTANT: nor behind a kind.
+-	s.ProfileDigest = requesterRoleDigest(proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes), s.RequesterRole)
++	s.ProfileDigest = requesterRoleDigest(proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), ""), s.RequesterRole) // MUTANT: omit the stored scopes behind a kind.
  	return nameKindFault(*s)
  }
  

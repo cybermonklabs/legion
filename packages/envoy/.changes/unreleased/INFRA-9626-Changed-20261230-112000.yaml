@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `listenerwire.ProjectWakeSubject` gives a private project's wakes the subject
+  `private.<KEY>.notifications.legion.wake`, which a Legion daemon with a project-scoped login
+  already reads through `legion-go-<KEY>-private-wake`. The auth service no longer lets such a daemon
+  use the consumer `legion-go-<KEY>-wake-project%2`, which no released daemon opens, and
+  `scripts/scoped-daemon-proof.py --private` checks `legion-go-<KEY>-private-wake`.
+time: 2026-12-30T11:20:00Z
+custom:
+  Issue: INFRA-9626

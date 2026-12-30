@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -65,10 +67,11 @@ var (
 )
 
 var (
-	approvalGateStage   = apitest.ReadStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
-	readDocumentStage   = apitest.ReadStage{"artifactByIDStatement"}
-	readCommentStage    = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	commentAbsenceStage = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
+	approvalGateStage      = apitest.ReadStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
+	readDocumentStage      = apitest.ReadStage{"artifactByIDStatement"}
+	readCommentStage       = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
+	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	commentAbsenceStage    = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
 var roundTripRoutes = []roundTripRoute{
@@ -99,7 +102,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.InboxRoute, "project=RDOC", true, inboxStages()},
 	{http.MethodGet, apitest.V1CommentRoute, "", true, slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
 	{http.MethodGet, apitest.V2CommentRoute, "", true, slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
-	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", true, slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, readCommentStage, apitest.ReadReplySides, {"itemBlockRowsQueries(comment)"}, {"refs.loadCommentNodes"}, {"refs.BlockEmbeddingStatesQuery"}, {apitest.CommitRead}})},
+	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", true, slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), apitest.ReadReplySides, {apitest.CommitRead}})},
 }
 
 func (r roundTripRoute) missingRootStages() []apitest.ReadStage {
@@ -230,7 +233,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 			label := name(statement.SQL)
 			stage = append(stage, label)
 			if statement.Failed {
-				if label != "routeRosterQuery" || statement.Code != "42P01" {
+				if label != "routeRosterQuery" || statement.Code != pgerrcode.UndefinedTable {
 					t.Errorf("%s failed with SQLSTATE %s", label, statement.Code)
 				}
 				label += "!" + statement.Code
@@ -245,7 +248,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 		for _, refusal := range trip.Refused {
 			label := name(refusal.SQL)
 			x.refused = append(x.refused, label+"!"+string(refusal.Phase)+":"+refusal.Code)
-			if label != "routeRosterQuery" || refusal.Code != "42P01" {
+			if label != "routeRosterQuery" || refusal.Code != pgerrcode.UndefinedTable {
 				t.Errorf("unexpected statement refusal: %s", x.refused[len(x.refused)-1])
 			}
 			stage = append(stage, label)

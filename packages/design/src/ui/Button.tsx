@@ -4,6 +4,7 @@ import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
@@ -33,6 +34,11 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
 
 export { buttonLook };
 
+const WRAPS =
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+
+const WRAPS_OVER_A_NOTE = `${WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[calc(0.25rem-1px)]`;
+
 interface ShownReason {
   readonly id: string;
   readonly words: string;
@@ -42,7 +48,6 @@ export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly variant?: StandardButtonVariant;
   readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
@@ -53,6 +58,7 @@ export function PressButton({
   refused,
   pending = false,
   square,
+  wrap = false,
   type = "button",
   onClick,
   onKeyDown,
@@ -60,16 +66,21 @@ export function PressButton({
   title,
   children,
   ...props
-}: Omit<PressProps, "variant"> &
+}: PressProps &
   (
-    | { readonly square: true; readonly variant?: IconButtonVariant }
-    | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
+    | { readonly square: true; readonly variant?: IconButtonVariant; readonly wrap?: never }
+    | {
+        readonly square: false;
+        readonly variant?: ButtonVariant | TextVariant;
+        readonly wrap?: boolean | "over-a-note";
+      }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
   const held = pending || reason !== undefined;
   const nativeFocus = variant === "secondary-compact" || variant === "secondary-small";
+  const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
   const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
     <>
@@ -79,21 +90,20 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}
+        className={`${isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}${wrap ? ` ${wraps}` : ""}`}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            const form = type === "submit" ? event.currentTarget.form : null;
-            if (form !== null && !form.noValidate) form.reportValidity();
+            const { form, formNoValidate } = event.currentTarget;
+            if (type !== "submit" || form === null || formNoValidate) return;
+            if (Element.prototype.hasAttribute.call(form, "novalidate")) return;
+            HTMLFormElement.prototype.reportValidity.call(form);
             return;
           }
           onClick?.(event);
         }}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          if (event.repeat && event.key === "Enter") event.preventDefault();
-        }}
+        onKeyDown={pressOnce(onKeyDown)}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
       >
@@ -108,8 +118,12 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
-    | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
+export type ButtonProps = PressProps & { readonly children: string } & (
+    | {
+        readonly variant?: StandardButtonVariant;
+        readonly icon?: IconName;
+        readonly wrap?: boolean;
+      }
     | { readonly variant: OwnLookVariant; readonly icon?: never }
   );
 
