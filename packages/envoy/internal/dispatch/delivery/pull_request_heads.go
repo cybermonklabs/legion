@@ -875,7 +875,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	unread := due || keepsCut && !cut.cleared || head.FromEvent && wholeReadOf(ctx, head.Repo, head.Number).outcome == wholeReadTransient
-	if cut != nil && !cut.cleared && !keepsCut && !head.AttributionComplete && (applied || !clearedForID) {
+	if cut != nil && !cut.cleared && !keepsCut && !head.AttributionComplete {
 		stoodRead := false
 		if head.CheckedAt != nil {
 			if err := tx.QueryRow(ctx, `select checked_at is not null from pull_request_heads where repo = $1 and number = $2`,
