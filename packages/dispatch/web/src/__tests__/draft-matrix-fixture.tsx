@@ -7,6 +7,7 @@ import { type ReactNode, useEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import type {
   Actor,
   Agent,
@@ -243,10 +244,12 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
   };
 }
 
+const NO_RETRY = {
+  defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+};
+
 export function newQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  return new QueryClient(NO_RETRY);
 }
 
 const READER_LOGIN = "alice";
@@ -345,7 +348,7 @@ export async function openMarginThread(user: UserEvent, id: string): Promise<voi
 }
 
 export function marginClient(comments: readonly Comment[]): QueryClient {
-  const queryClient = newQueryClient();
+  const queryClient = new DispatchQueryClient(NO_RETRY);
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
