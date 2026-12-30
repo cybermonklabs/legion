@@ -463,17 +463,25 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
 		if cred.Recipient != nil {
-			if err := s.checkManagedRecipient(ctx, in.PodToken, claims, cred.Issuer, cred.Subject, cred.Operator, cred.PodUID, cred.Recipient); err != nil {
+			assigned, err := s.checkManagedRecipient(ctx, in.PodToken, claims, cred.Issuer, cred.Subject, cred.Operator, cred.PodUID, cred.Recipient)
+			if err != nil {
 				return Enrollment{}, err
 			}
 			in.recipient = cred.Recipient
 			in.SessionID = &cred.Recipient.Session
-			if cred.Recipient.IsEngineering() {
+			switch {
+			case cred.Recipient.IsEngineering():
 				if cred.Operator != nil || len(in.Projects) != 0 || in.Slot != "" {
 					return Enrollment{}, podperson.ErrManagedPodUnverified
 				}
-			} else {
+			case assigned.Session != "" && assigned.Session == cred.Recipient.Session:
 				in.personPod = personPodForSession
+			default:
+				name, err := personPodSessionName(claims.PodUID)
+				if err != nil {
+					return Enrollment{}, err
+				}
+				in.SessionID, in.personPod = &name, personPodForUID
 			}
 		} else if s.podPersonLogin(cred) {
 			sandbox, born, err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot)
@@ -483,9 +491,9 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			if !born.IsZero() {
 				in.legacyBorn = &born
 			}
-			name := podperson.SessionName(claims.PodUID)
-			if !exchange.ValidPersonPodSession(name) || !contracts.ServiceSendTarget(name) {
-				return Enrollment{}, fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, claims.PodUID)
+			name, err := personPodSessionName(claims.PodUID)
+			if err != nil {
+				return Enrollment{}, err
 			}
 			if recorded := sandbox.Recorded(); exchange.ValidSession(recorded) {
 				in.SessionID, in.personPod = &recorded, personPodForSession
@@ -1134,7 +1142,7 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			return Renewal{}, err
 		}
 		if managed.recipient != nil {
-			podErr = s.checkManagedRecipient(ctx, podToken, claims, managed.issuer, managed.subject, managed.operator, managed.uid, managed.recipient)
+			_, podErr = s.checkManagedRecipient(ctx, podToken, claims, managed.issuer, managed.subject, managed.operator, managed.uid, managed.recipient)
 		} else if s.Persons.Rostered(claims.Issuer, claims.Subject) {
 			podOwner, podErr = s.Persons.PersonOfOrdinaryPod(ctx, podToken, claims)
 			podChecked = true
@@ -1270,7 +1278,7 @@ func (s *Service) VerifyRecipient(ctx context.Context, enrollmentID, token strin
 	if err != nil {
 		return true, podperson.ErrManagedPodUnverified
 	}
-	err = s.checkManagedRecipient(ctx, token, claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient)
+	_, err = s.checkManagedRecipient(ctx, token, claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient)
 	if errors.Is(err, podperson.ErrPodGone) {
 		return true, podperson.ErrManagedPodUnverified
 	}
@@ -1282,18 +1290,26 @@ func (s *Service) matchesManagedRecipient(claims identity.PodClaims, issuer, sub
 		claims.PodUID == uid && held.PodUID == uid && held.Owner == loginOperator(operator)
 }
 
-func (s *Service) checkManagedRecipient(ctx context.Context, token string, claims identity.PodClaims, issuer, subject, operator *string, uid string, held *podperson.Recipient) error {
+func (s *Service) checkManagedRecipient(ctx context.Context, token string, claims identity.PodClaims, issuer, subject, operator *string, uid string, held *podperson.Recipient) (identity.SandboxAssignment, error) {
 	if token == "" || !s.matchesManagedRecipient(claims, issuer, subject, operator, uid, held) {
-		return podperson.ErrManagedPodUnverified
+		return identity.SandboxAssignment{}, podperson.ErrManagedPodUnverified
 	}
-	current, err := s.Persons.ManagedRecipient(ctx, token, claims)
+	current, assigned, err := s.Persons.ManagedRecipientAssignment(ctx, token, claims)
 	if err != nil {
-		return err
+		return identity.SandboxAssignment{}, err
 	}
 	if !sameRecipient(current, held) {
-		return podperson.ErrManagedPodUnverified
+		return identity.SandboxAssignment{}, podperson.ErrManagedPodUnverified
 	}
-	return nil
+	return assigned, nil
+}
+
+func personPodSessionName(podUID string) (string, error) {
+	name := podperson.SessionName(podUID)
+	if !exchange.ValidPersonPodSession(name) || !contracts.ServiceSendTarget(name) {
+		return "", fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, podUID)
+	}
+	return name, nil
 }
 
 func podTokenRatcheted(ctx context.Context, tx pgx.Tx, podUID string) (bool, error) {
