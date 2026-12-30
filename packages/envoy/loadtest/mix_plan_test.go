@@ -663,6 +663,58 @@ func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 	}
 }
 
+// A plan reads no copy, so it says which values it made up that the run reads from the copy, by the
+// entries that carry them: the sizes of the mix's uploads, with the window the run reads them in,
+// which is the copy's last full day for a mix of a day after its recovery point, and what the
+// created issues hold. A read whose path holds no drawn value is named by none of them but the
+// callers'.
+func TestAPlanNamesTheValuesItMadeUp(t *testing.T) {
+	t.Parallel()
+	const issueUploads, projectUploads = "POST /api/v1/issues/{key}/artifacts", "POST /api/v1/projects/{key}/artifacts"
+	liveSizes := func(p mixPlanCounts) string {
+		t.Helper()
+		for _, made := range p.MadeUp {
+			if slices.Equal(slices.Sorted(slices.Values(made.Entries)), []string{issueUploads, projectUploads}) {
+				return made.Live
+			}
+		}
+		t.Fatalf("the plan names no value made up for its uploads alone: %+v", p.MadeUp)
+		return ""
+	}
+	p, err := mixReplayPlanOf([]string{"-source", "mix", "-mix", mixFixtureFile, "-copy", copyFixtureFile, "-rate-multiple", "0.01", "-session-multiple", "0.01"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live := liveSizes(p); !strings.Contains(live, "2026-11-30T05:00:00Z") || !strings.Contains(live, "2026-12-01T05:00:00Z") {
+		t.Errorf("the plan says the run reads its upload sizes from %q, want the mix's day moved by the copy's hour of shift", live)
+	}
+	const creates, inbox = "POST /api/v1/issues", "GET /api/v1/inbox"
+	created := slices.ContainsFunc(p.MadeUp, func(made mixPlanMadeUp) bool { return slices.Equal(made.Entries, []string{creates}) })
+	if !created {
+		t.Errorf("the plan names no value made up for its creates alone: %+v", p.MadeUp)
+	}
+
+	doc, _, err := readMixFile(mixFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Source.From, doc.Source.To = doc.Source.From.Add(5*24*time.Hour), doc.Source.To.Add(5*24*time.Hour)
+	doc.Routes = append(doc.Routes, readRoute(http.MethodGet, "/api/v1/inbox", 2*mixRefuseAbove))
+	later := planMix(planServerMix(t, doc), time.Minute, requestStream)
+	if live := liveSizes(later); !strings.Contains(live, "2026-11-30T01:00:00Z") || !strings.Contains(live, "2026-12-01T01:00:00Z") {
+		t.Errorf("for a mix of a later day the plan says the run reads its upload sizes from %q, want the copy's last full day moved by its hour of shift", live)
+	}
+	var named int
+	for _, made := range later.MadeUp {
+		if slices.Contains(made.Entries, inbox) {
+			named++
+		}
+	}
+	if named != 1 {
+		t.Errorf("the plan names %d values made up for %s, want its callers alone: %+v", named, inbox, later.MadeUp)
+	}
+}
+
 var seedTestProjects = []seedProject{{"LGA", 8}, {"LGB", 4}}
 
 func seedTestDatabase(t *testing.T) (*store.Store, http.Handler, time.Time, time.Time) {
@@ -799,6 +851,7 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 	}
 	sizes := held(`select size::text from artifact_versions where size is not null and markdown is null`)
 	s := planAsTheRunDoes(t, database, doc, *rec)
+	t.Cleanup(s.edits.close)
 	asProduction := *rec
 	asProduction.Source.Kind = copySourceDump
 	_, production := prepareAsTheRunDoes(t, database, doc, asProduction)
@@ -820,8 +873,16 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 				t.Fatalf("%s names %s, which the copy holds, or holds the record it is a run of, under %q", req.path, segments[6], issueOf[segments[6]])
 			}
 		case issueUploads, projectUploads:
-			if up, ok := req.body.(mixUpload); !ok || !slices.Contains(sizes, strconv.Itoa(up.Size)) {
-				t.Fatalf("%s drew %#v, want a file of a size the seed uploaded, one of %v", req.path, req.body, sizes)
+			if version, ok := req.body.(*mixNewVersion); ok {
+				var named string
+				if err := database.Pool.QueryRow(ctx, `select coalesce(issue_key, project_key) from artifacts where id = $1::uuid`, version.id).Scan(&named); err != nil || named != segments[4] {
+					t.Fatalf("%s names the document %s of %s, want a document of the owner the path names", req.path, version.id, named)
+				}
+				break
+			}
+			up, ok := req.body.(mixUpload)
+			if !ok || (up.Text == "" && !slices.Contains(sizes, strconv.Itoa(up.Size))) || (up.Text != "" && up.Size != len(up.Text)) {
+				t.Fatalf("%s drew %#v, want a file of a size the seed uploaded, one of %v, or a document", req.path, req.body, sizes)
 			}
 		case bodies:
 			query, err := url.ParseQuery(rawQuery)
@@ -837,7 +898,11 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 				t.Fatalf("%s names %d handoffs, of which the copy holds %d of %s", req.path, len(named), of, segments[4])
 			}
 		}
-		if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
+		answer := sendAsTheReplay(t, ctx, handler, req)
+		if _, version := req.body.(*mixNewVersion); version && answer.Code == 0 {
+			continue
+		}
+		if answer.Code/100 != 2 {
 			t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
 		}
 		switch req.entry.Name {

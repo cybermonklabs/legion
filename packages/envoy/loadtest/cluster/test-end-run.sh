@@ -293,7 +293,7 @@ part_named_derive() {
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$tmp/root-named-derive FAKE_FAST_SLEEP='300 70 30 10'
   scratch_env "$(scratch_full hyper1)"
-  LOADTEST_RUN_NAME=own7 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" --prepared "$prep" --instance-part hyper1 \
+  LOADTEST_RUN_NAME=own7 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" --prepared "$prep" --public-projects "$public_projects" --instance-part hyper1 \
     --delete-after "$(delete_after 30)" "${tool_args[@]}" --shapes n4-48 --prod-address "$cloudsql_prod_addr"
   ((RC == 0)) || fail "derive under a name of its own exited $RC: $(cat "$tmp/out")"
   named_calls_hold derive

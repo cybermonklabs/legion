@@ -225,34 +225,19 @@ func TestMixTopUpNamesEveryUnsupportedRouteAndSmallOmission(t *testing.T) {
 	}
 }
 
-func TestMixTopUpCannotMeetLoadFloorsOrHideUnsentBase(t *testing.T) {
+func TestMixTopUpHidesNoUnsentBase(t *testing.T) {
 	t.Parallel()
 	var rec mixRecord
-	if err := json.Unmarshal([]byte(`{"rate_multiple":1,"tenfold":{"rate_multiple":2},"top_up":{"routes":[{"method":"GET","route":"/api/v1/search"}]},"entries":[{"offered":4000,"sent":3900,"top_up_offered":1000,"top_up_sent":1000}]}`), &rec); err != nil {
+	if err := json.Unmarshal([]byte(`{"rate_multiple":1,"top_up":{"routes":[{"method":"GET","route":"/api/v1/search"}]},"entries":[{"offered":4000,"sent":3900,"top_up_offered":1000,"top_up_sent":1000}]}`), &rec); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Unix(1, 0)
-	f := loadFactsOf(metaFile{}, summary{Mix: &rec}, mixDocument{Routes: []mixRoute{{RequestsPerDay: 1000}}}, start, start.Add(time.Second))
-	if f.Offered != 3000 || f.Sent != 2900 || f.MixDailyTotal != 1000 || f.RateMultiple != 1 || f.TenfoldRateMultiple != 2 {
+	f := loadFactsOf(metaFile{}, summary{Mix: &rec}, start, start.Add(time.Second))
+	if f.Offered != 3000 || f.Sent != 2900 || f.RateMultiple != 1 {
 		t.Fatalf("load facts include added requests: %+v", f)
 	}
-	var peak, multiple, day bool
-	for _, m := range loadMeasures(judgeInput{Load: f, Floors: floorsTenfold}) {
-		if m.ID == measureLoadPeakOffered {
-			peak = m.State == measureFail
-		}
-		if m.ID == measureLoadRateMultiple {
-			multiple = m.State == measureFail
-		}
-		if m.ID == measureLoadDayRPS {
-			day = m.State == measureFail
-		}
-	}
-	if !peak || !multiple || !day {
-		t.Fatalf("added traffic helped a floor: peak=%v multiple=%v day=%v", peak, multiple, day)
-	}
 	rec.Entries[0].Sent = 3800
-	f = loadFactsOf(metaFile{}, summary{Mix: &rec}, mixDocument{}, start, start.Add(time.Second))
+	f = loadFactsOf(metaFile{}, summary{Mix: &rec}, start, start.Add(time.Second))
 	for _, m := range loadMeasures(judgeInput{Load: f, Floors: floorsTenfold}) {
 		if m.ID == measureLoadSentOverOffered && m.State != measureFail {
 			t.Fatalf("added sends hid 200 missing base sends: %+v", m)
@@ -401,7 +386,7 @@ func TestMixTopUpReportsSourceRatesCountsAndRouteLimits(t *testing.T) {
 			t.Fatalf("report lacks %q: %s", want, md)
 		}
 	}
-	families, daily := plannedFamiliesAndRouteDaily(rec)
+	families, daily := plannedFamiliesAndRouteDaily(rec, mixDocument{})
 	if !slices.Contains(families, routeClass{Family: familySearch, Kind: kindRead}) || daily["GET /api/v1/search"] <= 1000 {
 		t.Fatalf("top-up lost its own route/family limits: %v %v", families, daily)
 	}

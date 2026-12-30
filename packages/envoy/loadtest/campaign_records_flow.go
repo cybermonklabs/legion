@@ -183,7 +183,7 @@ func (c *campaign) readCatalogSnapshot(ctx context.Context, source, name string)
 	return store.object(ctx, &http.Client{Timeout: campaignStoreTimeout}, c.storage, tokens, store.snapshots()+name)
 }
 
-var campaignFileFlags = []string{"--mix", "--mix-top-up", "--search-profile", "--schedule", "--reuse-copy", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
+var campaignFileFlags = []string{"--mix", "--phase-mix", "--mix-top-up", "--search-profile", "--schedule", "--reuse-copy", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
 	"--embed-sample", "--legion-sample", "--file-store-sample", "--github-fake-graphql-costs", "--webhook-rates", "--background-base", "--hot-set-relations", "--graph-kinds",
 	"--embed-query-delays", "--before-multiply-sql", "--neighbour-profile", "--neighbour-schema", "--instance-file", "--command-file", "--check-input", "--mark-sql", "--guard-sql",
 	"--seed-manifest", "--prepare-record", "--production-flags", "--public-projects", "--ci-backfill-check"}
