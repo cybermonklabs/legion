@@ -396,6 +396,8 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	seedExec(t, w.db, "more comments than one read holds", `insert into comments (id, issue_key, author, body, created_at)
 		select gen_random_uuid(), $1, '{"kind":"user","id":"bob@d.example"}', 'Remark ' || n || '.', now() - (100 - n) * interval '1 minute'
 		from generate_series(1, 52) n`, issue)
+	seedExec(t, w.db, "more people than one page lists", `insert into people (email, name)
+		select 'crew' || n || '@d.example', 'Crew member ' || n from generate_series(1, 210) n`)
 	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "repaint", Line: "do"}, "")
 	requireCommandStatus(t, "start a command-bar run", res, http.StatusCreated)
 	planner := w.server.changePlanner(ctx)
@@ -412,6 +414,17 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	told, err := work.Text(ctx, issue)
 	if err != nil || !strings.HasPrefix(told, "\ncomment by "+commandWitnessBob+": Remark 52.") || !strings.Contains(told, "Remark 3.") || strings.Contains(told, "Remark 2.") {
 		t.Fatalf("the issue's text is %q, %v; want its newest 50 comments, the newest first", told, err)
+	}
+	people, err := work.People(ctx)
+	named := slices.IndexFunc(people, func(person changeplan.Person) bool {
+		return person.Email == "crew7@d.example" && person.Name == "Crew member 7"
+	})
+	var everyone int
+	if err := w.db.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&everyone); err != nil {
+		t.Fatal(err)
+	}
+	if err != nil || len(people) != everyone || everyone <= MaxListLimit || named < 0 {
+		t.Fatalf("read %d people, %v, crew7 at %d; want all %d with their names", len(people), err, named, everyone)
 	}
 
 	if _, err := work.Closest(ctx, commandWitnessProject, "hull paint"); err != nil {

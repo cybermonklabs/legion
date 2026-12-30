@@ -238,21 +238,25 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 }
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
-	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
-		return nil, refusal
-	}
-	directory, err := w.a.s.peopleDirectory(ctx)
-	if err != nil {
-		return nil, err
-	}
-	people := make([]changeplan.Person, len(directory))
-	for i, person := range directory {
-		people[i].Email = person.Email
-		if person.Name != nil {
-			people[i].Name = *person.Name
+	var people []changeplan.Person
+	for {
+		var answer page[dispatchUser]
+		listed, err := w.read(ctx, "/api/v2/users",
+			url.Values{"limit": {strconv.Itoa(MaxListLimit)}, "offset": {strconv.Itoa(len(people))}}, &answer)
+		if err != nil || !listed {
+			return people, err
+		}
+		for _, user := range answer.Items {
+			person := changeplan.Person{Email: user.Login}
+			if user.Name != nil {
+				person.Name = *user.Name
+			}
+			people = append(people, person)
+		}
+		if len(answer.Items) == 0 || len(people) >= answer.Total {
+			return people, nil
 		}
 	}
-	return people, nil
 }
 
 func (w *changeWork) Projects(ctx context.Context) ([]string, error) {

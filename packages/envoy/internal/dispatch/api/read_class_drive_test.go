@@ -172,7 +172,7 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+merge_bot_merges\b`)},
 	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
 	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
-	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
+	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email,\s*name\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people":              {target: "/api/v1/people", statement: statementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people/{login}/nodes": {target: "/api/v1/people/$person/nodes",
 		statement: statementOf(`\bjoin\s+comments\s+c\s+on\s+h\.from_kind\b`)},

@@ -3,6 +3,10 @@
   "properties": {
     "login": {
       "type": "string"
+    },
+    "name": {
+      "description": "The name the person's sign-in gave, as GET /api/v1/people answers it. Absent until a sign-in supplies a name claim, and from a Dispatch older than the field.",
+      "type": "string"
     }
   },
   "required": [
