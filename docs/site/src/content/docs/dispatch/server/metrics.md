@@ -95,7 +95,10 @@ Use each process's `read_at` and warnings to distinguish an old retained size fr
 
 [`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's `created_at` to the moment the outbox reads that a send of the event reached its destination.
 `created_at` is the start of the transaction that wrote the event, so the time that transaction took to commit is in the measure.
-Its label `destination` names the kind: `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward` or `role_kept`.
+Its label `destination` names the kind: `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward`, `role_kept` or `other` (a destination the outbox has not classified).
+Only a recognised agent-session subject counts as `session`; supported Dispatch session-copy forms are normalised before owner-topic classification.
+Other subjects under `notifications.dispatch.` count as `owner_topic`, or as `task_dependency` if they end in `.workflow.task.dependency_changed`.
+A plain subject outside those families that names no recognised agent session counts as `other`, without changing how the outbox sends or settles it.
 A send to a topic, a session or a dependent issue whose answer the outbox never reads, because the batch was canceled first, adds no observation; its retry adds its own.
 A role send that is still out when the batch ends is timed when its answer comes.
 A failed send adds no observation, with two exceptions, which are timed and then sent again: a forward to a role's holder that the stream stored too late, and a kept copy whose handover to a new holder failed.
