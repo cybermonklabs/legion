@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -743,6 +744,25 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	process := newTurnProcess(t, database, "turn-commits", defaultTurnLimits)
+	failedCommit := func(code, fails string) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			tx, err := process.pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `create temporary table turn_fails (key int) on commit drop;
+				create function pg_temp.turn_fails() returns trigger language plpgsql as $$ begin `+fails+` return null; end $$;
+				create constraint trigger turn_fails after insert on turn_fails deferrable initially deferred
+					for each row execute function pg_temp.turn_fails();
+				insert into turn_fails values (1)`); err != nil {
+				return err
+			}
+			if err := tx.Commit(ctx); !ReadSQLState(err).Is(code) {
+				return fmt.Errorf("the commit answered %v, want the code %s", err, code)
+			}
+			return nil
+		}
+	}
 	for _, step := range []struct {
 		name    string
 		limited bool
@@ -786,6 +806,9 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			}
 			return nil
 		}},
+		{"a commit that the code of a trigger refuses", true, failedCommit(pgerrcode.RaiseException, `raise exception 'refused';`)},
+		{"a commit that the database may have stored before its fault", false, failedCommit(pgerrcode.InternalError, `raise exception 'a fault' using errcode = 'internal_error';`)},
+		{"a commit whose session the database ended", false, failedCommit(pgerrcode.AdminShutdown, `perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(10);`)},
 		{"a commit", false, func(ctx context.Context) error {
 			tx, err := process.pool.Begin(ctx)
 			return errors.Join(err, tx.Commit(ctx))
