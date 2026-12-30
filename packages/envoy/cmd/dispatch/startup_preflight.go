@@ -95,7 +95,7 @@ func prepareStartup(build buildOptions) *startupState {
 	}
 
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	ctx, cancelCtx := context.WithCancel(signals)
+	ctx, cancelWork := context.WithCancelCause(context.Background())
 	state := &startupState{
 		env:             env,
 		boot:            boot,
@@ -111,6 +111,7 @@ func prepareStartup(build buildOptions) *startupState {
 		serveFailure:    build.serveFailure,
 		holdStop:        build.holdStop,
 		ctx:             ctx,
+		cancelWork:      cancelWork,
 		runner:          runner,
 		leaseCallers:    leaseCallers,
 		leases:          leases,
@@ -122,7 +123,7 @@ func prepareStartup(build buildOptions) *startupState {
 	state.cancel = func() {
 		state.lines.Begin()
 		state.holdStopForSignal()
-		cancelCtx()
+		state.stopWork()
 	}
 	return state
 }
