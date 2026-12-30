@@ -1,3 +1,4 @@
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { ApiError, api, apiErrorMessage } from "../../api/client";
@@ -5,9 +6,7 @@ import { CopyButton } from "../../components/CopyButton";
 import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsFieldLabel, settingsMonoInput } from "./classes";
 
 export function PasskeyLinkForm(): ReactNode {
   const queryClient = useQueryClient();
@@ -46,23 +45,25 @@ export function PasskeyLinkForm(): ReactNode {
           });
         }}
       >
-        <label className={`min-w-0 flex-1 basis-48 ${settingsFieldLabel}`}>
-          Invited email
-          <input
-            className={settingsMonoInput}
-            onChange={(event) => setEmail(event.target.value)}
-            type="email"
-            value={email}
-            {...heldField(link.isPending)}
-          />
-        </label>
-        <button
-          className={secondaryButtonCompact}
-          aria-disabled={link.isPending || address === "" || undefined}
+        <div className="min-w-0 flex-1 basis-48">
+          <Field label="Invited email">
+            <Input
+              {...heldField(link.isPending)}
+              mono
+              onChange={(event) => setEmail(event.target.value)}
+              type="email"
+              value={email}
+            />
+          </Field>
+        </div>
+        <Button
+          pending={link.isPending}
+          refused={address === "" ? "Enter the invited email first." : undefined}
           type="submit"
+          variant="secondary-compact"
         >
           Create Passkey Link
-        </button>
+        </Button>
       </form>
       {link.unanswered !== undefined ? (
         <p className="mt-4 text-sm" role="status">
@@ -97,9 +98,9 @@ export function PasskeyLinkForm(): ReactNode {
             >
               Copy
             </CopyButton>
-            <button className={secondaryButtonCompact} onClick={close} type="button">
+            <Button onClick={close} variant="secondary-compact">
               Close
-            </button>
+            </Button>
           </div>
         </div>
       )}

@@ -1,10 +1,10 @@
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { secondaryButton } from "../../theme/shell-classes";
 import { CeremonyAlert } from "./CeremonyAlert";
 import { type CeremonyRefusal, ceremonyRefusal } from "./refusals";
 import { passkeySignedIn } from "./signed-in";
@@ -40,9 +40,9 @@ export function PasskeySignIn(): ReactNode {
   };
   return (
     <div>
-      <button className={secondaryButton} {...heldPress(pending, press)} type="button">
+      <Button onClick={heldPress(pending, press).onClick} pending={pending} variant="secondary">
         {pending ? "Signing in…" : "Sign in with a passkey"}
-      </button>
+      </Button>
       {refusal === undefined ? null : (
         <CeremonyAlert refusal={refusal} onRetry={press} retrying={pending} />
       )}

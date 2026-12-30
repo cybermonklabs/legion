@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -19,13 +20,9 @@ export function CeremonyAlert({
     <div className="mt-4 space-y-3">
       <QueryError message={refusal.message} />
       {refusal.retry && onRetry !== undefined ? (
-        <button
-          className={`text-sm underline ${linkText}`}
-          {...heldPress(retrying, onRetry)}
-          type="button"
-        >
+        <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying} variant="link">
           Try again
-        </button>
+        </Button>
       ) : null}
       {refusal.signIn ? (
         <Link className={`block text-sm underline ${linkText}`} to="/">

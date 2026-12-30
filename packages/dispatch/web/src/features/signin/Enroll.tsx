@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -5,11 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { CeremonyAlert } from "./CeremonyAlert";
 import { type CeremonyRefusal, ceremonyRefusal } from "./refusals";
@@ -121,13 +118,15 @@ export function Enroll(): ReactNode {
           Create a passkey for <strong>{check.email}</strong>.
         </p>
         {refusal?.retry === false ? null : (
-          <button
-            className={`mt-8 rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-            {...heldPress(creating, press)}
-            type="button"
-          >
-            {creating ? "Creating the passkey…" : "Create a passkey"}
-          </button>
+          <div className="mt-8">
+            <Button
+              onClick={heldPress(creating, press).onClick}
+              pending={creating}
+              variant="primary"
+            >
+              {creating ? "Creating the passkey…" : "Create a passkey"}
+            </Button>
+          </div>
         )}
         {refusal === undefined ? null : (
           <CeremonyAlert refusal={refusal} onRetry={press} retrying={creating} />
