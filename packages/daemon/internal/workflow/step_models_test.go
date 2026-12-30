@@ -129,9 +129,13 @@ func TestAFactAsksOnlyItsOwnIssuesAgentsForTheirCalls(t *testing.T) {
 	} {
 		var asked []claim.Token
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+		engine.cfg.ReadTotals = func(_ string, discover FactAgents) *FactTotals {
+			agents, err := discover(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
 			asked = append(asked, agents...)
-			return nil, nil
+			return nil
 		}
 		engine.ReadFact(t.Context(), testpg.ForProject(pool), fact)
 		if !slices.Equal(asked, want) {
@@ -182,11 +186,11 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			reads:  FactReads{key(1): *read(2, calls(modelA, 3))},
 			want:   []launchSpan{{setModel: modelA, start: fromZero, end: &read(2, calls(modelA, 3)).Totals}},
 			finals: []bool{false}},
-		{name: "a live launch's end is the newer kept read",
+		{name: "a live launch's end uses the fact's sample even with a later launch observation",
 			began:  record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now:    record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{{Generation: 2, Newest: read(5, calls(modelA, 4))}}},
 			reads:  FactReads{key(2): *read(4, calls(modelA, 3))},
-			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(5, calls(modelA, 4)).Totals}},
+			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(4, calls(modelA, 3)).Totals}},
 			finals: []bool{false}},
 		{name: "a live launch the fact did not read has no end",
 			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
@@ -255,7 +259,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			finals: []bool{true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads, nil)
+			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads, nil, time.Unix(10, 0))
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("stepSpans = %+v, want %+v", got, tc.want)
 			}
@@ -309,7 +313,7 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 			spans: []launchSpan{awaited[0], {start: totals(2), end: totals(1)}}, awaits: awaits},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			count, kept := lateCountOf("LEGION-208", tc.write, tc.spans, tc.awaits)
+			count, kept := lateCountOf("LEGION-208", tc.write, tc.spans, tc.awaits, 0, nil)
 			if kept != tc.kept {
 				t.Fatalf("lateCountOf kept = %t, want %t", kept, tc.kept)
 			}
@@ -381,7 +385,8 @@ func lateCountFixture() record.LateCount {
 			{SetModel: modelA, Start: fromZero},
 			{SetModel: modelA, Start: fromZero},
 		},
-		Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}, {Span: 1, Generation: 3}},
+		Awaits:      []record.AwaitedEnd{{Span: 0, Generation: 2}, {Span: 1, Generation: 3}},
+		EndBoundary: time.Unix(2, 0),
 	}
 }
 
@@ -394,7 +399,7 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	count.Spans = count.Spans[:1]
 	count.Awaits = count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
+	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2)), At: count.EndBoundary}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
 			return err
@@ -438,7 +443,7 @@ func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
+	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2)), At: count.EndBoundary}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
 			return err
@@ -496,7 +501,7 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().KeepLateCount(t.Context(), tx, count) })
 	for generation, callsN := range []uint64{2, 3} {
 		key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: uint64(generation + 2)}
-		final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, callsN))}
+		final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, callsN)), At: count.EndBoundary}
 		seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().KeepFinal(t.Context(), tx, key, final, "") })
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.CountLateFinal(ctx, tx)
@@ -541,7 +546,7 @@ func TestAnUnavailableFinalEndsTheLateCountWhileAnotherFinalIsMissing(t *testing
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
 			return err
 		}
-		return record.NewStore().KeepFinal(t.Context(), tx, key, record.LaunchRead{Totals: unavailableAccounting(t)}, "")
+		return record.NewStore().KeepFinal(t.Context(), tx, key, record.LaunchRead{Totals: unavailableAccounting(t), At: count.EndBoundary}, "")
 	})
 	if err := store.Transact(t.Context(), pool, engine.CountLateFinal); err != nil {
 		t.Fatal(err)
@@ -578,11 +583,11 @@ func TestStepRecordDistinguishesUnavailableModelCallsFromMeasuredZero(t *testing
 			run.StartTotals = &record.StartTotals{Generation: 1, FromZero: 2}
 			logged := &testlog.Buffer{}
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-			engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
+			engine.cfg.ReadTotals = func(string, FactAgents) *FactTotals { return nil }
 			key := record.LaunchKey{Claim: agent, Generation: 2}
 			write := record.StepRecord{ID: run.Kept.ID, Agent: string(agent)}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := record.NewStore().KeepFinal(ctx, tx, key, record.LaunchRead{Totals: tc.totals}, ""); err != nil {
+				if err := record.NewStore().KeepFinal(ctx, tx, key, record.LaunchRead{Totals: tc.totals, At: time.Unix(1, 0)}, ""); err != nil {
 					return err
 				}
 				return engine.writeCounts(ctx, tx, run, 0, &write)
@@ -625,8 +630,8 @@ func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	kept := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	repeated := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 5))}
+	kept := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2)), At: count.EndBoundary}
+	repeated := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 5)), At: count.EndBoundary}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
 			return err
@@ -665,7 +670,7 @@ func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelB, calls(modelB, 2))}
+	final := record.LaunchRead{Totals: *totalsOf(modelB, calls(modelB, 2)), At: count.EndBoundary}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
 			return err
@@ -690,7 +695,7 @@ func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
+	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2)), At: count.EndBoundary}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
 			return err
@@ -715,7 +720,7 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	pool := migratedPool(t)
 	logged := &testlog.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-	engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
+	engine.cfg.ReadTotals = func(string, FactAgents) *FactTotals { return nil }
 	stale := lateCountFixture()
 	stale.Spans, stale.Awaits = stale.Spans[:1], stale.Awaits[:1]
 	seedAt(t, pool, record.Issue{Key: stale.Issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

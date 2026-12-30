@@ -4,12 +4,37 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+func TestBoundaryCheckedAwaitsRequireABoundaryAwareReader(t *testing.T) {
+	want := []AwaitedEnd{{Span: 0, Generation: 2}}
+	count := LateCount{Awaits: want, EndBoundary: time.Unix(10, 0).UTC()}
+	encoded, err := json.Marshal(count)
+	must(t, err)
+	var legacy struct {
+		Awaits []AwaitedEnd `json:"awaits"`
+	}
+	must(t, json.Unmarshal(encoded, &legacy))
+	if len(legacy.Awaits) != 0 {
+		t.Fatalf("the old reader can consume %+v without the end boundary", legacy.Awaits)
+	}
+	var current LateCount
+	must(t, json.Unmarshal(encoded, &current))
+	if !current.EndBoundary.Equal(count.EndBoundary) || !reflect.DeepEqual(current.Awaits, want) {
+		t.Fatalf("decoded boundary and awaits = %v, %+v, want %v, %+v", current.EndBoundary, current.Awaits, count.EndBoundary, want)
+	}
+	var old LateCount
+	must(t, json.Unmarshal([]byte(`{"awaits":[{"span":0,"generation":2}]}`), &old))
+	if !old.EndBoundary.IsZero() || !reflect.DeepEqual(old.Awaits, want) {
+		t.Fatalf("decoded old boundary and awaits = %v, %+v, want zero time and %+v", old.EndBoundary, old.Awaits, want)
+	}
+}
 
 func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 	t.Parallel()

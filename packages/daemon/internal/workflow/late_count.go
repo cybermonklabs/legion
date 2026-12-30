@@ -9,7 +9,54 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+func (e *Engine) keepLateStart(ctx context.Context, tx pgx.Tx, ref record.StepRef, id string, key record.LaunchKey, read *record.LaunchRead) (bool, error) {
+	count, ok, err := e.store.LateCountOfRun(ctx, tx, e.cfg.Project, ref, id, key.Claim)
+	if err != nil || !ok || count.StartGeneration != key.Generation {
+		return false, err
+	}
+	span := &count.Spans[0]
+	if read == nil || (count.EndReadAt != nil && !readFollows(*read, record.LaunchRead{Totals: *span.End, At: *count.EndReadAt})) {
+		return false, e.store.DropLateCount(ctx, tx, id)
+	}
+	count.StartGeneration = 0
+	count.StartReadAt = read.At
+	span.Start = &read.Totals
+	if span.SetModel == "" {
+		span.SetModel = read.Totals.SetModel
+	}
+	return true, e.store.KeepLateCount(ctx, tx, count)
+}
+
+func (e *Engine) keepLateEnd(ctx context.Context, tx pgx.Tx, ref record.StepRef, id string, key record.LaunchKey, read *record.LaunchRead) (bool, error) {
+	count, ok, err := e.store.LateCountOfRun(ctx, tx, e.cfg.Project, ref, id, key.Claim)
+	if err != nil || !ok || count.AwaitRead == nil || count.AwaitRead.Generation != key.Generation {
+		return false, err
+	}
+	awaited := *count.AwaitRead
+	count.AwaitRead = nil
+	if read == nil {
+		count.Awaits = append(count.Awaits, awaited)
+		return true, e.store.KeepLateCount(ctx, tx, count)
+	}
+	span := &count.Spans[awaited.Span]
+	if span.Start != nil && !readFollows(record.LaunchRead{Totals: *span.Start, At: count.StartReadAt}, *read) {
+		return false, e.store.DropLateCount(ctx, tx, id)
+	}
+	if count.StartGeneration == key.Generation {
+		count.EndReadAt = &read.At
+	}
+	span.End = &read.Totals
+	if read.Totals.SetModel != "" {
+		span.SetModel = read.Totals.SetModel
+	}
+	count.SetModelWritten = false
+	e.logUsedRead(ctx, stepRead{step: id, issue: ref.Issue(), place: ref.Place(),
+		startedAt: count.StartedAt, side: "end", key: key, read: *read, endedBy: count.EndedBy})
+	return true, e.store.KeepLateCount(ctx, tx, count)
+}
 
 const LateCountLine = "workflow: a step's record counts the final totals of a launch kept after its end"
 
@@ -81,6 +128,10 @@ func (e *Engine) applyCommittedFinals(ctx context.Context, tx pgx.Tx, count reco
 			continue
 		}
 		span := &spans[awaited.Span]
+		if count.EndBoundary.IsZero() || !launch.Final.FinalCovers(count.EndBoundary) {
+			span.end = &shimwire.Totals{Unavailable: true}
+			continue
+		}
 		final := launch.Final.Totals
 		span.end = &final
 		if final.SetModel != "" {
@@ -109,18 +160,22 @@ func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.L
 	if err := e.enqueue(ctx, tx, count.Issue, write); err != nil {
 		return false, "", err
 	}
-	e.logOnCommit(ctx, LateCountLine, "issue", count.Issue, "step", write.ID, "agent", count.Record.Agent)
+	if len(count.Awaits) != 0 {
+		e.logOnCommit(ctx, LateCountLine, "issue", count.Issue, "step", write.ID, "agent", count.Record.Agent)
+	}
 	return true, "", nil
 }
 
-func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awaits []record.AwaitedEnd) (record.LateCount, bool) {
-	if write.Answers != nil || len(awaits) == 0 {
+func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awaits []record.AwaitedEnd,
+	startGeneration uint64, awaitRead *record.AwaitedEnd,
+) (record.LateCount, bool) {
+	if write.Answers != nil || (len(awaits) == 0 && awaitRead == nil && startGeneration == 0) {
 		return record.LateCount{}, false
 	}
 	open := 0
 	counted := make([]record.CountSpan, len(spans))
 	for i, span := range spans {
-		if span.start == nil {
+		if span.start == nil && (i != 0 || startGeneration == 0) {
 			return record.LateCount{}, false
 		}
 		if span.end == nil {
@@ -128,26 +183,36 @@ func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awai
 		}
 		counted[i] = record.CountSpan{SetModel: span.setModel, Start: span.start, End: span.end}
 	}
-	if open != len(awaits) {
-		return record.LateCount{}, false
+	if awaitRead != nil {
+		open--
 	}
-	if keepingPointless(spans) {
+	if open != len(awaits) || countsUnavailable(spans) || keepingPointless(spans) {
 		return record.LateCount{}, false
 	}
 	return record.LateCount{
-		Issue: issue,
-		Record: record.StepRecord{ID: write.ID, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
-			Type: write.Type, Agent: write.Agent, Generation: write.Generation},
+		Issue:           issue,
+		Record:          modelAmendment(write),
 		Spans:           counted,
 		Awaits:          awaits,
 		SetModelWritten: write.SetModel != nil,
+		StartGeneration: startGeneration,
+		AwaitRead:       awaitRead,
 	}, true
+}
+
+func modelAmendment(write record.StepRecord) record.StepRecord {
+	return record.StepRecord{ID: write.ID, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
+		Type: write.Type, Agent: write.Agent, Generation: write.Generation}
 }
 
 func keepingPointless(spans []launchSpan) bool {
 	probe := make([]launchSpan, len(spans))
 	for i, span := range spans {
 		probe[i] = span
+		if probe[i].start == nil {
+			zero := &shimwire.Totals{}
+			probe[i].start, probe[i].end = zero, zero
+		}
 		if probe[i].end == nil {
 			probe[i].end = span.start
 		}
@@ -181,7 +246,8 @@ func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCo
 	if err != nil {
 		return err
 	}
-	if len(missing) > 0 && !countsUnavailable(spans) {
+	waiting := count.StartGeneration != 0 || count.AwaitRead != nil || len(missing) > 0
+	if waiting && !countsUnavailable(spans) {
 		if len(missing) == len(count.Awaits) {
 			return nil
 		}

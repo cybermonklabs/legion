@@ -80,7 +80,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 			<-ctx.Done()
 			return runtime.LaunchTotals{}, context.Cause(ctx)
 		})
-		t.Cleanup(walk.sup.finals.begin(ended))
+		t.Cleanup(walk.sup.finals.begin(ended, record.LaunchRead{}))
 		returned := walk.reads()
 		testwait.Receive(t, "the planner's read", read)
 		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
@@ -134,13 +134,13 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 			t.Fatal("the fact went on before the final totals that follow its refused read were kept")
 		default:
 		}
-		walk.sup.finals.begin(live)()
+		walk.sup.finals.begin(live, record.LaunchRead{})()
 		testwait.Receive(t, "the fact's read once the final totals were kept", returned)
 		walk.unbounded(t)
 	})
 	t.Run("a read refused after the final totals were kept goes on at once", func(t *testing.T) {
 		walk := newTotalsWalk(t, refused)
-		walk.sup.finals.begin(live)()
+		walk.sup.finals.begin(live, record.LaunchRead{})()
 		testwait.Receive(t, "the fact's read", walk.reads())
 		walk.unbounded(t)
 	})
@@ -154,7 +154,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		waiting := walk.waits()
 		returned := walk.reads()
 		testwait.Receive(t, "the fact's ask for the stream's mark", asked)
-		end := walk.sup.finals.begin(live)
+		end := walk.sup.finals.begin(live, record.LaunchRead{})
 		close(passed)
 		testwait.Receive(t, "the fact's wait for the final totals", waiting)
 		select {
@@ -198,7 +198,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		walk := newTotalsWalk(t, func(context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{Generation: 2}, nil
 		})
-		t.Cleanup(walk.sup.finals.begin(record.LaunchKey{Claim: "tester", Generation: 1}))
+		t.Cleanup(walk.sup.finals.begin(record.LaunchKey{Claim: "tester", Generation: 1}, record.LaunchRead{}))
 		testwait.Receive(t, "the fact's read while another claim's write is under way", walk.reads())
 		walk.unbounded(t)
 	})
@@ -270,7 +270,7 @@ func readTotalsFromReplacement(t *testing.T, walk *totalsWalk, reply shimwire.Mo
 	}
 	sampled := make(chan result, 1)
 	go func() {
-		reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+		reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner}, nil)
 		sampled <- result{reads, pending}
 	}()
 
@@ -333,7 +333,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 	sup.members.Store(totalsPlanner, &member{machine: machine})
 	conns := totalsConns{}
 	if read != nil {
-		conns[totalsPlanner] = totalsConn{read: read}
+		conns[totalsPlanner] = totalsConn{Conn: fake.NewConn(), read: read}
 	}
 	sup.deps.Conns = conns
 	walk := &totalsWalk{t: t, sup: sup, clock: &heldClock{}, logs: &syncBuffer{}, began: make(chan struct{}, 8)}
@@ -351,7 +351,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 func (walk *totalsWalk) reads() <-chan struct{} {
 	returned := make(chan struct{})
 	go func() {
-		walk.w.readTotals(walk.t.Context(), []claim.Token{totalsPlanner})
+		walk.w.readTotals(walk.t.Context(), []claim.Token{totalsPlanner}, nil)
 		close(returned)
 	}()
 	return returned

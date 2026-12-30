@@ -115,6 +115,8 @@ type Conn struct {
 	rpcTimeout     time.Duration
 	log            *slog.Logger
 	events         *eventQueue
+	firstReplyAt   time.Time
+	lastAnswerAt   time.Time
 
 	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 
@@ -138,6 +140,12 @@ type Conn struct {
 type pendingRequest struct {
 	answer     chan shimwire.Frame
 	deliveryID string
+}
+
+type modelTotalsReply struct {
+	shimwire.ModelTotalsResult
+	stableSince time.Time
+	observedAt  time.Time
 }
 
 type ackedPrompt struct {
@@ -425,6 +433,8 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsToken, answer.FrameType())
 }
 
+// ModelTotals reads the authenticated launch's totals and the interval that
+// the ordered stream proves they cover.
 func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 	if !c.modelTotals {
 		return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s: %w", c.claim, shimwire.TypeModelTotals, ErrNoModelTotals)
@@ -435,20 +445,28 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 		return runtime.LaunchTotals{}, err
 	}
 	switch answer := answer.(type) {
-	case shimwire.ModelTotalsResult:
+	case modelTotalsReply:
 		if err := answer.Validate(); err != nil {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
+		totals := runtime.LaunchTotals{Generation: c.generation, StableSince: answer.stableSince, ObservedAt: answer.observedAt}
 		if !answer.OK {
-			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
+			return totals, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
 		}
-		return runtime.LaunchTotals{Generation: c.generation, Totals: cutTotals(*answer.Totals)}, nil
+		totals.Totals = cutTotals(*answer.Totals)
+		return totals, nil
 	case shimwire.Response:
 		if !answer.Success {
 			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
 		}
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
+}
+
+func (c *Conn) markFirstReply() {
+	if c.firstReplyAt.IsZero() {
+		c.firstReplyAt = time.Now()
+	}
 }
 
 func cutTotals(totals shimwire.Totals) shimwire.Totals {
@@ -667,6 +685,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 				paneuser.CutAttrs("extension", event.ExtensionPath, "event", event.Event, "error", event.Error)...)...)
 		case "message_end":
 			if answered, ok := c.answeredBy(frame.JSON); ok {
+				c.lastAnswerAt = time.Now()
 				c.events.push(answered)
 			}
 		}
@@ -679,14 +698,22 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 	case shimwire.WorkspaceWorkResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.ModelTotalsResult:
-		c.answerShim(frame.ID, frame)
+		c.answerShim(frame.ID, modelTotalsReply{ModelTotalsResult: frame, stableSince: c.totalsStableSince(), observedAt: time.Now()})
 	case shimwire.ModelTotalsFinal:
 		if err := frame.Validate(); err != nil {
 			c.log.Warn("worker-stream: dropped a model_totals_final frame that is not valid", "claim", c.claim, "error", err)
 			return
 		}
-		c.events.push(FinalTotals{Claim: c.claim, Generation: c.generation, Totals: cutTotals(frame.Totals)})
+		c.events.push(FinalTotals{Claim: c.claim, Generation: c.generation, Totals: cutTotals(frame.Totals),
+			StableSince: c.totalsStableSince(), ObservedAt: time.Now()})
 	}
+}
+
+func (c *Conn) totalsStableSince() time.Time {
+	if !c.firstReplyAt.IsZero() && c.lastAnswerAt.After(c.firstReplyAt) {
+		return c.lastAnswerAt
+	}
+	return c.firstReplyAt
 }
 
 func stepArgsHash(args []byte) string {
@@ -735,6 +762,7 @@ func (c *Conn) answerShim(id string, frame shimwire.Frame) {
 	delete(c.pending, id)
 	c.mu.Unlock()
 	if waiting {
+		c.markFirstReply()
 		request.answer <- frame
 	}
 }
@@ -765,6 +793,7 @@ func (c *Conn) answer(response shimwire.Response) {
 
 	switch {
 	case waiting:
+		c.markFirstReply()
 		request.answer <- response
 	case late != nil:
 		reason := paneuser.CutText(response.Error)
