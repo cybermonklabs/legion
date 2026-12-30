@@ -317,6 +317,28 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 	return routed, nil
 }
 
+func ownSubscription(srv *natsserver.Server, account, subject string) (bool, error) {
+	subs, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Test: subject, Limit: math.MaxInt32})
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(subs.Subs, func(sub natsserver.SubDetail) bool { return sub.Subject == subject }), nil
+}
+
+func routedFrom(srv *natsserver.Server, account, subject string) (map[string]bool, error) {
+	routes, err := srv.Routez(&natsserver.RoutezOptions{Subscriptions: true})
+	if err != nil {
+		return nil, err
+	}
+	peers := map[string]bool{}
+	for _, route := range routes.Routes {
+		if (route.Account == "" || route.Account == account) && slices.Contains(route.Subs, subject) {
+			peers[route.RemoteName] = true
+		}
+	}
+	return peers, nil
+}
+
 func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	t.Helper()
 	for i, server := range c.Servers {
@@ -329,6 +351,76 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 			return fmt.Sprintf("interest %t", held), held
 		})
 	}
+}
+
+// AwaitPullsReach waits until a pull of the global account's consumer of stream, sent by a client
+// on any running member, would reach member leader's consumer: leader holds a subscription of its
+// own to the consumer's next-message subject, and every other running member holds that
+// subscription as routed from leader. Consumer info can name a new leader before the leader
+// subscribes, or before its subscription reaches the other members, and a pull that finds no
+// subscription of the consumer's on its client's member is answered 503, no responders. Subsz
+// lists only a member's own subscriptions, never a route's (nats-server v2.15.4,
+// server/sublist.go:1701-1708).
+//
+// led, when it is not nil, reads the member that consumer info names as the consumer's leader,
+// after each read of the subscriptions: the old leader stops answering consumer info as leader
+// before its consumer drops the subscription, so a move before that read shows as another member,
+// no name, or an error. The wait fails at once when consumer info names a member other than
+// leader, since it would be watching a member that no longer leads the consumer. No name, or an
+// error, as during an election, keeps it waiting.
+func (c *Cluster) AwaitPullsReach(t testing.TB, stream, consumer, leader string, led func() (string, error)) {
+	t.Helper()
+	i := c.Member(leader)
+	if i < 0 {
+		t.Fatalf("no member of the cluster is %s", leader)
+	}
+	subject := fmt.Sprintf(natsserver.JSApiRequestNextT, stream, consumer)
+	untilErr(t, boundOf(t), fmt.Sprintf("member %s's own subscription to %s, routed to every other running member", leader, subject), func() (error, bool) {
+		err := c.pullsReach(i, subject)
+		if led == nil {
+			return err, err == nil
+		}
+		named, infoErr := led()
+		switch {
+		case infoErr != nil:
+			return errors.Join(err, fmt.Errorf("consumer info: %w", infoErr)), false
+		case named == "":
+			return errors.Join(err, fmt.Errorf("consumer info names no leader of %s's consumer %s", stream, consumer)), false
+		case named != leader:
+			t.Fatalf("consumer info names member %s as the leader of %s's consumer %s, while the pulls wait for member %s", named, stream, consumer, leader)
+		}
+		return err, err == nil
+	})
+}
+
+func (c *Cluster) pullsReach(leader int, subject string) error {
+	srv := c.Servers[leader].natsServer()
+	if srv == nil {
+		return fmt.Errorf("member %s is not running", c.Name(leader))
+	}
+	var lacks []string
+	switch own, err := ownSubscription(srv, natsserver.DEFAULT_GLOBAL_ACCOUNT, subject); {
+	case err != nil:
+		lacks = append(lacks, fmt.Sprintf("member %s's subscriptions unread: %v", c.Name(leader), err))
+	case !own:
+		lacks = append(lacks, fmt.Sprintf("member %s holds no subscription of its own", c.Name(leader)))
+	}
+	for j, server := range c.Servers {
+		other := server.natsServer()
+		if j == leader || other == nil {
+			continue
+		}
+		switch peers, err := routedFrom(other, natsserver.DEFAULT_GLOBAL_ACCOUNT, subject); {
+		case err != nil:
+			lacks = append(lacks, fmt.Sprintf("member %s's routes unread: %v", c.Name(j), err))
+		case !peers[c.Name(leader)]:
+			lacks = append(lacks, fmt.Sprintf("member %s holds no subscription routed from member %s", c.Name(j), c.Name(leader)))
+		}
+	}
+	if len(lacks) > 0 {
+		return errors.New(strings.Join(lacks, "; "))
+	}
+	return nil
 }
 
 func (c *Cluster) awaitMeta(t testing.TB) {
