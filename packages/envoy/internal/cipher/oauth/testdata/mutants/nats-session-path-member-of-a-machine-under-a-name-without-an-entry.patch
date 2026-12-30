@@ -1,0 +1,22 @@
+# nats-session-path-member-of-a-machine-under-a-name-without-an-entry: a machine that writes under the name of a machine whose entry is gone is full, and no sign-in compares it.
+# package: ./internal/cipher/oauth/
+# must fail: TestABoxUnderAMachineOfNoPersonAsksNothingOfDispatch/no-entry-any-more
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -15,7 +15,6 @@
+ 
+ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (string, error) {
+ 	values, asked := form[oauthwire.FormMember]
+-	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
+ 	switch {
+ 	case !asked:
+ 		return "", nil
+@@ -23,7 +22,7 @@
+ 		return "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
+ 	case decided.BindingID != "":
+ 		return "", nil
+-	case decided.HeldFor != "" || keyHolder != "" && !listed:
++	case decided.HeldFor != "":
+ 		return "", nil
+ 	case decided.Person == "":
+ 		return string(rights.MemberFull), nil

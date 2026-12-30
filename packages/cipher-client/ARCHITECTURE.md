@@ -62,6 +62,11 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
   A token file hands on both fields.
   This client takes from `envoy_list_differs` only the words `projects`, `access` and `identity`, since hosts show them to a person and to an agent.
 
+- A client whose host names mail paths also asks for the word `member` in its token's rights (`envoy_member`): `full` for a person who sees every public project, `limited` for one who sees only the projects that name them.
+  It has no option of its own, since only the services of the new mail path read the word.
+  A host that names no path sends the request of before, because a role service of an earlier release refuses rights with the word.
+  The client hands the word on and never acts on it: only a sign-in at the hub compares it with what the person may see now.
+
 - Each trade names the sessions that its session replaces until the hub has admitted a connection of the session.
   This client opens no connection, so its host calls `admitted()`.
 

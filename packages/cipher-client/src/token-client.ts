@@ -38,6 +38,7 @@ import {
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
+  FORM_MEMBER,
   FORM_PATHS,
   FORM_PROJECTS,
   FORM_REPLACES,
@@ -579,7 +580,7 @@ export class BrokerTokenClient {
       signal,
       {
         ...(this.#approveRequest ? { [FORM_APPROVE]: "true" } : {}),
-        ...(this.#paths === "" ? {} : { [FORM_PATHS]: this.#paths }),
+        ...(this.#paths === "" ? {} : { [FORM_PATHS]: this.#paths, [FORM_MEMBER]: "true" }),
         ...(this.#replaces === "" ? {} : { [FORM_REPLACES]: this.#replaces }),
       },
       progress
