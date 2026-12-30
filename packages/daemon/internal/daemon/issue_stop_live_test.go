@@ -38,11 +38,19 @@ func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant
 func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
-	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{},
+		func(r *ownerStepsRig) { r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = true, "" })
 	root := r.key
-	r.givePlan("implementer", "reviewer")
-	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
+	plan := r.document("plan.md", ":::plan_task{#a role=\"implementer\" agent=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n")
+	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
+	}
+	r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[root]+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	implementerToken, err := claim.NewToken(r.project, root, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementer := r.launched(implementerToken, root, claim.RoleImplementer, false)
 	implementer.take()
 	child, childArchitect := r.childAtWork(root, "A child at work under the root")
 	grandchild, grandchildArchitect := r.childAtWork(child, "A grandchild at work under the child")
@@ -112,8 +120,9 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
 	}
-	if stands := r.firstStep(); stands == phase.Done {
-		t.Fatalf("%s after its architect registered its gate again stands at done, want its own work running while its stopped child is open", root)
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return len(launchesOf(r.rt, implementer.token)) > 0 }) {
+		t.Fatalf("%s's implementer was not launched again within %s of its todo, want its own work running while its stopped child %s is open",
+			root, stepRecordsWait, child)
 	}
 	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
 		return len(launchesOf(r.rt, childArchitect.token)) > 0 || len(launchesOf(r.rt, grandchildArchitect.token)) > 0 ||
