@@ -252,7 +252,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	head, admitted := read.latest, len(updates)
 	if gating != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, gating, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, gating, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			if errors.Is(err, errRoomDroppedRefusal) {
 				return 0, nil
@@ -267,15 +267,15 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
-	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
+	if err := checkSocketProjectAccess(ctx, conn, room, flush, updates); err != nil {
 		return 0, err
 	}
-	updates, err = cutRefusedGuards(ctx, tx, room, updates)
+	updates, err = cutRefusedGuards(ctx, conn, room, updates)
 	if err != nil || len(updates) == 0 {
 		return 0, err
 	}
 	first = persistence.Version(head + 1)
-	plan, err := p.appendWrites(ctx, nil, tx, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, nil, conn, room, head, updates, owes)
 	if err != nil {
 		return 0, err
 	}

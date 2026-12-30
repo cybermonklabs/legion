@@ -232,9 +232,6 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 		}
 	}
 	doc = nil
-	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, err
-	}
 	readBack, misread = readsBackOtherwise(state, made, maxPending)
 	return state, readBack, misread, nil
 }
@@ -272,9 +269,6 @@ func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, versio
 	}
 	defer rows.Close()
 	for rows.Next() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		var rowVersion int64
 		var update []byte
 		if err := rows.Scan(&rowVersion, &update); err != nil {

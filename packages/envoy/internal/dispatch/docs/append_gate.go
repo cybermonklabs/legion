@@ -243,9 +243,6 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 			return false, nil
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
 	return true, nil
 }
 
