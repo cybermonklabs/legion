@@ -339,10 +339,21 @@ func (s *server) requireReadableMarkTarget(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
+	what, exists, missing := "thread", threadTargetExists, core.MissingThreadMark(id)
 	if kind == "message" {
-		return s.RequireHeldV2(w, r, id, "message", messageTargetExists, core.MissingMessageV2(id), credential)
+		what, exists, missing = "message", messageTargetExists, core.MissingMessageV2(id)
 	}
-	return s.RequireHeldV2(w, r, id, "thread", threadTargetExists, core.MissingThreadMark(id), credential)
+	stop := core.AuthTimeOf(r.Context()).Span()
+	held, err := core.HeldV2(r.Context(), s.Database(), id, what, exists, credential)
+	stop()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if !held {
+		s.WriteHandlerError(w, r, missing)
+	}
+	return held
 }
 
 func (s *server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ []byte) bool {

@@ -306,6 +306,7 @@ func visibleInboxMarkThreads(ctx context.Context, tx pgx.Tx, login string, threa
 	if len(threads) == 0 {
 		return nil, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	read := newInboxReadThreads()
 	err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads, login, threads, credential)
 	return read.threads, err
