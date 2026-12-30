@@ -120,7 +120,9 @@
 // GiB and $1. Those of dispatch-ci-receipts and dispatch-ci-notifications are in neither figure.
 // The GKE logging agent keeps up with 100 KiB a second on each node. At ten times the load, the
 // cost is about $40 a day, and the listeners of one node can pass that rate, so that the agent can
-// drop lines. line_gaps.sql and record_gaps_tails.sql show such a loss within their limits.
+// drop lines. line_gaps.sql and record_gaps_tails.sql show such a loss within their limits. The
+// figure for JetStream API errors is older than the listener's expiry walk, which adds a line for each
+// stream number that holds no message. Nobody has counted those lines.
 //
 // # stream: the read of the day's part of the stream
 //
@@ -200,9 +202,9 @@
 //   - result: string, response where the API's JSON arrived, else no_responders, timeout, refused or
 //     malformed.
 //   - response: object, the API's own answer, unchanged; null where none was decoded. The query reads
-//     config, state and state.subjects as objects, config.name and cluster.leader as strings, and
-//     error.err_code and each subject's count as integers, so 10059.0 is none, and takes an answer
-//     with another type as unread.
+//     config, state and state.subjects as objects, config.name and cluster.leader as strings,
+//     error.err_code as an integer, so 10059.0 is none, and each subject's count as an integer that
+//     is not negative, and takes an answer with another type as unread.
 //
 // The flags only remove days. A head that registers just after midnight can flag the day before, and
 // a retired head or its delete marker can flag later ones.

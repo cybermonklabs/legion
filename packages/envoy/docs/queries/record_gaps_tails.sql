@@ -30,9 +30,8 @@
 -- earlier time: a gap spans its neighbours' times from the earlier to the later. Each span holds
 -- both its ends and is named where it shares an instant with the window, so a gap whose neighbours
 -- were written at one time inside it is named at that time.
--- A lifetime ends at its stopping record where no tail follows that, and at the end of its tail
--- otherwise. A stop that uses its whole budget before its stopping record, and an exit through the
--- listener's exitListener, write no stopping record, so both read as a killed process.
+-- A stop that uses its whole budget before its stopping record, and an exit through the listener's
+-- exitListener, write no stopping record, so both read as a killed process.
 -- These are unproven too, and have no row: a request refused before the registration route's
 -- handler; a handler that panicked before any status, whose record has `committed` false; the end
 -- of a socket whose process ended without its closed record; and a socket's client build and

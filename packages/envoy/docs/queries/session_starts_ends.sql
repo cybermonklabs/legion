@@ -9,8 +9,8 @@
 -- session whose registration lapsed has an end line only where a later delete of its consumer lands,
 -- and the line has the time of that delete. A session that registers again first, or whose consumer
 -- the server removes first, has no end line. A stopped or reaped session has a `lapsed` line beside
--- its first one where the marker of its record's delete ages out before the delete of its consumer
--- lands.
+-- its first one where the marker of its record's delete has aged out by the read that decides that
+-- line.
 
 SET TimeZone = 'UTC';
 

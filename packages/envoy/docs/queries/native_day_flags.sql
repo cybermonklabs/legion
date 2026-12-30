@@ -18,9 +18,9 @@
 -- or by a gap of 72 hours or more. A gap runs from D - 72 hours, or from the start of the earlier
 -- counted read, to the completion of the next one, the terminal read included.
 -- A response is read only where each field it holds has its type in the API: config, state and
--- state.subjects are objects, config.name and cluster.leader are strings, and error.err_code and the
--- count of each subject are integers. So a malformed success or stream-not-found answer is unread,
--- never an answer with a head or with none.
+-- state.subjects are objects, config.name and cluster.leader are strings, error.err_code is an
+-- integer, and the count of each subject is one that is not negative. So a malformed success or
+-- stream-not-found answer is unread, never an answer with a head or with none.
 -- A row leaves its whole observation unread where it lacks its read_id, its start or its completion
 -- time, where its account is a declared reader's and its store account is not that reader's, or where
 -- its mode is not that of the declaration: paired with a reader account for each of the store
@@ -68,7 +68,7 @@ checked_reads AS (
             AND coalesce(json_type(response, '$.cluster.leader'), 'VARCHAR') = 'VARCHAR'
             AND coalesce(json_type(response, '$.state'), 'OBJECT') = 'OBJECT'
             AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'
-            AND coalesce(list_bool_and(list_transform(json_type(response, '$.state.subjects.*'), lambda t: t IN ('UBIGINT', 'BIGINT'))), true)
+            AND coalesce(list_bool_and(list_transform(json_type(response, '$.state.subjects.*'), lambda t: t = 'UBIGINT')), true)
             AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT'), false) AS well_formed
     FROM raw_reads
 ),

@@ -167,7 +167,8 @@ var (
 	nativeUntypedState      = control{"read an answer whose state is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state'), 'OBJECT') = 'OBJECT'", ""}}}
 	nativeStatelessSuccess  = control{"read a success with no state", []edit{{"\n            AND json_type(response, '$.state') IS NOT NULL", ""}}}
 	nativeUntypedSubjects   = control{"read an answer whose state.subjects is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'", ""}}}
-	nativeUntypedCount      = control{"read a subject's count that is no integer", []edit{{"\n            AND coalesce(list_bool_and(list_transform(json_type(response, '$.state.subjects.*'), lambda t: t IN ('UBIGINT', 'BIGINT'))), true)", ""}}}
+	nativeUntypedCount      = control{"read a subject's count that is no integer", []edit{{"\n            AND coalesce(list_bool_and(list_transform(json_type(response, '$.state.subjects.*'), lambda t: t = 'UBIGINT')), true)", ""}}}
+	nativeNegativeCount     = control{"read a subject's count that is negative", []edit{{"lambda t: t = 'UBIGINT'", "lambda t: t IN ('UBIGINT', 'BIGINT')"}}}
 	nativeAnyReadID         = control{"read rows without a read_id as one observation", []edit{{"coalesce(read_id <> '' AND completed_at", "coalesce(completed_at"}}}
 	nativeUntypedErrCode    = control{"read an err_code that is no integer", []edit{{"\n            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT')", ""}}}
 
@@ -278,7 +279,9 @@ func TestTheFanOutNumbersOfNativeDayUnreadableAnswerClasses(t *testing.T) {
 		{"refused", []linequery.NativeRead{nativeUnread("refused")}, staysUnread, nil},
 		{"malformed", []linequery.NativeRead{nativeUnread("malformed")}, staysUnread, nil},
 	})
-	stringCount := malformed(nativeOmittedSubjects, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":{"$KV.envoy_context_records.h.session.context":"1"}}}`)
+	headCount := func(count string) []linequery.NativeRead {
+		return malformed(nativeOmittedSubjects, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":{"$KV.envoy_context_records.h.session.context":`+count+`}}}`)
+	}
 	jetstream, store := nativePairRow(natslayout.JetStreamAccount), nativePairRow(natslayout.StoreAccount)
 	noID := nativeAcrossGap([]linequery.NativeRead{jetstream, store})
 	for i := range noID.NativeReads {
@@ -287,7 +290,8 @@ func TestTheFanOutNumbersOfNativeDayUnreadableAnswerClasses(t *testing.T) {
 		}
 	}
 	runCases(t, "native_day_flags.sql", []queryCase{
-		{name: "decoded success with a string count of a head between clean reads", in: nativeBetweenReads(stringCount), want: nativeClear, controls: []control{nativeUntypedCount}},
+		{name: "decoded success with a string count of a head between clean reads", in: nativeBetweenReads(headCount(`"1"`)), want: nativeClear, controls: []control{nativeUntypedCount}},
+		{name: "decoded success with a negative count of a head between clean reads", in: nativeBetweenReads(headCount("-1")), want: nativeClear, controls: []control{nativeNegativeCount}},
 		{name: "two half reads without a read_id across a gap", in: noID, want: nativeFlagged, controls: []control{nativeAnyReadID}},
 	})
 }
