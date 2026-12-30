@@ -23,7 +23,7 @@ var routePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		"concurrent browser deletion removes the edit before Dispatch renders the version, and every Dispatch " +
 		"server answers in time, the whole batch returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. " +
 		"If Dispatch detects the loss only after commit, the batch returns 200 with the lost operation indexes in " +
-		core.RouteDescriptionNumbers.Sprintf("lost_ops. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds %d weighted elements. ",
+		core.RouteDescriptionNumbers.Sprintf("lost_ops, which is null if Dispatch could not ask the other servers or read the document. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds %d weighted elements. ",
 			pmdoc.MaxDocumentElements) +
 		fmt.Sprintf("It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ", pmdoc.MaxDocumentBytes>>20) +
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +

@@ -453,7 +453,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 		documentQueryChannel + " and " + documentAnswerChannel: func(t *testing.T) {
 			beforeB := roomSyncSends(t, registryB)
 			rose := roomSyncRise(t, registryA, func() {
-				answers, asked, err := taskA.roomQueries.ask(context.Background(), database.Pool, artifactID, roomQueryFlush)
+				answers, asked, err := askOthers(context.Background(), taskA, database.Pool, artifactID, roomQueryFlush)
 				if err != nil || !asked || len(answers) != 1 {
 					t.Fatalf("task A's flush = %+v, asked %t, %v; want task B's one answer", answers, asked, err)
 				}

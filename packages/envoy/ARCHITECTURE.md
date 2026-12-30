@@ -254,7 +254,8 @@ The three share one module, which pins their dependency versions, and one image;
   It then loads and renders the stored document, or copies the open one, reads its tree, and returns a release function that the caller holds through the edit's commit, so one process prepares at most one uncommitted edit of that document at a time.
   The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
   Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
-  A failed or panicking question or preload releases the turn before returning; its failure answers that the document service is unavailable and logs the cause, while a cancellation or a time limit keeps its own.
+  A failed or panicking read of the processes to ask, or a failed or panicking preload, releases the turn before returning; its failure answers that the document service is unavailable and logs the cause, a time limit answers the same, and the end of the request keeps its own error.
+  A question that does not get out logs a warning, and the edit goes on.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
   Under that lock the edit takes only what changed since its load or its copy, and reads its tree again only after such a change or after an install of another block schema.
   A loaded document then splices its earlier rendering, and renders whole where the splice declines; a copy takes the rendering that the room keeps for the same position.
@@ -264,8 +265,9 @@ The three share one module, which pins their dependency versions, and one image;
   The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
   Under the owner's lock the joined write asks the other processes to store again before it takes its copy, so its guard, its quotes, its deletes and the comparison with a reviewed document all read their text; before the commit it asks for what they still hold, and refuses the edit whose text a page has deleted since.
   Once a process has not answered within 0.5 s, an edit whose answer reports `lost_ops` (`docs.WithReportedLoss`) asks nothing more under that lock, neither for its loss check nor for a rebuild past the decode cap, and the loss is judged after the commit.
-  Every other write asks again before its commit, an approved Going edit included, because a loss found after the commit would reach nobody.
-  A process that needs longer than that to store counts as one that does not answer, so a stale guard can then still pass and an edit can still delete text that the process holds.
+  Every other write asks again before its commit, an approved Going edit included, so that a loss still refuses it.
+  Where the question after the commit does not get out, or a process that answered under the lock is listed no more, and the stored document shows no loss, the verdict of any write stays unknown (`lost_ops: null`, `lost: null`).
+  A process that needs longer than 0.5 s to store counts as one that does not answer, so a stale guard can then still pass and an edit can still delete text that the process holds.
   Flush and share use the existing room-query contract, so both serving builds can answer during a rolling release.
   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.

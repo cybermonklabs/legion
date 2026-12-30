@@ -16,7 +16,7 @@ var routePostV1ProjectsKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
 		"Dispatch server answers in time, the whole batch returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and " +
 		"writes nothing. If Dispatch detects the loss only after commit, the batch returns 200 with the lost " +
 		"operation indexes in " +
-		"lost_ops. An edit that would leave the document's live state past the items ygo decodes in one " +
+		"lost_ops, which is null if Dispatch could not ask the other servers or read the document. An edit that would leave the document's live state past the items ygo decodes in one " +
 		"update rebuilds the stored history and applies the edit, or is 413 CAP_EXCEEDED with the cause and " +
 		"the next step, as POST /api/v1/artifacts/{id}/edits answers it.",
 	Handler:       (*core.Server).EditArtifact,

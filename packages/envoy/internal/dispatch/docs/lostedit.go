@@ -27,8 +27,8 @@ type reportedLossKey struct{}
 // WithReportedLoss declares that the answer to an edit names the text that a page removed, also
 // where Dispatch finds that only after the commit. After a server stayed silent, such an edit asks
 // the other servers nothing more under its issue's lock. Any other write asks them again before it
-// commits, since a loss found later would reach nobody. An approved Going edit is such a write: its
-// answer is stored in the commit.
+// commits, so that a loss still refuses it. An approved Going edit is such a write: its answer is
+// stored in the commit.
 func WithReportedLoss(ctx context.Context) context.Context {
 	return context.WithValue(ctx, reportedLossKey{}, true)
 }
@@ -108,9 +108,9 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 			return err
 		}
 	}
-	var answers []roomAnswer
+	var asked roomQueryResult
 	if !write.asksNoMore {
-		if answers, _, err = s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare); err != nil {
+		if asked, err = s.roomQueries.askMembers(ctx, s.queryFrom(ctx), room, roomQueryShare); err != nil {
 			return err
 		}
 	}
@@ -119,7 +119,7 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 		if judged == nil {
 			judged = write.fork
 		}
-		if lost, err = lostWithSharedUpdates(s.logger, room, write.loss, judged, answers); err != nil {
+		if lost, err = lostWithSharedUpdates(s.logger, room, write.loss, judged, asked.answers); err != nil {
 			return err
 		}
 	}
@@ -130,7 +130,7 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 		ArtifactID:   write.artifactID,
 		Suggestion:   write.loss.suggestion,
 		Rejected:     write.loss.rejected,
-		Participants: s.lostWriteParticipants(room, actor, answers),
+		Participants: s.lostWriteParticipants(room, actor, asked.answers),
 	}
 	if refusal.Suggestion == "" {
 		refusal.Ops = lost

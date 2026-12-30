@@ -209,11 +209,11 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if open(artifactID) {
 		return roomOpenHere, nil
 	}
-	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
+	asked, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
 	if err != nil {
 		return "", fmt.Errorf("%w: ask the other processes whether they hold the document: %v", ErrServiceUnavailable, err)
 	}
-	for _, answer := range answers {
+	for _, answer := range asked.answers {
 		if answer.holds {
 			return roomOpenElsewhere, nil
 		}
@@ -221,7 +221,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if !every {
 		return "", nil
 	}
-	if len(unanswered) > 0 {
+	if len(asked.unanswered) > 0 {
 		return roomUnanswered, nil
 	}
 	live, err := processes.Live(ctx, tx)
@@ -233,7 +233,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 			return roomOtherBuild, nil
 		}
 	}
-	if len(live) > len(members) {
+	if len(live) > len(asked.members) {
 		return roomUnanswered, nil
 	}
 	return "", nil

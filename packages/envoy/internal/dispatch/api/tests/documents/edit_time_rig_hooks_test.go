@@ -373,7 +373,9 @@ func (s *editServer) blockWith(t *testing.T, document editedDocument, text strin
 
 var quotedDocumentText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
-func (s *editServer) send(t *testing.T, ctx context.Context, document editedDocument, ops []model.EditOp, guard []model.EditBlockPrecondition) error {
+func (s *editServer) answer(
+	t *testing.T, ctx context.Context, document editedDocument, ops []model.EditOp, guard []model.EditBlockPrecondition,
+) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"actor": apitest.SessionActor(), "ops": ops}
 	if len(guard) > 0 {
@@ -383,6 +385,12 @@ func (s *editServer) send(t *testing.T, ctx context.Context, document editedDocu
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	s.handler.ServeHTTP(response, request)
+	return response
+}
+
+func (s *editServer) send(t *testing.T, ctx context.Context, document editedDocument, ops []model.EditOp, guard []model.EditBlockPrecondition) error {
+	t.Helper()
+	response := s.answer(t, ctx, document, ops, guard)
 	var answer struct {
 		Code            string          `json:"code"`
 		Error           string          `json:"error"`
@@ -499,6 +507,43 @@ func (r *editRig) edit(t *testing.T, document editedDocument, edit editRequest) 
 		t.Fatal(err)
 	}
 	return timed
+}
+
+type editAnswer struct {
+	edit timedEdit
+	err  error
+}
+
+func (r *editRig) sends(t *testing.T, document editedDocument, edit editRequest) <-chan editAnswer {
+	t.Helper()
+	answered := make(chan editAnswer, 1)
+	go func() {
+		timed, err := r.try(t, document, edit)
+		answered <- editAnswer{edit: timed, err: err}
+	}()
+	return answered
+}
+
+func (r *editRig) sendsBehindTheLock(t *testing.T, document editedDocument, edit editRequest, meanwhile func()) editAnswer {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(document.issue)); err != nil {
+		t.Fatal(err)
+	}
+	answered := r.sends(t, document, edit)
+	if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, r.database, "the edit", answered); ended {
+		t.Fatalf("the edit ended (%v) while another transaction held its issue's lock", early.err)
+	}
+	meanwhile()
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the issue's lock: %v", err)
+	}
+	return testwait.Receive(t, "the answer to the edit that waited for its issue's lock", answered)
 }
 
 func (r *editRig) writes(t *testing.T, document editedDocument, ops ...model.EditOp) func() {
@@ -626,32 +671,8 @@ func TestTheRigFindsTheSpanOfAnEdit(t *testing.T) {
 			guard: rig.guard(t, document, editPlace{block: rig.blockWith(t, document, "The first place.")}),
 		}
 
-		ctx := context.Background()
-		holder, err := rig.database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the transaction that holds the issue's lock: %v", err)
-		}
-		testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
-		if err := store.LockOwner(ctx, holder, store.IssueOwner(document.issue)); err != nil {
-			t.Fatal(err)
-		}
-		type answer struct {
-			edit timedEdit
-			err  error
-		}
-		answered := make(chan answer, 1)
-		go func() {
-			edit, err := rig.try(t, document, first)
-			answered <- answer{edit: edit, err: err}
-		}()
-		if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, rig.database, "the edit", answered); ended {
-			t.Fatalf("the edit ended (%v) while another transaction held its issue's lock", early.err)
-		}
-		released := time.Now()
-		if err := holder.Commit(ctx); err != nil {
-			t.Fatalf("release the issue's lock: %v", err)
-		}
-		got := testwait.Receive(t, "the edit's answer once the lock is released", answered)
+		var released time.Time
+		got := rig.sendsBehindTheLock(t, document, first, func() { released = time.Now() })
 		if got.err != nil {
 			t.Fatal(got.err)
 		}
