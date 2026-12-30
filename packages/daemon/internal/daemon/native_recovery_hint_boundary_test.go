@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -220,5 +221,194 @@ func TestNativeRecoveryResumesOnTheAuthorizedTodoAcrossTheHintBoundary(t *testin
 					nativeParkChild, source, got.Phase, got.Status, got.Generation, got.ReadmittedSeq, got.StoppedBy)
 			}
 		})
+	}
+}
+
+type countedIssueEventBoard struct {
+	dispatch.Client
+	event       intake.IssueHint
+	reads       int
+	secondError error
+}
+
+func (b *countedIssueEventBoard) IssueEvent(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+	if issue == b.event.Issue && id == b.event.Event {
+		b.reads++
+		if b.reads == 2 && b.secondError != nil {
+			return nil, false, b.secondError
+		}
+	}
+	return b.Client.IssueEvent(ctx, issue, id)
+}
+
+func TestNativeChildRestoringItsParentReadsTheTodoEventOnce(t *testing.T) {
+	t.Parallel()
+	const queued = "LEGION-214"
+	const restore = 3
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	away := issueEvent(nativeParkChild, 2, "issue.closed", person, map[string]any{
+		"key": nativeParkChild, "parent": nativeParkSibling, "status": record.DoneStatus,
+		"changed": []string{"parent", "status", "closed_at"},
+	})
+	todo := nativeStatusMove(nativeParkChild, restore, person, "todo", map[string]any{
+		"parent": nativeParkRoot, "rank": "V", "labels": []string{}, "closed_at": nil, "priority": 1, "resolved_priority": 1,
+		"changed": []string{"parent", "status", "closed_at", "priority", "resolved_priority"},
+	})
+	var stored struct {
+		CreatedAt time.Time `json:"created_at"`
+	}
+	if err := json.Unmarshal(todo, &stored); err != nil {
+		t.Fatal(err)
+	}
+	hint := nativeLifecycleHint(nativeParkChild, restore)
+	hint.ParentChanged, hint.Priority = true, true
+
+	for _, tc := range []struct {
+		name        string
+		secondError error
+	}{
+		{name: "read the restoring edit once"},
+		{name: "a failed second fetch cannot interrupt the pass", secondError: errors.New("the second read of the restoring edit failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			seedNativeParkTree(t, pool, records)
+			putOutboxIssue(t, pool, records, record.Issue{Key: queued, Tree: queued, Project: "LEGION", Title: queued,
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: phase.Admitted, Status: "todo",
+				Generation: 1, Rank: "AA", LastDispatchSeq: 1, HandedOver: true, Parent: record.ParentOf(nativeParkChild),
+				Ancestry: []string{nativeParkChild, nativeParkRoot}})
+
+			board := &countedIssueEventBoard{Client: nativeParkBoard(map[int64]json.RawMessage{1002: away, hint.Event: todo}),
+				event: hint, secondError: tc.secondError}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+				quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+			queue.work.engine, queue.work.admission = engine, admission
+			snapshot := nativeParkSnapshot("todo", restore)
+			snapshot.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: "todo", IssueRevision: restore,
+				Changed: &dispatch.WorkflowPeopleSource{EventID: hint.Event, Sequence: restore, At: stored.CreatedAt, Actor: person}}}
+			queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+
+			err := queue.reconcile(ctx, hint)
+			if board.reads != 1 {
+				t.Errorf("lookups by ID of the restoring edit = %d, want 1", board.reads)
+			}
+			if err != nil {
+				t.Fatalf("reconcile the restoring edit: %v", err)
+			}
+			if got := readIssue(t, pool, nativeParkChild); got == nil || got.Priority != record.P1 || got.Resolved != record.P1 {
+				t.Fatalf("child after reconciling the restoring edit = %+v, want own and resolved priority P1", got)
+			}
+			queue.mu.Lock()
+			wake := queue.issues[queued]
+			queue.mu.Unlock()
+			if wake == nil {
+				t.Fatalf("the restoring edit did not queue a reread of root %s beneath %s", queued, nativeParkChild)
+			}
+		})
+	}
+}
+
+type sharedEventBoard struct {
+	*nativeStopBoard
+	parked    []dispatch.IssueSummary
+	artifacts []dispatch.Artifact
+	blocks    []dispatch.DocumentBlock
+}
+
+func (b *sharedEventBoard) EventsAfter(ctx context.Context, issue string, after int64) ([]json.RawMessage, error) {
+	page, err := b.EventsPage(ctx, issue, after)
+	return page.Events, err
+}
+
+func (b *sharedEventBoard) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return b.parked, nil
+}
+
+func (b *sharedEventBoard) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
+	return b.artifacts, nil
+}
+
+func (b *sharedEventBoard) VersionBlocks(context.Context, string, int) ([]dispatch.DocumentBlock, error) {
+	return b.blocks, nil
+}
+
+func TestNativeReconciliationSharesTheTriageLabelAndParentEvent(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-214"
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	hint := intake.IssueHint{Issue: key, Revision: 2, Event: 1002, Kind: "issue.updated", Labelled: true, ParentChanged: true, Priority: true}
+	board := &countedIssueEventBoard{event: hint, Client: &sharedEventBoard{nativeStopBoard: &nativeStopBoard{
+		events: map[int64]json.RawMessage{
+			1001: issueEvent(key, 1, "issue.created", person, map[string]any{"key": key, "status": "triage", "parent": nativeParkRoot, "labels": []string{}}),
+			1002: nativeStatusMove(key, 2, person, "triage", map[string]any{"parent": nil, "priority": 1, "resolved_priority": 1,
+				"changed": []string{"labels", "parent", "priority", "resolved_priority"}}),
+		},
+	}}}
+
+	var applied intake.DispatchIssue
+	capture := taskLifecycleFactWrite(func(_ context.Context, _ pgx.Tx, fact intake.Fact) error {
+		applied, _ = fact.(intake.DispatchIssue)
+		return nil
+	})
+	queue := nativeStopQueue(t, isolatedOutboxPool(t), record.NewStore(), board, capture)
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: "triage", Labeled: true, Revision: 2}
+	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+	if err := queue.reconcile(t.Context(), hint); err != nil {
+		t.Fatal(err)
+	}
+	if applied.Key != key || !applied.LabelledTriageRoot() || applied.LabelSetter != "user" {
+		t.Errorf("applied issue = %+v, want the triage root with the person's label", applied)
+	}
+	if board.reads != 1 {
+		t.Errorf("lookups by ID of the triage label and parent edit = %d, want 1", board.reads)
+	}
+}
+
+func TestNativeReconciliationSharesTheVerificationApprovalWithHandover(t *testing.T) {
+	t.Parallel()
+	const key, artifact = "LEGION-214", "verification"
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	hint := intake.IssueHint{Issue: key, Revision: 1, Event: 1001, Kind: "artifact.approved"}
+	board := &countedIssueEventBoard{event: hint, Client: &sharedEventBoard{
+		nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{
+			hint.Event: issueEvent(key, 1, hint.Kind, person, map[string]any{"artifact_id": artifact, "version": 1, "kind": "person"}),
+		}},
+		parked: []dispatch.IssueSummary{{Key: key, Status: "backlog", LastSeq: 1, HandedOver: true,
+			Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: artifact}},
+		artifacts: []dispatch.Artifact{{ID: artifact, Role: dispatch.ArtifactRoleVerification}},
+		blocks: []dispatch.DocumentBlock{{ID: "check-main", Type: record.CheckBlockType,
+			Attributes: map[string]string{"branches": claim.IssueBranch(key)}}},
+	}}
+	var applied intake.DispatchArtifact
+	capture := taskLifecycleFactWrite(func(_ context.Context, _ pgx.Tx, fact intake.Fact) error {
+		applied, _ = fact.(intake.DispatchArtifact)
+		return nil
+	})
+	pool := isolatedOutboxPool(t)
+	queue := nativeStopQueue(t, pool, record.NewStore(), board, capture)
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: "backlog", Labeled: true, Revision: 1,
+		Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "source", Role: "implementer", Merges: new(false)}}},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: "source", Key: "default/source", Role: "implementer"}}}
+	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+	if err := queue.reconcile(t.Context(), hint); err != nil {
+		t.Fatal(err)
+	}
+	if applied.ArtifactID != artifact || !applied.MayQueueHandover() {
+		t.Errorf("applied approval = %+v, want the person's approval prepared for handover", applied)
+	}
+	var notices int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		key, record.OutboxKindNotice, record.VerificationBranchEntryNotice).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 1 {
+		t.Errorf("verification branch notices = %d, want 1", notices)
+	}
+	if board.reads != 1 {
+		t.Errorf("lookups by ID of the verification approval = %d, want 1", board.reads)
 	}
 }
