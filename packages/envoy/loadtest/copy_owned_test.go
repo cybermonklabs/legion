@@ -97,9 +97,6 @@ func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *
 		if err := rows.Scan(&table, &c.Name, &c.DataType, &c.UDTName, &c.Nullable, &c.HasDefault, &c.Generated); err != nil {
 			t.Fatalf("scan column: %v", err)
 		}
-		if slices.Contains(copyEmptyOf(table), c.Name) {
-			continue
-		}
 		if _, ok := s.cols[table]; !ok {
 			s.tables = append(s.tables, table)
 		}
