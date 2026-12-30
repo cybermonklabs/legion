@@ -212,6 +212,19 @@ subnet, network admission, and private services access connection ready for both
 Use plain strings for both paths and leave `existingCluster`, `existingDatabaseInstance`,
 `existingNetwork` and `regionalNetwork` unset.
 
+An existing stack that manages its network must complete these steps before it enables `adoptedNetwork`.
+Enabling the input first drops the source declarations and can delete live network resources.
+
+1. Apply `retainOnDelete` to every network resource the component will stop registering.
+   Export the source stack after the apply and verify that every affected registration has `retainOnDelete` set and its original physical ID.
+   Check the applied checkpoint even if the retention preview reports zero resource changes.
+
+2. Import those resources into the destination stack and apply the import.
+   Export the destination stack after the apply and verify that each physical ID matches the source checkpoint.
+
+3. After both checks pass, enable `adoptedNetwork` in the source stack and preview the release.
+   Verify that each removed network registration has retention set and that the cluster and Cloud SQL instance stay registered without changes.
+
 `rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
 RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
 carries `authenticatorGroupsConfig.securityGroup` with that address, so a RoleBinding or a
