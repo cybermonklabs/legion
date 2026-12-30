@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -125,7 +126,11 @@ func TestAnUndecidedPostHoldsBackNoneBehindIt(t *testing.T) {
 			if path == "intent pass" {
 				write = func(body string) model.DeliveryIntent { return rig.writeForThePass(t, session, body) }
 			}
-			undecided, behind := write("A message that nobody can judge yet."), write("The message behind it.")
+			undecided := write("A message that nobody can judge yet.")
+			behind := make([]model.DeliveryIntent, chainRelayWindow)
+			for index := range behind {
+				behind[index] = write(fmt.Sprintf("Message %d behind it.", index+1))
+			}
 
 			var decided atomic.Bool
 			deps := rig.deps(t)
@@ -158,7 +163,9 @@ func TestAnUndecidedPostHoldsBackNoneBehindIt(t *testing.T) {
 					t.Fatalf("%s reads %+v, want it sent", what, got)
 				}
 			}
-			requireSent(behind, "the message behind the undecided one")
+			for index, intent := range behind {
+				requireSent(intent, fmt.Sprintf("message %d behind the undecided one", index+1))
+			}
 			if waits := intentByID(t, rig.database, undecided.ID); waits.State != model.IntentPending || !waits.Undecided {
 				t.Fatalf("the undecided message's intent reads %+v, want it pending and undecided", waits)
 			}
@@ -175,7 +182,7 @@ func TestAnUndecidedPostHoldsBackNoneBehindIt(t *testing.T) {
 			dueIntent(t, rig.database, undecided.ID)
 			passIntents(t, box)
 			requireSent(undecided, "the message that can be judged now")
-			for index, intent := range []model.DeliveryIntent{undecided, behind, later} {
+			for index, intent := range append([]model.DeliveryIntent{undecided, later}, behind...) {
 				if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
 					t.Fatalf("message %d's sends are %v, want one, stored", index+1, sends)
 				}
