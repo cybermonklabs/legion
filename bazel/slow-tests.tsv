@@ -7,8 +7,8 @@
 # `moved from <label> <case>` and whose old row the same change removes; or a new test that takes
 # over the limit of a test above 60 s that the same change removes or cuts, with case - and seconds -
 # and the note `moved from <label>`. Remove a row once its case runs in 60 s or less. The note names
-# the repair under way. A row of //pkg:name also covers the targets //pkg:name_shard_<n> that split it;
-# no row names one of those parts.
+# the repair under way. A case row for //pkg:name covers the targets //pkg:name_shard_<n> that split
+# it. A newly added shard of an existing allowed test names its own moved target allowance.
 # label	case	seconds	note
 //packages/daemon/internal/launcher:launcher_test	TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns	300	no repair named yet
 //packages/daemon/internal/launcher:launcher_test	TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns	300	no repair named yet
