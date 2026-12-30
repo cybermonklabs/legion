@@ -377,18 +377,28 @@ func TestAWriteThatWaitedBehindTheRemovalOfItsDocumentFindsItRemoved(t *testing.
 	rig := newOutsideRig(t)
 	first, second := rig.backends(t)
 	alice, session := apitest.OutsidePerson("alice"), apitest.OutsideSession("session-behind-a-removal")
+	notes := func(t *testing.T, issue string) string {
+		t.Helper()
+		return apitest.EmptyDocument(t, rig.handler, issue, "notes.md").ID
+	}
+	plan := func(t *testing.T, issue string) string {
+		t.Helper()
+		return apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "plan.md", "# Plan\n").Artifact.ID
+	}
 	for _, write := range []struct {
 		name, route string
+		document    func(t *testing.T, issue string) string
 		caller      apitest.OutsideCaller
 		body        map[string]any
 	}{
-		{name: "a review", route: "reviews", caller: alice, body: map[string]any{"state": "approved"}},
-		{name: "an approval request", route: "approval-requests", caller: session},
+		{name: "a review", route: "reviews", document: notes, caller: alice, body: map[string]any{"state": "approved"}},
+		{name: "an approval request", route: "approval-requests", document: notes, caller: session},
+		{name: "a plan review", route: "plan-reviews", document: plan, caller: session, body: map[string]any{"version": 1}},
 	} {
 		for _, version := range []string{"v1", "v2"} {
 			t.Run(write.name+" on "+version, func(t *testing.T) {
 				issue := apitest.CreateOutsideIssue(t, rig.handler, "BEHIND", "Behind a removal: "+write.name+" on "+version, "A spec.\n")
-				document := apitest.EmptyDocument(t, rig.handler, issue.Key, "notes.md").ID
+				document := write.document(t, issue.Key)
 				at := "/api/" + version + "/artifacts/" + document
 
 				answers := rig.queue(t, issue.Key,
