@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After a resume, the live view's older pages now reach each message of the session's branch that the view no longer holds.
+  Before, a report the extension had written outside the branch stayed in the view when it was older than such a message, and the view's older pages started at that report, so they skipped every message between the report and the newest message the view no longer held.
+  The view now drops that older report too.
+time: 2026-12-30T19:16:28Z
+custom:
+  Issue: INFRA-3530
