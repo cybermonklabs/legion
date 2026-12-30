@@ -80,6 +80,8 @@ func CallerKindFactsNoCredentialOfForTest(v CallerKindFacts) bool { return v.NoC
 
 type ClaimAnswerForTest = ClaimAnswer
 
+const CredentialPersonalTokenForTest = credentialPersonalToken
+
 const CredentialSharedTokenForTest = credentialSharedToken
 
 const CredentialSignInForTest = CredentialSignIn

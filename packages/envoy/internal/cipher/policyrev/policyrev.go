@@ -53,4 +53,8 @@ type Candidate struct {
 	Snapshot            json.RawMessage
 	Full                bool
 	Started             time.Time
+	// OneLiveTokenTags is the one-live-token tag of each stored secret the snapshot lists, by the
+	// name the policy serves it under, nil for one that carries none. The commit records which of
+	// them changed, which ends the grants decided before the change.
+	OneLiveTokenTags map[string]*string
 }

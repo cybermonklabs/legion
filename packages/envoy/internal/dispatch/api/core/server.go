@@ -630,10 +630,15 @@ func InputErrorf(input string, code apicode.Code, format string, args ...any) *a
 	return apicode.RefuseInput(input, code, format, args...)
 }
 
-func (s *Server) OptionalActor(r *http.Request) (model.Actor, bool, error) {
+func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
 	}
+	defer func() {
+		if err == nil {
+			HoldCaller(r.Context(), actor, human)
+		}
+	}()
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
@@ -674,7 +679,7 @@ func (s *Server) OptionalActor(r *http.Request) (model.Actor, bool, error) {
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
 	// A person at a browser is the person, so their cookie holds every scope and names no agent
 	// that acted for them. The cookie proved the login, so the actor is Proven.
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+	return signedInPerson(login), true, nil
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.

@@ -61,17 +61,8 @@ KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
-    '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',
-    '//scripts:parent_waits_held_retry_test',
     '//scripts:parent_waits_released_and_closed_test',
-    '//scripts:parent_waits_reopen_before_close_echo_test',
-    '//scripts:parent_waits_restart_caught_up_listing_test',
-    '//scripts:parent_waits_restart_histories_test',
-    '//scripts:parent_waits_restart_late_testing_echo_test',
-    '//scripts:parent_waits_retry_echo_test',
-    '//scripts:parent_waits_retry_person_test',
-    '//scripts:parent_waits_testing_echoes_test',
 }
 
 
