@@ -1,0 +1,56 @@
+diff --git a/packages/envoy-client/src/host/records-native.ts b/packages/envoy-client/src/host/records-native.ts
+index dca274e..21fe375 100644
+--- a/packages/envoy-client/src/host/records-native.ts
++++ b/packages/envoy-client/src/host/records-native.ts
+@@ -169,7 +169,7 @@ export function createNativeProjection(): NativeProjection {
+     for (const answer of news.replaced ?? []) {
+       const entry = replacedById.get(answer.session);
+       if (entry === undefined) continue;
+-      if (news.replaces === undefined || entry.answer === undefined) entry.answer = answer;
++      entry.answer = answer;
+     }
+     if (news.projectRecord !== undefined) native.projectRecord = news.projectRecord;
+     for (const notice of news.notices ?? []) {
+@@ -188,7 +188,7 @@ export function createNativeProjection(): NativeProjection {
+         case "completion": {
+           const { messageId, logStoredAt, outcome } = record.payload;
+           if (messageId !== undefined) messageIds.add(messageId);
+-          if (logStoredAt !== undefined && outcome.kind !== "refused")
++          if (logStoredAt !== undefined)
+             native.lastHandledStoredAt = Math.max(
+               logStoredAt,
+               native.lastHandledStoredAt ?? logStoredAt
+@@ -223,7 +223,7 @@ export function replacedChain(
+   readonly replaced: readonly ReplacedAnswer[];
+ } {
+   const { connectedAt, lastHandledStoredAt, replaced } = native;
+-  const earlier = replaced.slice(0, REPLACED_SESSIONS_KEPT - 1);
++  const earlier = replaced.filter(({ answer }) => answer === undefined);
+   return {
+     replaces: [
+       { session: binding.sessionId, path, connectedAt, lastHandledStoredAt },
+diff --git a/packages/envoy-client/src/host/records.ts b/packages/envoy-client/src/host/records.ts
+index f3ee188..0aa7859 100644
+--- a/packages/envoy-client/src/host/records.ts
++++ b/packages/envoy-client/src/host/records.ts
+@@ -444,7 +444,6 @@ const answerOutcomes = [
+         refusal: z
+           .object({ kind: text, case: text.optional() })
+           .passthrough()
+-          .refine((refusal) => refusal.kind !== "agent_input_refused" || refusal.case !== undefined)
+           .optional(),
+       })
+       .passthrough()
+diff --git a/packages/envoy-client/src/host/saved-follows.ts b/packages/envoy-client/src/host/saved-follows.ts
+index 13e87c1..29f4be2 100644
+--- a/packages/envoy-client/src/host/saved-follows.ts
++++ b/packages/envoy-client/src/host/saved-follows.ts
+@@ -41,7 +41,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
+   let position: ConsumerDeliverySnapshot | undefined;
+   const taken = new Set<string>();
+   for (const { record } of records) {
+-    if (record === undefined || taken.has(record.id)) continue;
++    if (record === undefined) continue;
+     taken.add(record.id);
+     if (record.kind === "follow-change") {
+       const change = record.payload;
