@@ -633,11 +633,12 @@ A release that renames one of the daemon's consumers adds the old name to those 
 To check the grant, create the three durables, restart onto them, and check that the daemon reads their lag and acknowledges a Dispatch event, a wake report and a stored notice.
 See the daemon's permission test (`packages/daemon/internal/daemon/nats_permissions_test.go`) for the grant checks.
 For unscoped Dispatch intake, repository recovery uses a short-lived JetStream consumer to read the last matching sequence from the stream leader.
-If that read fails, recovery uses the stream's last sequence as its target.
+While that read gets no answer, recovery changes nothing and tries again.
 The daemon checks the Dispatch consumer's position against that target before releasing held roots.
-If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm coverage through the sampled stream sequence.
+If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm that no matching message is left before the target.
 A failed probe leaves the hold in place until the consumer reaches the target or a later read confirms coverage.
 With `scoped_nats_intake`, the daemon uses probes scoped to each consumer's filter, and `legion state` can report the age of an event only while the daemon holds it.
+The daemon never asks for the stream's info, although the grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.
@@ -732,7 +733,7 @@ The reader of the shared wakes' private subject, `legion-go-<KEY>-private-wake`,
 A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch and GitHub filters without changing their positions.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
-It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
+The grant still allows it to read the info of `ENVOY_NOTIFICATIONS`, which can disclose subject names and which the daemon never asks for, and to publish GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
 A daemon still on `*` can read other clients' replies through `_INBOX.>`.
 The listener family retains that access until its account is separate.
