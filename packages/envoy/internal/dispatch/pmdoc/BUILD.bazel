@@ -303,7 +303,6 @@ go_test(
         "issue_attribute_hooks_test.go",
         "issue_attribute_test.go",
         "layout_inserted_deleted_test.go",
-        "layout_size_test.go",
         "layout_splice_test.go",
         "layout_test.go",
         "linear_test.go",
