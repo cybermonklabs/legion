@@ -267,7 +267,7 @@ func (issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	records := record.NewStore()
 	stored, err := records.Issue(ctx, tx, move.Key)
 	if err != nil || stored == nil || stored.StoppedBy == "" || !workflow.TodoMoveClearsStop(*stored, move) ||
-		stored.StopSeq != 0 && !stored.TodoClearsHold(move.Seq) {
+		!stored.TodoClearsHold(move.Seq) {
 		return intake.Result{}, err
 	}
 	_, err = records.ResumeStopped(ctx, tx, move.Key)
