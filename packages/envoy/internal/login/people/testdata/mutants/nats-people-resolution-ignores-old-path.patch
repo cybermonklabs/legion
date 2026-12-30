@@ -3,10 +3,12 @@
 # must fail: TestLossResolutionUsesAdmittedAuthority/positive-old-path
 --- a/packages/envoy/internal/login/people/cuts.go
 +++ b/packages/envoy/internal/login/people/cuts.go
-@@ -252,5 +252,5 @@
- 		case c.oldPath:
+@@ -252,8 +252,6 @@
+ 	}
+ 	return func(c *connection) bool {
+ 		switch {
+-		case c.oldPath:
 -			return false
-+			return true
- 		case c.list != nil:
- 			return held[c.list].forKind(c.member)
- 		case c.personLabel == "":
+ 		case c.listed:
+ 			return slices.Contains(c.loss.Projects, project) || c.loss.Hold && slices.Contains(c.subject.Granted, project)
+ 		case c.subject.Person == "", c.loss.Hold:

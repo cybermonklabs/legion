@@ -4,8 +4,8 @@
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
 @@ -149,6 +149,7 @@
- 			}
- 			continue
+ 		case errors.Is(err, people.ErrSource), errors.Is(err, people.ErrNoState):
+ 			return "", nil, time.Time{}, accessRefusal(answer.Session, err)
  		case err != nil:
 +			return "", state, ends, nil
  			return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)

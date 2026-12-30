@@ -4,12 +4,12 @@
 # must fail: TestADependentLoginEndsWithTheContactWhateverTheAuthServicesClockSays/2-minutes-ahead
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -100,7 +100,7 @@
- 		return time.Time{}, accessRefusal(valid.answer.Session, err)
+@@ -108,7 +108,7 @@
  	}
  	if state.Source.Rights.Dependent(valid.right.Subject) {
--		last := asked.Add(state.Left - contactMargin)
-+		last := state.ContactAt.Add(10*time.Minute - contactMargin)
- 		if !last.After(deps.now()) {
+ 		now := deps.now()
+-		wholeSeconds := asked.Add(state.Left - contactMargin).Sub(now).Truncate(time.Second)
++		wholeSeconds := state.ContactAt.Add(10*time.Minute - contactMargin).Sub(now).Truncate(time.Second)
+ 		if wholeSeconds <= 0 {
  			return time.Time{}, accessRefusal(valid.answer.Session, people.ErrContact)
  		}
