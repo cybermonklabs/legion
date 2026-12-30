@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -119,10 +120,11 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	t.Helper()
 	ctx := context.Background()
 	home := createInteractionIssue(t, handler, "HOME", "Home thread", "").Key
+	log := createSearchIssue(t, handler, "HOME", fmt.Sprintf("Home log %d", walkTwinItems), "")
 	for n := range walkTwinItems {
 		createSearchIssue(t, handler, "HOME", fmt.Sprintf("Meridian ledger %d", n+1), "")
 		createSearchAsk(t, handler, home, fmt.Sprintf("Is meridian gauge %d steady?", n+1), "Yes", "No")
-		createIssueMessage(t, handler, home, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n+1)}, "alice")
+		createIssueMessage(t, handler, log, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n+1)}, "alice")
 	}
 	side := createInteractionIssue(t, handler, "SIDE", "Side thread", "").Key
 	for n := range walkTwinItems {
@@ -440,8 +442,13 @@ func (w *walkTwinWorld) relatedWith(t *testing.T, handler http.Handler) walkTwin
 	for _, item := range offered.OtherProjects {
 		others = append(others, item.Kind+" "+item.ID)
 	}
-	if len(related) == 0 || len(others) == 0 {
-		t.Errorf("%s offers related %v and other projects' %v (%s), want both, so both legs are compared", what, related, others, offered.Search)
+	if len(others) == 0 {
+		t.Errorf("%s offers no question of another project (%s), so its cross-project leg is not compared", what, offered.Search)
+	}
+	for _, kind := range []string{"issue", "ask", "message"} {
+		if !slices.ContainsFunc(related, func(item string) bool { return strings.HasPrefix(item, kind+" ") }) {
+			t.Errorf("%s offers %v (%s), want one %s among them, so that arm's answer is compared", what, related, offered.Search, kind)
+		}
 	}
 	answer.named = append(slices.Clone(related), others...)
 	answer.related, answer.others = related, others
@@ -619,66 +626,86 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 // which hold every project's windows, so a hidden row can change which readable items it finds, and
 // TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what it still owes the reader.
 //
-// Each subtest, and each kind's present search, runs beside the others. All but the control, which
-// makes PRIV public on a fixture of its own, read one fixture and its twin, each through servers of
-// its own (walkTwinWorld.beside); the search at a past time reads through those the cut was taken
-// on.
+// The related-item check offers one item for each issue, so HOME's asks and its messages hang on two
+// issues: on one, either kind would hide the other's arm.
+//
+// The reads before the deletes, each kind's present search among them, and the control run beside
+// each other inside the test's own -parallel slot (sideBySide). All but the control, which makes PRIV
+// public on a fixture of its own, read one fixture and its twin, those before the deletes each
+// through servers of its own (walkTwinWorld.beside).
 func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	fixture, twin := newWalkTwinPair(t)
 	fixture.takeCut(t)
 	twin.takeCut(t)
-	type sides struct{ fixture, twin *walkTwinWorld }
-	beside := func() sides { return sides{fixture.beside(t), twin.beside(t)} }
-	present := make([]sides, len(store.MeaningGraphKinds))
-	for index := range present {
-		present[index] = beside()
+	run, wait := sideBySide(t)
+	run("before the deletes", func(t *testing.T) { compareWalkTwins(t, fixture, twin) })
+	run("control: the hidden rows made readable appear in each reader's answer", controlWalkTwinHiddenRows)
+	wait()
+	for _, w := range []*walkTwinWorld{fixture, twin} {
+		var id string
+		if err := w.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
+			where i.project_key = 'HOME' and m.body = 'Meridian log entry 1.'`).Scan(&id); err != nil {
+			t.Fatalf("%s: find the readable message to delete: %v", w.side, err)
+		}
+		wantStatus(t, w.side+": delete the same readable message", dispatchRequest(t, w.production, http.MethodDelete, "/api/v1/messages/"+id, nil, "alice"), http.StatusOK)
+		w.settle(t)
 	}
-	related, filtered := beside(), beside()
-	fixtureReads, twinReads := newWalkTwinFiltered(t, filtered.fixture), newWalkTwinFiltered(t, filtered.twin)
-	pairWalkTwinFilteredBounds(t, fixtureReads, twinReads)
+	var hidden string
+	if err := fixture.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
+		where i.project_key = 'PRIV' and m.body = 'Concealed meridian log 1.'`).Scan(&hidden); err != nil {
+		t.Fatalf("find the hidden message to delete: %v", err)
+	}
+	wantStatus(t, "delete the hidden message", dispatchRequest(t, fixture.production, http.MethodDelete, "/api/v1/messages/"+hidden, nil, "alice"), http.StatusOK)
+	fixture.settle(t)
+	t.Run("after the deletes", func(t *testing.T) { compareWalkTwinsAfterDeletes(t, fixture, twin) })
+	for _, w := range []*walkTwinWorld{fixture, twin} {
+		vacuumMeaningCopies(t, w.database)
+	}
+	t.Run("after VACUUM", func(t *testing.T) { compareWalkTwinsAfterDeletes(t, fixture, twin) })
+}
 
-	t.Run("present search", func(t *testing.T) {
-		t.Parallel()
-		for index, kind := range store.MeaningGraphKinds {
-			fixture, twin := present[index].fixture, present[index].twin
-			t.Run(kind.Key, func(t *testing.T) {
-				t.Parallel()
-				search := strings.TrimSuffix(strings.TrimSuffix(kind.Key, "_part"), "_block")
-				approximate := false
-				for _, form := range walkTwinPresentForms(search) {
-					for _, reader := range []string{walkTwinReader, walkTwinCarol} {
-						for _, settings := range walkTwinSettings {
-							what := fmt.Sprintf("the %s arm, %s, as %s, at %s", kind.Key, form.name, reader, settings.name)
-							got := fixture.meaningListAs(t, form.target, settings.lowered, reader)
-							want := twin.meaningListAs(t, form.target, settings.lowered, reader)
-							if got.exact != want.exact {
-								t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
-							}
-							if settings.lowered {
-								exact := fixture.meaningListWith(t, form.target, fixture.exact, reader)
-								approximate = approximate || !slices.Equal(got.named, exact.named)
-							}
+func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
+	t.Helper()
+	run, wait := sideBySide(t)
+	compare := func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
+		run(name, func(t *testing.T) { read(t, sharedFixture.beside(t), sharedTwin.beside(t)) })
+	}
+
+	for _, kind := range store.MeaningGraphKinds {
+		compare("present search of "+kind.Key, func(t *testing.T, fixture, twin *walkTwinWorld) {
+			search := strings.TrimSuffix(strings.TrimSuffix(kind.Key, "_part"), "_block")
+			approximate := false
+			for _, form := range walkTwinPresentForms(search) {
+				for _, reader := range []string{walkTwinReader, walkTwinCarol} {
+					for _, settings := range walkTwinSettings {
+						what := fmt.Sprintf("the %s arm, %s, as %s, at %s", kind.Key, form.name, reader, settings.name)
+						got := fixture.meaningListAs(t, form.target, settings.lowered, reader)
+						want := twin.meaningListAs(t, form.target, settings.lowered, reader)
+						if got.exact != want.exact {
+							t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
+						}
+						if settings.lowered {
+							exact := fixture.meaningListWith(t, form.target, fixture.exact, reader)
+							approximate = approximate || !slices.Equal(got.named, exact.named)
 						}
 					}
 				}
-				if !approximate {
-					t.Errorf("the %s arm at the lowered settings answered what an exact read answers in every form, so no compared read walked approximately", kind.Key)
-				}
-				target := walkTwinPresentForms(search)[6].target
-				merged := fixture.meaningList(t, target, true)
-				unmerged := fixture.meaningListWith(t, target, fixture.unmerged, walkTwinReader)
-				if len(unmerged.named) <= len(merged.named) {
-					t.Errorf("the %s arm answered %d rows with merge depth %d and %d with depth %d, so no compared merge cut walk rows",
-						kind.Key, len(merged.named), walkTwinMergeDepth, len(unmerged.named), 2*walkTwinWalkDepth)
-				}
-			})
-		}
-	})
+			}
+			if !approximate {
+				t.Errorf("the %s arm at the lowered settings answered what an exact read answers in every form, so no compared read walked approximately", kind.Key)
+			}
+			target := walkTwinPresentForms(search)[6].target
+			merged := fixture.meaningList(t, target, true)
+			unmerged := fixture.meaningListWith(t, target, fixture.unmerged, walkTwinReader)
+			if len(unmerged.named) <= len(merged.named) {
+				t.Errorf("the %s arm answered %d rows with merge depth %d and %d with depth %d, so no compared merge cut walk rows",
+					kind.Key, len(merged.named), walkTwinMergeDepth, len(unmerged.named), 2*walkTwinWalkDepth)
+			}
+		})
+	}
 
-	t.Run("the related-item check", func(t *testing.T) {
-		t.Parallel()
-		fixture, twin := related.fixture, related.twin
+	compare("the related-item check", func(t *testing.T, fixture, twin *walkTwinWorld) {
 		var lowered walkTwinAnswer
 		for _, settings := range walkTwinSettings {
 			what := fmt.Sprintf("the check of HOME at %s", settings.name)
@@ -706,8 +733,7 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 		}
 	})
 
-	t.Run("search at a past time", func(t *testing.T) {
-		t.Parallel()
+	compare("search at a past time", func(t *testing.T, fixture, twin *walkTwinWorld) {
 		for _, kind := range []string{"issue", "ask", "message"} {
 			approximate := false
 			query := "/api/v1/search/results?q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", searchMaxLimit)
@@ -735,9 +761,9 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 		}
 	})
 
-	t.Run("filtered slices beside a hidden project past R", func(t *testing.T) {
-		t.Parallel()
-		fixture, twin := filtered.fixture, filtered.twin
+	compare("filtered slices beside a hidden project past R", func(t *testing.T, fixture, twin *walkTwinWorld) {
+		fixtureReads, twinReads := newWalkTwinFiltered(t, fixture), newWalkTwinFiltered(t, twin)
+		pairWalkTwinFilteredBounds(t, fixtureReads, twinReads)
 		for _, kind := range filteredKinds {
 			forms := walkTwinPresentForms(kind)
 			for _, filter := range walkTwinPassFilters {
@@ -766,33 +792,112 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 		}
 	})
 
-	t.Run("control: the hidden rows made readable appear in each reader's answer", func(t *testing.T) {
-		t.Parallel()
-		fixture := newWalkTwinFixture(t)
-		fixture.takeCut(t)
-		accessWrite(t, fixture.database, "make PRIV public", func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, fixture.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
-			return err
-		})
-		holdsHidden := func(answer walkTwinAnswer) bool {
-			return slices.ContainsFunc(answer.named, func(item string) bool { return slices.Contains(fixture.hidden, item) })
-		}
-		for _, kind := range store.MeaningGraphKinds {
-			target := walkTwinPresentForms(kind.Key)[0].target
-			if answer := fixture.meaningList(t, target, false); !holdsHidden(answer) {
-				t.Errorf("the %s arm answers %v once PRIV is public, want a row of PRIV among them", kind.Key, answer.named)
-			}
-			if kind.Key == "document" || kind.Key == "comment" {
-				continue
-			}
-			if answer := fixture.meaningList(t, withAsOf(t, target, fixture.cut), false); !holdsHidden(answer) {
-				t.Errorf("the %s arm at the cut answers %v once PRIV is public, want a row of PRIV among them", kind.Key, answer.named)
+	wait()
+}
+
+func compareWalkTwinsAfterDeletes(t *testing.T, fixture, twin *walkTwinWorld) {
+	t.Helper()
+	for _, atCut := range []bool{false, true} {
+		for _, form := range walkTwinPresentForms("message")[:2] {
+			for _, reader := range []string{walkTwinReader, walkTwinCarol} {
+				target, twinTarget := form.target, form.target
+				if atCut {
+					target = withAsOf(t, target, fixture.cut)
+					twinTarget = withAsOf(t, twinTarget, twin.cut)
+				}
+				got := fixture.meaningListAs(t, target, true, reader)
+				want := twin.meaningListAs(t, twinTarget, true, reader)
+				if got.exact != want.exact {
+					t.Errorf("the message arm, %s, as %s, at the cut %t, at lowered settings answered\n  %s\nwhere the twin answered\n  %s",
+						form.name, reader, atCut, got.exact, want.exact)
+				}
 			}
 		}
-		if answer := fixture.related(t, false); !holdsHidden(answer) {
-			t.Errorf("the related-item check offers %v once PRIV is public, want an answered question of PRIV among them", answer.named)
-		}
+	}
+	got := fixture.related(t, true)
+	want := twin.related(t, true)
+	if got.exact != want.exact || !slices.Equal(got.related, want.related) || !slices.Equal(got.others, want.others) {
+		t.Errorf("the check of HOME at lowered settings answered\n  %+v\nwhere the twin answered\n  %+v", got, want)
+	}
+}
+
+func controlWalkTwinHiddenRows(t *testing.T) {
+	t.Helper()
+	fixture := newWalkTwinFixture(t)
+	fixture.takeCut(t)
+	accessWrite(t, fixture.database, "make PRIV public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, fixture.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
 	})
+	holdsHidden := func(answer walkTwinAnswer) bool {
+		return slices.ContainsFunc(answer.named, func(item string) bool { return slices.Contains(fixture.hidden, item) })
+	}
+	for _, kind := range store.MeaningGraphKinds {
+		target := walkTwinPresentForms(kind.Key)[0].target
+		if answer := fixture.meaningList(t, target, false); !holdsHidden(answer) {
+			t.Errorf("the %s arm answers %v once PRIV is public, want a row of PRIV among them", kind.Key, answer.named)
+		}
+		if kind.Key == "document" || kind.Key == "comment" {
+			continue
+		}
+		if answer := fixture.meaningList(t, withAsOf(t, target, fixture.cut), false); !holdsHidden(answer) {
+			t.Errorf("the %s arm at the cut answers %v once PRIV is public, want a row of PRIV among them", kind.Key, answer.named)
+		}
+	}
+	if answer := fixture.related(t, false); !holdsHidden(answer) {
+		t.Errorf("the related-item check offers %v once PRIV is public, want an answered question of PRIV among them", answer.named)
+	}
+}
+
+var meaningVacuumRemoved = regexp.MustCompile(`(?:tuples: |index scans: .*?)([0-9]+) removed|([0-9]+) dead item identifiers removed`)
+var meaningVacuumRemaining = regexp.MustCompile(`([0-9]+) are dead but not yet removable`)
+
+func vacuumMeaningCopies(t *testing.T, database *store.Store) {
+	t.Helper()
+	wait := &hiddenTwinWorld{side: "meaning vector vacuum", database: database}
+	wait.awaitRewriteDropsDeletes(t, currentXid(t, database))
+	config := database.Pool.Config().ConnConfig.Copy()
+	var notices []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices = append(notices, notice.Message) }
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open the meaning vector vacuum's connection: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	removed := 0
+	for pass := range 2 {
+		notices = nil
+		matched := false
+		if _, err := conn.Exec(t.Context(), `vacuum (verbose, index_cleanup on, disable_page_skipping on) public.meaning_vectors`); err != nil {
+			t.Fatalf("vacuum the meaning vector partitions: %v", err)
+		}
+		for _, notice := range notices {
+			for _, match := range meaningVacuumRemoved.FindAllStringSubmatch(notice, -1) {
+				matched = true
+				n, err := strconv.Atoi(match[1] + match[2])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pass == 0 {
+					removed += n
+				} else if n != 0 {
+					t.Errorf("the second meaning vector vacuum still removed %d dead tuples or index entries: %s", n, notice)
+				}
+			}
+			for _, match := range meaningVacuumRemaining.FindAllStringSubmatch(notice, -1) {
+				if n, err := strconv.Atoi(match[1]); err != nil || n != 0 {
+					t.Errorf("the meaning vector vacuum left dead tuples: %s", notice)
+				}
+			}
+		}
+		if !matched {
+			t.Fatal("VACUUM's report has no line that this test can read")
+		}
+	}
+	t.Logf("VACUUM meaning_vectors removed %d dead tuples or index entries; its second pass removed none", removed)
+	if removed == 0 {
+		t.Fatal("VACUUM removed no dead meaning vector tuple or index entry, so it tested no cleanup")
+	}
 }
 
 // TestHiddenVectorsChangeNoFilteredDocumentMeaningResult holds a filtered search of documents by

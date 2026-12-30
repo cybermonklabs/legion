@@ -111,6 +111,11 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if err := sweepPassError(ctx, err); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}
+	if !sweepStopped(ctx) {
+		if err := sweepPassError(ctx, sweepIssueContinuations(ctx, pool)); err != nil {
+			slog.Warn("dispatch: issue continuation sweep failed", "error", err)
+		}
+	}
 	if err := sweepPassError(ctx, sweepGoingRequests(ctx, pool, nil)); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
 	}
@@ -123,7 +128,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if !sweepStopped(ctx) {
 		count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
 		if err := sweepPassError(ctx, err); err != nil {
-			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) && store.ReadSQLState(err).PgError() == nil {
+			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) {
 				slog.Warn("dispatch: meaning vector owner repair failed", "error", err)
 			} else {
 				slog.Error("dispatch: meaning vector owner repair failed", "error", err)

@@ -636,7 +636,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The fifteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -659,8 +659,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
+//   - search-coverage-report: the search coverage report (embedqueue.RunReport).
 //
-// The three leased woken loops bring those loops' names to eighteen:
+// The three leased woken loops bring those loops' names to nineteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -740,12 +741,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill one more, the search word counts' walk one more, the meaning vector fill
 // one more, the check states settler one more, the HNSW freeze one more, the delivery resume one more,
-// the four sequential boot repairs one more, the three CI intake holds and renewals six more, and
-// the push sender's hold and renewal two more.
+// the four sequential boot repairs one more, the three CI intake holds and renewals six more,
+// the push sender's hold and renewal two more, and the search coverage report one more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 139 connections
+// A process running all roles at the default sizes opens at most 140 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -761,7 +762,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 47
+const LeasePoolSize = 48
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -1157,8 +1158,8 @@ var productionPoolSizes = PoolLimits{
 //     second connection gives its own back.
 //     Four does not cover a deferred index migration (MigrateDeferredIndexes): it keeps two
 //     connections, its own and its watch's, until the graph builds that it waits for end, so a
-//     worker with DISPATCH_MIGRATE_STEP off needs 9, and 4 more for each build CPU above one, or its
-//     migrations as a step of their own.
+//     worker with DISPATCH_MIGRATE_STEP off needs more (DeferredMigrationSharedPool; the size is in
+//     docs/site/src/content/docs/dispatch/running-dispatch.md).
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).

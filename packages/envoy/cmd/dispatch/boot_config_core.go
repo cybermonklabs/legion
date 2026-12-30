@@ -132,6 +132,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_SEARCH_FILL", err)
 	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
+	boot.VersionPassOff, err = fillOff(env, "DISPATCH_VERSION_PASS")
+	problems.invalid("DISPATCH_VERSION_PASS", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
 	boot.MeaningVectorArms, err = meaningVectorArms(env)
@@ -151,6 +153,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
+	boot.SearchCoverageWindow = searchCoverageWindow(env, problems)
 	return boot
 }
 

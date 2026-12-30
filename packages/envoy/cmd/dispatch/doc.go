@@ -513,6 +513,15 @@
 // msg="dispatch: the default meaning slots can hold more connections than the shared pool has", with
 // slots, connections_per_slot and shared_pool.
 //
+// # Deferred index migrations beside the meaning graph builds
+//
+// With DISPATCH_MIGRATE_STEP off, a worker builds its deferred index migrations itself, and one that
+// waits for a meaning graph build keeps two shared connections until that build ends, which can take
+// hours. A worker whose shared pool is below the size from which on every other caller is still served
+// (store.DeferredMigrationSharedPool) logs one WARN line at its start,
+// msg="dispatch: the shared pool can be too small for a deferred index migration beside the meaning graph builds",
+// with shared_pool, needed and remedy.
+//
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout

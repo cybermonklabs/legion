@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -135,6 +136,7 @@ type bootConfig struct {
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
 	DecisionsStepInterval     time.Duration
+	VersionPassInterval       time.Duration
 	ArchitectureImportAtStart bool
 	DeliveryCommit            string
 	MergeBotFast              bool
@@ -178,6 +180,7 @@ type bootConfig struct {
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
 	TextTreeFillOff           bool
+	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration
 	MeaningVectorArms         bool
 	MeaningSlots              int
@@ -187,6 +190,7 @@ type bootConfig struct {
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	MeaningVectorPrewarm      api.MeaningVectorPrewarm
 	MeaningGraphBuild         store.GraphBuildBudget
+	SearchCoverageWindow      embedqueue.CoverageWindow
 	Embedder                  embedderConfig
 	Decision                  decisionConfig
 	Writing                   writingSettings

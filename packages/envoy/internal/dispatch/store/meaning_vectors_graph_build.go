@@ -287,15 +287,15 @@ const (
 
 const graphPassReserve = 3
 
-// GraphBuildSharedPool is the smallest shared pool in which a process serves every caller while its
-// meaning graphs build with cpus CPUs: two connections stay free beside the pass that runs the builds,
-// the builds and their lock watches.
+// GraphBuildSharedPool is a size from which on every shared pool serves all callers of a process while
+// its meaning graphs build with cpus CPUs: two connections stay free beside the pass that runs the
+// builds, the builds and their lock watches. Some smaller pools serve them too, since the builds leave
+// their lock watches out in a pool that has no room for them.
 func GraphBuildSharedPool(cpus int) int { return graphPassReserve + 2*2*cpus }
 
-// DeferredMigrationSharedPool is the smallest shared pool in which a process that builds its deferred
-// index migrations itself (MigrateDeferredIndexes) serves every caller while its meaning graphs build
-// with cpus CPUs: such a migration keeps two connections, its own and its lock watch's, until the graph
-// builds that it waits for end.
+// DeferredMigrationSharedPool is that size for a process that also builds its deferred index migrations
+// itself (MigrateDeferredIndexes): such a migration keeps two connections, its own and its lock
+// watch's, until the graph builds that it waits for end.
 func DeferredMigrationSharedPool(cpus int) int { return GraphBuildSharedPool(cpus) + 2 }
 
 func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {

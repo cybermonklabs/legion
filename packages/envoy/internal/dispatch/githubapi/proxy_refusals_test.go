@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -36,6 +37,12 @@ func TestEachRefusalOfTheProxyAnswersItsExactBytes(t *testing.T) {
 			body:   `{"code":"GITHUB_APP_NOT_INSTALLED","error":"the GitHub App is not installed on acme/elsewhere"}`,
 		},
 		{
+			name: "a repository whose installation is suspended", path: pull,
+			github: func(fake *fakeGitHub) { fake.suspended = true },
+			status: http.StatusNotFound,
+			body:   `{"code":"GITHUB_APP_NOT_INSTALLED","error":"the GitHub App installation on acme/web is suspended"}`,
+		},
+		{
 			name: "a server without an App key", path: pull, noAppKey: true,
 			status: http.StatusServiceUnavailable,
 			body:   `{"code":"GITHUB_TOKEN_UNAVAILABLE","error":"the GitHub App is not configured"}`,
@@ -61,10 +68,30 @@ func TestEachRefusalOfTheProxyAnswersItsExactBytes(t *testing.T) {
 			body:   `{"code":"GITHUB_UPSTREAM","error":"GitHub answered 504"}`,
 		},
 		{
-			name: "a read whose answer does not decode", path: "repos/acme/web/commits/" + headSHA + "/check-runs",
+			name: "a read GitHub does not answer", path: pull,
+			github: func(fake *fakeGitHub) {
+				fake.read = func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+			},
+			status: http.StatusBadGateway,
+			body:   `{"code":"GITHUB_UPSTREAM","error":"GitHub read failed"}`,
+		},
+		{
+			name: "a read whose answer is over the size limit", path: pull,
+			github: func(fake *fakeGitHub) { fake.read = answering(strings.Repeat("x", proxyResponseLimit+1)) },
+			status: http.StatusBadGateway,
+			body:   `{"code":"GITHUB_UPSTREAM","error":"GitHub response body of GET /repos/{owner}/{repo}/pulls/{id} exceeds the 1048576-byte limit"}`,
+		},
+		{
+			name: "check runs that do not decode", path: "repos/acme/web/commits/" + headSHA + "/check-runs",
 			github: func(fake *fakeGitHub) { fake.read = answering(`{`) },
 			status: http.StatusBadGateway,
 			body:   `{"code":"GITHUB_UPSTREAM","error":"GitHub answered the check runs with a body that does not decode"}`,
+		},
+		{
+			name: "workflow runs that do not decode", path: "repos/acme/web/actions/runs?head_sha=" + headSHA,
+			github: func(fake *fakeGitHub) { fake.read = answering(`{`) },
+			status: http.StatusBadGateway,
+			body:   `{"code":"GITHUB_UPSTREAM","error":"GitHub answered the workflow runs with a body that does not decode"}`,
 		},
 		{
 			name: "a rate limit", path: pull,

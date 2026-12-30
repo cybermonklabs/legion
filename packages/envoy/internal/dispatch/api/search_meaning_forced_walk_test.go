@@ -96,63 +96,6 @@ func (r *forcedWalkTracer) take() []forcedWalkSent {
 	return sent
 }
 
-type forcedWalkItem struct {
-	at       int
-	kind     string
-	graph    string
-	project  string
-	sent     forcedWalkSent
-	settings []explaintest.Statement
-}
-
-func forcedWalkItems(sent []forcedWalkSent) []forcedWalkItem {
-	var items []forcedWalkItem
-	for at, statement := range sent {
-		marker, found := strings.CutPrefix(statement.sql, "/* meaning ")
-		if !found {
-			continue
-		}
-		fields := strings.Fields(marker)
-		item := forcedWalkItem{at: at, kind: fields[0], graph: fields[1], sent: statement}
-		args := forcedWalkArgs(statement.args)
-		if item.kind == "walk" || item.kind == "exact" || item.kind == "short" {
-			offset := 3
-			if item.kind != "walk" {
-				offset = 1
-				if item.kind == "short" {
-					offset = 2
-				}
-			}
-			if project, ok := args[len(args)-offset].(string); ok {
-				item.project = project
-			}
-		}
-		begun := 0
-		for before := at - 1; before >= 0; before-- {
-			if sent[before].pid == statement.pid && strings.HasPrefix(strings.ToLower(sent[before].sql), "begin") {
-				begun = before
-				break
-			}
-		}
-		for _, earlier := range sent[begun:at] {
-			if earlier.pid != statement.pid {
-				continue
-			}
-			if earlier.sql == localSettingSQL {
-				item.settings = append(item.settings, explaintest.Statement{SQL: earlier.sql, Args: earlier.args})
-				continue
-			}
-			for _, part := range strings.Split(earlier.sql, "; ") {
-				if strings.HasPrefix(part, "set local ") || strings.HasPrefix(part, "reset ") {
-					item.settings = append(item.settings, explaintest.Statement{SQL: part})
-				}
-			}
-		}
-		items = append(items, item)
-	}
-	return items
-}
-
 func forcedWalkArgs(arguments []any) []any {
 	return slices.DeleteFunc(slices.Clone(arguments), func(argument any) bool {
 		_, mode := argument.(pgx.QueryExecMode)
@@ -246,10 +189,6 @@ func (w *forcedWalkWorld) related(t *testing.T) (*displaymodel.Suggestions, []fo
 		map[string]any{"title": walkTwinCheckTitle, "text": walkTwinCheckText}, walkTwinReader), http.StatusOK)
 	w.served.detached.Wait()
 	return decodeBody[*displaymodel.Suggestions](t, response), w.tracer.take()
-}
-
-func forcedWalkLeg(statement forcedWalkSent) bool {
-	return strings.Contains(statement.sql, relatedOtherProjectsArm.name+"_")
 }
 
 const forcedWalkAlterEmbeddings = `alter table public.embeddings add column if not exists kind text`
