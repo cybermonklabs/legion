@@ -518,7 +518,7 @@ func referencesBudgetCase(t *testing.T, database *store.Store) bool {
 	}
 
 	recorded := &recordingTx{Tx: tx}
-	if err := api.SetStatementBudgetForTest(ctx, recorded, 900*time.Microsecond); !errors.Is(err, api.ErrClosureBudgetSpentForTest) || !api.ClosureBoundHitForTest(err) {
+	if err := api.SetStatementBudgetForTest(ctx, recorded, 900*time.Microsecond); !errors.Is(err, api.ErrClosureBudgetSpentForTest) || !api.ClosureBoundHitForTest(ctx, err) {
 		t.Errorf("with 0.9 ms left the budget answered %v, want the bound's error, %q, which closureBoundHit reads as the bound", err, api.ErrClosureBudgetSpentForTest)
 	}
 	if len(recorded.statements) > 0 {
@@ -532,7 +532,7 @@ func referencesBudgetCase(t *testing.T, database *store.Store) bool {
 		t.Fatalf("with 1 ms left the budget answered %v, want the timeout set", err)
 	}
 	value, err := setting()
-	if api.ClosureBoundHitForTest(err) {
+	if api.ClosureBoundHitForTest(ctx, err) {
 		return false
 	}
 	if err != nil || value != "1ms" {
@@ -1333,15 +1333,25 @@ func mentionOutOfOrder(t *testing.T, handler http.Handler, database *store.Store
 func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: fake})
+	logged, logger := apitest.ServerLog()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: fake, Logger: logger})
 	targetRef, low, high, commitLow := mentionOutOfOrder(t, handler, database, deps.Events)
 
+	for _, line := range apitest.AccessLines(t, logged) {
+		apitest.Carries(t, line, "horizon_wait_ms=0")
+	}
 	query := url.Values{"to": {targetRef}, "since": {strconv.FormatInt(low-1, 10)}}
 	for read := 1; read <= 2; read++ {
 		what := fmt.Sprintf("read %d since %d while event %d is open", read, low-1, low)
+		before := len(apitest.AccessLines(t, logged))
 		if edges := cutSinceRead(t, fake, handler, query, what).Edges; len(edges) != 0 {
 			t.Fatalf("%s = %#v; want no mention, not even the committed event %d's", what, edges, high)
 		}
+		lines := apitest.AccessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("%s wrote %d access-log lines, want 1:\n%s", what, len(lines), strings.Join(lines, "\n"))
+		}
+		apitest.Carries(t, lines[0], fmt.Sprintf("horizon_wait_ms=%d", core.ReferencesSinceWait.Milliseconds()))
 	}
 
 	commitLow()
