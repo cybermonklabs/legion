@@ -2,6 +2,7 @@ package requests
 
 import (
 	"crypto/ecdsa"
+	"fmt"
 	"maps"
 	"testing"
 	"time"
@@ -132,5 +133,75 @@ func TestAnExpiryWakesTheSessionASignInsRequestNamed(t *testing.T) {
 	if len(owed) != len(want) || !maps.Equal(got, want) {
 		t.Fatalf("the expiry recorded %+v; want the sign-in's request %s to wake the session it named and the recorded enrollment's request %s to wake that enrollment's session: %v, and none for the revoked enrollment's request %s",
 			owed, signInsRequest, recordedRequest, want, revokedRequest)
+	}
+}
+
+// An adoption moves a box's requests to the enrollment that replaces it in one transaction, its
+// requests past their deadline too, and the sweep takes no fence, so the sweep's expiry can wait
+// on a request the adoption holds and then end it under the new enrollment. Its wake is for the
+// session of the enrollment the request hangs off once the adoption commits, even though that
+// enrollment did not exist when the expiry's statement began.
+func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	m, old, oldKey, _ := newFixture(t)
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, OnLane: true}
+	m.PendingTTL = -time.Hour
+	if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id = 'ses-' || id where id = $1`, old); err != nil {
+		t.Fatalf("name the enrollment's session: %v", err)
+	}
+	req, err := m.Create(ctx, fixturePrincipal(t, m, old), signRequest(t, m, oldKey, "names another session", "DEEL_API_KEY"), "ses-the-request-names")
+	if err != nil || req.State != "pending" {
+		t.Fatalf("Create = %+v, %v; want it pending", req, err)
+	}
+
+	adoption, err := m.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adoption.Rollback(ctx)
+	var adopter, adoptionPID string
+	if err := adoption.QueryRow(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at, session_id)
+		select gen_random_uuid(), kind, runtime_id || '-next', operator, gen_random_uuid()::text, subject, launcher_credential_id, now() + interval '1 hour', 'ses-of-the-adopter'
+		from enrollments where id = $1
+		returning id::text, pg_backend_pid()::text`, old).Scan(&adopter, &adoptionPID); err != nil {
+		t.Fatalf("insert the adopting enrollment: %v", err)
+	}
+	if tag, err := adoption.Exec(ctx, `update requests set enrollment_id = $2 where enrollment_id = $1`, old, adopter); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("move the request to the adopting enrollment: %v (%d rows)", err, tag.RowsAffected())
+	}
+
+	expired := make(chan error, 1)
+	go func() {
+		n, err := m.ExpirePending(ctx, time.Now())
+		if err == nil && n != 1 {
+			err = fmt.Errorf("ExpirePending ended %d requests; want 1", n)
+		}
+		expired <- err
+	}()
+	testwait.UntilPolling(t, 20*time.Millisecond, "the expiry to wait on the request the adoption holds", func() (int, bool) {
+		var waiting int
+		if err := m.Store.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))`, adoptionPID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting > 0
+	})
+	if err := adoption.Commit(ctx); err != nil {
+		t.Fatalf("commit the adoption: %v", err)
+	}
+	if err := testwait.Receive(t, "the expiry to end", expired); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := m.Store.Pool.Query(ctx, `select request_id::text, session_id from session_wakes`)
+	if err != nil {
+		t.Fatalf("read the owed wakes: %v", err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Request, Session string }])
+	if err != nil {
+		t.Fatalf("read the owed wakes: %v", err)
+	}
+	if len(owed) != 1 || owed[0].Request != req.ID || owed[0].Session != "ses-of-the-adopter" {
+		t.Fatalf("the expiry recorded %+v; want one wake of request %s for ses-of-the-adopter, the session of the enrollment the adoption moved it to", owed, req.ID)
 	}
 }
