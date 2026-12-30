@@ -110,7 +110,7 @@ The three share one module, which pins their dependency versions, and one image;
   The store's triggers move a comment list's watermark with every write that decides a listed document.
   The first index of a comment's blocks moves no watermark, so for a list at the present the validator also names each comment of the list that owes that index: a reply shows the paragraph it names once the index has written it.
   While no comment owes that index, the validator reads no comment and a `304` costs the same at any length.
-  While more comments of the database owe it than one read takes whole (`owedIndexesReadWhole`), as right after the copy of the moved posts, the validator reads the list's own comments, so its cost grows with the list and not with the database.
+  While more comments of the database owe it than one read takes whole (`owedIndexesReadWhole`), as while the block-index pass works through what `rebuild-refs` marked, the validator reads the list's own comments, so its cost grows with the list and not with the database.
   Where a process keeps the rows of a comment list for several readers, a build for another reader first reads again each kept row whose documents can differ by reader: without that read, the row would show one reader the documents of another.
 
 - One exception to the caches is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.

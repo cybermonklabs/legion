@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -338,6 +340,13 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				return seq
 			}
 
+			index := func() {
+				t.Helper()
+				if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, testOrigins); err != nil || !indexed {
+					t.Fatalf("the block index indexed comment %s = %v (%v), want it indexed", post, indexed, err)
+				}
+			}
+
 			unindex("now()")
 			var owing int
 			if err := database.Pool.QueryRow(ctx, `select count(*) from comment_block_state where owed_at is not null`).Scan(&owing); err != nil || owing != list.owing+1 {
@@ -349,9 +358,7 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				t.Fatalf("before the index, GET %s quotes %q, want no quote", target, *quote)
 			}
 			seq := watermark()
-			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, testOrigins); err != nil || !indexed {
-				t.Fatalf("the block index indexed comment %s = %v (%v), want it indexed", post, indexed, err)
-			}
+			index()
 			if after := watermark(); after != seq {
 				t.Fatalf("the first index moved the watermark from %d to %d; this case needs an index that moves none", seq, after)
 			}
@@ -369,6 +376,7 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				t.Fatalf("GET %s answers the validator %s for an index owed again, and gave it for the index owed before", target, again)
 			}
 
+			index()
 			unindex("null")
 			if err := database.Pool.QueryRow(ctx, `update comments set edited_at = now() where id = $1::uuid returning 1`, post).Scan(new(int)); err != nil {
 				t.Fatalf("write comment %s again: %v", post, err)
@@ -382,6 +390,48 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				"GET "+target+" while a reply names a block no index is owed")
 		})
 	}
+}
+
+// While many posts of other owners owe their first index, a list's validator reads no more of them
+// than it needs to know that they are too many to read whole.
+func TestACommentListsValidatorReadsFewOfTheManyPostsThatOweAnIndex(t *testing.T) {
+	t.Parallel()
+	const owing = 4000
+	handler, database := newTestHandlerWithStore(t)
+	ctx := context.Background()
+	issue := createInteractionIssue(t, handler, "LATEK", "A short list", "A spec")
+	other := createInteractionIssue(t, handler, "LATEK", "A long list", "A spec")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (issue_key, author, body)
+		select $1, '{"kind":"user","id":"alice"}', 'A post that owes its index.' from generate_series(1, $2)
+	`, other.Key, owing); err != nil {
+		t.Fatalf("write %d posts that owe an index: %v", owing, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze comments, comment_block_state`); err != nil {
+		t.Fatalf("analyze the posts: %v", err)
+	}
+	limit := fmt.Sprintf(" limit %d", owedIndexesReadWhole+1)
+	if !strings.Contains(issueCommentListBasisQuery, limit) {
+		t.Fatalf("the validator's statement holds no %q, which the control takes out", limit)
+	}
+	handled := func(statement string) (json.RawMessage, float64) {
+		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, statement, issue.Key)
+		return plan, explaintest.RowsHandled(explaintest.Nodes(t, plan))
+	}
+	bounded := func(rows float64) func(testing.TB) {
+		return func(tb testing.TB) {
+			if rows > 4*owedIndexesReadWhole {
+				tb.Errorf("the validator of a list of no post handles %.0f rows while %d posts of another issue owe an index, want at most %d", rows, owing, 4*owedIndexesReadWhole)
+			}
+		}
+	}
+	plan, rows := handled(issueCommentListBasisQuery)
+	bounded(rows)(t)
+	if t.Failed() {
+		t.Log(explaintest.Outline(t, plan))
+	}
+	whole, all := handled(strings.ReplaceAll(issueCommentListBasisQuery, limit, ""))
+	explaintest.RequireControlFails(t, "the statement with no limit", "which reads every owed post", "a bounded read from a whole one", whole, bounded(all))
 }
 
 func listedQuote(t *testing.T, response *httptest.ResponseRecorder, reply string) *string {

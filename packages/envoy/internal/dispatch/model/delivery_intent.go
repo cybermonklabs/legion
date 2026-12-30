@@ -219,6 +219,9 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 //
 // AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
 // send window passed before publication. The carrying event backs off and counts another attempt.
+//
+// Unsent says that the relay made no send at all: neither of this intent nor, where it was asked for
+// the later of two intents of one attempt, of the earlier one that it tried first.
 type IntentOutcome struct {
 	Unsent bool
 
