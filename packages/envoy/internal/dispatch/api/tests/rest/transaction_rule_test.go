@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -665,7 +664,7 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 			http.StatusInternalServerError, "INTERNAL"},
 		{"Postgres's lock_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: pgerrcode.LockNotAvailable}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
+		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: store.TransactionTimeout, Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT whose answer the bound cut off", bound, commit(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
 			http.StatusServiceUnavailable, "TRANSACTION_OUTCOME_UNKNOWN"},
@@ -679,7 +678,7 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT Postgres refused at its statement_timeout", underWay, commit(underWay, &pgconn.PgError{Code: pgerrcode.QueryCanceled}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT Postgres ended at its transaction_timeout", underWay, commit(underWay, &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
+		{"a COMMIT Postgres ended at its transaction_timeout", underWay, commit(underWay, &pgconn.PgError{Code: store.TransactionTimeout, Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a deadline of another's", other, fmt.Errorf("lock the issue's owner: %w", context.DeadlineExceeded),
 			http.StatusInternalServerError, "INTERNAL"},

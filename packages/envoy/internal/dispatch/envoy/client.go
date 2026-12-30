@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -449,25 +450,25 @@ func WithHTTPClient(httpClient *http.Client) Option {
 // token as ciphertoken.AccountToken does, at most 30 seconds, and presents none within 10 seconds
 // of its own exp, so a token the kubelet did not rewrite in time is never sent to earn a 401. A
 // call whose token could not be read, or that the listener answered 401, reads the file again and
-// is made once more (do). It is presented in WithToken's bearer's place, which is then presented
-// only on a call that is no send (a read, an unsubscribe) and whose account token the listener did
-// not take on two tries, and it is what lets a send carry the source dispatch and its role mark
-// (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
+// is made once more (listenerCall.Do). It is presented in WithToken's bearer's place, which is then
+// presented only on a call that is no send (a read, an unsubscribe) and whose account token the
+// listener did not take on two tries, and it is what lets a send carry the source dispatch and its
+// role mark (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
 // (ErrNoListenerIdentity).
 func WithAccountTokenFile(path string) Option {
-	return func(c *Client) { c.identity = newFileIdentity(path) }
+	return func(c *Client) { c.identity = fileIdentity{ciphertoken.NewAccountToken(accountTokenFileSetting, path)} }
 }
 
 // WithGoogleIdentity makes every listener call present Dispatch's own identity as the service
 // account of the Google Cloud machine it runs on (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE): an
 // identity token for audience, the listener's ENVOY_OIDC_GOOGLE_AUDIENCE, which the metadata server
 // mints (googleidentity.Token) and the client holds as it holds the token of WithAccountTokenFile
-// (ciphertoken.GoogleAccount), and drops when the listener refuses it (do). A mint that failed is
-// that call's failure (ErrAccountToken), which the delivery tries again; whether the machine has a
-// metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
+// (ciphertoken.GoogleAccount), and drops when the listener refuses it (listenerCall.Do). A mint that
+// failed is that call's failure (ErrAccountToken), which the delivery tries again; whether the
+// machine has a metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
 // WithAccountTokenFile are one identity each; cmd/dispatch refuses both at once.
 func WithGoogleIdentity(audience string) Option {
-	return func(c *Client) { c.identity = newGoogleIdentity(audience) }
+	return func(c *Client) { c.identity = ciphertoken.NewGoogleAccount(audience) }
 }
 
 // WithLogger names the logger the client writes its lines to, slog.Default() when none is named.
@@ -654,7 +655,7 @@ func (call *listenerCall) Do(request *http.Request) (*http.Response, error) {
 		return response, err
 	}
 	closeBody(response)
-	c.identity.forget()
+	c.identity.Forget()
 	if response, err = tryIdentity(); !identityNotTaken(response, err) {
 		return response, err
 	}
@@ -1362,7 +1363,11 @@ func (c *Client) post(ctx context.Context, path string, limitPassed func() bool,
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	}
 	call.transport = func(err error) error { return sendTransportError(path, err, written.Load()) }
-	return call.ask(ctx, "", body, answer)
+	status, refusal, err := call.ask(ctx, "", body, answer)
+	if err == nil && refusal == nil && status != http.StatusOK && status != http.StatusAccepted {
+		err = fmt.Errorf("%w: listener returned %d", ErrUnavailable, status)
+	}
+	return status, refusal, err
 }
 
 func (input SendInput) described() string {

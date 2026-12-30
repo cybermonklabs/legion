@@ -18,6 +18,8 @@ const (
 	CallerLeft  = sqlstate.CallerLeft
 )
 
+const TransactionTimeout = sqlstate.TransactionTimeout
+
 func ReadSQLState(err error) SQLState { return sqlstate.Read(err) }
 
 func SQLStateOf(code string) SQLState { return sqlstate.Of(code) }

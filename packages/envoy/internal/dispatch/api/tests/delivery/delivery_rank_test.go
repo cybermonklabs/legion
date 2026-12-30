@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -24,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
@@ -292,6 +296,55 @@ func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
 	own := apitest.RecordedProject(t, database, "CORE", map[string]any{"rank_order.keys": []string{c, a, b}})
 	own["rank_order.revision"] = own["rank_revision"]
 	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"project.updated-writer.json", own)
+}
+
+func TestAnOrderThatFailedToPublishIsPublishedOneSecondLater(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake})
+	keys := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
+	a, b, c := keys[0], keys[1], keys[2]
+	apitest.SeedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
+	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"status": "todo"})
+	apitest.SeedExec(t, database, "a first publish that fails", `
+		create sequence rank_order_publishes;
+		create function fail_first_rank_order_publish() returns trigger language plpgsql as $$
+		begin
+			if nextval('rank_order_publishes') = 1 then
+				raise exception 'the first publish fails';
+			end if;
+			return old;
+		end $$;
+		create trigger fail_first_rank_order_publish before delete on delivery_rank_order_wakes
+			for each row execute function fail_first_rank_order_publish()`)
+	apitest.SetBoardRank(t, database, c, "a")
+	apitest.SeedExec(t, database, "a committed order to publish", `insert into delivery_rank_order_wakes (project_key) values ('CORE')`)
+
+	wake := make(chan struct{}, 1)
+	wake <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		api.ServerRunRankOrdersFuncForTest(served)(ctx, wake)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the publisher of the orders to stop", stopped)
+	})
+
+	due := fake.Now().Add(time.Second)
+	fake.AwaitArmedAt(t, "the wait after the failed publish", due)
+	fake.Set(due.Add(-time.Nanosecond))
+	if published := apitest.RankOrderPublications(t, database, "CORE"); len(published) != 1 {
+		t.Fatalf("CORE holds %d order publications before the wait ends, want the first alone", len(published))
+	}
+	fake.Set(due)
+	testwait.Until(t, "the publish tried again", func() (int, bool) {
+		published := len(apitest.RankOrderPublications(t, database, "CORE"))
+		return published, published > 1
+	})
+	testserver.RequirePublishedOrder(t, handler, database, "the publish tried again", "CORE", 2, c, a, b)
 }
 
 func TestAWriteThatKeepsTheOrderPublishesNothing(t *testing.T) {

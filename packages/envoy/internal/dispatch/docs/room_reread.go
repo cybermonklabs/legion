@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -29,6 +30,8 @@ const (
 	lockWaitSlice      = 10 * time.Millisecond
 	lockWaitSliceMax   = 2 * time.Second
 )
+
+var lockWaitBackoff = retry.Backoff{Base: lockWaitSlice, Cap: lockWaitSliceMax}
 
 const currentRoomsStatement = `
 	select room.id::text,
@@ -245,7 +248,7 @@ func (s *Service) closeRemovedRoom(ctx context.Context, room string) error {
 
 func (r *roomReread) underLock(ctx context.Context, lock, held func(tx pgx.Tx) error) error {
 	return roomwork.Wait(ctx, func() error {
-		for wait := lockWaitSlice; ; wait = min(2*wait, lockWaitSliceMax) {
+		for wait := lockWaitBackoff.Next(0); ; wait = lockWaitBackoff.Next(wait) {
 			if locked, err := r.tryUnderLock(ctx, wait, lock, held); locked || err != nil {
 				return err
 			}

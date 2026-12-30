@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,7 +65,7 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 						must(t, first.Commit(t.Context()))
 						err := testwait.Receive(t, "the second window writer to acquire its slot", finished)
 						if secondLevel == pgx.RepeatableRead {
-							sqlState(t, err, "40001")
+							sqlState(t, err, pgerrcode.SerializationFailure)
 							must(t, second.Rollback(t.Context()))
 							second = begin(t, f, secondLevel)
 							must(t, secondWrite(second))
@@ -217,7 +218,7 @@ func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 
 	write := begin(t, f, pgx.ReadCommitted)
 	exec(t, write, `update embeddings set content_hash = 'a different hash' where kind = $1 and id = $2`, kind, id)
-	sqlState(t, tryLockSlot(t, f, slot), "55P03")
+	sqlState(t, tryLockSlot(t, f, slot), pgerrcode.LockNotAvailable)
 }
 
 func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
@@ -263,7 +264,7 @@ func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
 					exec(t, tx, `update `+table+` set `+tc.set+` where kind = $1 and id = $2`, kind, id)
 					err := tryLockSlot(t, f, upkeep.ItemSlot(kind, id))
 					if tc.locks {
-						sqlState(t, err, "55P03")
+						sqlState(t, err, pgerrcode.LockNotAvailable)
 					} else {
 						must(t, err)
 					}
@@ -323,7 +324,7 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 			}
 			err := tryLockSlot(t, f, slot)
 			if marking {
-				sqlState(t, err, "55P03")
+				sqlState(t, err, pgerrcode.LockNotAvailable)
 			} else {
 				must(t, err)
 			}
@@ -428,7 +429,7 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 			for _, id := range ids {
 				err := tryLockSlot(t, f, upkeep.ItemSlot(kind, id))
 				if id == changed {
-					sqlState(t, err, "55P03")
+					sqlState(t, err, pgerrcode.LockNotAvailable)
 				} else {
 					must(t, err)
 				}

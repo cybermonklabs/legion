@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -512,9 +512,8 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			apitest.SeedExec(t, w.Db, "hide the approval generation column",
 				`alter table going_plans rename column approver_generation to approver_generation_unreadable`)
 			var generation int64
-			var pgErr *pgconn.PgError
 			if err := w.Db.Pool.QueryRow(ctx, `select approver_generation from going_plans where run_id = $1`, id).
-				Scan(&generation); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UndefinedColumn {
+				Scan(&generation); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 				t.Fatalf("planted approval read did not return a PostgreSQL undefined-column error: %v", err)
 			}
 			var fault error

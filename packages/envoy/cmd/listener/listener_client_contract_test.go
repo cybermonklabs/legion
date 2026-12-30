@@ -32,7 +32,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 	wire, dispatch := listenerClients(t, v1Routes(t, d))
 
 	if rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true}); err != nil || len(rows) != 0 {
-		t.Fatalf("listenerwire's sessions of a listener that holds none = %+v, %v, want an empty list", rows, err)
+		t.Fatalf("listenerclient's sessions of a listener that holds none = %+v, %v, want an empty list", rows, err)
 	}
 	if rows, err := dispatch.Sessions(t.Context()); err != nil || rows == nil || len(rows) != 0 {
 		t.Fatalf("Dispatch's sessions of a listener that holds none = %+v, %v, want an empty list", rows, err)
@@ -66,10 +66,10 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 			switch {
 			case row.refused == nil:
 				if err != nil || answer.Holder != row.holder || answer.HolderState != row.state {
-					t.Errorf("listenerwire's Role = %+v, %v, want %s, %s", answer, err, row.holder, row.state)
+					t.Errorf("listenerclient's Role = %+v, %v, want %s, %s", answer, err, row.holder, row.state)
 				}
 			case !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound:
-				t.Errorf("listenerwire's Role = %+v, %v, want a *Refusal of status 404", answer, err)
+				t.Errorf("listenerclient's Role = %+v, %v, want a *Refusal of status 404", answer, err)
 			default:
 				var body listenerwire.RoleRefusal
 				if err := json.Unmarshal(refusal.Body, &body); err != nil {
@@ -100,15 +100,15 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 			rows func() ([]string, error)
 			want []string
 		}{
-			{"listenerwire, asked for the live ones", func() ([]string, error) {
+			{"listenerclient, asked for the live ones", func() ([]string, error) {
 				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{})
 				return sessionStates(rows), err
 			}, both[:1]},
-			{"listenerwire, asked for both", func() ([]string, error) {
+			{"listenerclient, asked for both", func() ([]string, error) {
 				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
 				return sessionStates(rows), err
 			}, both},
-			{"listenerwire, asked by id", func() ([]string, error) {
+			{"listenerclient, asked by id", func() ([]string, error) {
 				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{IDs: ids[2:], Unresponsive: true})
 				return sessionStates(rows), err
 			}, both[1:]},
@@ -160,7 +160,7 @@ func TestTheListenersClientsReadItsRefillingLists(t *testing.T) {
 	_, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
 	var refusal *listenerclient.Refusal
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable || refusal.Header.Get("Retry-After") != "5" {
-		t.Errorf("listenerwire's Sessions = %v, want a *Refusal of status 503 with Retry-After 5", err)
+		t.Errorf("listenerclient's Sessions = %v, want a *Refusal of status 503 with Retry-After 5", err)
 	}
 	_, err = dispatch.Sessions(t.Context())
 	var refilling *dispatchenvoy.RefillingError
@@ -181,7 +181,7 @@ func TestTheListenersClientsReadASubscriptionAndItsRemovals(t *testing.T) {
 		name, sessionID string
 		remove          func(sessionID string) ([]string, error)
 	}{
-		{"listenerwire", "ses_wire", func(sessionID string) ([]string, error) {
+		{"listenerclient", "ses_wire", func(sessionID string) ([]string, error) {
 			return wire.Unsubscribe(t.Context(), listenerwire.UnsubscribeRequest{SessionID: sessionID, Topics: []string{topic}})
 		}},
 		{"Dispatch", "ses_dispatch", func(sessionID string) ([]string, error) {
@@ -197,7 +197,7 @@ func TestTheListenersClientsReadASubscriptionAndItsRemovals(t *testing.T) {
 					got[i] = row.SessionID
 				}
 				if err != nil || !slices.Equal(got, want) {
-					t.Errorf("listenerwire's Interests of %s = %q, %v, want %q", topic, got, err, want)
+					t.Errorf("listenerclient's Interests of %s = %q, %v, want %q", topic, got, err, want)
 				}
 				listed, err := dispatch.ListInterests(t.Context(), topic)
 				if err != nil || listed == nil || len(listed) != len(want) {
@@ -209,7 +209,7 @@ func TestTheListenersClientsReadASubscriptionAndItsRemovals(t *testing.T) {
 				Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
 			})
 			if err != nil || answer.Delivery == nil || !slices.Contains(answer.Topics, topic) {
-				t.Fatalf("listenerwire's Subscribe = %+v, %v, want a delivery and the topic %s", answer, err, topic)
+				t.Fatalf("listenerclient's Subscribe = %+v, %v, want a delivery and the topic %s", answer, err, topic)
 			}
 			followers(client.sessionID)
 

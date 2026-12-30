@@ -285,7 +285,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A tick claims one due row at a time and moves its `send_after` on before it sends, so two brokers do not send one row together, and a broker that dies mid-send leaves the row due again.
   It claims only a row whose path this broker has a connection for, and leaves any other row as it is for a broker that has one.
   A stored wake's row is deleted; so is one the listener refused, any `4xx` but `401`, `403`, `408` and `429`, and one a minute short of the stream's duplicate window (`contracts.DeliveryDuplicateWindow`), past which a repeat could be stored twice.
-  A `401` or `403` judges the broker's token and not the wake, so the row stays and its repeat reads the token again.
+  A `401` or `403` judges the broker's token and not the wake, so the row stays.
+  After a `401` the broker drops its token, so the next wake reads the file again.
   A tick that sends nothing answers the failure of the last send, so the sweep's failure line is followed by its recovery line only once a wake is stored.
   A broker of a build before the table sends its own wakes at once and reads no row, so during a roll each request's wake is sent by the broker that ended it, or by a later one of the new build.
 

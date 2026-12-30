@@ -145,7 +145,7 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				var failed atomic.Bool
 				return func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 					if msg.ID == "delivery-50" && failed.CompareAndSwap(false, true) {
-						_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
+						_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = 'serialization_failure'; end $$`)
 						return err
 					}
 					return nil
@@ -416,7 +416,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		mu.Lock()
 		offsets = append(offsets, r.tuning.offset.Load())
 		mu.Unlock()
-		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = 'deadlock_detected'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()

@@ -147,6 +147,7 @@ func TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, rule=%t", name, ruled), func(t *testing.T) {
 				t.Parallel()
 				database, classes := openLateLinkStore(t)
+				changeRow(t, database, `delete from graph_tuples`)
 				changeRow(t, database, insertHiddenIssue)
 				if !ruled {
 					stamp, err := classes.stampSQL("graph_tuples")

@@ -681,20 +681,33 @@ func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 	}
 }
 
-func TestRunnerConsumerWaitsLongerAfterEachFailedPull(t *testing.T) {
+func TestRunnerConsumerWaitsLongerAfterEachFailedBind(t *testing.T) {
 	t.Parallel()
-	want := []time.Duration{
-		100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond,
-		1600 * time.Millisecond, 3200 * time.Millisecond, 5 * time.Second, 5 * time.Second,
-	}
-	var got []time.Duration
-	var wait time.Duration
-	for range want {
-		wait = mergebot.PullBackoffForTest.Next(wait)
-		got = append(got, wait)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the waits after failed pulls in a row = %v, want %v", got, want)
+	r := newRunnerConsumerRig(t)
+	var logged logtest.Recorder
+	c := r.consumerLogging(t, slog.New(&logged), "acme/widgets")
+	r.conn.Close()
+	running := r.run(t, c)
+	want := []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond}
+	var failures []time.Time
+	testwait.Until(t, fmt.Sprintf("failed binds that wait %v", want), func() ([]time.Duration, bool) {
+		running()
+		failures = nil
+		var waits []time.Duration
+		for _, record := range logged.Records() {
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "wait" {
+					failures, waits = append(failures, record.Time), append(waits, attr.Value.Duration())
+				}
+				return true
+			})
+		}
+		return waits, len(waits) >= len(want) && slices.Equal(waits[:len(want)], want)
+	})
+	for i, wait := range want[:len(want)-1] {
+		if waited := failures[i+1].Sub(failures[i]); waited < wait {
+			t.Errorf("try %d followed failure %d after %s, want a wait of at least %s", i+2, i+1, waited, wait)
+		}
 	}
 }
 

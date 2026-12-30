@@ -313,10 +313,24 @@ func waitForLine(ctx context.Context, process serverProcess, line string, bound 
 			return true, nil
 		}
 		if process.exited() {
-			return false, fmt.Errorf("the server exited (see %s)", process.logPath)
+			return false, fmt.Errorf("the server exited: %s (see %s)", lastError(process.logPath), process.logPath)
 		}
 		return false, nil
 	})
+}
+
+func lastError(path string) string {
+	logged, err := os.ReadFile(path)
+	if err != nil {
+		return err.Error()
+	}
+	last, isError := "", false
+	for line := range strings.Lines(string(logged)) {
+		if named := strings.Contains(line, "ERROR"); named || !isError {
+			last, isError = strings.TrimSpace(line), named
+		}
+	}
+	return last
 }
 
 // serverProcess is one envoy-dispatch process the run started (supervise), and its log.
@@ -501,7 +515,7 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 	if err != nil {
 		_ = s.stop()
 		if errors.Is(err, exited) || errors.Is(err, errNotWithin) {
-			return serverProcess{}, fmt.Errorf("%w within %v: %v (exit %v, see %s)", errNotServing, bound, err, s.exit, logPath)
+			return serverProcess{}, fmt.Errorf("%w within %v: %v (exit %v: %s, see %s)", errNotServing, bound, err, s.exit, lastError(logPath), logPath)
 		}
 		return serverProcess{}, err
 	}

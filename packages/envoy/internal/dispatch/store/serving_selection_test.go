@@ -494,10 +494,7 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 		{name: "cleanup error", cleanupError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := openEmptyTestStore(t)
-			if err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate an empty database: %v", err)
-			}
+			store := openTestStore(t)
 			if _, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = any($1)`, deleted); err != nil {
 				t.Fatalf("delete the rows of %v: %v", deleted, err)
 			}

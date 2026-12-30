@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -128,7 +129,10 @@ const takeStatement = `
 	select owner_fence from taken union all select owner_fence from opened
 `
 
-const overtakenGiveUpLimit = 2 * time.Second
+const (
+	overtakenGiveUpLimit = 2 * time.Second
+	lockedRowRetry       = 25 * time.Millisecond
+)
 
 // Take makes this process the owner of the document that claim names, and raises the fence unless
 // it owns the document already. ErrFenced says that the row has changed since the claim was judged,
@@ -186,13 +190,8 @@ func giveUpOvertaken(ctx context.Context, q store.Queryer, held Held) error {
 			return nil
 		}
 		if err == nil {
-			timer := time.NewTimer(25 * time.Millisecond)
-			select {
-			case <-timer.C:
+			if err = clock.Real().Sleep(ctx, lockedRowRetry); err == nil {
 				continue
-			case <-ctx.Done():
-				timer.Stop()
-				err = ctx.Err()
 			}
 		}
 		return fmt.Errorf("give up document %s, taken while this process gave up every document: %w", held.room, err)
@@ -321,13 +320,8 @@ func (o *Owners) ReleaseAll(ctx context.Context, q store.Queryer) error {
 			return err
 		}
 		if err == nil {
-			timer := time.NewTimer(25 * time.Millisecond)
-			select {
-			case <-timer.C:
+			if err = clock.Real().Sleep(ctx, lockedRowRetry); err == nil {
 				continue
-			case <-ctx.Done():
-				timer.Stop()
-				err = ctx.Err()
 			}
 		}
 		return fmt.Errorf("document ownership release unconfirmed for %s: %w", strings.Join(remaining, ", "), err)

@@ -712,7 +712,7 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 			searchItemsSQL(`insert into commit_fails values (1)`),
 		})
 	})
-	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
+	if !store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("the transaction whose commit breaks a deferred unique constraint ended with %v, want the commit's unique violation", err)
 	}
 	if stamped != 1 {

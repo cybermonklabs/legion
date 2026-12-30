@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
+# keep
+RUN_BOUND = ["TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered"]
+
 # gazelle:build_tags testhooks
 
 go_library(
@@ -403,7 +406,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD),
+        anchored(WINDOW_UNREAD + RUN_BOUND),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
@@ -530,9 +533,27 @@ go_test_part(
         "^TestXidWindow",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    shared_inner = True,
     tags = [
         "cpu:2",
         "resources:memory:384",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "delivery_run_bound_test",
+    size = "small",
+    of = "delivery_alone_test",
+    args = [
+        "-test.run",
+        anchored(RUN_BOUND),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1600",
     ],
 )
 

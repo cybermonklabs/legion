@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,8 +65,10 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			select {
 			case read := <-reads:
 				checkLegacyPollingRead(t, read, attempt <= 3)
-				if !lastEnd.IsZero() && read.start.Sub(lastEnd) < 10*time.Millisecond {
-					t.Fatalf("serving-mode read %d followed the failure without a retry delay", attempt)
+				if attempt > 1 {
+					if waited, want := read.start.Sub(lastEnd), time.Second<<(attempt-2); waited < want {
+						t.Fatalf("serving-mode read %d followed failure %d after %s, want a wait of at least %s", attempt, attempt-1, waited, want)
+					}
 				}
 				lastEnd = read.end
 			case <-deadline:
@@ -102,20 +103,6 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		default:
 		}
 	})
-}
-
-func TestLegacyCIPollingWaitsLongerAfterEachFailure(t *testing.T) {
-	t.Parallel()
-	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
-	var got []time.Duration
-	var wait time.Duration
-	for range want {
-		wait = legacyCIPollingBackoff.Next(wait)
-		got = append(got, wait)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the waits after failures in a row = %v, want %v", got, want)
-	}
 }
 
 func startLegacyPollingForTest(t *testing.T, s *startupState) func() {

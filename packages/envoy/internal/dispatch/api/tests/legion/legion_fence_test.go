@@ -25,7 +25,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
@@ -474,11 +473,11 @@ func describeAnswer(answer any) string {
 
 func requireSQLState(t *testing.T, what string, err error, state string) string {
 	t.Helper()
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || refusal.Code != state {
+	read := store.ReadSQLState(err)
+	if !read.Is(state) {
 		t.Fatalf("%s: %v, want SQLSTATE %s", what, err, state)
 	}
-	return refusal.Message
+	return read.PgError().Message
 }
 
 func (rig *fenceRig) ageHeartbeat(t *testing.T, instance string, age time.Duration) {

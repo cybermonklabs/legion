@@ -222,6 +222,7 @@ go_test(
         "project_repositories_test.go",
         "project_scope_test.go",
         "project_settings_restricted_test.go",
+        "projection_migrations_guard_test.go",
         "projection_sql_guard_test.go",
         "projection_store_test.go",
         "projects_test.go",

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // AdvisoryLock is a transaction's advisory lock on something that is no owner, which a write takes
@@ -388,8 +388,7 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, locks []turnLock, 
 		QueueLockWait(batch, "", statement, args...)
 	}
 	err := tx.SendBatch(ctx, batch).Close()
-	var refused *pgconn.PgError
-	if limited && errors.As(err, &refused) && refused.Code == "57014" && ctx.Err() == nil {
+	if limited && ReadSQLState(err).Is(pgerrcode.QueryCanceled) && ctx.Err() == nil {
 		return w.expired(locks[0])
 	}
 	if err != nil {

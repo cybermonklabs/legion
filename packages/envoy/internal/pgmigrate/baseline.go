@@ -156,6 +156,16 @@ func checkBaselines(migrations []Migration) []error {
 	return problems
 }
 
+func BaselinesCovering(migrations []Migration, versions ...int) []string {
+	var names []string
+	for _, m := range migrations {
+		if m.Baseline != nil && slices.ContainsFunc(m.Baseline.Covers, func(c Covered) bool { return slices.Contains(versions, c.Version) }) {
+			names = append(names, m.Name)
+		}
+	}
+	return names
+}
+
 func WithoutBaselines(fsys fs.FS, dir string) fs.FS {
 	return withoutBaselines{fsys: fsys, dir: path.Clean(dir)}
 }

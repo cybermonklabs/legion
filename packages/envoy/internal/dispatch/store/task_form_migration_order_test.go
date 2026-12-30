@@ -2,7 +2,6 @@ package store
 
 import (
 	"crypto/sha256"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestTaskFormGraphMigrationOrder(t *testing.T) {
@@ -137,8 +135,7 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 			}
 			before := tupleCount()
 			_, err = db.Pool.Exec(ctx, string(readDown))
-			var refused *pgconn.PgError
-			if !errors.As(err, &refused) || refused.Code != pgerrcode.ObjectNotInPrerequisiteState || tupleCount() != before {
+			if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || tupleCount() != before {
 				t.Fatalf("reader rollback before writer rollback: %v, want refusal with no graph writes", err)
 			}
 			apply("later check and component gates", `

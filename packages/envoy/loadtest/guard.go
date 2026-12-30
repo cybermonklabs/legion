@@ -574,6 +574,9 @@ func checkStack(ctx context.Context, e endpoints) error {
 	if !errors.As(err, &refusal) {
 		return fmt.Errorf("guard: listener check failed: %w", err)
 	}
+	if refusal.Status != http.StatusUnauthorized {
+		return fmt.Errorf("guard: listener check failed: %s%s answered %d to a token that is not the stack's, want 401", redactURL(e.listener), listenerSessionsRoute, refusal.Status)
+	}
 	return nil
 }
 

@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -208,8 +207,7 @@ func TestTheRequestRolesApplyAsALoginThatMakesNoRole(t *testing.T) {
 	login := "rls_no_createrole_" + randomDatabaseSuffix(t)
 	for _, statement := range []string{`create role ` + login + ` nologin nocreaterole`, `grant dispatch_app to ` + login + ` with set true, inherit false`, `grant ` + login + ` to current_user with set true, inherit true`, `alter database ` + pgx.Identifier{conn.Config().Database}.Sanitize() + ` owner to ` + login, `set local role ` + login} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			var refused *pgconn.PgError
-			if errors.As(err, &refused) && refused.Code == "42501" {
+			if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				testdb.SkipOutsideCI(t, "cannot create test login: %v", err)
 			}
 			t.Fatal(err)

@@ -76,7 +76,7 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 			mustExec(t, database.Pool, `
 				create function refused_search_coverage_deltas() returns setof kept_search_coverage_deltas language plpgsql as $$
 				begin
-					raise exception 'invalid input syntax for type uuid: "QUILLHID-1"' using errcode = '22P02',
+					raise exception 'invalid input syntax for type uuid: "QUILLHID-1"' using errcode = 'invalid_text_representation',
 						detail = 'The row of QUILLDETAIL-1 holds it.', hint = 'Look at QUILLHINT-1.';
 				end $$`)
 			mustExec(t, database.Pool, `create view search_coverage_deltas as select * from refused_search_coverage_deltas()`)

@@ -844,7 +844,7 @@ func TestCIInteriorErrorsWithUnknownDoNotWrap(t *testing.T) {
 			} else {
 				coverCIPageReceipts(t, rig, 132, 132)
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_checked() returns trigger language plpgsql as $$
-					begin raise exception 'checked write refused by test' using errcode = 'P0001'; end $$;
+					begin raise exception 'checked write refused by test' using errcode = 'raise_exception'; end $$;
 					create trigger refuse_ci_checked before update of recovery_checked on ci_receipt_debts
 					for each row execute function refuse_ci_checked()`); err != nil {
 					t.Fatal(err)
@@ -1039,7 +1039,7 @@ func TestCIStopCauseClaimDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			requireCIStopCauseReadableFirstPage(t, rig)
 			if row.claimError {
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_claim() returns trigger language plpgsql as $$
-					begin raise exception 'claim update refused by test' using errcode = 'P0001'; end $$;
+					begin raise exception 'claim update refused by test' using errcode = 'raise_exception'; end $$;
 					create trigger refuse_ci_claim before update of claimed_through on ci_receipt_debts
 					for each row when (old.raw_seq=132 and new.claimed_through > old.claimed_through)
 					execute function refuse_ci_claim()`); err != nil {
@@ -1118,7 +1118,7 @@ func TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			requireCIStopCauseReadableFirstPage(t, rig)
 			if row.releaseError {
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_release() returns trigger language plpgsql as $$
-					begin raise exception 'claim release refused by test' using errcode = 'P0001'; end $$;
+					begin raise exception 'claim release refused by test' using errcode = 'raise_exception'; end $$;
 					create trigger refuse_ci_release before update of claimed_through on ci_receipt_debts
 					for each row when (old.raw_seq=132 and old.claimed_through > 0 and new.claimed_through=0)
 					execute function refuse_ci_release()`); err != nil {
