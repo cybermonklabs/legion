@@ -19,6 +19,8 @@ pub const RIGHTS: u8 = 2;
 pub const ENTRY: u8 = 4;
 /// All that is below the name is another thing too.
 pub const BELOW: u8 = 8;
+/// It is a link, and a change went through it to somewhere else.
+pub const WAY: u8 = 16;
 
 /// What one span did at one place.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +50,13 @@ pub enum Beside {
     Past,
     /// These units. An empty name is what belongs to no unit.
     Units(Vec<String>),
+}
+
+/// What is known of who made a change, for the unit that is asked about.
+pub struct Who<'a> {
+    pub beside: &'a dyn Fn(&Change) -> Beside,
+    /// Whether all of a change was over at this time, by the count of the begins and ends.
+    pub is_over: &'a dyn Fn(&Change, usize) -> bool,
 }
 
 /// What a unit looked at.
@@ -88,9 +97,11 @@ impl Races {
 
     /// A call is to change what is at a name. What the recorder finds there can be another thing when the kernel makes the call,
     /// so a write to a file can make one, and what takes nothing away can take what another unit has just made. That is so only
-    /// where somebody else changes the name too.
-    pub fn means(&mut self, key: &[u8], by: usize) {
-        self.note(key, by, 0);
+    /// where somebody else changes the name too, and was not done with that before. Where a link leads there, the call goes
+    /// elsewhere if somebody takes that away.
+    pub fn means(&mut self, to: &Place, by: usize) {
+        self.note(&to.name, by, 0);
+        to.by.iter().for_each(|way| self.note(way, by, WAY));
     }
 
     pub fn note_number(&mut self, number: &[u8], name: &[u8], by: usize, how: u8) {
@@ -103,17 +114,25 @@ impl Races {
     }
 
     /// Who beside a unit changed what this look says, each with the place.
-    pub fn hits(&self, look: &Look, beside: &dyn Fn(&Change) -> Beside) -> Vec<(Vec<u8>, String)> {
+    pub fn hits(&self, look: &Look, who: &Who) -> Vec<(Vec<u8>, String)> {
         let mut found = Vec::new();
         if self.changes.is_empty() {
             return found;
         }
         let mut at = |key: &[u8], of: u8| {
             let Some(changes) = self.changes.get(key) else { return };
-            let is_others = |by: usize| changes.iter().any(|one| one.by != by && one.how & ENTRY != 0);
-            let counts = |one: &&Change| one.how & of != 0 || of & ENTRY != 0 && one.is_open() && is_others(one.by);
+            let comes = |one: &Change| one.how & ENTRY != 0;
+            let can_meet = |one: &Change| {
+                changes.iter().any(|other| other.by != one.by && comes(other) && !(who.is_over)(other, one.first))
+            };
+            let is_mine = |one: &Change| comes(one) && matches!((who.beside)(one), Beside::Mine);
+            let counts = |one: &&Change| {
+                one.how & of != 0
+                    || of & ENTRY != 0
+                        && (one.is_open() && can_meet(one) || one.how & WAY != 0 && changes.iter().any(is_mine))
+            };
             for change in changes.iter().filter(counts) {
-                if let Beside::Units(units) = beside(change) {
+                if let Beside::Units(units) = (who.beside)(change) {
                     found.extend(units.into_iter().map(|unit| (key.to_vec(), unit)));
                 }
             }

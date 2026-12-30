@@ -557,6 +557,18 @@ impl Spans {
         Beside::Units(units.iter().filter(|unit| ran(unit)).map(|unit| self.targets[*unit].name.clone()).collect())
     }
 
+    /// Whether all that a change was made of was over at this time: each unit that can have made it had ended. What belongs to no
+    /// unit has no end, so there its last time says it.
+    pub fn was_over(&self, change: &Change, at: usize) -> bool {
+        let by = &self.targets[change.by];
+        let has_ended = |unit: &usize| self.targets[*unit].ended.is_some_and(|ended| ended <= at);
+        match (by.is_unit, by.units.is_empty()) {
+            (true, _) => has_ended(&change.by),
+            (_, false) => by.units.iter().all(has_ended),
+            _ => change.last < at,
+        }
+    }
+
     /// Where what a unit looked at is: with it, and with those that were open together with it.
     pub fn looks_of(&self, target: usize) -> impl Iterator<Item = &Target> {
         let with = self.targets.iter().filter(move |one| one.units.contains(&target));

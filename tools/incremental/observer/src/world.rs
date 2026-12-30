@@ -879,10 +879,10 @@ impl World {
 
     /// The call is to change what is at a path, whatever the recorder finds there ([`races::Races::means`]).
     fn means(&self, tid: i32, path: &[u8], follow: bool) {
-        let name = self.way(tid, path, follow).name;
+        let to = self.way(tid, path, follow);
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
-        state.owned.races.means(&name, who.span);
+        state.owned.races.means(&to, who.span);
     }
 
     /// The call takes away what is at `path`.
@@ -2309,6 +2309,9 @@ impl World {
     fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
+        let is_over = |change: &races::Change, at: usize| spans.was_over(change, at);
+        let hits =
+            |look: &Looked, at: usize| all.hits(look, &races::Who { beside: &beside(Some(at)), is_over: &is_over });
         let mut found: BTreeMap<String, String> = BTreeMap::new();
         let mut strike = |path: &[u8], kind: u8, unit: String| {
             let named = self.named(path);
@@ -2319,9 +2322,7 @@ impl World {
         for with in spans.looks_of(target) {
             for ((place, kind), used_at) in &with.own_places {
                 let look = Looked { place, kind: *kind, number: None };
-                all.hits(&look, &beside(Some(*used_at)))
-                    .into_iter()
-                    .for_each(|(_, unit)| strike(&place.name, *kind, unit));
+                hits(&look, *used_at).into_iter().for_each(|(_, unit)| strike(&place.name, *kind, unit));
             }
             for (item, used_at) in with.items.iter().zip(&with.used_at) {
                 let Item::Path(at, kind) = item else { continue };
@@ -2329,9 +2330,7 @@ impl World {
                 let Some(place) = &had.leads[usize::from(*kind != LINK)] else { continue };
                 let number = had.stamp.filter(|_| *kind == FILE).map(|(stamp, _)| number_of(stamp.dev, stamp.ino));
                 let look = Looked { place, kind: *kind, number };
-                all.hits(&look, &beside(Some(*used_at)))
-                    .into_iter()
-                    .for_each(|(_, unit)| strike(&had.path, *kind, unit));
+                hits(&look, *used_at).into_iter().for_each(|(_, unit)| strike(&had.path, *kind, unit));
             }
         }
         all.numbers(&beside(None)).into_iter().for_each(|(name, unit)| strike(&name, FILE, unit));
