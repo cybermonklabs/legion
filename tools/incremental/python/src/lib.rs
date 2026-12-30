@@ -9,9 +9,9 @@ mod unchanged;
 
 use incremental::aside;
 use incremental::clock::Clock;
-use incremental::drive::{End, Now, drive, status};
+use incremental::drive::{End, Now, drive, status_from};
 use incremental::engine::Engine;
-use incremental::foreseen::Entry;
+use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
     Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
@@ -438,6 +438,8 @@ struct Asked {
     plain: Vec<String>,
     /// The directories of the host's own cache, whose links in place of outputs are its checkouts ([`World::checking_out`]).
     checkouts: Vec<PathBuf>,
+    /// What the start of the run writes before any unit, which a status foresees ([`StartPut`]).
+    start: Vec<(PathBuf, StartPut)>,
 }
 
 /// What became of a unit: how, its name, and why.
@@ -577,7 +579,7 @@ fn whole(
         };
         ends.into_iter().map(told).collect()
     } else {
-        let now = status(&mut engine, &asked.wanted)?;
+        let now = status_from(&mut engine, &asked.wanted, asked.start)?;
         if asked.saves {
             engine.keep_digests();
         }
@@ -629,9 +631,16 @@ fn whole(
 /// host's checkout put there, is its copy of a content: a `ran` line's output is kept as that content, and a result whose
 /// output is not in its place is put back over such a link ([`World::checking_out`]).
 ///
+/// `start` says, to a call that runs nothing, what the start of the run writes before any unit: each as `(path, what,
+/// with)`, where the path is where the entry stands, through no link, and `what` is `"gone"` (it is removed, with all below
+/// it), `"dir"` (a directory that holds what is given below it and nothing else), `"file"` or `"program"` (a file with the
+/// bytes of the file `with`, which the owner may run where it is a program) or `"link"` (a link that leads to `with`). Each
+/// unit is decided from what lies there then, and the host is to answer its own questions from it too. Nothing of it is
+/// written. A call that runs refuses it: its start writes before it is called.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new()))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new()))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -657,7 +666,34 @@ fn settle(
     plain: Vec<String>,
     saves: bool,
     checkouts: Vec<PathBuf>,
+    start: Vec<(PathBuf, String, Option<PathBuf>)>,
 ) -> PyResult<Py<PyAny>> {
+    if does_run && !start.is_empty() {
+        return Err(PyValueError::new_err(
+            "a run is not told what its start writes: it writes it before the engine is called",
+        ));
+    }
+    let start = start
+        .into_iter()
+        .map(|(path, what, with)| {
+            let put = match (what.as_str(), with) {
+                ("gone", None) => StartPut::Gone,
+                ("dir", None) => StartPut::Dir,
+                ("file", Some(from)) => StartPut::File(from, false),
+                ("program", Some(from)) => StartPut::File(from, true),
+                ("link", Some(to)) => {
+                    StartPut::Link(std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str()).to_vec())
+                }
+                (what, with) => {
+                    return Err(PyValueError::new_err(format!(
+                        "{}: the start writes no {what:?} with {with:?}",
+                        path.display()
+                    )));
+                }
+            };
+            Ok((path, put))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
     let loaded = (since, then, depythonize(&loaded)?);
@@ -687,6 +723,7 @@ fn settle(
         key: key_of(key)?,
         plain,
         checkouts,
+        start,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {

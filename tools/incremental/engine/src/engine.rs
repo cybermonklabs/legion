@@ -95,6 +95,9 @@ struct Loaded {
     first: Option<Answer>,
 }
 
+/// Waits until it is known whether a guess holds, and gives that ([`Engine::behind`]).
+pub type Gate<'a> = Box<dyn FnOnce() -> Result<bool> + 'a>;
+
 /// The engine, for one directory in which work is done.
 pub struct Engine<'a> {
     world: World,
@@ -173,6 +176,12 @@ pub struct Engine<'a> {
     is_beside: bool,
     /// Whether an output of a settled unit was gone or another one then.
     is_old: bool,
+    /// What says whether the guess holds with which this run began, until that was asked ([`Engine::behind`]).
+    gate: Option<Gate<'a>>,
+    /// Whether [`Engine::look_back`] was called.
+    looks_back: bool,
+    /// When each unit that ran had ended: what it says that it made or wrote was there before.
+    ended_by: HashMap<String, SystemTime>,
 }
 
 /// The moment that a run named for its look at something ([`Asked::AsOf`]).
@@ -449,7 +458,9 @@ impl<'a> Engine<'a> {
         };
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
-        store.clean(world.root())?;
+        if !store.is_shut() {
+            store.clean(world.root())?;
+        }
         Ok(Self {
             world,
             store,
@@ -496,7 +507,55 @@ impl<'a> Engine<'a> {
             is_careful: false,
             is_beside: false,
             is_old: false,
+            gate: None,
+            looks_back: false,
+            ended_by: HashMap::new(),
         })
+    }
+
+    /// The same for a run that begins on a guess, as that the project is what the last run saw, while somebody finds out
+    /// whether that holds. The run looks, asks and decides meanwhile, and does nothing that stays: it calls `gate` once, right
+    /// before the first unit starts, the first output is put back or taken away, or the first byte goes to the store.
+    ///
+    /// `gate` waits until it is known, and gives whether the guess holds. Then all that the run looked at is looked at again,
+    /// since whoever loads a project can write in it. Where the guess does not hold, or something is another thing now, the
+    /// run ends with an error for which [`Error::starts_over`] is true. Store and project are then what they were.
+    ///
+    /// It is for a run that has the project for itself ([`World::lock`]): a claim is seen by another run before the gate opens.
+    pub fn behind(
+        world: World,
+        store: Store,
+        plugin: Option<&'a mut dyn Plugin>,
+        maker: Maker,
+        ready: Ready,
+        gate: Gate<'a>,
+    ) -> Result<Self> {
+        world.keep_all();
+        store.shut();
+        let mut engine = Self::with(world, store, plugin, maker, ready)?;
+        engine.gate = Some(gate);
+        Ok(engine)
+    }
+
+    /// Has to come before anything that stays ([`Engine::behind`]). It costs nothing once the gate is open.
+    pub fn pass(&mut self) -> Result<()> {
+        let Some(gate) = self.gate.take() else {
+            // The store stays shut where the gate did not open, and a result that is told after that would be told of nothing.
+            return self.store.may_write();
+        };
+        let _span = profile::Span::new(profile::Class::Start);
+        if !gate()? {
+            return Err(Error::guessed_wrong("the project is not what this run began with"));
+        }
+        let _span = profile::Span::new(profile::Class::Look);
+        if let Some(path) = self.world.found_another(true, |_, _| false) {
+            return Err(Error::guessed_wrong(format!("{} changed while the project was loaded", path.display())));
+        }
+        if !self.looks_back {
+            self.world.keep_none();
+        }
+        self.store.unshut();
+        self.store.clean(self.world.root())
     }
 
     /// The store.
@@ -526,6 +585,7 @@ impl<'a> Engine<'a> {
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
         let _span = profile::Span::new(profile::Class::Give);
+        self.pass()?;
         self.flush()?;
         self.close_lists()?;
         self.store.keep_uses()?;
@@ -660,6 +720,73 @@ impl<'a> Engine<'a> {
                     || seen.is_some_and(|seen| now.as_ref() != Some(seen))
                 {
                     return Some((unit.to_owned(), path.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    /// Has a run in which something ran or was put back look once more at all that it had looked at, and decide all once more
+    /// where something else is there and no unit said that it wrote there ([`Engine::saw_another`]). A host that does not call
+    /// this has the next run decide that. It is for a host whose units write where they do not say so, and that can run a unit
+    /// twice in one run: an edit of the user during the run looks the same.
+    pub fn look_back(&mut self) {
+        self.looks_back = true;
+    }
+
+    /// Begins a pass of a run ([`Engine::look_back`]).
+    pub(crate) fn begin_pass(&self) {
+        if self.looks_back {
+            self.world.keep_all();
+        }
+    }
+
+    /// A path at which this run looked and something else is now, or was in between, while no unit that ended after the look
+    /// says that it made or wrote anything there. A unit can write where it does not say so: compile-time code of a language
+    /// that renames a file, or a program that it runs. Whoever read there before that was decided, or ran, on what was there
+    /// before, and nothing else shows it before the next run. An edit of somebody else during the run is seen too. `None`
+    /// where nobody asked for it.
+    ///
+    /// What a unit says that it wrote is no news: whoever read there before that unit ended was decided again
+    /// ([`Engine::sees_another`]). It says nothing of what came there later.
+    pub fn saw_another(&mut self) -> Option<PathBuf> {
+        if !self.looks_back {
+            return None;
+        }
+        let _span = profile::Span::new(profile::Class::Confirm);
+        self.moved();
+        let says = |makers: &Makers, path: &Path, then: SystemTime| {
+            makers.around(path).into_iter().any(|unit| self.ended_by.get(unit).is_some_and(|by| *by > then))
+        };
+        let is_said = |path: &Path, then| says(&self.made, path, then) || says(&self.touched, path, then);
+        self.ran_on_another(is_said).or_else(|| self.world.found_another(false, is_said))
+    }
+
+    /// A path of which a unit that ran says that it found something else there than is there now, where that changed after the
+    /// unit ended: the engine did not look there itself for a unit without a record. What changed before its end can be its
+    /// own doing, which another run would do again. That is for the next run, which decides by the same record.
+    fn ran_on_another(&self, is_said: impl Fn(&Path, SystemTime) -> bool) -> Option<PathBuf> {
+        let facts = &self.store.facts;
+        let mut is_so: Set<NoteNo> = Set::default();
+        for (unit, by) in &self.ended_by {
+            let (Some(held), Some(record)) = (self.held.get(unit), self.store.records(unit).first()) else { continue };
+            let ended = by.duration_since(SystemTime::UNIX_EPOCH).ok();
+            let ended = ended.and_then(|by| held.at.as_of(u64::try_from(by.as_nanos()).ok()?));
+            for number in record.notes.iter().flat_map(|list| list.iter()) {
+                if is_so.contains(number) {
+                    continue;
+                }
+                let note = facts.notes.get(*number);
+                let question = facts.questions.get(note.question);
+                let Some(path) = world::path_of(question) else { continue };
+                if self.world.answer(question).is_some_and(|now| holds(&note.answer, &now)) {
+                    is_so.insert(*number);
+                    continue;
+                }
+                let path = self.world.place(path);
+                let is_later = || ended.is_none_or(|ended| self.world.since(question, ended, false) != Since::Same);
+                if !is_said(&path, held.seen_by) && is_later() {
+                    return Some(path);
                 }
             }
         }
@@ -1098,6 +1225,11 @@ impl<'a> Engine<'a> {
         self.world.followed()
     }
 
+    /// How many directories on the way of a path were followed for that ([`World::dirs_followed`]).
+    pub fn dirs_followed(&self) -> usize {
+        self.world.dirs_followed()
+    }
+
     /// How many questions about paths were compared with the outputs of the project ([`Reads::compared`]).
     pub fn compared(&self) -> usize {
         self.reads.compared()
@@ -1332,6 +1464,39 @@ impl<'a> Engine<'a> {
         self.take_lists(&units)?;
         self.listed.insert(of_unit, (answer, units.clone()));
         Ok(units)
+    }
+
+    /// The units whose newest result rests on something that the engine sees as another thing today: a file, a directory,
+    /// a right, a variable.
+    ///
+    /// It asks the plug-in nothing. So a unit of which only an answer of the plug-in is another one is not named, and one
+    /// that has no result yet is not named either, since it has nothing that can rest on anything.
+    ///
+    /// This is for the order in which units are decided, and it decides nothing: no unit is given out before all that it
+    /// needs and all that it reads from is decided, whatever is named here. An order can never keep anything wrongly.
+    pub fn what_changed<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<Vec<String>> {
+        let _span = profile::Span::new(profile::Class::Look);
+        // What it finds is found as a decision finds it, with the looks that the decisions then take: they ask no more
+        // for it, and nothing is looked at twice.
+        let at = self.begin_looks()?;
+        self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+        let newest = units.filter_map(|unit| Some((unit, self.store.records(unit).first()?.clone())));
+        let newest: Vec<(&str, Rc<Record>)> = newest.collect();
+        // Records share lists, and most of what a unit rests on stands in lists that thousands of them share.
+        let mut lists: Set<*const NoteNo> = Set::default();
+        let notes = newest.iter().flat_map(|(_, record)| record.notes.iter());
+        let notes = notes.filter(|list| lists.insert(list.as_ptr())).flat_map(|list| list.iter().copied());
+        let notes: Vec<NoteNo> = notes.filter(|note| self.engine_answers(*note)).collect();
+        let (mut states, mut asked) = (self.states_now(), Vec::new());
+        let found = self.find_notes(&mut states, &mut asked, notes);
+        let is_another = |note: &NoteNo| states[*note as usize] == State::Fails && self.engine_answers(*note);
+        let rests_on = |record: &Rc<Record>| record.notes.iter().flat_map(|list| list.iter()).any(is_another);
+        let changed = newest.iter().filter(|(_, record)| rests_on(record));
+        let changed: Vec<String> = changed.map(|(unit, _)| (*unit).to_owned()).collect();
+        self.keep_states(states, asked);
+        found?;
+        profile::note("units_changed", changed.len() as u64);
+        Ok(changed)
     }
 
     /// Which of these units hold. All that they need is settled. Each answer is found within this call, so after all that
@@ -1727,24 +1892,7 @@ impl<'a> Engine<'a> {
         let records = candidates.iter().flat_map(|candidate| &candidate.records);
         let records = records.filter(|(record, excluded)| excluded.is_none() && !record.notes.is_empty());
         let records: Vec<&Record> = records.map(|(record, _)| &**record).collect();
-        let mut states = std::mem::take(&mut self.states);
-        let looks = self.world.looks_number();
-        if self.states_of != looks {
-            match self.states_of.and_then(|of| self.world.gone_since(of)) {
-                Some(gone) => {
-                    let facts = &self.store.facts;
-                    let gone: Set<QuestionNo> = gone.iter().filter_map(|one| facts.questions.find(one)).collect();
-                    for (note, state) in facts.notes.all().iter().zip(&mut states) {
-                        if *state != State::NotAsked && gone.contains(&note.question) {
-                            *state = State::NotAsked;
-                        }
-                    }
-                }
-                None => states.clear(),
-            }
-            self.states_of = looks;
-        }
-        states.resize(self.store.facts.notes.len(), State::NotAsked);
+        let mut states = self.states_now();
         let mut asked = Vec::new();
         let all = records.iter().flat_map(|record| record.notes.iter()).flat_map(|list| list.iter());
         let is_open = |note: &NoteNo| states[*note as usize] == State::NotAsked;
@@ -1771,16 +1919,43 @@ impl<'a> Engine<'a> {
                 holds && *place < record.notes.len()
             });
         }
-        // What the engine found with looks that it keeps stays so in the next turn.
+        self.keep_states(states, asked);
+        self.ask_askers(candidates, &looks)?;
+        self.look_at_views(candidates, &looks)?;
+        Ok(looks)
+    }
+
+    /// What each note comes to by the looks of now. What was found with these looks in an earlier turn stays found.
+    fn states_now(&mut self) -> Vec<State> {
+        let mut states = std::mem::take(&mut self.states);
+        let looks = self.world.looks_number();
+        if self.states_of != looks {
+            match self.states_of.and_then(|of| self.world.gone_since(of)) {
+                Some(gone) => {
+                    let facts = &self.store.facts;
+                    let gone: Set<QuestionNo> = gone.iter().filter_map(|one| facts.questions.find(one)).collect();
+                    for (note, state) in facts.notes.all().iter().zip(&mut states) {
+                        if *state != State::NotAsked && gone.contains(&note.question) {
+                            *state = State::NotAsked;
+                        }
+                    }
+                }
+                None => states.clear(),
+            }
+            self.states_of = looks;
+        }
+        states.resize(self.store.facts.notes.len(), State::NotAsked);
+        states
+    }
+
+    /// Keeps these states for the turns that come: what the engine found with looks that it keeps stays found.
+    fn keep_states(&mut self, mut states: Vec<State>, asked: Vec<NoteNo>) {
         for note in asked {
             if !self.today.is_steady(self.store.facts.notes.get(note).question) {
                 states[note as usize] = State::NotAsked;
             }
         }
         self.states = states;
-        self.ask_askers(candidates, &looks)?;
-        self.look_at_views(candidates, &looks)?;
-        Ok(looks)
     }
 
     /// Whether the engine answers the question of this note itself.
@@ -2007,12 +2182,14 @@ impl<'a> Engine<'a> {
     /// Settles a unit that [`Engine::hold`] said to keep, and changes nothing.
     pub fn settle(&mut self, unit: &str) {
         if let Some((_, outputs)) = self.held.get(unit).and_then(|held| held.kept.clone()) {
-            self.settle_with(unit, outputs);
+            let ats = self.ats_of(&outputs);
+            self.settle_with(unit, outputs, &ats);
         }
     }
 
     /// Forbids the result of this record, and of each that has the same result for the same answers.
     pub fn withdraw(&mut self, record: &Record, why: &str) -> Result<()> {
+        self.pass()?;
         let ids: BTreeSet<String> = self.store.same(record).iter().map(|one| one.first().to_owned()).collect();
         for id in ids {
             self.store.withdraw(&Withdrawal::Record { id, why: why.to_owned() })?;
@@ -2020,35 +2197,40 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// Another unit whose output is at one of these paths, or above or below it, with that path.
-    fn other_maker(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Option<String> {
-        let paths = outputs.values().filter_map(|kept| match kept {
-            Kept::Path(path, _) => Some(path),
-            Kept::Text(_) => None,
-        });
+    /// Where each of these outputs is, in their order: `None` for one that is a text, or whose place nobody knows.
+    fn ats_of(&self, outputs: &BTreeMap<String, Kept>) -> Vec<Option<At>> {
         let mut ways = Ways::new(&self.world);
-        paths.into_iter().find_map(|path| {
-            let at = ways.of_output(&self.world.places().at(path)?);
+        let at = |kept: &Kept| match kept {
+            Kept::Path(path, _) => Some(ways.of_output(self.world.places().at(path)?)),
+            Kept::Text(_) => None,
+        };
+        outputs.values().map(at).collect()
+    }
+
+    /// Another unit whose output is at one of these paths, or above or below it, with that path. `ats` says where each is
+    /// ([`Engine::ats_of`]).
+    fn other_maker(&self, unit: &str, outputs: &BTreeMap<String, Kept>, ats: &[Option<At>]) -> Option<String> {
+        outputs.values().zip(ats).find_map(|(kept, at)| {
+            let (Kept::Path(path, _), Some(at)) = (kept, at) else { return None };
             let other = at.as_output().find_map(|place| self.made.other(place, unit))?;
             Some(format!("{path} is, wholly or in part, an output of {other} too"))
         })
     }
 
-    /// Notes the outputs of a unit that has its end. Gives what was noted of it before.
-    fn settle_with(&mut self, unit: &str, outputs: BTreeMap<String, Kept>) -> Option<Settled> {
+    /// Notes the outputs of a unit that has its end, and where each is ([`Engine::ats_of`]). Gives what was noted of it before.
+    fn settle_with(&mut self, unit: &str, outputs: BTreeMap<String, Kept>, ats: &[Option<At>]) -> Option<Settled> {
         if let Some(before) = self.settled.get(unit) {
             if before.outputs != outputs {
                 self.lists.made_another();
             }
             self.made.retain(|other| other != unit);
         }
-        self.note_made(unit, &outputs);
+        self.note_made(unit, ats);
         // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
         self.settled_since.push(unit.to_owned());
         self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs })
     }
 
-    /// Notes that this unit makes what is at the paths of these outputs.
     /// Notes the paths that a run of this unit wrote and that no output stands for. They are no outputs: the engine keeps
     /// nothing of them and lets two units write the same one. They say only that whoever asks about such a path reads from
     /// this unit, so [`crate::drive`] decides that one again once this one has ended.
@@ -2056,7 +2238,7 @@ impl<'a> Engine<'a> {
         let paths = touched.iter().filter_map(|path| self.world.places().at(path));
         let mut ways = Ways::new(&self.world);
         let paths: Vec<PathBuf> =
-            paths.flat_map(|at| ways.of_output(&at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect();
+            paths.flat_map(|at| ways.of_output(at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect();
         if paths.is_empty() {
             return;
         }
@@ -2070,16 +2252,10 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn note_made(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) {
+    /// Notes that this unit makes what is at these places ([`Engine::ats_of`]).
+    fn note_made(&mut self, unit: &str, ats: &[Option<At>]) {
         let unit: Rc<str> = unit.into();
-        let mut ways = Ways::new(&self.world);
-        for kept in outputs.values() {
-            if let Kept::Path(path, _) = kept
-                && let Some(at) = self.world.places().at(path)
-            {
-                ways.of_output(&at).as_output().for_each(|at| self.made.insert(at, &unit));
-            }
-        }
+        ats.iter().flatten().flat_map(At::as_output).for_each(|at| self.made.insert(at, &unit));
     }
 
     /// Takes back that these units were settled ([`Engine::settle_with`]), each of which gave this.
@@ -2088,7 +2264,8 @@ impl<'a> Engine<'a> {
         for (unit, before) in units {
             self.settled.remove(unit);
             if let Some(before) = before {
-                self.note_made(unit, &before.outputs);
+                let ats = self.ats_of(&before.outputs);
+                self.note_made(unit, &ats);
                 self.settled.insert(unit.to_owned(), before);
             }
         }
@@ -2154,8 +2331,14 @@ impl<'a> Engine<'a> {
     /// Where the content of an output can't be read for another reason than that it is not there, nobody can tell what would
     /// be put over it. So nothing is, and the unit fails, or it runs where the plug-in says that a run replaces it
     /// ([`Plugin::replaces_unread`]).
-    fn placing(&self, unit: &str, outputs: &BTreeMap<String, Kept>, writable: &mut BTreeSet<PathBuf>) -> Placing {
-        if let Some(why) = self.other_maker(unit, outputs) {
+    fn placing(
+        &self,
+        unit: &str,
+        outputs: &BTreeMap<String, Kept>,
+        ats: &[Option<At>],
+        writable: &mut BTreeSet<PathBuf>,
+    ) -> Placing {
+        if let Some(why) = self.other_maker(unit, outputs, ats) {
             return Placing::Runs(Why::Excluded(why));
         }
         let mut gone = Vec::new();
@@ -2203,7 +2386,7 @@ impl<'a> Engine<'a> {
     /// back is what the run finds once it is back, and the plug-in is told what that is ([`Plugin::foresees`]).
     pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
         let mut writable = self.world.foreseen_writable();
-        let puts = match self.placing(unit, outputs, &mut writable) {
+        let puts = match self.placing(unit, outputs, &self.ats_of(outputs), &mut writable) {
             Placing::Runs(why) => return Ok(Foresight::Runs(why)),
             Placing::Unplaced(unplaced) => return Ok(Foresight::Unplaced(unplaced)),
             Placing::Puts(puts) => puts,
@@ -2230,9 +2413,15 @@ impl<'a> Engine<'a> {
         Ok(Foresight::Restores(puts.into_iter().map(|put| put.name).collect(), is_told))
     }
 
-    /// Forgets what [`Engine::foresee`] foresaw.
+    /// Forgets what [`Engine::foresee`] and [`Engine::foresee_start`] foresaw.
     pub fn forget_foreseen(&self) {
         self.world.forget_foreseen();
+    }
+
+    /// What the start of the run writes before any unit, as a status foresees it ([`World::foresee_start`]). Nothing is
+    /// written, and nothing of it gets into a record: only a status that runs nothing foresees it.
+    pub fn foresee_start(&self, puts: Vec<(PathBuf, foreseen::StartPut)>) -> Result<()> {
+        self.world.foresee_start(puts)
     }
 
     /// The unit that puts back an output that an answer rests on that a record of this unit has, where the world can not
@@ -2264,7 +2453,7 @@ impl<'a> Engine<'a> {
         };
         let mut ways = Ways::new(&self.world);
         let at = paths.into_iter().filter_map(|path| places.at(path));
-        at.flat_map(|at| ways.of_output(&at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect()
+        at.flat_map(|at| ways.of_output(at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect()
     }
 
     /// The unit, of those that write at these places (`writes`), at whose output the record of this unit asks about a path,
@@ -2364,12 +2553,15 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let (outputs, began) = (outputs.clone(), Instant::now());
-            let placed = match self.place(unit, &outputs)? {
+            let mut ats = self.ats_of(&outputs);
+            let placed = match self.place(unit, &outputs, &ats)? {
                 Ok(names) => {
                     if !names.is_empty() {
                         back.entry(*unit).or_default().extend(names);
+                        // What was put there can lead elsewhere than what was there before.
+                        ats = self.ats_of(&outputs);
                     }
-                    let was = self.settle_with(unit, outputs);
+                    let was = self.settle_with(unit, outputs, &ats);
                     before.entry(*unit).or_insert(was);
                     Ok(None)
                 }
@@ -2414,7 +2606,7 @@ impl<'a> Engine<'a> {
     /// about to, no look from before serves a later decision.
     fn writes_at(&mut self, at: &Path) {
         if self.open.is_empty() && !self.runs && !self.is_careful {
-            let ways = Ways::new(&self.world).of_output(at);
+            let ways = Ways::new(&self.world).of_output(at.to_owned());
             ways.as_output().for_each(|path| self.world.puts(path));
         } else {
             self.moved();
@@ -2427,12 +2619,16 @@ impl<'a> Engine<'a> {
         &mut self,
         unit: &str,
         outputs: &BTreeMap<String, Kept>,
+        ats: &[Option<At>],
     ) -> Result<std::result::Result<Vec<String>, Placed>> {
-        let puts = match self.placing(unit, outputs, &mut BTreeSet::new()) {
+        let puts = match self.placing(unit, outputs, ats, &mut BTreeSet::new()) {
             Placing::Runs(why) => return Ok(Err(Ok(Some(why)))),
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
             Placing::Puts(puts) => puts,
         };
+        if !puts.is_empty() {
+            self.pass()?;
+        }
         // The plug-in hears of it before the first write, so that what it writes beside an output is there whatever
         // kills this program after.
         if !puts.is_empty()
@@ -2476,7 +2672,7 @@ impl<'a> Engine<'a> {
         let of = |(name, kept): (&String, &Kept)| {
             let Kept::Path(path, content) = kept else { return None };
             let one = BTreeMap::from([(name.clone(), kept.clone())]);
-            let is_its = !is_here(path) && self.other_maker(unit, &one).is_none();
+            let is_its = !is_here(path) && self.other_maker(unit, &one, &self.ats_of(&one)).is_none();
             is_its.then(|| (name.clone(), path.clone(), content.clone()))
         };
         let waiting = self.store.waiting(unit);
@@ -2515,6 +2711,9 @@ impl<'a> Engine<'a> {
             }
             left.retain(|(path, _)| !stay.contains(&at(path)));
         }
+        if !left.is_empty() {
+            self.pass()?;
+        }
         let mut gone = 0;
         for (path, content) in left {
             gone += usize::from(self.clear(&path, &content).map_err(|(_, error)| error).on(&path)?);
@@ -2545,6 +2744,7 @@ impl<'a> Engine<'a> {
 
     /// Asks the plug-in to run these units. Gives the number of the request.
     pub fn start(&mut self, units: Vec<(String, Why)>) -> Result<u64> {
+        self.pass()?;
         // The units can write anything: no look from before serves a later decision, nor what they read ([`Engine::hold`]).
         self.moved();
         self.runs = false;
@@ -2663,6 +2863,7 @@ impl<'a> Engine<'a> {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
         // It can have written anything, also what it does not name as an output.
+        self.ended_by.insert(unit.clone(), SystemTime::now());
         self.moved();
         let mut outputs = BTreeMap::new();
         if ran.ended == Ended::Done {
@@ -2743,7 +2944,7 @@ impl<'a> Engine<'a> {
                     ran.complete = Complete::No(format!("{path}, which it read and wrote, {why}"));
                 }
             }
-            if let Some(why) = self.other_maker(&unit, &outputs) {
+            if let Some(why) = self.other_maker(&unit, &outputs, &self.ats_of(&outputs)) {
                 ran.ended = Ended::Failed;
                 ran.word = Some(why);
             }
@@ -2751,7 +2952,8 @@ impl<'a> Engine<'a> {
         }
         if ran.ended == Ended::Done {
             self.out.remove(&unit);
-            self.settle_with(&unit, outputs.clone());
+            let ats = self.ats_of(&outputs);
+            self.settle_with(&unit, outputs.clone(), &ats);
         } else {
             ran.said_at = None;
         }
@@ -2865,7 +3067,7 @@ impl<'a> Engine<'a> {
             Kept::Path(path, _) => places.at(path),
             Kept::Text(_) => None,
         };
-        let own: Vec<At> = outputs.values().filter_map(at).map(|path| ways.of_output(&path)).collect();
+        let own: Vec<At> = outputs.values().filter_map(at).map(|path| ways.of_output(path)).collect();
         let mut found = Vec::new();
         for (name, kept) in outputs {
             let (Some(link), Kept::Path(_, content)) = (at(kept), kept) else { continue };
@@ -3342,6 +3544,9 @@ impl<'a> Engine<'a> {
 
     /// Writes the records that wait, as they are.
     fn write(&mut self) -> Result<()> {
+        if !self.pending.is_empty() {
+            self.pass()?;
+        }
         let mut records = std::mem::take(&mut self.pending);
         let is_of_run = |record: &Record| record.of.is_none() && record.complete == Complete::Yes;
         let ended: Vec<&str> = records.iter().filter(|one| is_of_run(one)).map(|one| one.unit.as_str()).collect();

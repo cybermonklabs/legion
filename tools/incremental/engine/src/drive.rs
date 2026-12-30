@@ -1,6 +1,7 @@
 //! The engine drives: it asks for the units, decides about each after what it needs, and runs those that it must.
 
 use crate::engine::{Engine, Foresight, Heard};
+use crate::foreseen::StartPut;
 use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use, Verdict, Why};
 use crate::plan::Plan;
 use crate::plugin::WithoutRun;
@@ -65,8 +66,9 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
 /// a later one is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
-    let (mut before, mut went_up) = (BTreeMap::new(), false);
+    let (mut before, mut went_up, mut looked_again) = (BTreeMap::new(), false, false);
     let ends = loop {
+        engine.begin_pass();
         let number = engine.store().withdrawn()?.number;
         let mut ends = Drive::new(engine, wanted, jobs).settle().inspect_err(|_| {
             // What ended has a result, whatever went wrong after it.
@@ -89,8 +91,18 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                     let wrote =
                         ends.values().any(|end| matches!(end, End::Ran(..) | End::Restored(_) | End::Failed(..)));
                     let units = ends.iter().filter(|(_, end)| end.is_good()).map(|(unit, _)| unit.as_str());
-                    match engine.went_up_early(wrote, units) {
-                        None => break ends,
+                    let went = engine.went_up_early(wrote, units);
+                    match went {
+                        None if !wrote || looked_again => break ends,
+                        None => match engine.saw_another() {
+                            None => break ends,
+                            // Once at most: a file that somebody writes all the time would end no run.
+                            Some(path) => {
+                                looked_again = true;
+                                let path = path.display();
+                                crate::aside::tell(&format!("{path} changed during the run: all is decided once more"));
+                            }
+                        },
                         Some((unit, read)) if went_up => {
                             let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
                             let restored = restored.map(|(unit, _)| unit).collect();
@@ -139,9 +151,19 @@ pub enum Now {
 /// outputs are put back is decided by what the run puts there, which the store has. Nor is a unit known whose record rests
 /// on the load of the project, as no load starts.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
+    status_from(engine, wanted, Vec::new())
+}
+
+/// [`status`], after what the start of the run writes before any unit (`start`, [`Engine::foresee_start`]): each unit is
+/// decided from what lies there then.
+pub fn status_from(
+    engine: &mut Engine,
+    wanted: &[String],
+    start: Vec<(PathBuf, StartPut)>,
+) -> Result<BTreeMap<String, Now>> {
     // Nothing runs here, so a look serves each decision until it returns.
     engine.with_shared_looks(|engine| {
-        let now = statuses(engine, wanted);
+        let now = engine.foresee_start(start).and_then(|()| statuses(engine, wanted));
         engine.forget_foreseen();
         now
     })
@@ -353,6 +375,8 @@ struct Drive<'a, 'b> {
     ask_at: Instant,
     /// The units that did not run because they have to be decided again. The plug-in holds their claims.
     again: BTreeSet<String>,
+    /// Whether the profile was told how many units were decided before the first unit started.
+    told_first: bool,
 }
 
 /// How long to wait before a claim is asked for again that another run held.
@@ -382,6 +406,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             busy: Vec::new(),
             ask_at: Instant::now(),
             again: BTreeSet::new(),
+            told_first: false,
         }
     }
 
@@ -393,6 +418,10 @@ impl<'a, 'b> Drive<'a, 'b> {
         if let Some((unit, need)) = self.plan.circle() {
             return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
         }
+        // Only the order of the decisions: what probably runs, and all that it waits for, comes before the rest. It is
+        // asked for here, where every unit of the project is in the plan and nothing has run.
+        let changed = self.engine.what_changed(self.plan.needed())?;
+        self.plan.expect(&changed);
         loop {
             if self.waits_for_others() && self.ask_at <= Instant::now() && self.engine.can_ask() {
                 self.claim_busy()?;
@@ -669,6 +698,10 @@ impl<'a, 'b> Drive<'a, 'b> {
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
         self.count += 1;
         self.is_late |= matches!(end, End::Ran(..) | End::Restored(_)) && self.engine.changes_the_load(&unit.unit);
+        // Whoever waits for it probably runs now, so what they wait for is decided before the rest.
+        if matches!(end, End::Ran(..) | End::Restored(_)) {
+            self.plan.came(&unit.unit)?;
+        }
         let decided = self.decided.remove(&unit.unit).unwrap_or_default();
         if end.is_good() && unit.makes {
             self.makers.push(unit.unit.clone());
@@ -726,6 +759,11 @@ impl<'a, 'b> Drive<'a, 'b> {
             });
             let units: Vec<(Unit, Why)> = units.collect();
             let time = units.iter().map(|(unit, _)| unit.time_ms).sum::<Option<u64>>();
+            if !std::mem::replace(&mut self.told_first, true) {
+                // What the first unit of a run waited for: the decisions that were taken before it could be given out.
+                let decided = self.decided.len() + self.count;
+                crate::profile::note("decided_before_the_first_start", decided as u64);
+            }
             let id = self.engine.start(units.iter().map(|(unit, why)| (unit.unit.clone(), why.clone())).collect())?;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
             self.open.insert(id, Open { units, until, ended: false });

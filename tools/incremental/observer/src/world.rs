@@ -258,10 +258,14 @@ impl State {
         Doer { span: self.spans.target(tid), program: self.spans.program(tid) }
     }
 
-    /// A program uses what the span itself did at a path. No question says so, and where another program did it, that has to be
-    /// known ([`World::used_by`]).
+    /// A program uses what the span itself did at a path. No question says so, but the look has to be known
+    /// ([`World::looked_at`]), and also that another program did it ([`World::used_by`]).
     fn use_own(&mut self, path: &[u8], who: Doer) {
-        if self.spans.tells_programs() && (who.program == UNKNOWN || !self.owned.is_only_of(path, who.program)) {
+        if !self.spans.tells_programs() {
+            return;
+        }
+        self.spans.looks_at_own(who.span, path);
+        if who.program == UNKNOWN || !self.owned.is_only_of(path, who.program) {
             self.spans.cross(who.span, path, who.program);
         }
     }
@@ -1130,7 +1134,12 @@ impl World {
             Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
-                    self.state().spans.look(tid, &path);
+                    let look = self.state().spans.look(tid, &path);
+                    if let Some(look) = look {
+                        // Without the state, since a call that it waits for can need that to end.
+                        let held = mem::held(&look.of);
+                        self.state().spans.held(&look, held);
+                    }
                     return None;
                 }
                 if path == crate::child::CANARY.to_bytes() {
@@ -1679,9 +1688,16 @@ impl World {
             return;
         }
         for which in 0..many {
-            match mem::words::<2>(call.tid, at + which * step) {
-                Ok([0, _]) => {}
-                Ok([name, len]) => self.peer(call, name, len & 0xffff_ffff),
+            match mem::words::<6>(call.tid, at + which * step) {
+                Ok([name, name_len, _, _, parts, len]) => {
+                    if name != 0 {
+                        self.peer(call, name, name_len & 0xffff_ffff);
+                    }
+                    if parts != 0 && self.mark.is_some() {
+                        let files = mem::sent(call.tid, parts, len);
+                        self.state().spans.sends(files);
+                    }
+                }
                 Err(error) => return self.unread(call, error),
             }
         }
@@ -1931,7 +1947,7 @@ impl World {
     /// See [`crate::Watched::at_start`].
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         let state = self.state();
-        let Some((uses, open)) = state.spans.of_start(unit) else { return Vec::new() };
+        let Some((uses, held)) = state.spans.of_start(unit) else { return Vec::new() };
         let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
         let (mut early, mut late) = (BTreeSet::new(), BTreeSet::new());
         for (place, is_early) in uses {
@@ -1941,9 +1957,9 @@ impl World {
             }
             let now = || answer::stat(&had.path, true).ok().map(|there| (there.st_dev, there.st_ino));
             let file = had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)).or_else(now);
-            // What can not be asked any more can be one of those that were open.
-            let is_open = file.map_or(!open.is_empty(), |file| open.contains(&file));
-            if is_early && !is_open {
+            // What can not be asked any more can be one of those that were held.
+            let is_held = file.map_or(!held.is_empty(), |file| held.contains(&file));
+            if is_early && !is_held {
                 early.insert(&had.path)
             } else {
                 late.insert(&had.path)
@@ -1952,6 +1968,28 @@ impl World {
         // Whoever names a path means all below it too.
         let is_whole = |path: &&&Vec<u8>| !late.iter().any(|at| below(at, path));
         early.iter().filter(is_whole).map(|path| self.named(path)).collect()
+    }
+
+    /// See [`crate::Watched::looked_at`].
+    pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit) else { return true };
+        let mut spans = state.spans.shared_with(target).0;
+        spans.push(target);
+        // Its directory can have another name too, by a link.
+        let files: Vec<_> = files
+            .iter()
+            .map(|file| split(file.as_os_str().as_encoded_bytes()))
+            .map(|(dir, name)| (dir, name, mem::realpath(dir)))
+            .collect();
+        let is_one = |path: &[u8]| {
+            let (at, last) = split(path);
+            files
+                .iter()
+                .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
+        };
+        let path_of = |place: usize| &state.answers[place].path[..];
+        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(is_one)))
     }
 
     /// See [`crate::Watched::used_by`].

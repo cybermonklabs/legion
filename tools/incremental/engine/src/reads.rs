@@ -4,10 +4,11 @@
 //! question whose output it falls on. An output at another path that comes later is compared with the questions alone.
 
 use crate::facts::{Map, Numbers, QuestionNo, Set};
+use crate::makers::parent;
 use crate::message::{Ended, Kept, Question, Unit};
 use crate::store::{Record, Store};
 use crate::world::{At, Ways, World};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -81,15 +82,17 @@ pub struct Reads {
     makers: Numbers<String>,
     /// How many records of each maker are in `made`. A store only gets more of them while it is open.
     taken: Map<MakerNo, usize>,
-    /// The makers of each path of an output.
-    made: BTreeMap<PathBuf, BTreeSet<MakerNo>>,
+    /// The makers of each path of an output, each once. The bytes are those of the path as [`Path::components`] gives it, so
+    /// what is below it begins with them and a slash. There are many paths, and most begin alike: to compare them part by part
+    /// takes most of the time of a run in which nothing changed.
+    made: BTreeMap<Vec<u8>, Vec<MakerNo>>,
     of: Map<QuestionNo, Compared>,
     /// Counts the looks that were used. A link can lead elsewhere with the next ones.
     turn: u64,
     /// The number of the looks of this turn, where they are kept.
     looks: Option<u64>,
     /// For each directory, who makes it or a directory above it.
-    above: HashMap<PathBuf, Above>,
+    above: Map<Vec<u8>, Above>,
     /// How many questions were compared with the outputs.
     compared: usize,
 }
@@ -194,7 +197,7 @@ impl Reads {
 
     /// How many paths of outputs it knows, each once for each maker.
     pub fn paths(&self) -> usize {
-        self.made.values().map(BTreeSet::len).sum()
+        self.made.values().map(Vec::len).sum()
     }
 
     /// Whether each path that falls on an output of these makers still leads where it did when it was last followed. An output
@@ -236,11 +239,8 @@ impl Reads {
         for kept in done.flat_map(|record| record.outputs.values()) {
             let Kept::Path(path, _) = kept else { continue };
             let Some(at) = world.places().at(path) else { continue };
-            for at in ways.of_output(&at).as_output() {
-                if self.made.entry(at.to_owned()).or_default().insert(maker) {
-                    self.of.values_mut().for_each(|one| one.add(maker, at));
-                    self.above.clear();
-                }
+            for at in ways.of_output(at).as_output() {
+                self.add(maker, at);
             }
         }
     }
@@ -250,10 +250,17 @@ impl Reads {
     fn take_touched(&mut self, unit: &str, paths: &[PathBuf]) {
         let maker = self.makers.number(unit.to_owned());
         for path in paths {
-            if self.made.entry(path.clone()).or_default().insert(maker) {
-                self.of.values_mut().for_each(|one| one.add(maker, path));
-                self.above.clear();
-            }
+            self.add(maker, path);
+        }
+    }
+
+    /// Notes that this maker makes what is at this path.
+    fn add(&mut self, maker: MakerNo, made: &Path) {
+        let makers = self.made.entry(made.as_os_str().as_bytes().to_vec()).or_default();
+        if !makers.contains(&maker) {
+            makers.push(maker);
+            self.of.values_mut().for_each(|one| one.add(maker, made));
+            self.above.clear();
         }
     }
 
@@ -274,10 +281,15 @@ impl Reads {
     fn falls(&mut self, at: &At) -> BTreeSet<MakerNo> {
         let mut falls = BTreeSet::new();
         for (path, has_below) in at.places() {
+            let path = path.as_os_str().as_bytes();
             falls.extend(self.made.get(path).into_iter().flatten());
-            falls.extend(path.parent().and_then(|parent| self.above(parent)).iter().flat_map(|above| above.iter()));
+            falls.extend(parent(path).and_then(|parent| self.above(parent)).iter().flat_map(|above| above.iter()));
             if has_below {
-                let below = self.made.range(path.to_owned()..).take_while(|(one, _)| one.starts_with(path));
+                let mut begin = path.to_vec();
+                if !path.is_empty() && !path.ends_with(b"/") {
+                    begin.push(b'/');
+                }
+                let below = self.made.range(begin.clone()..).take_while(|(one, _)| one.starts_with(&begin));
                 falls.extend(below.flat_map(|(_, makers)| makers));
             }
         }
@@ -285,16 +297,16 @@ impl Reads {
     }
 
     /// Who makes this directory or one above it.
-    fn above(&mut self, dir: &Path) -> Above {
+    fn above(&mut self, dir: &[u8]) -> Above {
         if let Some(above) = self.above.get(dir) {
             return above.clone();
         }
-        let mut makers = dir.parent().and_then(|parent| self.above(parent));
+        let mut makers = parent(dir).and_then(|parent| self.above(parent));
         if let Some(own) = self.made.get(dir) {
             let all: BTreeSet<MakerNo> = makers.iter().flat_map(|above| above.iter()).chain(own).copied().collect();
             makers = Some(all.into_iter().collect());
         }
-        self.above.insert(dir.to_owned(), makers.clone());
+        self.above.insert(dir.to_vec(), makers.clone());
         makers
     }
 }
@@ -302,4 +314,47 @@ impl Reads {
 /// Every record of a unit that a decision can use.
 fn records<'s>(store: &'s Store, unit: &str) -> impl Iterator<Item = &'s Rc<Record>> {
     store.records(unit).iter().chain(store.older(unit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATHS: [&str; 7] = ["a", "a/b", "a/b/c", "a-b", "a-b/c", "ab", "d/e"];
+
+    /// Three outputs at each of these paths in each order, of two makers. All is asked after each of them, so that what was
+    /// remembered before the next one came is asked too.
+    #[test]
+    fn it_finds_who_makes_something_there_as_a_look_at_each_path_does() {
+        let root = std::env::temp_dir().join(format!("incremental-reads-{}", std::process::id()));
+        let world = World::new(&root);
+        let mut ways = Ways::new(&world);
+        let questions = PATHS.iter().flat_map(|path| [Question::File, Question::Tree].map(|of| of((*path).to_owned())));
+        let asked: Vec<At> = questions.map(|question| ways.of(&question).unwrap()).collect();
+        let (places, count) = (PATHS.map(|path| root.join(path)), PATHS.len());
+        let (mut found, mut free) = (0, 0);
+        for number in 0..count.pow(3) * 8 {
+            let (paths, makers) = (number % count.pow(3), number / count.pow(3));
+            let mut reads = Reads::default();
+            let mut all: Vec<(MakerNo, &Path)> = Vec::new();
+            for turn in 0..3 {
+                let made = &places[paths / count.pow(turn) % count];
+                let maker = MakerNo::from(makers >> turn & 1 == 1);
+                reads.add(maker, made);
+                all.push((maker, made));
+                for at in &asked {
+                    let falls = |made: &Path| {
+                        at.places().any(|(at, has_below)| at.starts_with(made) || has_below && made.starts_with(at))
+                    };
+                    let slow: BTreeSet<MakerNo> =
+                        all.iter().filter(|(_, made)| falls(made)).map(|(maker, _)| *maker).collect();
+                    let place = at.places().next();
+                    assert_eq!(reads.falls(at), slow, "{place:?} among {all:?}");
+                    found += usize::from(!slow.is_empty());
+                    free += usize::from(slow.is_empty());
+                }
+            }
+        }
+        assert!(found > 10_000 && free > 10_000, "{found} {free}");
+    }
 }

@@ -4,7 +4,8 @@
 //! anything there. Two looks in a table say that. Only where they do not, the paths are gone through.
 
 use crate::facts::Set;
-use memchr::{memmem, memrchr};
+use crate::world::is_as_parts;
+use memchr::memrchr;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -27,18 +28,14 @@ pub struct Makers {
 /// The bytes of a path as [`Path::components`] gives it.
 fn plain(path: &Path) -> Cow<'_, [u8]> {
     let bytes = path.as_os_str().as_bytes();
-    let is_plain = !bytes.ends_with(b"/")
-        && !bytes.ends_with(b"/.")
-        && memmem::find(bytes, b"//").is_none()
-        && memmem::find(bytes, b"/./").is_none();
-    if is_plain {
+    if is_as_parts(bytes) {
         return Cow::Borrowed(bytes);
     }
     Cow::Owned(path.components().collect::<PathBuf>().into_os_string().as_bytes().to_vec())
 }
 
 /// The directory of a plain path, as [`Path::parent`] gives it.
-fn parent(path: &[u8]) -> Option<&[u8]> {
+pub fn parent(path: &[u8]) -> Option<&[u8]> {
     match memrchr(b'/', path) {
         _ if path.is_empty() || path == b"/" => None,
         Some(0) => Some(b"/"),

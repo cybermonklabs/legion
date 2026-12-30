@@ -27,8 +27,9 @@ static READS: Mutex<()> = Mutex::new(());
 
 const FILES: usize = 40;
 /// How often a path is followed in the run of [`a_path_is_followed_once_for_each_question_where_nothing_changed`]: one for
-/// each of the [`FILES`] questions that are compared, and one for each of the 36 outputs that the records of the makers name.
-const FOLLOWED: usize = 76;
+/// each of the [`FILES`] questions that are compared, and two for the output of each unit, of which half of the [`UNITS`] make
+/// one more: once to order the units, and once where the unit is kept.
+const FOLLOWED: usize = FILES + 2 * (UNITS + UNITS / 2);
 const UNITS: usize = 8;
 
 /// Units one behind the other, each of which reads the same files.
@@ -381,6 +382,10 @@ fn what_was_found_at_an_output_serves_nobody_after_it_was_put_back() {
     later();
     let mut engine = scratch.engine(&mut plugin);
     engine.share_looks();
+    // As for each run: to see whose output each unit reads, the engine looks at the paths themselves.
+    let names = units.iter().map(|unit| unit.unit.as_str());
+    let reads = engine.reads(&units, names).unwrap();
+    assert!(["b", "c"].iter().all(|unit| reads[*unit].contains("a")), "{reads:?}");
     let verdicts = engine.hold(&units[2..]).unwrap();
     assert!(matches!(verdicts[..], [Verdict::Keep { .. }]), "{verdicts:?}");
     let verdicts = engine.hold(&units[..1]).unwrap();
@@ -693,6 +698,26 @@ fn after_a_run_of_one_unit_only_its_own_paths_are_followed_again() {
     let (ran, after) = followed();
     assert_eq!(ran, 1);
     assert!(before >= 200 && after <= before + 10, "{before} paths with nothing changed, and {after} with one run");
+}
+
+/// To see whose output a question asks about, its path is looked at as itself. Where that finds no link, the answer needs no
+/// look of its own. So with nothing changed each file costs one look, and so does each directory on the way, which can have
+/// become a link since. (In a Lean build of 99 modules 101 of 831 looks were at a file that was looked at already.)
+#[test]
+fn a_file_that_is_no_link_is_looked_at_once_where_nothing_changed() {
+    let scratch = Scratch::new();
+    let units = chain(&scratch);
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), |name| reads_all(&scratch, name));
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    let mut engine = scratch.engine(&mut plugin);
+    let ends = drive(&mut engine, &[], 4).unwrap();
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+    let above = scratch.path("lib").ancestors().filter(|dir| dir.parent().is_some()).count();
+    let dirs = above + 1; // with `out`
+    assert_eq!(engine.paths_looked_at(), FILES + UNITS + dirs, "{FILES} files, {UNITS} outputs, {dirs} directories");
+    // Each directory is followed for whose path it is on the way, once for all units and for all who ask.
+    assert_eq!(engine.dirs_followed(), dirs + 1, "{dirs} directories and the root of the file system");
 }
 
 /// What [`incremental::reads::Reads`] keeps from one listing to the next gives what a comparison of each path with each

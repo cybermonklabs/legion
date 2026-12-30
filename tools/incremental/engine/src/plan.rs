@@ -18,6 +18,17 @@ pub struct Plan {
     took_early: bool,
 }
 
+/// Which of the units that are ready are decided first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// A unit waits for it that also waits for one with new outputs, or it is such a unit.
+    BehindNew,
+    /// A unit waits for it that rests on something that is another thing today, or it is such a unit.
+    BelowChanged,
+    /// No unit that probably runs is known to wait for it.
+    Rest,
+}
+
 struct Planned {
     unit: Unit,
     /// The units from which it only turned out to read.
@@ -37,6 +48,7 @@ struct Planned {
     maker: Option<No>,
     /// The first without a result, of this unit and those that it made.
     bad: Option<No>,
+    rank: Rank,
 }
 
 impl Plan {
@@ -67,6 +79,8 @@ impl Plan {
                 open: 1,
                 maker,
                 bad: None,
+                // What a unit made is waited for by those that wait for that unit.
+                rank: maker.map_or(Rank::Rest, |maker| self.all[maker].rank),
             });
         }
         let mut next = Vec::new();
@@ -137,8 +151,9 @@ impl Plan {
         }
     }
 
-    /// Takes the units that are ready. Where there is none and nothing runs, these are the units that wait only for what
-    /// they turned out to read: two of them can wait for each other. It takes `most` at a time, and the others stay ready.
+    /// Takes the units that are ready which have the first [`Rank`] that one of them has, at most `most` of them, and the
+    /// others stay ready. Where none is ready and nothing runs, these are the units that wait only for what they turned
+    /// out to read: two of them can wait for each other.
     pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Unit> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
             let waits = |one: &Planned| one.is_needed && !one.is_decided && one.waits == 0;
@@ -146,13 +161,56 @@ impl Plan {
             self.took_early |= !self.ready.is_empty();
         }
         // One can be ready twice: as one that waits only to read, and again once it waits for nothing. A portion of such
-        // ones alone would look like the end, while others are ready.
+        // ones alone would look like the end, while others are ready, and a decided one says nothing about the rank.
         self.ready.retain(|no| !self.all[*no].is_decided);
-        let later = self.ready.split_off(most.min(self.ready.len()));
-        let ready = std::mem::replace(&mut self.ready, later);
-        let ready = ready.into_iter().filter(|no| !std::mem::replace(&mut self.all[*no].is_decided, true));
-        let ready: Vec<No> = ready.collect();
-        ready.into_iter().map(|no| self.all[no].unit.clone()).collect()
+        // Three walks over those that are ready for each portion. Where a project makes that too much, one list for each
+        // rank takes its place.
+        crate::profile::note("ready_walked", self.ready.len() as u64);
+        // Only an order. A unit is ready when all that it waits for is settled, whatever its rank is, so a rank that
+        // guesses wrong costs time and can never keep anything wrongly.
+        let Some(first) = self.ready.iter().map(|no| self.all[*no].rank).min() else { return Vec::new() };
+        let (mut taken, mut later) = (Vec::new(), Vec::new());
+        for no in std::mem::take(&mut self.ready) {
+            // One that stands twice in the list, and was taken as the other one a moment ago.
+            if self.all[no].is_decided {
+                continue;
+            }
+            if self.all[no].rank == first && taken.len() < most {
+                self.all[no].is_decided = true;
+                taken.push(self.all[no].unit.clone());
+            } else {
+                later.push(no);
+            }
+        }
+        self.ready = later;
+        taken
+    }
+
+    /// These units probably run. What they wait for is decided before all that no such unit waits for.
+    pub fn expect(&mut self, units: &[String]) {
+        let units = units.iter().filter_map(|unit| self.by_name.get(unit).copied()).collect();
+        self.raise(units, Rank::BelowChanged);
+    }
+
+    /// This unit has other outputs than before, or has them back. Those that wait for it probably run, so what they wait
+    /// for is decided first.
+    pub fn came(&mut self, unit: &str) -> Result<()> {
+        let no = self.number(unit)?;
+        self.raise(self.all[no].behind.iter().map(|(behind, _)| *behind).collect(), Rank::BehindNew);
+        Ok(())
+    }
+
+    /// Gives this rank to these units and to all that they wait for, where theirs is a later one. A unit that another one
+    /// makes has the rank of that one from the start ([`Plan::add`]), since it is added only once that one is settled.
+    fn raise(&mut self, mut units: Vec<No>, rank: Rank) {
+        while let Some(no) = units.pop() {
+            if self.all[no].rank <= rank {
+                continue;
+            }
+            self.all[no].rank = rank;
+            units.extend(self.all[no].unit.needs.iter().filter_map(|need| self.by_name.get(need).copied()));
+            units.extend(&self.all[no].reads);
+        }
     }
 
     /// Whether each unit that was taken had all before it that the list says, and the list was whole from the start: no unit
@@ -332,19 +390,70 @@ mod tests {
 
     /// `a` and `b` turned out to read from each other, so both are ready where nothing runs, and `b` is ready a second time
     /// once `a` has its end. Taken one at a time, the second `b` must not look like the end of all: `c` is ready as well.
+    /// Where the portion after `a` takes more than one, both of its places are in it, and `b` must come out once.
     #[test]
-    fn a_unit_that_is_ready_twice_hides_no_other_one() {
-        let mut plan = Plan::default();
-        let units = vec![unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#), unit(r#"{"unit":"c","needs":["a"]}"#)];
-        let reads = [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), [other.to_owned()].into()));
-        plan.add(None, &units, &BTreeMap::from(reads), |_| true).expect("the plan takes the three units");
-        let mut taken = Vec::new();
-        while let Some(unit) = plan.take(true, 1).pop() {
-            taken.push(unit.unit.clone());
-            if unit.unit == "a" {
-                plan.settle("a", true).expect("a");
+    fn a_unit_that_is_ready_twice_hides_no_other_one_and_comes_once() {
+        for most in [1, 256] {
+            let mut plan = Plan::default();
+            let units = vec![unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#), unit(r#"{"unit":"c","needs":["a"]}"#)];
+            let reads = [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), [other.to_owned()].into()));
+            plan.add(None, &units, &BTreeMap::from(reads), |_| true).expect("the plan takes the three units");
+            assert_eq!(names(plan.take(true, 1)), ["a"]);
+            plan.settle("a", true).expect("a");
+            assert_eq!(plan.ready.len(), 3, "`b` does not stand twice beside `c`, so this shows nothing");
+            let mut taken = Vec::new();
+            loop {
+                let ready = names(plan.take(true, most));
+                if ready.is_empty() {
+                    break;
+                }
+                taken.extend(ready);
             }
+            assert_eq!(taken, ["b", "c"], "{most} at a time");
         }
-        assert_eq!(taken, ["a", "b", "c"]);
+    }
+
+    fn names(units: Vec<Unit>) -> Vec<String> {
+        units.into_iter().map(|one| one.unit).collect()
+    }
+
+    /// The units in the order in which they are taken one at a time, where each has its end at once.
+    fn order(plan: &mut Plan) -> Vec<String> {
+        let mut taken = Vec::new();
+        while let Some(one) = plan.take(false, 1).pop() {
+            plan.settle(&one.unit, true).expect("it is in the plan");
+            taken.push(one.unit);
+        }
+        taken
+    }
+
+    /// `changed` does not name `low` as a need, it only turned out to read what that one makes. It waits for it all the same.
+    #[test]
+    fn what_a_changed_unit_reads_from_comes_before_the_rest() {
+        let plan = || {
+            let mut plan = Plan::default();
+            let units = ["other", "low", "changed"].map(|name| unit(&format!(r#"{{"unit":"{name}"}}"#)));
+            let reads = BTreeMap::from([("changed".to_owned(), ["low".to_owned()].into())]);
+            plan.add(None, &units, &reads, |_| true).expect("the plan takes the three units");
+            plan
+        };
+        assert_eq!(order(&mut plan()), ["other", "low", "changed"], "the order of the list");
+        let mut plan = plan();
+        plan.expect(&["changed".to_owned()]);
+        assert_eq!(order(&mut plan), ["low", "changed", "other"]);
+    }
+
+    /// Whoever needs a unit waits for all that it made too, so these come before the rest like that unit itself.
+    #[test]
+    fn what_a_unit_made_that_a_changed_one_waits_for_comes_before_the_rest() {
+        let mut plan = Plan::default();
+        let units =
+            [r#"{"unit":"other"}"#, r#"{"unit":"maker","makes":true}"#, r#"{"unit":"changed","needs":["maker"]}"#];
+        plan.add(None, &units.map(unit), &BTreeMap::new(), |_| true).expect("the plan takes the three units");
+        plan.expect(&["changed".to_owned()]);
+        assert_eq!(names(plan.take(false, 1)), ["maker"]);
+        plan.add(Some("maker"), &[unit(r#"{"unit":"made"}"#)], &BTreeMap::new(), |_| false).expect("what it made");
+        plan.settle("maker", true).expect("maker");
+        assert_eq!(order(&mut plan), ["made", "changed", "other"]);
     }
 }

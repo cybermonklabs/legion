@@ -902,7 +902,7 @@ impl Sources<'_> {
         let outputs = self.settled.values().flat_map(|one| one.outputs.values().map(move |kept| (one, kept)));
         outputs.into_iter().any(|(one, kept)| match kept {
             Kept::Path(output, content) => {
-                self.world.places().at(output).is_some_and(|at| asked.is_in(&ways.of_output(&at)))
+                self.world.places().at(output).is_some_and(|at| asked.is_in(&ways.of_output(at)))
                     && self.is_as_made(one, output, content)
             }
             Kept::Text(_) => false,
