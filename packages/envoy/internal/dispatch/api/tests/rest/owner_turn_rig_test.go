@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -225,20 +224,6 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 		store: pooled, seen: database, observer: observer,
 		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
 	}
-}
-
-func (p *turnProcess) connectEditor(t *testing.T, document string) *apitest.SyncedPeer {
-	t.Helper()
-	sockets := &apitest.ServedSockets{Finished: map[string]chan struct{}{}}
-	server := httptest.NewServer(sockets.Serve(p.handler.ServeHTTP))
-	testcleanup.Add(t, server.Close)
-	editor := &apitest.SyncedPeer{
-		WsURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document, Sockets: sockets,
-		Headers: apitest.AsUser("alice"), ArtifactID: document, Doc: crdt.New(),
-	}
-	editor.Connect(t)
-	testcleanup.Add(t, editor.Close)
-	return editor
 }
 
 func (p *turnProcess) send(t *testing.T, request turnRequest) *turnCall {

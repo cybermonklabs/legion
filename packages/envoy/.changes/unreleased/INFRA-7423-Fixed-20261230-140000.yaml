@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  An accepted suggestion no longer holds up later writes to its issue while another read of the same document runs. The check that its text is still in the document waits at most 5 s for that read, and then reads the stored document. A write that still publishes to an open document 10 s after its commit lets the next writer go.
+  After an accepted suggestion, the server checks that the text is still in the document, and later writes to the issue wait until this check has ended. The check now waits at most 5 s for another read of the same document, and then reads the stored document. Before, it could wait for that read without end.
 time: 2026-12-30T14:00:00Z
 custom:
   Issue: INFRA-7423

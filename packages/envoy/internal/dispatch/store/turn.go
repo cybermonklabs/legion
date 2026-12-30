@@ -394,11 +394,8 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, locks []turnLock, 
 	switch {
 	case err == nil:
 		return nil
-	case ctx.Err() != nil:
-	case cancelRequested(err):
+	case ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
 		return errTurnBusy
-	case limited && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
-		return w.expired(locks[0])
 	}
 	return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
 }
@@ -500,8 +497,7 @@ func openingTurn(tx any) *turnTx {
 
 // HoldTurn keeps the turn of tx's write (Pool.BeginInTurn) after its transaction has ended, until
 // the caller calls release. A write that publishes to an open document after its commit holds its
-// turn until then, for at most TurnLimits.Publish: a publish that takes longer goes on without it. A
-// transaction with no turn has nothing to hold.
+// turn until then. A transaction with no turn has nothing to hold.
 func HoldTurn(tx pgx.Tx) (release func()) {
 	turn := turnOf(tx)
 	if turn == nil {

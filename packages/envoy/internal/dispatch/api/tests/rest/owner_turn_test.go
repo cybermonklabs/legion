@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -208,7 +207,6 @@ func TestAWriterHoldsNoConnectionWhileAnotherStillPublishesItsDocument(t *testin
 	turnProject(t, process.handler, "TEST")
 	issue := turnIssue(t, process.handler, "TEST", "Marked", "alpha\n")
 	document := issue.PrimaryArtifactID
-	process.keepTurnsUntilPublished()
 	if err := process.documents.ArmLiveWritePause(document, docs.PauseAfterCommit); err != nil {
 		t.Fatalf("arm the pause before the publish: %v", err)
 	}
@@ -230,18 +228,11 @@ func TestAWriterHoldsNoConnectionWhileAnotherStillPublishesItsDocument(t *testin
 	requireTurnsSucceed(t, marking, next)
 }
 
-func (p *turnProcess) keepTurnsUntilPublished() {
-	limits := p.store.Pool.TurnLimits()
-	limits.Publish = 0
-	p.store.Pool.SetTurnLimitsForTest(limits)
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAnAcceptedSuggestionWhoseRoomIsBeingReadHoldsUpNoLaterWriter(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{DocumentClock: clock})
-	process.keepTurnsUntilPublished()
 	turnProject(t, process.handler, "TEST")
 	issue := turnIssue(t, process.handler, "TEST", "Suggested", "alpha\n")
 	accepts := process.suggest(t, issue.Key, "alpha", "beta")
@@ -285,49 +276,6 @@ func (p *turnProcess) suggest(t *testing.T, issue, quote, with string) (accept t
 	return turnRequest{
 		name: "the accept of " + with, method: http.MethodPost, body: map[string]any{},
 		target: "/api/v1/comments/" + apitest.DecodeBody[model.Comment](t, suggestion.response).ID + "/accept",
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAWriteWhoseTurnCameBeforeTheLastPublishedStillPublishesAfterIt(t *testing.T) {
-	t.Parallel()
-	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	turnProject(t, process.handler, "TEST")
-	issue := turnIssue(t, process.handler, "TEST", "Suggested twice", "alpha\n\nomega\n")
-	document := issue.PrimaryArtifactID
-	first, second := process.suggest(t, issue.Key, "alpha", "beta"), process.suggest(t, issue.Key, "omega", "zeta")
-	editor := process.connectEditor(t, document)
-	limits := process.store.Pool.TurnLimits()
-	limits.Publish = 50 * time.Millisecond
-	process.store.Pool.SetTurnLimitsForTest(limits)
-	if err := process.documents.ArmLiveWritePause(document, docs.PauseAfterCommit); err != nil {
-		t.Fatalf("arm the pause before the publish: %v", err)
-	}
-	release := sync.OnceValue(func() error {
-		_, err := process.documents.ReleaseLiveWritePause(document, docs.PauseAfterCommit)
-		return err
-	})
-	testcleanup.Add(t, func() { _ = release() })
-	stuck := process.send(t, first)
-	if err := process.documents.AwaitLiveWriteParked(testwait.Context(t), document, docs.PauseAfterCommit); err != nil {
-		t.Fatalf("the first accept never came to publish: %v", err)
-	}
-	next := process.send(t, second)
-	testwait.Until(t, "the second accept to hold its owner's lock", func() (string, bool) {
-		return process.count(t, []*turnCall{next}).String(), process.observer.holdsLock(next)
-	})
-	testwait.Quiet(t, "the second accept's answer", next.done, 500*time.Millisecond, "the first accept still has to publish into the same room")
-	if err := release(); err != nil {
-		t.Fatalf("let the first accept publish: %v", err)
-	}
-	requireTurnsSucceed(t, stuck, next)
-	const both = "beta\n\nzeta\n"
-	testwait.Until(t, "the open editor to hold both changes", func() (string, bool) {
-		text := apitest.RenderDocument(t, editor.Doc)
-		return text, text == both
-	})
-	if stored := testserver.DocumentMarkdown(t, process.handler, document); stored != both {
-		t.Errorf("the stored document is %q, want %q", stored, both)
 	}
 }
 
