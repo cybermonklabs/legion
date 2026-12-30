@@ -226,8 +226,14 @@ func (f *failoverFlags) check(positional, load []string) error {
 	if loadFlag(load, "window-end-file") != "" {
 		return errors.New("-window-end-file is this command's own: it ends the load")
 	}
-	_, err := loadSchedule(load)
-	return err
+	schedule, err := loadSchedule(load)
+	if err != nil || schedule == nil {
+		return err
+	}
+	if whole := f.lead + f.wait + f.tail; whole > schedule.Planned {
+		return fmt.Errorf("the load's -duration %s is under -lead, -wait and -tail together (%s), so it could end before the servers serve again", schedule.Planned, whole)
+	}
+	return nil
 }
 
 func loadSchedule(load []string) (*failoverSchedule, error) {
@@ -310,6 +316,9 @@ func (f failoverFlags) run(ctx context.Context, load []string) error {
 	var err error
 	if r.record.Load.Schedule, err = loadSchedule(load); err != nil {
 		return err
+	}
+	if s := r.record.Load.Schedule; s != nil {
+		s.PlannedMinute = s.StartMinute + int((f.lead+failoverProbesLead)/time.Minute)
 	}
 	if r.journal, err = openWriteJournal(f.out); err != nil {
 		return err
@@ -488,18 +497,25 @@ func (r *failoverRun) drive(ctx context.Context, load []string) {
 	if r.later != nil {
 		r.later.stop()
 		r.later.wg.Wait()
-		r.record.Later = r.later.failures(r.record.Load.Window.End)
+		r.record.Later = joinFailures(r.record.Later, r.later.failures(r.record.Load.Window.End))
+		r.later.findReturns(r.record.Times.Servers)
 	}
 }
 
 func (r *failoverRun) wholeWindow(ctx context.Context, loadEnded <-chan error) *cutShort {
 	r.lg.Printf("the load goes on to the end of its schedule's window")
+	cut := &cutShort{}
 	select {
-	case err := <-loadEnded:
-		return &cutShort{err: err, over: true}
+	case cut.err = <-loadEnded:
+		cut.over = true
 	case <-ctx.Done():
-		return &cutShort{err: ctx.Err()}
+		cut.err = ctx.Err()
 	}
+	// The signal stops the probes, so the load's last seconds have none even where its end is seen first.
+	if ctx.Err() != nil {
+		cut.why = "the run was stopped before the load's end"
+	}
+	return cut
 }
 
 type cutShort struct {
@@ -547,10 +563,14 @@ func (r *failoverRun) failOver(run context.Context, loadEnded <-chan error, lead
 	}
 	probes := startFailoverProbes(ctx, cfg)
 	times := failoverTimes{ServerBefore: before.Started, ProbeEvery: r.probeEvery, WriteProbeEvery: r.writeProbeEvery}
+	var waited time.Time
 	defer func() {
 		probes.stop()
 		probes.wg.Wait()
 		r.record.Times = probes.read(times)
+		if schedule != nil && !waited.IsZero() {
+			r.record.Later = probes.databaseFailures(waited, time.Time{})
+		}
 	}()
 	if end := pause(nil, failoverProbesLead, "the failover"); end != nil {
 		return end
@@ -579,7 +599,8 @@ func (r *failoverRun) failOver(run context.Context, loadEnded <-chan error, lead
 		default:
 		}
 	}
-	r.record.Waited = time.Since(times.Started)
+	waited = time.Now()
+	r.record.Waited = waited.Sub(times.Started)
 	r.lg.Printf("the wait for the failover ended after %s; the load goes on for %s", r.record.Waited.Round(time.Millisecond), r.tail)
 	cut := pause(nil, r.tail, "its last "+r.tail.String()+" were over")
 	if cut == nil && schedule != nil {
@@ -617,6 +638,11 @@ func (r *failoverRun) readLoad(path string) {
 	r.record.Load.OfferedPerS = mean
 	if s := r.record.Load.Schedule; s != nil {
 		s.WindowStart, s.Minutes = sum.Warmup.End, sum.Mix.Schedule.Minutes
+		for _, e := range sum.Mix.Entries {
+			if e.Unmeasured {
+				s.Unmeasured = append(s.Unmeasured, shortEntry{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent})
+			}
+		}
 		var offered int64
 		for _, minute := range s.Minutes {
 			offered += minute.Offered
