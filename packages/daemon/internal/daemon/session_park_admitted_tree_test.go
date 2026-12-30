@@ -876,20 +876,24 @@ func (p *admittedParkRig) grandchildStopped(t *testing.T, tree admittedParkTree,
 	if notice.Payload.By != tree.root || notice.Payload.BySeq != seq {
 		t.Fatalf("(g) Dispatch's issue.stopped notice of %s names %s at by_seq %d, want %s at %d", key, notice.Payload.By, notice.Payload.BySeq, tree.root, seq)
 	}
-	p.taken(t, key, notice.Seq)
+	idleRigEventually(t, fmt.Sprintf("the daemon of project %s to claim %s's stop by %s at by_seq %d", r.cfg.Project, key, tree.root, seq), func() bool {
+		return p.stopsSeen(t, key)[tree.root].BySeq == seq
+	})
 	seen, row, read := p.stopsSeen(t, key), p.row(t, key), readIssue(t, r.pool, key)
 	lines := strings.Split(r.logs.String(), "\n")
-	trace := []string{}
+	traced := 0
 	for _, line := range lines[min(logged, len(lines)):] {
-		if strings.Contains(line, key) || strings.Contains(line, strings.ToLower(key)) {
-			trace = append(trace, line)
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "workflow: a stop reached an issue" && entry["issue"] == key && entry["by"] == tree.root {
+			traced++
 		}
 	}
-	t.Logf("(g) the daemon of project %s took %s's issue.stopped at its sequence %d by %s at by_seq %d: receipt %+v, stopped_by %q, stop_seq %d, status %s at %s; its log since the move:\n%s",
-		r.cfg.Project, key, notice.Seq, notice.Payload.By, notice.Payload.BySeq, seen[tree.root], row.stoppedBy, row.stopSeq, read.Status, read.Phase, strings.Join(trace, "\n"))
-	if seen[tree.root].BySeq != seq || read.StoppedBy != tree.root || record.InWorkflow(*read) {
-		t.Fatalf("(g) %s holds receipt %+v and stands %s at %s stopped by %q, want the receipt of %s at %d and out of the workflow, stopped by it",
-			key, seen[tree.root], read.Status, read.Phase, read.StoppedBy, tree.root, seq)
+	working := slices.ContainsFunc(r.api.claims(), func(c api.OperatorClaim) bool { return c.Issue == key && idleRigWorking(c) })
+	t.Logf("(g) the daemon of project %s took %s's issue.stopped at its sequence %d by %s at by_seq %d: receipt %+v, stopped_by %q, stop_seq %d, status %s at %s; %d \"workflow: a stop reached an issue\" lines name it since the move; a working claim stands: %t",
+		r.cfg.Project, key, notice.Seq, notice.Payload.By, notice.Payload.BySeq, seen[tree.root], row.stoppedBy, row.stopSeq, read.Status, read.Phase, traced, working)
+	if seen[tree.root].BySeq != seq || read.StoppedBy != tree.root || record.InWorkflow(*read) || traced != 1 || working {
+		t.Fatalf("(g) %s holds receipt %+v, stands %s at %s stopped by %q, has %d stop trace lines and a working claim %t; want the receipt of %s at %d, out of the workflow stopped by it, one trace line and no working claim\n%s",
+			key, seen[tree.root], read.Status, read.Phase, read.StoppedBy, traced, working, tree.root, seq, p.logLines(key, 60))
 	}
 }
 
