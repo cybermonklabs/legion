@@ -4137,19 +4137,6 @@ impl<'a> Engine<'a> {
                     ran.complete = Complete::No(Missing::new(doubt.kind.gap(name), why));
                 }
             }
-            // The store read each file that it kept: where the file has not changed since before the line, that read is one of
-            // its stamp now, and the next run does not read it again.
-            for (name, output) in &ran.outputs {
-                if let (Output::Path(path), Some(Kept::Path(_, content))) = (output, outputs.get(name))
-                    && matches!(world::kind_of(content).0, Kind::File | Kind::Program)
-                    && let Some(at) = self.world.places().at(path)
-                    && let Ok(there) = fs::symlink_metadata(&at)
-                    && there.is_file()
-                    && said.is_before(&there)
-                {
-                    self.world.kept(&at, &there, content);
-                }
-            }
             // An output that is a link counts as there only while what it leads to is as it was then: a directory whole.
             for led_to in self.led_to(&outputs) {
                 // Nobody compared these times with those of what it leads to.
