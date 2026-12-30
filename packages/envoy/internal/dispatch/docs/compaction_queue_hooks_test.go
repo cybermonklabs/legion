@@ -5,8 +5,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"testing"
 	"time"
 
@@ -151,11 +149,4 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	waitFor(t, 30*time.Second, "the queue to compact a document noted after Quiesce", func() bool {
 		return storedUpdateCount(t, database, later) == 1
 	})
-}
-
-func queuedRooms(service *Service) []string {
-	q := service.compactions
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return slices.Sorted(maps.Keys(q.rooms))
 }

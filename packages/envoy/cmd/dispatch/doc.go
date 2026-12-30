@@ -656,6 +656,7 @@
 //   - A prune's room lock on a connection of its own (docs/persistence.go, PruneAfter),
 //     session-level.
 //   - A room's append lock (docs/room_appends.go) and withRoomTx's waiting room lock
+//     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
 //     writeCompaction), both transaction-level.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
@@ -732,8 +733,8 @@
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold a lock wait past a role default of 200 ms. The tests of the room's append and of the
-// decision step's boot read inside the wait's transaction that it runs under no statement_timeout.
+// its kind hold a lock wait past a role default of 200 ms. The test of the room's append reads
+// inside the wait's transaction that it runs under no statement_timeout.
 // TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
 //
