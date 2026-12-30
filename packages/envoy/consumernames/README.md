@@ -48,6 +48,8 @@ revision:
   instead, but closes a convert's replace of the fixed name only once that name is gone: with a
   saved start it deletes the fixed name first, a failed delete being the call's error with the
   replace kept open; with no saved start it leaves the replace open for a call that creates.
+  `SelectLeavingOpen` creates nothing and closes nothing either: it adopts a candidate that the server
+  holds, and otherwise leaves the operation as it is and answers `ErrOpen` at once.
 
 ## The two modes
 
