@@ -2,6 +2,7 @@
   "type": "launcher_start",
   "id": "start-1",
   "generation": 1,
+  "claim": "legion-legion-legion-208-tester",
   "argv": [
     "/opt/legion/bin/legion",
     "worker-shim",
