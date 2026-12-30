@@ -214,6 +214,8 @@ func (d *roleDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int, 
 	return 0, "", agentrun.ErrWaitNotTaken
 }
 
+func (d *roleDaemon) Opened(agentrun.Orders) {}
+
 func (d *roleDaemon) Changed(agentrun.State) { d.once.Do(func() { close(d.open) }) }
 
 type workerRun struct {

@@ -60,6 +60,17 @@
     },
     "status": {
       "description": "the issue's status, for a member naming an issue that is not gone",
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "text_tree": {

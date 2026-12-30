@@ -406,7 +406,7 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 			return nil, err
 		}
 		for key, value := range values {
-			if key == "text" || key == "rank" {
+			if key == "text" || key == "rank" || key == graphstore.AttributePlace {
 				continue
 			}
 			var text string
