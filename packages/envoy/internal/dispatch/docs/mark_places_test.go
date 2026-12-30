@@ -124,7 +124,7 @@ func (d *placesDocument) uploads(layout string) {
 	d.t.Helper()
 	var blocks []string
 	for _, line := range strings.Split(layout, "|") {
-		_, text, _ := strings.Cut(line, ":")
+		text := line[strings.Index(line, ":")+1:]
 		blocks = append(blocks, strings.NewReplacer("[", "", "]", "").Replace(text))
 	}
 	uploadDocumentVersion(d.t, d.service.store, d.service, d.artifactID, strings.Join(blocks, "\n\n")+" of the upload\n")
@@ -317,14 +317,15 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 	t.Parallel()
 	const tail = "|tail:tail"
 	for _, row := range []struct {
-		name, layout     string
-		settled, noBlock bool
-		block, quote     string
-		marked           string
+		name, before, layout string
+		settled, noBlock     bool
+		refreshed, upload    string
+		block, quote         string
+		marked               string
 	}{
 		{name: "red above, blue in its block", layout: "red:a [red]|separator:separator|own:the [blue]",
 			block: "the blue", quote: "blue", marked: "a red|separator|the [blue]"},
-		{name: "red above, blue in its block, after a refresh", layout: "red:a [red]|separator:separator|own:the [blue]", settled: true,
+		{name: "red above, blue in its block, after a refresh", layout: "red:a [red]|separator:separator|own:the [blue]", settled: true, refreshed: "red",
 			block: "the blue", quote: "blue", marked: "a red|separator|the [blue]"},
 		{name: "red and blue! in its block", layout: "separator:separator|own:the [red] and [blue!]",
 			block: "the red and blue!", quote: "blue!", marked: "separator|the red and [blue!]"},
@@ -366,23 +367,49 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 			block: "blue", quote: "blue", marked: "separator|[blue]|red"},
 		{name: "Enter before blue, its copy red directly below", layout: "separator:separator|own:the|:[blue]|red:[red]",
 			block: "blue", quote: "blue", marked: "separator|the|[blue]|red"},
+		{name: "Enter inside blue, a copy directly above", layout: "separator:separator|red:[blue]|own:x [bl]|:[ue]",
+			block: "x bl", quote: "bl ue", marked: "separator|blue|x [bl]|[ue]"},
+		{name: "both halves of blue after Enter, copies of both directly above",
+			before: "separator:separator|own:the [bl]|:[ue] and",
+			layout: "separator:separator|:the [bl]|:[ue] and|own:the [bl]|:[ue] and",
+			block:  "the bl", quote: "bl ue", marked: "separator|the bl|ue and|the [bl]|[ue] and"},
+		{name: "both halves of blue after Enter, copies of both directly above, after a refresh",
+			before: "separator:separator|own:the [bl]|:[ue] and", settled: true, refreshed: "bl ue",
+			layout: "separator:separator|:the [bl]|:[ue] and|own:the [bl]|:[ue] and",
+			block:  "the bl", quote: "bl ue", marked: "separator|the bl|ue and|the [bl]|[ue] and"},
+		{name: "red directly above, blue twice in its block, after a refresh", layout: "separator:separator|red:one [red]|own:[blue] and [blue]",
+			settled: true, refreshed: "red blue",
+			block: "blue and blue", quote: "red blue", marked: "separator|one [red]|[blue] and blue"},
+		{name: "a copy above, the upload deletes its block", layout: "red:copied [blue]|separator:separator|own:the [blue]",
+			upload: "copied blue|separator", quote: "blue", marked: "copied blue|separator"},
+		{name: "a copy above, which the upload deletes", layout: "red:copied [blue]|separator:separator|own:the [blue]",
+			upload: "separator|the blue", block: "the blue", quote: "blue", marked: "separator|the [blue]"},
+		{name: "a copy above, the upload changes other words of its block", layout: "red:copied [blue]|separator:separator|own:the [blue]",
+			upload: "copied blue|separator|that blue", block: "that blue", quote: "blue", marked: "copied blue|separator|that [blue]"},
 		{name: "Enter inside blue", layout: "separator:separator|own:the [bl]|:[ue] and",
 			block: "the bl", quote: "bl ue", marked: "separator|the [bl]|[ue] and"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			document := newPlacesDocument(t, placesOpenComment, !row.noBlock)
+			if row.before != "" {
+				document.settles(row.before + tail)
+			}
 			layout := row.layout + tail
 			document.peerWrites(layout)
 			if row.settled {
 				settleCurrentGeneration(t, document.service, document.artifactID)
 				layout += " one"
 				document.settles(layout)
-				if got := document.reads().quote; got != "red" {
-					t.Fatalf("the refresh left the quote %q, want red, the first place's text", got)
+				if got := document.reads().quote; got != row.refreshed {
+					t.Fatalf("the refresh left the quote %q, want %q, the first place's text", got, row.refreshed)
 				}
 			}
-			document.uploads(layout)
+			uploaded := layout
+			if row.upload != "" {
+				uploaded = row.upload + uploaded[strings.LastIndex(uploaded, "|"):]
+			}
+			document.uploads(uploaded)
 			want := placesAnchor{block: row.block, quote: row.quote, orphaned: !strings.Contains(row.marked, "["),
 				marked: row.marked + "|" + strings.TrimPrefix(layout[strings.LastIndex(layout, "|"):], "|tail:") + " of the upload"}
 			if got := document.reads(); got != want {

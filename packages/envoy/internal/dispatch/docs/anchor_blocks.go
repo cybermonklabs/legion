@@ -17,14 +17,14 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// AnchorBlockBackfill counts the comments whose quote was given its block and those whose quote
-// stands in no block, or in several.
+// AnchorBlockBackfill counts the comments that were given the block of their mark and those whose
+// mark stands in no block, or in several places.
 type AnchorBlockBackfill struct {
 	Comments int
 	Skipped  int
 }
 
-// BackfillAnchorBlocks gives the anchor of each comment that names no block the block of its quote.
+// BackfillAnchorBlocks gives the anchor of each comment that names no block the block of its mark.
 func (s *Service) BackfillAnchorBlocks(ctx context.Context) (AnchorBlockBackfill, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	candidates, err := s.anchorBlockCandidates(ctx)

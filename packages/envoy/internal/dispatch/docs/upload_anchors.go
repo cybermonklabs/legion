@@ -50,15 +50,14 @@ func commentPlace(anchor model.Anchor, runs []pmdoc.MarkFound, named func() map[
 	if len(places) == 1 && quoted(places[0]) {
 		return places[0]
 	}
-	namesNone := anchor.BlockID == nil || *anchor.BlockID == ""
 	var blocks []pmdoc.Range
-	if !namesNone {
+	if !anchor.NamesNoBlock() {
 		blocks = named()[*anchor.BlockID]
 	}
 	var inBlock []pmdoc.MarkFound
 	for _, place := range places {
 		if slices.ContainsFunc(blocks, func(block pmdoc.Range) bool {
-			return block.From <= place.Range.From && place.Range.To <= block.To
+			return block.From < place.Range.To && place.Range.From < block.To
 		}) {
 			inBlock = append(inBlock, place)
 		}
@@ -75,7 +74,7 @@ func commentPlace(anchor model.Anchor, runs []pmdoc.MarkFound, named func() map[
 	if len(places) > 1 {
 		return pmdoc.MarkFound{}
 	}
-	if namesNone {
+	if anchor.NamesNoBlock() {
 		return places[0]
 	}
 	for _, block := range blocks {

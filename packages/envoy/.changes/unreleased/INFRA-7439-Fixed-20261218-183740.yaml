@@ -36,18 +36,22 @@ body: |-
   settlement repairs it. A copy of commented words can carry the comment's mark, so one mark can
   cover several places. While it does, or where a closed row's mark covers other words than its
   quote, no refresh moves the row to another block: the row keeps its block id while that block
-  stands and loses it otherwise. An upload over several places marks the comment's own again, and
-  leaves the comment an orphan where the text shows none: it takes a place in the comment's block
-  that holds the quote, then the only place in that block where the quote is the words of the
-  first place in the document, then the first place that holds the quote.
+  stands and loses it otherwise. The same holds after an edit that takes a mark off several places
+  or off other words than the quote. The quote of an open comment still follows the first place.
+  An upload over several places marks one of them again: the first place in the comment's block
+  that holds the quote; else the only place in that block, where the quote is the words of the
+  first place in the document; else the first place that holds the quote, which can be a copy;
+  else, where all marked text is one run, that run from the comment's block on, or all of it
+  where the comment names no block. Without such a place the comment becomes an orphan.
   An upload marks an anchor again only in the block that stands for its
   own, judged by the content Markdown can write. An unchanged block needs agreement from every
   strict and loose best reading. A changed block needs agreement from every strict and edited
   best reading, membership in every longest in-order run with no edit pinned, and no loose best
   reading that keeps its live block unchanged elsewhere. Containers follow the same rule.
   For changed blocks, the marked text must have one exact occurrence inside each matched span,
-  at its live marked range. Uploads do not reinterpret that text as Markdown. No comment moves
-  to other text; ambiguous blocks and unfinished comparisons can leave comments orphaned.
+  at its live marked range. Uploads do not reinterpret that text as Markdown. No comment
+  whose mark covers one place moves to other text; ambiguous blocks and unfinished comparisons
+  can leave comments orphaned.
   An upload that rewrites a commented paragraph as
   front matter is taken and the comment orphaned, where it was refused with a 400: the two blocks
   differ in type and in text, so nothing stands for the paragraph. `backfill-anchor-blocks` pins
