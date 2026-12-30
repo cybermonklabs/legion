@@ -1,0 +1,6656 @@
+{
+  "Complete": true,
+  "Totals": {
+    "Candidates": [
+      0,
+      30,
+      2592,
+      0,
+      0
+    ],
+    "Sequences": [
+      0,
+      30,
+      2145,
+      0,
+      0
+    ],
+    "Prefixes": 8872,
+    "Events": {
+      "answer_done": 354,
+      "answer_held": 416,
+      "answer_lease": 1390,
+      "answer_no_lease": 185,
+      "answer_refused": 790,
+      "answer_released": 456,
+      "answer_superseded": 397,
+      "mail_claim_again": 4,
+      "mail_superseded": 4,
+      "rights": 4,
+      "send_claim": 1122,
+      "send_read": 1753,
+      "send_release": 751
+    },
+    "Meets": {
+      "claim_again / equal / self": 4,
+      "claim_again / none / nobody": 4,
+      "no_lease / equal / self": 4,
+      "no_lease / none / nobody": 10,
+      "none / equal / B": 26,
+      "none / equal / C": 24,
+      "none / equal / another process of the session": 15,
+      "none / equal / nobody": 65,
+      "none / equal / self": 48,
+      "none / equal / unknown": 54,
+      "none / higher / B": 357,
+      "none / higher / C": 347,
+      "none / higher / another process of the session": 334,
+      "none / higher / nobody": 614,
+      "none / higher / self": 725,
+      "none / higher / unknown": 289,
+      "none / lower / B": 36,
+      "none / lower / C": 36,
+      "none / lower / another process of the session": 36,
+      "none / lower / nobody": 72,
+      "none / lower / self": 76,
+      "none / lower / unknown": 54,
+      "none / none / B": 164,
+      "none / none / C": 170,
+      "none / none / another process of the session": 162,
+      "none / none / hidden": 164,
+      "none / none / nobody": 178,
+      "none / none / self": 169,
+      "refusal / equal / self": 4,
+      "refusal / none / B": 8,
+      "refusal / none / C": 4,
+      "refusal / none / another process of the session": 4,
+      "refusal / none / hidden": 4,
+      "refusal / none / nobody": 4,
+      "release_done / equal / nobody": 18,
+      "release_done / equal / self": 4,
+      "release_done / none / nobody": 4,
+      "superseded / equal / self": 4,
+      "superseded / none / nobody": 4
+    },
+    "Routes": {
+      "claim_again": 4,
+      "no_lease": 10,
+      "none": 2149,
+      "refusal": 20,
+      "release_done": 22,
+      "superseded": 4
+    },
+    "Branches": {
+      "last_try_new_holder_refusal": 767,
+      "same_epoch_held_question_after_claim_again": 1,
+      "same_epoch_held_question_after_no_lease": 1,
+      "same_epoch_held_question_after_refusal": 1,
+      "same_epoch_held_question_after_release_done": 1,
+      "same_epoch_held_question_after_superseded": 1,
+      "same_epoch_held_question_before_claim_again": 1,
+      "same_epoch_held_question_before_no_lease": 1,
+      "same_epoch_held_question_before_refusal": 1,
+      "same_epoch_held_question_before_release_done": 1,
+      "same_epoch_held_question_before_superseded": 1,
+      "same_epoch_lease_question_after_claim_again": 1,
+      "same_epoch_lease_question_after_no_lease": 1,
+      "same_epoch_lease_question_after_refusal": 1,
+      "same_epoch_lease_question_after_release_done": 1,
+      "same_epoch_lease_question_after_superseded": 1,
+      "same_epoch_lease_question_before_claim_again": 1,
+      "same_epoch_lease_question_before_no_lease": 1,
+      "same_epoch_lease_question_before_refusal": 1,
+      "same_epoch_lease_question_before_release_done": 1,
+      "same_epoch_lease_question_before_superseded": 1
+    },
+    "Differences": {
+      "frozen  | holder:B/nobody": {
+        "Kind": "frozen  | holder:B/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "B"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "B"
+          }
+        ],
+        "Count": 6
+      },
+      "frozen  | holder:C/nobody": {
+        "Kind": "frozen  | holder:C/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "C"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "C"
+          }
+        ],
+        "Count": 6
+      },
+      "frozen  | holder:another process of the session/nobody": {
+        "Kind": "frozen  | holder:another process of the session/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "another process of the session"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "another process of the session"
+          }
+        ],
+        "Count": 6
+      },
+      "frozen  | holder:hidden/nobody": {
+        "Kind": "frozen  | holder:hidden/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 4,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "hidden"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "hidden"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "hidden"
+          }
+        ],
+        "Count": 164
+      },
+      "frozen  | holder:nobody/B": {
+        "Kind": "frozen  | holder:nobody/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 2,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 3,
+            "Number": 0,
+            "Claim": 2,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 3,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 30000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 36000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 42000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 48000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 2
+      },
+      "frozen  | holder:nobody/unknown": {
+        "Kind": "frozen  | holder:nobody/unknown",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 2,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 2,
+            "Time": 18000,
+            "ID": 0,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 6,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 30000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 36000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 42000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "unknown"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 2
+      },
+      "frozen  | own-over": {
+        "Kind": "frozen  | own-over",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 3,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 6
+      },
+      "frozen holder:B/nobody | holder:B/nobody": {
+        "Kind": "frozen holder:B/nobody | holder:B/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 4,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "B"
+          }
+        ],
+        "Count": 1
+      },
+      "frozen holder:C/B | holder:C/B": {
+        "Kind": "frozen holder:C/B | holder:C/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 30000,
+            "ID": 3,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 36000,
+            "ID": 3,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": false,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "B"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "C"
+          }
+        ],
+        "Count": 3
+      },
+      "frozen holder:C/nobody | holder:C/nobody": {
+        "Kind": "frozen holder:C/nobody | holder:C/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 4,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "C"
+          }
+        ],
+        "Count": 1
+      },
+      "frozen holder:another process of the session/nobody | holder:another process of the session/nobody": {
+        "Kind": "frozen holder:another process of the session/nobody | holder:another process of the session/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 4,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "another process of the session"
+          }
+        ],
+        "Count": 1
+      },
+      "frozen holder:hidden/nobody | holder:hidden/nobody": {
+        "Kind": "frozen holder:hidden/nobody | holder:hidden/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 4,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 4,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "hidden"
+          }
+        ],
+        "Count": 1
+      },
+      "frozen holder:nobody/B | ": {
+        "Kind": "frozen holder:nobody/B | ",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 2,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 24000,
+            "ID": 3,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 30000,
+            "ID": 3,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 36000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 42000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 48000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 2
+      },
+      "frozen holder:nobody/B | holder:nobody/B": {
+        "Kind": "frozen holder:nobody/B | holder:nobody/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 19
+      },
+      "frozen holder:nobody/C | holder:nobody/C": {
+        "Kind": "frozen holder:nobody/C | holder:nobody/C",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 17
+      },
+      "frozen holder:nobody/another process of the session | holder:nobody/another process of the session": {
+        "Kind": "frozen holder:nobody/another process of the session | holder:nobody/another process of the session",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 17
+      },
+      "frozen holder:nobody/hidden | ": {
+        "Kind": "frozen holder:nobody/hidden | ",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 4,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "hidden"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 8
+      },
+      "frozen holder:nobody/self | holder:nobody/self": {
+        "Kind": "frozen holder:nobody/self | holder:nobody/self",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "self"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": false,
+          "Who": "self"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 18
+      },
+      "frozen holder:nobody/unknown | holder:nobody/unknown": {
+        "Kind": "frozen holder:nobody/unknown | holder:nobody/unknown",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 208
+      },
+      "frozen holder:self/B | holder:self/B": {
+        "Kind": "frozen holder:self/B | holder:self/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "frozen holder:self/C | holder:self/C": {
+        "Kind": "frozen holder:self/C | holder:self/C",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "frozen holder:self/another process of the session | holder:self/another process of the session": {
+        "Kind": "frozen holder:self/another process of the session | holder:self/another process of the session",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "frozen holder:self/hidden | holder:self/nobody": {
+        "Kind": "frozen holder:self/hidden | holder:self/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 4,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "hidden"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 1
+      },
+      "frozen holder:self/nobody | holder:self/nobody": {
+        "Kind": "frozen holder:self/nobody | holder:self/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 4,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 8
+      },
+      "frozen holder:self/nobody | own-over": {
+        "Kind": "frozen holder:self/nobody | own-over",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 3,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": false,
+          "Who": "self"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "self"
+          }
+        ],
+        "Count": 6
+      },
+      "frozen holder:self/nobody | own-over+holder:self/nobody": {
+        "Kind": "frozen holder:self/nobody | own-over+holder:self/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 3,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 6
+      },
+      "frozen holder:self/unknown | holder:self/unknown": {
+        "Kind": "frozen holder:self/unknown | holder:self/unknown",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 143
+      },
+      "frozen holder:unknown/nobody | holder:unknown/nobody": {
+        "Kind": "frozen holder:unknown/nobody | holder:unknown/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 2,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 2,
+            "Time": 18000,
+            "ID": 0,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 7,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "unknown"
+          }
+        ],
+        "Count": 14
+      },
+      "library/tester holder:B/nobody": {
+        "Kind": "library/tester holder:B/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "B"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "B"
+          }
+        ],
+        "Count": 8
+      },
+      "library/tester holder:C/nobody": {
+        "Kind": "library/tester holder:C/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "C"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "C"
+          }
+        ],
+        "Count": 6
+      },
+      "library/tester holder:another process of the session/nobody": {
+        "Kind": "library/tester holder:another process of the session/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "another process of the session"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "another process of the session"
+          }
+        ],
+        "Count": 6
+      },
+      "library/tester holder:hidden/nobody": {
+        "Kind": "library/tester holder:hidden/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 4,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "hidden"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "hidden"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "hidden"
+          }
+        ],
+        "Count": 173
+      },
+      "library/tester holder:nobody/B": {
+        "Kind": "library/tester holder:nobody/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 2,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 3,
+            "Number": 0,
+            "Claim": 2,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 3,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 30000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 36000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 42000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 48000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 2
+      },
+      "library/tester holder:nobody/unknown": {
+        "Kind": "library/tester holder:nobody/unknown",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 2,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 2,
+            "Time": 18000,
+            "ID": 0,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 6,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 30000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 36000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 42000,
+            "ID": 4,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "unknown"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 2
+      },
+      "library/tester own-over": {
+        "Kind": "library/tester own-over",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 3,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 12
+      },
+      "library/tester own-over+holder:nobody/self": {
+        "Kind": "library/tester own-over+holder:nobody/self",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 3,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": false,
+          "Who": "self"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": true,
+            "Who": "self"
+          }
+        ],
+        "Count": 6
+      },
+      "library/third holder:nobody/B": {
+        "Kind": "library/third holder:nobody/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 23
+      },
+      "library/third holder:nobody/C": {
+        "Kind": "library/third holder:nobody/C",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 17
+      },
+      "library/third holder:nobody/another process of the session": {
+        "Kind": "library/third holder:nobody/another process of the session",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 17
+      },
+      "library/third holder:nobody/hidden": {
+        "Kind": "library/third holder:nobody/hidden",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 4,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "hidden"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 8
+      },
+      "library/third holder:nobody/self": {
+        "Kind": "library/third holder:nobody/self",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "self"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": false,
+          "Who": "self"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 18
+      },
+      "library/third holder:nobody/unknown": {
+        "Kind": "library/third holder:nobody/unknown",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 208
+      },
+      "library/third holder:self/B": {
+        "Kind": "library/third holder:self/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "library/third holder:self/C": {
+        "Kind": "library/third holder:self/C",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "library/third holder:self/another process of the session": {
+        "Kind": "library/third holder:self/another process of the session",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "library/third holder:self/hidden": {
+        "Kind": "library/third holder:self/hidden",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 4,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "hidden"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 1
+      },
+      "library/third holder:self/nobody": {
+        "Kind": "library/third holder:self/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 4,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 19
+      },
+      "library/third holder:self/unknown": {
+        "Kind": "library/third holder:self/unknown",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 143
+      },
+      "tester/third holder:B/nobody": {
+        "Kind": "tester/third holder:B/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "B"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "B"
+          }
+        ],
+        "Count": 6
+      },
+      "tester/third holder:C/nobody": {
+        "Kind": "tester/third holder:C/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "C"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "C"
+          }
+        ],
+        "Count": 6
+      },
+      "tester/third holder:another process of the session/nobody": {
+        "Kind": "tester/third holder:another process of the session/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 2,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 2,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 2,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "another process of the session"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 2,
+            "Over": false,
+            "Who": "another process of the session"
+          }
+        ],
+        "Count": 6
+      },
+      "tester/third holder:hidden/nobody": {
+        "Kind": "tester/third holder:hidden/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 4,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "hidden"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "hidden"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "hidden"
+          }
+        ],
+        "Count": 164
+      },
+      "tester/third holder:nobody/B": {
+        "Kind": "tester/third holder:nobody/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 23
+      },
+      "tester/third holder:nobody/C": {
+        "Kind": "tester/third holder:nobody/C",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 17
+      },
+      "tester/third holder:nobody/another process of the session": {
+        "Kind": "tester/third holder:nobody/another process of the session",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 17
+      },
+      "tester/third holder:nobody/self": {
+        "Kind": "tester/third holder:nobody/self",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 2,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "self"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": false,
+          "Who": "self"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 18
+      },
+      "tester/third holder:nobody/unknown": {
+        "Kind": "tester/third holder:nobody/unknown",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 2,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 5,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 210
+      },
+      "tester/third holder:self/B": {
+        "Kind": "tester/third holder:self/B",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "B"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "B"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "tester/third holder:self/C": {
+        "Kind": "tester/third holder:self/C",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 3,
+              "Name": "C"
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "C"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "tester/third holder:self/another process of the session": {
+        "Kind": "tester/third holder:self/another process of the session",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 2,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 18000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 2,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "another process of the session"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 3
+      },
+      "tester/third holder:self/nobody": {
+        "Kind": "tester/third holder:self/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 4,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 8
+      },
+      "tester/third holder:self/unknown": {
+        "Kind": "tester/third holder:self/unknown",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 0,
+            "Result": 1,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Tester": {
+          "Top": 0,
+          "Over": false,
+          "Who": "unknown"
+        },
+        "Corrected": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 0,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 143
+      },
+      "tester/third own-over": {
+        "Kind": "tester/third own-over",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 3,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "nobody"
+          }
+        ],
+        "Count": 12
+      },
+      "tester/third own-over+holder:self/nobody": {
+        "Kind": "tester/third own-over+holder:self/nobody",
+        "Events": [
+          {
+            "Kind": 0,
+            "Time": 6000,
+            "ID": 1,
+            "Number": 1,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 0,
+            "Time": 12000,
+            "ID": 2,
+            "Number": 2,
+            "Claim": 1,
+            "Try": 1,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 18000,
+            "ID": 1,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 1,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 3,
+            "Holder": {
+              "Kind": 0,
+              "Name": ""
+            },
+            "Ending": false
+          },
+          {
+            "Kind": 1,
+            "Time": 24000,
+            "ID": 2,
+            "Number": 0,
+            "Claim": 0,
+            "Try": 0,
+            "Op": 0,
+            "Force": false,
+            "Rights": 0,
+            "Epoch": 1,
+            "Result": 0,
+            "Holder": {
+              "Kind": 1,
+              "Name": ""
+            },
+            "Ending": false
+          }
+        ],
+        "Library": {
+          "Top": 1,
+          "Over": false,
+          "Who": "nobody"
+        },
+        "Tester": {
+          "Top": 1,
+          "Over": true,
+          "Who": "nobody"
+        },
+        "Corrected": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Frozen": [
+          {
+            "Top": 1,
+            "Over": false,
+            "Who": "self"
+          }
+        ],
+        "Count": 6
+      }
+    },
+    "Seconds": 0.309618197
+  }
+}

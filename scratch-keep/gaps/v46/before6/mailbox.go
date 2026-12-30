@@ -1,0 +1,227 @@
+package nativeclient
+
+import (
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type spot = native.SessionPlace
+
+type reading int
+
+const (
+	noReading reading = iota
+	readingStands
+	readingAgain
+)
+
+type seenCopy struct {
+	spot
+	id string
+}
+
+type listNumber struct {
+	logID string
+	seq   uint64
+}
+
+type liveCopy struct {
+	seenCopy
+	store  string
+	before uint64
+	list   listNumber
+	isGap  bool
+}
+
+type fate int
+
+const (
+	dropped fate = iota
+	alreadyKnown
+	nextInLine
+)
+
+var (
+	errNoProgress = errors.New("the page says that there is more, and reaches no further than the one before it")
+	errNoMailbox  = errors.New("the page does not name the session's mailbox, and names neither more nor a wait")
+	errOtherStore = errors.New("the page is of another mailbox store than the number that it was asked for")
+)
+
+type mailbox struct {
+	*messages
+	session string
+
+	otherStore bool
+	reading    reading
+	number     spot
+	shown      uint64
+	answered   spot
+	stands     spot
+	reach      uint64
+	more       bool
+	until      time.Time
+	pastGaps   bool
+	sentMost   uint64
+}
+
+func newMailbox(session string) *mailbox {
+	return &mailbox{messages: newMessages(), session: session}
+}
+
+func (m *mailbox) connected() {
+	m.reach = max(m.reach, m.number.Seq)
+	m.reading, m.number = noReading, spot{}
+}
+
+func (m *mailbox) moved(store string) bool {
+	if store == m.store {
+		return false
+	}
+	m.enters(store)
+	m.otherStore = false
+	m.connected()
+	m.answered, m.stands, m.reach, m.sentMost = spot{}, spot{}, 0, 0
+	m.more, m.until = false, time.Time{}
+	return true
+}
+
+func (m *mailbox) hears(seq uint64) {
+	if seq > m.number.Seq {
+		m.reach = max(m.reach, seq)
+	}
+}
+
+func (m *mailbox) again() {
+	if m.reading == readingStands {
+		m.reading, m.reach = readingAgain, max(m.reach, m.number.Seq)
+	}
+}
+
+func (m *mailbox) rests() bool { return m.more || !m.until.IsZero() }
+
+func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64) fate {
+	if m.store == "" {
+		m.enters(c.store)
+	}
+	if c.store != m.store {
+		m.otherStore = true
+		if !c.isGap {
+			m.isTold(c.id, c.store, c.spot, read)
+		}
+		return dropped
+	}
+	fits := m.reading == readingStands && !m.rests() && !c.isGap && c.before == m.number.Seq && c.Seq > m.number.Seq &&
+		c.list.logID == first.logID && c.list.seq >= first.seq
+	if fits && free {
+		isNew := m.isNew(c.id)
+		m.shows(c.id, c.spot, read)
+		m.number = c.spot
+		if isNew {
+			return nextInLine
+		}
+		return alreadyKnown
+	}
+	m.hears(c.Seq)
+	if !c.isGap && c.Seq > m.answered.Seq {
+		m.isTold(c.id, m.store, c.spot, read)
+	}
+	return dropped
+}
+
+func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read uint64) (fresh []native.SessionMailCopy, err error) {
+	through, named := p.Through[m.session]
+	switch {
+	case !named && !p.More && p.RetryAfterMs == 0:
+		return nil, errNoMailbox
+	case after != nil && p.MailboxID != m.store:
+		return nil, errOtherStore
+	case p.More && (after == nil && !named || after != nil && through.Seq <= *after):
+		return nil, errNoProgress
+	}
+	m.moved(p.MailboxID)
+	m.log = p.LogID
+	if named && after == nil {
+		m.reading, m.number = readingStands, through
+		m.standsBelow(p)
+	}
+	if through.Seq > m.number.Seq {
+		m.number = through
+	}
+	if named {
+		m.passes(through.Seq, read)
+		m.pastGaps = after != nil && (m.pastGaps || through.Seq > *after) || !p.More && p.RetryAfterMs == 0 ||
+			slices.ContainsFunc(p.Copies, func(c native.SessionMailCopy) bool { return c.Session == m.session })
+	}
+	if through.Seq != 0 {
+		m.takesPlace(through)
+	}
+	for _, c := range p.Copies {
+		if c.Session != m.session {
+			continue
+		}
+		if m.isNew(c.MessageID) && !slices.ContainsFunc(fresh, func(f native.SessionMailCopy) bool { return f.MessageID == c.MessageID }) {
+			fresh = append(fresh, c)
+		}
+		m.shows(c.MessageID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
+	}
+	m.more, m.until, m.otherStore = p.More, until, false
+	if m.reach <= m.number.Seq || !m.rests() {
+		m.reach = 0
+	}
+	return fresh, nil
+}
+
+func (m *mailbox) pageIsDropped(p native.SessionMailPage, after *uint64, read uint64) {
+	isPresent := p.MailboxID == m.store
+	if _, named := p.Through[m.session]; named && after == nil && isPresent {
+		m.standsBelow(p)
+	}
+	for _, c := range p.Copies {
+		if c.Session != m.session {
+			continue
+		}
+		if isPresent {
+			m.hears(c.Seq)
+		}
+		m.isTold(c.MessageID, p.MailboxID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
+	}
+}
+
+func (m *mailbox) standsBelow(p native.SessionMailPage) {
+	low := p.Through[m.session].Seq + 1
+	if i := slices.IndexFunc(p.Copies, func(c native.SessionMailCopy) bool { return c.Session == m.session }); i >= 0 {
+		low = min(low, p.Copies[i].Seq)
+	}
+	if m.shown == 0 || low < m.shown {
+		m.shown = low
+	}
+	own := m.placeBelow(low)
+	if low <= m.answered.Seq {
+		m.answered = own
+	}
+	if low <= m.stands.Seq {
+		m.stands = own
+	}
+}
+
+func (m *mailbox) place() (at spot, moves bool) {
+	at = m.placeWithin(m.number)
+	return at, at.Seq > m.stands.Seq
+}
+
+func (m *mailbox) isWithin(at spot) bool {
+	return m.reading != noReading && at.Seq <= m.number.Seq && (at == m.number || m.hasPlace(at))
+}
+
+func (m *mailbox) confirmed(at spot) {
+	m.stands = at
+	if own, _ := m.place(); own.Seq < at.Seq {
+		at = own
+	}
+	if at.Seq > m.answered.Seq {
+		m.answered = at
+	}
+}

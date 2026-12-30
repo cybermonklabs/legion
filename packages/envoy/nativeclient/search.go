@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -12,6 +13,8 @@ const claimSettles = 10 * time.Second
 type try struct {
 	number uint64
 	went   time.Time
+	knew   uint64
+	link   *link
 }
 
 type find struct {
@@ -19,25 +22,63 @@ type find struct {
 	could []try
 }
 
-type sighting struct {
-	asked  time.Time
+type record struct {
 	epoch  uint64
+	over   bool
 	holder *native.RoleLeaseHolder
+	asked  time.Time
 }
 
-func (s sighting) overtakes(asked time.Time, epoch uint64) bool {
-	return asked.Before(s.asked) && (epoch == 0 || s.epoch == 0 || epoch <= s.epoch)
+type bearing int
+
+const (
+	saysNothing bearing = iota
+	counts
+	doubted
+	overtaken
+)
+
+func (r record) ended(epoch uint64) bool {
+	return epoch == 0 || epoch < r.epoch || epoch == r.epoch && r.over
+}
+
+func (r *record) end(epoch uint64) {
+	if epoch == r.epoch {
+		r.over = true
+	}
+}
+
+func (r *record) takes(sent try, v verdict) bearing {
+	epoch, found := cmp.Or(v.epoch, sent.knew), counts
+	switch {
+	case !v.named:
+		return saysNothing
+	case epoch < r.epoch:
+		return overtaken
+	case epoch > r.epoch:
+		if v.own && r.holder != nil && sent.went.Before(r.asked) {
+			found = doubted
+		}
+		*r = record{epoch: epoch}
+	}
+	r.over = r.over || !v.own
+	if sent.went.Before(r.asked) || v.own && r.over {
+		return overtaken
+	}
+	r.holder, r.asked = v.holder, sent.went
+	return found
 }
 
 func without(tries []try, number uint64) []try {
 	return slices.DeleteFunc(slices.Clone(tries), func(t try) bool { return t.number == number })
 }
 
-func (h *holder) goesOut(c *call) {
+func (h *holder) goesOut(c *call) try {
+	sent := try{number: c.open, went: c.went, knew: c.knew, link: h.link}
 	switch c.verb {
 	case native.RoleCallVerbClaim:
-		h.lastClaim = try{number: c.open, went: c.went}
-		h.out = append(slices.DeleteFunc(slices.Clone(h.out), func(t try) bool { return !c.went.Before(t.went.Add(h.s.times.ClaimLate)) }), h.lastClaim)
+		h.lastClaim = sent
+		h.out = append(slices.Clone(h.out), h.lastClaim)
 		for _, other := range h.calls() {
 			other.could = nil
 		}
@@ -47,14 +88,12 @@ func (h *holder) goesOut(c *call) {
 			c.could = slices.Clone(h.out)
 		}
 	}
+	return sent
 }
 
-func (h *holder) looked(asked time.Time, could []try, epoch uint64) {
-	if epoch > h.namedEpoch {
-		h.namedEpoch = epoch
-		if !asked.Before(h.lookedAt) {
-			h.unowned = append(h.unowned, find{epoch: epoch, could: could})
-		}
+func (h *holder) looked(asked time.Time, could []try, v verdict) {
+	if v.own && v.epoch > h.known.epoch && !asked.Before(h.lookedAt) {
+		h.unowned = append(h.unowned, find{epoch: v.epoch, could: could})
 	}
 	if asked.After(h.lookedAt) {
 		h.lookedAt = asked
@@ -64,7 +103,6 @@ func (h *holder) looked(asked time.Time, could []try, epoch uint64) {
 }
 
 func (h *holder) claimAnswered(number, epoch uint64) {
-	h.namedEpoch = max(h.namedEpoch, epoch)
 	h.out = without(h.out, number)
 	for _, c := range h.calls() {
 		c.could = without(c.could, number)
@@ -87,29 +125,29 @@ func (h *holder) settle() {
 	})
 }
 
-func (h *holder) sees(asked time.Time, epoch uint64, holder *native.RoleLeaseHolder) (counts bool) {
-	if h.heard.overtakes(asked, epoch) {
-		return false
+func (h *holder) learns(c *call, sent try, v verdict, isLast bool) bearing {
+	switch c.verb {
+	case native.RoleCallVerbRead:
+		h.looked(sent.went, c.could, v)
+	case native.RoleCallVerbClaim:
+		if sent.went.After(h.renewed) {
+			h.renewed = sent.went
+		}
+		h.claimAnswered(sent.number, v.epoch)
 	}
-	if asked.Before(h.heard.asked) {
-		asked = h.heard.asked
+	if !isLast && v.epoch == 0 {
+		if v.named && !v.own {
+			h.known.end(sent.knew)
+		}
+		return saysNothing
 	}
-	h.heard = sighting{asked: asked, epoch: epoch, holder: holder}
-	return true
+	return h.known.takes(sent, v)
 }
 
-func (h *holder) refusedLate(c *call) {
-	h.forget(c)
-	if !h.answers(c) || !h.wanted || h.ending || h.hasLease() {
-		return
+func (h *holder) checkLease() {
+	if h.hasLease() && h.known.ended(h.epoch) {
+		h.superseded(h.now())
 	}
-	if o := h.heard.holder; o != nil && o.Session != h.s.cfg.Session {
-		h.endWish(c)
-		h.lose(o)
-		return
-	}
-	h.wish.blind = false
-	h.claimSoon(h.now(), routine)
 }
 
 func (h *holder) searches() bool {

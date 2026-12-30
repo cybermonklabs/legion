@@ -1,0 +1,453 @@
+[
+ {
+  "id": "rec-1",
+  "case": "4 RC15 | the highest number of a message holds the place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "(lowest == 0 || c.Seq < lowest) {\n\t\t\tlowest = c.Seq",
+    "new": "(lowest == 0 || c.Seq > lowest) {\n\t\t\tlowest = c.Seq"
+   }
+  ]
+ },
+ {
+  "id": "rec-2",
+  "case": "1 RC15 | the lowest number decides on the forgetting",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "c.store != m.store || c.Seq > answered",
+    "new": "c.store != m.store || k.numberIn(m.store) > answered"
+   }
+  ]
+ },
+ {
+  "id": "rec-3",
+  "case": "1 N1 | the numbers of a mailbox that was left keep no message",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "c.store != m.store || c.Seq > answered",
+    "new": "c.store == m.store && c.Seq > answered"
+   }
+  ]
+ },
+ {
+  "id": "rec-4",
+  "case": "8 N3 | a refused message is forgotten",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "k.state != messageHeardOf && k.state != messageIsHandled ||",
+    "new": "k.state != messageHeardOf && !k.state.hasEnded() ||"
+   }
+  ]
+ },
+ {
+  "id": "rec-5",
+  "case": "4 RI8 | what is only heard of holds the place for ever",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": " && c.heardWith < read\n",
+    "new": " && c.heardWith < read && false\n"
+   }
+  ]
+ },
+ {
+  "id": "rec-6",
+  "case": "4 | a page lets go also of what was heard while its read was out",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": " && c.heardWith < read\n",
+    "new": "\n"
+   }
+  ]
+ },
+ {
+  "id": "rec-7",
+  "case": "4 | a page lets go of a message that the host has",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "\t\tif k.state != messageHeardOf {\n\t\t\tcontinue\n\t\t}\n\t\tfor i, c",
+    "new": "\t\tif k.state.hasEnded() {\n\t\t\tcontinue\n\t\t}\n\t\tfor i, c"
+   }
+  ]
+ },
+ {
+  "id": "rec-8",
+  "case": "4 | what is only heard of owes no read",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "seq != 0 && seq <= number {\n\t\t\treturn true",
+    "new": "seq != 0 && seq <= number {\n\t\t\treturn false"
+   }
+  ]
+ },
+ {
+  "id": "rec-9",
+  "case": "HB13 | a message that the host never got counts at the host",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "k.wasHad && k.state >= messageIsWithHost",
+    "new": "k.state >= messageIsWithHost"
+   }
+  ]
+ },
+ {
+  "id": "rec-10",
+  "case": "HB13 | a handled message of the mailbox before does not count at the host",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "k.wasHad && k.state >= messageIsWithHost",
+    "new": "k.wasHad && k.state == messageIsWithHost"
+   }
+  ]
+ },
+ {
+  "id": "rec-11",
+  "case": "4 RC6 | the end of a page stays a place after a message has come to light there",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "found && store == m.store {",
+    "new": "found && false {"
+   }
+  ]
+ },
+ {
+  "id": "rec-12",
+  "case": "4 | a message that is only heard of holds no place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "\t\tif k.state.hasEnded() {\n\t\t\tcontinue\n\t\t}\n\t\tif seq := k.numberIn(m.store); seq != 0 && (lowest",
+    "new": "\t\tif k.state.hasEnded() || k.state == messageHeardOf {\n\t\t\tcontinue\n\t\t}\n\t\tif seq := k.numberIn(m.store); seq != 0 && (lowest"
+   }
+  ]
+ },
+ {
+  "id": "rec-13",
+  "case": "4 RC7 | an open refusal holds no place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "\t\tif k.state.hasEnded() {\n\t\t\tcontinue\n\t\t}\n\t\tif seq := k.numberIn(m.store); seq != 0 && (lowest",
+    "new": "\t\tif k.state.hasEnded() || k.state == messageIsRefusing {\n\t\t\tcontinue\n\t\t}\n\t\tif seq := k.numberIn(m.store); seq != 0 && (lowest"
+   }
+  ]
+ },
+ {
+  "id": "rec-14",
+  "case": "4 | a finished copy is no place before one that is open",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "\t\tif !k.state.hasEnded() {\n\t\t\tcontinue\n\t\t}\n\t\tfor _, c",
+    "new": "\t\tif true {\n\t\t\tcontinue\n\t\t}\n\t\tfor _, c"
+   }
+  ]
+ },
+ {
+  "id": "rec-15",
+  "case": "4 RC6 | a forgotten message leaves no place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "\t\t\t\tm.takesPlace(c.spot)\n",
+    "new": "\t\t\t\t_ = c\n"
+   }
+  ]
+ },
+ {
+  "id": "rec-16",
+  "case": "4 RC6 | each own place is kept for ever",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "\tm.places = slices.Delete(m.places, 0, max(0, settled-ownPlaces))\n",
+    "new": "\t_ = settled\n"
+   }
+  ]
+ },
+ {
+  "id": "rec-17",
+  "case": "13 | another mailbox keeps the places of the first",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "m.store, m.places, m.hostHas = store, nil, 0",
+    "new": "m.store, m.hostHas = store, 0"
+   }
+  ]
+ },
+ {
+  "id": "rec-18",
+  "case": "HB13 | the number at the host outlives its mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "m.store, m.places, m.hostHas = store, nil, 0",
+    "new": "m.store, m.places = store, nil"
+   }
+  ]
+ },
+ {
+  "id": "rec-19",
+  "case": "RC13 | an older copy takes the last handled message back",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "c.LogSeq > h.LogSeq ||",
+    "new": "c.LogSeq != h.LogSeq ||"
+   }
+  ]
+ },
+ {
+  "id": "rec-21",
+  "case": "4 | a late copy between the answered place and the number says nothing",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "!c.isGap && c.Seq > m.answered.Seq",
+    "new": "!c.isGap && c.Seq > m.number.Seq"
+   }
+  ]
+ },
+ {
+  "id": "rec-22",
+  "case": "4 | a late copy at or below the answered place holds it",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "!c.isGap && c.Seq > m.answered.Seq",
+    "new": "!c.isGap"
+   }
+  ]
+ },
+ {
+  "id": "rec-23",
+  "case": "LV11 | the entry of a gap counts as a message",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "!c.isGap && c.Seq > m.answered.Seq",
+    "new": "c.Seq > m.answered.Seq"
+   }
+  ]
+ },
+ {
+  "id": "rec-25",
+  "case": "3 | a dropped page says no numbers",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\tm.isTold(c.MessageID, p.MailboxID,",
+    "new": "\t\t_ = read\n\t\tcontinue\n\t\tm.isTold(c.MessageID, p.MailboxID,"
+   }
+  ]
+ },
+ {
+  "id": "rec-26",
+  "case": "1 RD14 | an id goes although a reset reading has not come",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "b.read.number == 0 && b.reading == readingStands",
+    "new": "b.read.number == 0"
+   }
+  ]
+ },
+ {
+  "id": "rec-27",
+  "case": "1 RD14 | an id goes although a read is out",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "b.read.number == 0 && b.reading == readingStands",
+    "new": "b.reading == readingStands"
+   }
+  ]
+ },
+ {
+  "id": "rec-28",
+  "case": "9 N5 | a saved gap is told again",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "b.knows(g.GapID) || b.knownGaps[g.GapID] ||",
+    "new": "b.knows(g.GapID) ||"
+   }
+  ]
+ },
+ {
+  "id": "rec-29",
+  "case": "9 N5 | a saved gap that a page names again is not confirmed again",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "!b.knownGaps[g.GapID] || b.knows(g.GapID)",
+    "new": "true || b.knows(g.GapID)"
+   }
+  ]
+ },
+ {
+  "id": "rec-30",
+  "case": "9 FO31 | a receipt confirms the gap of an answer before its list is saved",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "return b.knows(g.GapID) })\n}",
+    "new": "return false })\n}"
+   }
+  ]
+ },
+ {
+  "id": "rec-31",
+  "case": "4 | a message that was dropped from the row never comes again",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\t\tb.becomes(i.key, messageHeardOf)\n\t\t}\n\t\treturn i.state != open",
+    "new": "\t\t\t_ = i\n\t\t}\n\t\treturn i.state != open"
+   }
+  ]
+ },
+ {
+  "id": "rec-32",
+  "case": "13 | a message that the new mailbox has not shown never comes again after a \"not now\"",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\t\tb.becomes(i.key, messageHeardOf)\n\t\t\tb.items",
+    "new": "\t\t\tb.items"
+   }
+  ]
+ },
+ {
+  "id": "rec-33",
+  "case": "13 LO1 | a refusal keeps its pause in another mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif seq != 0 && r.store != b.store {",
+    "new": "\t\tif false {"
+   }
+  ]
+ },
+ {
+  "id": "rec-34",
+  "case": "13 | the answer to a refusal of the mailbox before ends it in the present one",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\t\tr.number = 0\n",
+    "new": "\t\t\t_ = r\n"
+   }
+  ]
+ },
+ {
+  "id": "rec-35",
+  "case": "14 EN4 | on a new connection a stop waits for no receipt that names only a place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "owes || b.reading == noReading && b.placeBelow(b.ownEnd()).Seq > b.stands.Seq",
+    "new": "owes"
+   }
+  ]
+ },
+ {
+  "id": "rec-36",
+  "case": "2 LV12 | a heartbeat from before that names another mailbox brings no read",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tb.otherStore = true\n\t\treturn\n",
+    "new": "\t\treturn\n"
+   }
+  ]
+ },
+ {
+  "id": "rec-37",
+  "case": "2 LV12 | a late receipt answer that names another mailbox brings no read",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tb.otherStore = b.otherStore || stale && r.MailboxID != b.store\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "rec-38",
+  "case": "4 | the check before a receipt looks at no open copy",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "i.copy != nil && isUpToIt(b.numberOf(i.key))",
+    "new": "false && isUpToIt(b.numberOf(i.key))"
+   }
+  ]
+ },
+ {
+  "id": "rec-39",
+  "case": "4 | the check before a receipt looks at no refusal",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif isUpToIt(b.numberOf(id)) {",
+    "new": "\t\tif false && isUpToIt(b.numberOf(id)) {"
+   }
+  ]
+ },
+ {
+  "id": "rec-40",
+  "case": "2 LV12 | a word of another mailbox holds nothing there",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\t\tm.isTold(c.id, c.store, c.spot, read)\n",
+    "new": "\t\t\t_ = read\n"
+   }
+  ]
+ },
+ {
+  "id": "rec-41",
+  "case": "4 | a read is owed as long as the hold lasts, also for a number that no page has reached",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/messages.go",
+    "old": "seq != 0 && seq <= number {\n\t\t\treturn true",
+    "new": "seq != 0 {\n\t\t\treturn true"
+   }
+  ]
+ },
+ {
+  "id": "rec-42",
+  "case": "2 LV11 | the entry of a gap in another mailbox counts as a message there",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\tif !c.isGap {\n\t\t\tm.isTold(c.id, c.store",
+    "new": "\t\tif true {\n\t\t\tm.isTold(c.id, c.store"
+   }
+  ]
+ },
+ {
+  "id": "rec-43",
+  "case": "4 | the read for a late copy goes beside the one that is out",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tb.resets()\n\t\tb.restUntil = now\n",
+    "new": "\t\tb.readsAgain(now)\n"
+   }
+  ]
+ }
+]

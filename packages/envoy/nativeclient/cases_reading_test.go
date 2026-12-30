@@ -1830,15 +1830,19 @@ func TestCase_G2_TheNextSessionGivesTheLastGap(t *testing.T) {
 				last.start(t)
 				after(20 * time.Second)
 				var gaps []time.Time
-				for range 2 {
+				for i := range 2 {
 					at := time.Now().Truncate(time.Millisecond)
 					gaps = append(gaps, at)
 					last.svc.with(func() { last.svc.gaps[reviewer] = at })
-					last.svc.push(reviewer)
+					if i == 0 {
+						last.svc.push(reviewer)
+					}
 					after(2 * time.Second)
+					if i == 0 {
+						last.Close()
+					}
 				}
-				last.Close()
-				readingWantsGaps(t, last, reviewer, gaps...)
+				readingWantsGaps(t, last, reviewer, gaps[0])
 
 				r := newRig(t, reviewer)
 				r.svc.gaps[reviewer] = gaps[1]
@@ -2630,8 +2634,9 @@ func TestCase_R10_TheHostHearsOnceOfEachMessage(t *testing.T) {
 
 func TestCase_G2_EachOwedGapComesUntilItIsSaved(t *testing.T) {
 	t.Parallel()
-	for _, taken := range []bool{false, true} {
-		t.Run(fmt.Sprintf("another session holds the role in between %t", taken), func(t *testing.T) {
+	const taken, released, leasesLost = "another session holds the role in between", "the host gives the role up", "the leases are lost"
+	for _, how := range []string{taken, released, leasesLost} {
+		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
@@ -2640,12 +2645,16 @@ func TestCase_G2_EachOwedGapComesUntilItIsSaved(t *testing.T) {
 				r.svc.gaps[reviewer] = older
 				r.start(t)
 				after(time.Second)
-				if taken {
+				switch how {
+				case taken:
 					epoch := r.svc.leaseOf(reviewer).epoch
 					r.svc.take(reviewer)
 					pushRaw(r, reviewer.Name, epoch)
-				} else {
+				case released:
 					r.Release(reviewer)
+				case leasesLost:
+					r.svc.with(func() { delete(r.svc.leases, reviewer) })
+					r.svc.lose(nil)
 				}
 				after(time.Minute)
 				before := len(r.host.of(reviewer))
@@ -2703,6 +2712,38 @@ func TestAClaimWithTheSameEpochKeepsWhatTheHostPutOff(t *testing.T) {
 			t.Errorf("the second call carries %d put-offs, want one", second.Item.PutOffs)
 		}
 		tenureCount(t, r, native.RoleCallVerbCatchup, reviewer, 1)
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestAClaimWithTheSameEpochKeepsTheRestOfThePages(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.pageLooksAt = 1
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbCatchup && n == 2 {
+				return &treatment{delay: 2 * time.Second}
+			}
+			return nil
+		}
+		for _, text := range []string{"one", "two", "three"} {
+			r.svc.store(reviewer, text)
+		}
+		r.start(t)
+		after(time.Second)
+		tenureCount(t, r, native.RoleCallVerbCatchup, reviewer, 2)
+		tenureClaim(t, r, reviewer, false)
+		after(4 * time.Second)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 2)
+		var from []uint64
+		for _, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
+			from = append(from, q.After)
+		}
+		if !slices.Equal(from, []uint64{0, 1, 2}) {
+			t.Errorf("the pages are read after the copies %d, want each once: 0, 1 and 2", from)
+		}
+		wantTexts(t, r, reviewer, "one", "two", "three")
 		readingUnread(t, r, reviewer, 0)
 	})
 }

@@ -1247,6 +1247,45 @@ func TestCase_P16(t *testing.T) {
 	})
 }
 
+func TestCase_P16_OneReadFollowsForAllThePushes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const pages, looksAt = 100, 10
+		r := newRig(t, reviewer)
+		r.svc.pageLooksAt = looksAt
+		r.config.Rights = rights("narrow")
+		for range pages * looksAt {
+			r.svc.store(reviewer, "hidden")
+		}
+		r.svc.with(func() {
+			for _, m := range r.svc.mail[reviewer] {
+				m.hidden = true
+			}
+			r.svc.treat = func(q request, _ int) *treatment {
+				if q.Verb == native.RoleCallVerbCatchup {
+					return &treatment{delay: 2*time.Second - lag}
+				}
+				return nil
+			}
+		})
+		r.start(t)
+		for range 3 {
+			after(time.Minute)
+			r.svc.push(reviewer)
+		}
+		after(20 * time.Minute)
+		fromTheFirst := 0
+		for _, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
+			if q.After == 0 {
+				fromTheFirst++
+			}
+		}
+		if fromTheFirst != 2 {
+			t.Errorf("the mailbox is read %d times from the first copy, want once at the start and once for the three pushes", fromTheFirst)
+		}
+	})
+}
+
 func TestCase_P14(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {

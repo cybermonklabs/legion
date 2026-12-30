@@ -1,0 +1,3 @@
+# patch2.sh: writes topics2-on-9139e0ac.patch, my half on the mailbox's snapshot, and checks that it applies on that commit.
+W=/legion/scratch/tmp/infra9024-r12.Vz7asB; O=/legion/scratch/tmp/core62/topics/r2; cd $W/topics; [ "$(git rev-parse HEAD)" = 9139e0ac525983c659c73131864f02d2d5a00ebb ] || { echo "not on 9139e0ac"; exit 1; }
+git diff > $O/topics2-on-9139e0ac.patch; grep -c '^+++' $O/topics2-on-9139e0ac.patch; git diff --shortstat; git status --short | grep -v '^ M'; git apply --check -R $O/topics2-on-9139e0ac.patch && echo "reverses cleanly in my tree"; sha256sum $O/topics2-on-9139e0ac.patch

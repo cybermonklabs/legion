@@ -1,0 +1,73 @@
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+index 000fb528018..04a9f3dbec8 100644
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -842,6 +842,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+   The session's own names and those of its subagents are told neither as taken on nor as taken off, since the service leaves them out of each list without a word.
+   Where the service takes a topic off the list, the host's save of that word ends the agent's earlier follow of the topic in the same write, so no restart sends it again; a follow that the agent makes afterwards is a new wish.
+   The list in that save no longer has the topic either, and no list brings it back that is older than the newest one that named the removal, so a later start still hears it when another program follows the topic again.
++  A heartbeat goes out after the answer whose list still waits for the host, so a removal that it names is newer than that list, whatever their numbers say.
+   Where no list is in force a heartbeat names no removal, so it does not show that the service has stopped telling of one.
+   Only a list that the service has stored for a follow of the topic keeps it, whatever its log and its number, since leaving it out there would lose that follow without a word.
+   Until that save is done the marked follow counts for nothing: it explains no difference of a list.
+diff --git a/packages/envoy/nativeclient/follows.go b/packages/envoy/nativeclient/follows.go
+index 2d91de6fc6e..867f553dd59 100644
+--- a/packages/envoy/nativeclient/follows.go
++++ b/packages/envoy/nativeclient/follows.go
+@@ -1029,8 +1029,11 @@ func (f *follows) beats(h followBeat, now time.Time) bool {
+ 	}
+ 	has := f.willHave().followed
+ 	has.takenOff = f.undecided(reasons(h.takenOff))
+-	n := followNews{list: &has}
+-	f.hearsRemovals(&n, h.list, h.saves, native.SessionListRequest{})
++	n, list := followNews{list: &has}, h.list
++	if a := f.adoption; a != nil && a.result.List.LogID == list.logID {
++		list.seq = max(list.seq, a.result.List.ListSeq)
++	}
++	f.hearsRemovals(&n, list, h.saves, native.SessionListRequest{})
+ 	if len(n.removals) > 0 {
+ 		f.tell(n)
+ 	}
+diff --git a/packages/envoy/nativeclient/follows_removal_test.go b/packages/envoy/nativeclient/follows_removal_test.go
+index e6c0cb43d17..8b71562f3f8 100644
+--- a/packages/envoy/nativeclient/follows_removal_test.go
++++ b/packages/envoy/nativeclient/follows_removal_test.go
+@@ -920,3 +920,26 @@ func TestFollows_FO12_AnOldEndLeavesANewerRemovalTold(t *testing.T) {
+ 	r.beats("l1", 14, namesGone(topicC))
+ 	r.brings()
+ }
++
++func TestFollows_FO12_ARemovalIsNewerThanAListThatStillWaitsForTheHost(t *testing.T) {
++	t.Parallel()
++	r := signedInWith(t, topicC)
++	r.beats("l1", 9)
++	r.brings("list on l1:11")
++	r.hears(changedList("l1", 9, topicC))
++	r.brings("asks the host")
++	r.beats("l1", 5, namesGone(topicC))
++	r.brings("save l1:11 [], " + cGone)
++	r.saves()
++	r.f.hostList(nil, true, r.now)
++	r.brings("save l1:9 []", "list saved c, on l1:9")
++	r.saves()
++	r.hears(withoutTopic(changedList("l1", 5), topicC))
++	r.brings("asks the host")
++	r.f.hostList(nil, true, r.now)
++	r.now = r.now.Add(5 * time.Second)
++	r.brings("save l1:5 []", "list saved c, on l1:5")
++	r.saves()
++	r.hears(changedList("l1", 6, topicC))
++	r.brings("save l1:6 [c], on c changed_elsewhere")
++}
+diff --git a/packages/envoy/nativeclient/follows_test.go b/packages/envoy/nativeclient/follows_test.go
+index 6330303e35d..56ab98aa634 100644
+--- a/packages/envoy/nativeclient/follows_test.go
++++ b/packages/envoy/nativeclient/follows_test.go
+@@ -224,6 +224,7 @@ func (w *followWorld) starts() {
+ 	}
+ 	w.firstOwn, w.stands, w.isGone = listNumber{}, false, false
+ 	w.core.renewed(w.context, w.now)
++	clear(w.overtaken)
+ 	clear(w.overtakenAt)
+ 	w.core.connect(true, w.now)
+ 	w.pump()

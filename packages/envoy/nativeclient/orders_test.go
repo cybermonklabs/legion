@@ -3,6 +3,7 @@ package nativeclient_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,11 @@ const (
 	orderBreak  = "the connection breaks"
 	orderLost   = "the leases are lost"
 	orderNever  = "the oldest answer never arrives"
+	orderLate   = "the oldest slow request arrives and is answered"
+	orderPass   = "a heartbeat passes"
+	orderThird  = "a third session takes the role"
+	orderTwin   = "another process of the session takes the role"
+	orderWait   = "six seconds pass"
 
 	startHeld      = "the session holds the role"
 	startReconnect = "its claim on a new connection is open"
@@ -32,12 +38,27 @@ const (
 	startOther     = "another session has the role"
 	startLost      = "the leases are lost"
 	startLostAnew  = "the leases are lost, and its claim on a new connection is open"
+
+	startSlow      = "a claim for the role that it holds is slow on its way, and the answer to its repeat is slow"
+	startSlowForce = "a claim is slow on its way, and so is the answer to the look before a claim by force"
+	startSlowTry   = "the last try of a claim is slow on its way, and so is the answer to a heartbeat's look"
+	startSlowLook  = "the look after a loss is slow on its way, and so is the answer to the one after a claim by force"
+	startSlowWin   = "the look after a loss is slow on its way, and so is the answer to a claim by force that has won"
+
+	startWaits     = "a claim was told to wait, and the host claims by force since"
+	startOld       = "the role is lost, and each look is answered as if the session still had it"
+	startOwnName   = "the leases are lost, and each claim is refused in the name of this session and process"
+	startPending   = "another process of the session has the role, and the last try of a claim is slow on its way"
+	startUnclaimed = "the leases are lost, and the last try of the claim after that is slow on its way"
+	startCrossed   = "another session has the role, and the last try of a claim is overtaken by a look"
 )
 
 type lateAnswer struct {
 	raw     []byte
 	arrives chan struct{}
 	over    atomic.Bool
+	asks    request
+	isSlow  bool
 }
 
 func (a *lateAnswer) Answer(ctx context.Context) ([]byte, error) {
@@ -50,18 +71,27 @@ func (a *lateAnswer) Answer(ctx context.Context) ([]byte, error) {
 	}
 }
 
-type servedClaim struct {
-	event        int
-	byForce, got bool
-}
+type passage int
+
+const (
+	inTime passage = iota
+	lateAnswered
+	slowOnItsWay
+	neverArrives
+	toldToWait
+)
 
 type ordered struct {
-	mu     sync.Mutex
-	holds  bool
-	event  int
+	mu    sync.Mutex
+	holds bool
+	late  []*lateAnswer
+
+	goes   func(q request) passage
+	twists func(q request) []byte
+	last   request
+	how    passage
 	raw    []byte
-	late   []*lateAnswer
-	claims []servedClaim
+	judge  *judge
 }
 
 type orderedConnection struct {
@@ -69,38 +99,78 @@ type orderedConnection struct {
 	o *ordered
 }
 
+type orderedAnswer struct {
+	nativeclient.Pending
+	o *ordered
+	c *outgoing
+}
+
+func (a orderedAnswer) Answer(ctx context.Context) ([]byte, error) {
+	raw, err := a.Pending.Answer(ctx)
+	if err == nil {
+		a.o.with(func() { a.o.judge.answered(time.Now(), a.c, raw) })
+	}
+	return raw, err
+}
+
 func (c orderedConnection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
 	c.o.mu.Lock()
 	defer c.o.mu.Unlock()
-	c.o.raw = nil
+	c.o.last, c.o.how = request{}, inTime
 	p, err := c.Connection.Send(subject, header, body, id)
-	if err != nil || c.o.raw == nil {
+	if err != nil || c.o.last.Verb == "" {
 		return p, err
 	}
-	a := &lateAnswer{raw: c.o.raw, arrives: make(chan struct{})}
-	c.o.late = append(c.o.late, a)
-	return a, nil
+	q := c.o.last
+	goes := c.o.judge.goes(q.At, roleCall{verb: q.Verb, epoch: q.Epoch, mode: q.release.Mode, isHard: q.claim.Mode == native.RoleClaimModeHard, ifEpoch: q.claim.IfEpoch})
+	if c.o.how == lateAnswered || c.o.how == slowOnItsWay {
+		a := &lateAnswer{raw: c.o.raw, arrives: make(chan struct{}), asks: c.o.last, isSlow: c.o.how == slowOnItsWay}
+		c.o.late, p = append(c.o.late, a), a
+	}
+	return orderedAnswer{p, c.o, goes}, nil
 }
 
-func (o *ordered) serve(t *testing.T, s *service) func(q request, _ int) *treatment {
+func (o *ordered) treats(s *service) func(q request, _ int) *treatment {
 	return func(q request, _ int) *treatment {
 		if q.Verb == native.HeartbeatVerb {
+			o.judge.beats(q.At)
 			return nil
 		}
-		raw := s.serve(q)
-		if q.Verb == native.RoleCallVerbClaim {
-			a, err := native.DecodeRoleClaimAnswer(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			o.claims = append(o.claims, servedClaim{o.event, q.claim.Mode == native.RoleClaimModeHard, a.Result == native.RoleClaimResultHeld})
+		o.last, o.raw = q, nil
+		if o.twists != nil {
+			o.raw = o.twists(q)
 		}
-		if o.holds {
-			o.raw = raw
+		switch {
+		case o.raw != nil:
+			return &treatment{answer: o.raw}
+		case o.goes != nil:
+			o.how = o.goes(q)
+		case o.holds:
+			o.how = lateAnswered
+		}
+		switch o.how {
+		case slowOnItsWay, neverArrives:
 			return &treatment{loseRequest: true}
+		case toldToWait:
+			return &treatment{answer: unavailable(q.Verb, 2*time.Minute)}
 		}
-		return &treatment{answer: raw}
+		o.raw = s.serve(q)
+		return &treatment{answer: o.raw, loseRequest: o.how == lateAnswered}
 	}
+}
+
+func (o *ordered) arrives(s *service) (one bool) {
+	o.with(func() {
+		at := slices.IndexFunc(o.late, func(a *lateAnswer) bool { return a.isSlow && !a.over.Load() })
+		if one = at >= 0; !one {
+			return
+		}
+		a := o.late[at]
+		a.over.Store(true)
+		s.with(func() { a.raw = s.serve(a.asks) })
+		close(a.arrives)
+	})
+	return one
 }
 
 func (o *ordered) with(do func()) {
@@ -111,7 +181,7 @@ func (o *ordered) with(do func()) {
 
 func (o *ordered) ends(event string) (one bool) {
 	o.with(func() {
-		late := slices.DeleteFunc(slices.Clone(o.late), func(a *lateAnswer) bool { return a.over.Load() })
+		late := slices.DeleteFunc(slices.Clone(o.late), func(a *lateAnswer) bool { return a.isSlow || a.over.Load() })
 		if one = len(late) > 0; !one {
 			return
 		}
@@ -127,23 +197,46 @@ func (o *ordered) ends(event string) (one bool) {
 	return one
 }
 
-func playOrder(t *testing.T, start string, order []string, mail bool) (wrong string, played bool) {
+func playOrder(t *testing.T, start string, order []string, mail bool) (wrong []string, seen *judge, played bool) {
 	var roles []nativeclient.Role
-	if start != startFree && start != startOther {
+	if start != startFree && start != startOther && start != startWaits {
 		roles = append(roles, reviewer)
 	}
-	r, o := newRig(t, roles...), &ordered{}
+	r, o := newRig(t, roles...), &ordered{judge: newJudge(holderName{mySession, myProcess}, time.Now(), len(roles) > 0)}
+	r.host.busy = func(w nativeclient.Word) {
+		loser := notNamed
+		if w.Holder != nil {
+			loser = holderName{w.Holder.Session, w.Holder.ClientInstanceID}
+		}
+		if w.Role == reviewer {
+			o.with(func() { o.judge.hears(time.Now(), string(w.Kind), loser) })
+		}
+	}
 	dial := r.config.Dial
 	r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 		c, err := dial(ctx, rights, events)
 		if err != nil {
 			return nil, err
 		}
+		o.with(func() { o.judge.connects(time.Now()) })
 		return orderedConnection{c, o}, nil
 	}
-	r.svc.treat = o.serve(t, r.svc)
-	if start == startOther {
+	r.svc.treat = o.treats(r.svc)
+	passes := func(rest passage, first ...passage) {
+		o.goes = func(request) (how passage) {
+			if how = rest; len(first) > 0 {
+				how, first = first[0], first[1:]
+			}
+			return how
+		}
+	}
+	switch start {
+	case startOther:
 		r.svc.take(reviewer)
+	case startPending:
+		r.config.Times.Heartbeat = 14 * time.Second
+		r.svc.with(func() { r.svc.grant(reviewer, mySession, "process-0") })
+		passes(inTime, inTime, neverArrives, slowOnItsWay)
 	}
 	if mail {
 		r.svc.store(reviewer, "one")
@@ -151,150 +244,211 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 	}
 	o.holds = start == startFirst
 	r.start(t)
+	if start == startPending {
+		after(5 * time.Second)
+	}
 	if start != startFirst {
 		after(10 * time.Second)
 	}
 	synctest.Wait()
-	o.with(func() { o.holds = true })
-	losses, silent, lostAt, silentAt := 0, 0, -1, -1
-	loses := func(at int) {
-		losses, lostAt = losses+1, at
-		r.svc.with(func() { delete(r.svc.leases, reviewer) })
-	}
+	o.with(func() { o.holds = o.goes == nil })
+	loses := func() { r.svc.with(func() { delete(r.svc.leases, reviewer) }) }
 	if start == startLost || start == startLostAnew {
-		loses(-1)
+		loses()
 	}
 	if start == startReconnect || start == startLostAnew {
+		o.with(func() { o.judge.breaks(time.Now()) })
 		r.svc.lose(nil)
 		synctest.Wait()
 	}
 
-	word, wordAt, takenAt, heard := "", -1, -1, 0
-	if len(roles) > 0 {
-		word = wordClaim
+	asks := func(byForce bool) {
+		word := saysClaim
+		if byForce {
+			word = saysForce
+		}
+		o.with(func() { o.judge.says(time.Now(), word) })
+		_ = r.Claim(reviewer, byForce)
 	}
-	for i, event := range order {
-		o.with(func() { o.event = i })
+	goes := func(rest passage, first ...passage) { o.with(func() { passes(rest, first...) }) }
+	switch start {
+	case startSlow:
+		goes(lateAnswered, slowOnItsWay)
+		asks(false)
+		after(6500 * time.Millisecond)
+	case startSlowForce:
+		goes(lateAnswered, slowOnItsWay)
+		asks(false)
+		after(4 * time.Second)
+		asks(true)
+		after(2500 * time.Millisecond)
+	case startSlowTry:
+		after(72 * time.Second)
+		goes(lateAnswered, neverArrives, slowOnItsWay)
+		asks(false)
+		after(9 * time.Second)
+	case startSlowLook, startSlowWin:
+		epoch := r.svc.leaseOf(reviewer).epoch
+		r.svc.take(reviewer)
+		if goes(lateAnswered, inTime, slowOnItsWay, inTime, neverArrives); start == startSlowWin {
+			goes(lateAnswered, inTime, slowOnItsWay, inTime)
+		}
+		pushRaw(r, reviewer.Name, epoch)
+		after(5500 * time.Millisecond)
+		loses()
+		asks(true)
+		if after(time.Second); start == startSlowWin {
+			break
+		}
+		after(2 * time.Second)
+		r.svc.take(reviewer)
+		after(3500 * time.Millisecond)
+	case startWaits:
+		goes(inTime, toldToWait)
+		asks(false)
+		after(time.Second)
+		asks(true)
+		after(time.Second)
+	case startOld:
+		goes(inTime)
+		epoch := r.svc.leaseOf(reviewer).epoch
+		r.svc.take(reviewer)
+		pushRaw(r, reviewer.Name, epoch)
+		after(time.Second)
+		own := leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: epoch, Holder: &native.RoleLeaseHolder{
+			Session: mySession, ClientInstanceID: myProcess, HolderState: native.HolderLive,
+		}})
+		o.with(func() {
+			o.twists = func(q request) (raw []byte) {
+				if q.Verb == native.RoleCallVerbRead {
+					raw = own
+				}
+				return raw
+			}
+		})
+	case startOwnName:
+		goes(inTime)
+		refused := claimAnswer(native.RoleClaimAnswer{
+			Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther,
+			Holder: &native.RoleLeaseHolder{Session: mySession, ClientInstanceID: myProcess, HolderState: native.HolderLive},
+		})
+		epoch := r.svc.leaseOf(reviewer).epoch
+		loses()
+		o.with(func() {
+			o.twists = func(q request) (raw []byte) {
+				if q.Verb == native.RoleCallVerbClaim {
+					raw = refused
+				}
+				return raw
+			}
+		})
+		pushRaw(r, reviewer.Name, epoch)
+		after(time.Second)
+	case startCrossed:
+		epoch := r.svc.leaseOf(reviewer).epoch
+		r.svc.take(reviewer)
+		pushRaw(r, reviewer.Name, epoch)
+		after(72 * time.Second)
+		goes(inTime, neverArrives, slowOnItsWay)
+		asks(false)
+		after(9 * time.Second)
+	case startUnclaimed:
+		after(72 * time.Second)
+		goes(inTime, inTime, neverArrives, slowOnItsWay)
+		epoch := r.svc.leaseOf(reviewer).epoch
+		loses()
+		pushRaw(r, reviewer.Name, epoch)
+		after(8500 * time.Millisecond)
+	}
+	for _, event := range order {
 		switch event {
 		case orderTaken:
-			takenAt = i
 			r.svc.take(reviewer)
+		case orderThird:
+			r.svc.with(func() { r.svc.grant(reviewer, "01a2a80a-e8ad-7241-9081-1218b905bbb0", "third") })
+		case orderTwin:
+			r.svc.with(func() { r.svc.grant(reviewer, mySession, "process-0") })
 		case orderFreed:
 			r.svc.with(func() {
-				if l := r.svc.leases[reviewer]; l != nil && l.session == otherSession {
+				if l := r.svc.leases[reviewer]; l != nil && !tenureMine(*l) {
 					l.free = true
 				}
 			})
 		case orderLost:
-			loses(i)
+			loses()
 		case orderAnswer, orderNewest, orderNever:
-			if event == orderNever {
-				silent, silentAt = silent+1, i
-			}
 			if !o.ends(event) {
 				o.with(func() { o.holds = false })
-				return "", false
+				return nil, nil, false
 			}
+		case orderLate:
+			if !o.arrives(r.svc) {
+				o.with(func() { o.goes, o.holds = nil, false })
+				return nil, nil, false
+			}
+		case orderPass:
+			after(100 * time.Second)
+		case orderWait:
+			after(6 * time.Second)
 		case orderBreak:
+			o.with(func() { o.judge.breaks(time.Now()) })
 			r.svc.lose(nil)
-		default:
-			word, wordAt = event, i
-			switch event {
-			case wordClaim, wordForce:
-				_ = r.Claim(reviewer, event == wordForce)
-			case wordRelease:
-				r.Release(reviewer)
-			case wordBack:
-				r.HandBack(reviewer)
-			}
-			heard = len(r.host.heard(reviewer))
+		case wordClaim, wordForce:
+			asks(event == wordForce)
+		case wordRelease:
+			o.with(func() { o.judge.says(time.Now(), saysRelease) })
+			r.Release(reviewer)
+		case wordBack:
+			o.with(func() { o.judge.says(time.Now(), saysBack) })
+			r.HandBack(reviewer)
 		}
 		synctest.Wait()
 	}
-	o.with(func() { o.event, o.holds = len(order), false })
-	for o.ends(orderAnswer) {
+	o.with(func() { o.goes, o.twists, o.holds = nil, nil, false })
+	for o.ends(orderAnswer) || o.arrives(r.svc) {
 		synctest.Wait()
 	}
 	after(10 * time.Minute)
-	return judgeOrder(r, o, orderEnd{
-		start: start, order: order, mail: mail, word: word, wordAt: wordAt, takenAt: takenAt, heard: heard,
-		unsure:  losses > 1 || silent > 1,
-		excused: losses > 1 && lostAt >= wordAt || silent > 1 && silentAt >= wordAt,
-	}), true
+	judge := func() (wrong []string) {
+		l := r.svc.leaseOf(reviewer)
+		o.with(func() { wrong = o.judge.atTheEnd(time.Now(), tenureMine(l), l.free || l.epoch == 0) })
+		if len(wrong) == 0 && mail && tenureMine(l) && r.svc.unread(reviewer) > 0 {
+			return []string{"the session holds the role, and mail is left"}
+		}
+		return wrong
+	}
+	if wrong = judge(); len(wrong) > 0 || slices.Contains(plainStarts, start) {
+		return wrong, o.judge, true
+	}
+	o.with(func() { o.judge.breaks(time.Now()) })
+	r.svc.lose(nil)
+	after(time.Minute)
+	return judge(), o.judge, true
 }
 
-type orderEnd struct {
-	start                  string
-	order                  []string
-	mail, unsure, excused  bool
-	word                   string
-	wordAt, takenAt, heard int
-}
+var plainStarts = []string{startHeld, startReconnect, startFirst, startFree, startOther, startLost, startLostAnew}
 
-func judgeOrder(r *rig, o *ordered, e orderEnd) string {
-	l, words := r.svc.leaseOf(reviewer), slices.DeleteFunc(r.host.heard(reviewer), func(w nativeclient.WordKind) bool {
-		return w == nativeclient.WordStill || w == nativeclient.WordMoves
-	})
-	last := nativeclient.WordKind("nothing")
-	if len(words) > 0 {
-		last = words[len(words)-1]
-	}
-	mine, word := tenureMine(l), e.word
-	switch {
-	case e.word != wordForce && slices.ContainsFunc(o.claims, func(c servedClaim) bool { return c.byForce && c.event >= e.wordAt }):
-		return "a claim goes by force after a word that does not ask for it"
-	case mine && e.mail && r.svc.unread(reviewer) > 0:
-		return "the session holds the role, and mail is left"
-	case word == "" && mine:
-		return "nobody asked for the role, and the session holds it"
-	case word == "":
-		return ""
-	case (word == wordRelease || word == wordBack) && mine:
-		return "the host gave the role up, and the session holds it"
-	case word == wordRelease || word == wordBack:
-		if late := r.host.heard(reviewer)[e.heard:]; slices.ContainsFunc(late, func(w nativeclient.WordKind) bool {
-			return w == nativeclient.WordHeld || w == nativeclient.WordPending || w == nativeclient.WordLost
-		}) {
-			return "the host hears a word about a hold that it gave up"
-		}
-		return ""
-	case e.takenAt < 0 && e.start != startOther && !e.unsure && !slices.Contains(e.order, wordForce) && slices.Contains(words, nativeclient.WordLost):
-		return "the host hears a loss, and no other session has had the role"
-	case mine && last != nativeclient.WordHeld:
-		return "the session holds the role, and the host last heard " + string(last)
-	case mine:
-		return ""
-	case last != nativeclient.WordLost:
-		return "the session does not hold the role, and the host last heard " + string(last)
-	}
-	got, refused := -1, false
-	for _, c := range o.claims {
-		if c.event >= e.wordAt && c.got {
-			got = c.event
-		}
-		refused = refused || c.event >= e.wordAt && !c.got && word == wordClaim
-	}
-	switch {
-	case got >= 0 && e.takenAt >= got, word == wordForce && e.takenAt >= e.wordAt, refused, e.excused:
-		return ""
-	case l.free, l.epoch == 0:
-		return "the host asked for a role that is free, and nobody has it"
-	}
-	return "the host asked for the role, and another session has it"
-}
+var faultyStarts = []string{startWaits, startOld, startOwnName, startPending, startUnclaimed, startCrossed}
 
 func TestEveryOrderOfEventsOnARole(t *testing.T) {
 	t.Parallel()
 	events := []string{wordClaim, wordForce, wordRelease, wordBack, orderTaken, orderFreed, orderAnswer}
 	rare := append(slices.Clone(events), orderBreak, orderNewest, orderLost, orderNever)
+	late := []string{orderTaken, orderTwin, orderFreed, orderLost, orderLate, orderAnswer}
+	faulty := []string{wordClaim, orderTaken, orderTwin, orderThird, orderFreed, orderLate, orderPass}
 	sets := []struct {
 		name   string
 		events []string
 		most   int
 		mail   bool
-	}{{"without mail", events, 3, false}, {"with mail", events, 2, true}, {"with losses", rare, 2, false}}
+		starts []string
+	}{
+		{"without mail", events, 3, false, plainStarts}, {"with mail", events, 2, true, plainStarts}, {"with losses", rare, 2, false, plainStarts},
+		{"with slow requests", append(slices.Clone(late), orderWait), 3, false, []string{startSlow, startSlowTry, startSlowLook, startSlowWin}}, {"with slow requests", late, 4, false, []string{startSlowForce}},
+		{"with faults", faulty, 3, false, faultyStarts},
+	}
 	if *everyCall {
-		sets[0].most, sets[1].most, sets[2].most = 5, 4, 4
+		sets[0].most, sets[1].most, sets[2].most, sets[3].most, sets[4].most, sets[5].most = 5, 4, 4, 6, 6, 5
 	}
 	for _, set := range sets {
 		var orders [][]string
@@ -310,25 +464,33 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 			}
 		}
 		grow(nil)
-		for _, start := range []string{startHeld, startReconnect, startFirst, startFree, startOther, startLost, startLostAnew} {
+		for _, start := range set.starts {
 			t.Run(set.name+", "+start, func(t *testing.T) {
 				t.Parallel()
-				count, plays, first := 0, map[string]int{}, map[string]string{}
+				count, plays, first, saw := 0, map[string]int{}, map[string][]string{}, map[string]int{}
 				for _, order := range orders {
 					synctest.Test(t, func(t *testing.T) {
-						wrong, played := playOrder(t, start, order, set.mail)
-						if played {
-							count++
+						wrong, seen, played := playOrder(t, start, order, set.mail)
+						if !played {
+							return
 						}
-						if wrong != "" {
-							if plays[wrong]++; plays[wrong] == 1 {
-								first[wrong] = strings.Join(order, "; ")
+						count++
+						for what, n := range seen.saw {
+							saw[what] += n
+						}
+						trace := seen.trace
+						for _, what := range wrong {
+							if plays[what]++; first[what] == nil || len(trace) < len(first[what]) {
+								first[what] = append(slices.Clone(trace), "the order: "+strings.Join(order, "; "))
 							}
 						}
 					})
 				}
 				for wrong, n := range plays {
-					t.Error(fmt.Sprintf("%s, in %d of %d orders, such as: %s", wrong, n, count, first[wrong]))
+					t.Error(fmt.Sprintf("%s, in %d of %d orders, such as:\n%s", wrong, n, count, strings.Join(first[wrong], "\n")))
+				}
+				for _, what := range slices.Sorted(maps.Keys(saw)) {
+					t.Logf("came up %d times: %s", saw[what], what)
 				}
 				if t.Logf("%d of %d orders played; in the others an answer comes and no call is open", count, len(orders)); count == 0 {
 					t.Error("no order is played")

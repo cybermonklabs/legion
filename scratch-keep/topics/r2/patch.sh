@@ -1,0 +1,2 @@
+# patch.sh: writes topics2.patch, my part on 68e798c9, and checks it against core4 as it stands.
+W=/legion/scratch/tmp/infra9024-r12.Vz7asB; O=/legion/scratch/tmp/core62/topics/r2; cd $W/topics && git diff > $O/topics2.patch && grep '^+++' $O/topics2.patch; git diff --numstat; cd $W/core4 && git log -1 --format='core4 at %h' && git status --short | head; git apply --check $O/topics2.patch && echo "applies on core4"

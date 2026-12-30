@@ -1,0 +1,722 @@
+[
+ {
+  "id": "mailbox34-8",
+  "case": "end | a page that omits the mailbox proves the end",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tif named {\n\t\tm.pastGaps = ",
+    "new": "\t{\n\t\tm.pastGaps = "
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-41",
+  "case": "7 | the end of a page is no position",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tif through.Seq != 0 {\n\t\tm.takes(seenCopy{spot: through})\n\t}\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-42",
+  "case": "7 | a copy at the end of a page leaves the page's position",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tcase m.copies[at].id == \"\":\n\t\tm.copies[at] = c\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-43",
+  "case": "7 | the end of a page takes the place of its copy",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tcase m.copies[at].id == \"\":\n",
+    "new": "\tdefault:\n"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-44",
+  "case": "7 | a new reading forgets what is finished",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "return !open(c.id) && !m.isFinished(c) })",
+    "new": "return !open(c.id) })"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-45",
+  "case": "7 | a new reading keeps what was dropped",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "return !open(c.id) && !m.isFinished(c) })",
+    "new": "return false })"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-46",
+  "case": "7 | an answered position is kept for ever",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "c.Seq > m.answered.Seq || !m.isFinished(c)",
+    "new": "c.Seq > m.answered.Seq || !m.isDone(c.id)"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-47",
+  "case": "7 | a position without a copy holds the place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "func (m *mailbox) isFinished(c seenCopy) bool { return c.id == \"\" || m.isDone(c.id) }",
+    "new": "func (m *mailbox) isFinished(c seenCopy) bool { return m.isDone(c.id) }"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-49",
+  "case": "7 | the answered place passes an open copy",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "own := m.ownBelow(c.Seq); own.Seq > at.Seq",
+    "new": "own := m.answered; own.Seq > at.Seq"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-53",
+  "case": "9 | the number of a dropped copy is forgotten",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tif known && c.Seq > m.answered.Seq {\n\t\tm.takes(c.seenCopy)\n\t}\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-54",
+  "case": "9 | the number of a dropped copy is kept for a handled message alone",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tif known && c.Seq > m.answered.Seq {",
+    "new": "\tif m.isDone(c.id) && c.Seq > m.answered.Seq {"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-55",
+  "case": "9 | the number of a dropped copy is kept for an open message alone",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tif known && c.Seq > m.answered.Seq {",
+    "new": "\tif open(c.id) && c.Seq > m.answered.Seq {"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-56",
+  "case": "9 | a copy at the answered place holds the place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tif known && c.Seq > m.answered.Seq {",
+    "new": "\tif known {"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-57",
+  "case": "9 | a dropped copy of a known message moves the number",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\tm.takes(c.seenCopy)\n\t}\n\tswitch {\n",
+    "new": "\t\tm.takes(c.seenCopy)\n\t\tm.number = c.spot\n\t}\n\tswitch {\n"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-58",
+  "case": "9 | a refusal of the old mailbox makes no message known",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\treturn b.refusals[id] != nil || slices",
+    "new": "\tr := b.refusals[id]\n\treturn r != nil && r.store == b.store || slices"
+   },
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\titem.fault = b.limits.judge(c)\n",
+    "new": "\tif r := b.refusals[c.MessageID]; r != nil {\n\t\tb.refuse(item, r.reason, now)\n\t\treturn\n\t}\n\titem.fault = b.limits.judge(c)\n"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-59",
+  "case": "9 | a refusal keeps the number of the old mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\tif r := b.refusals[id]; r != nil && r.store != b.store {\n",
+    "new": "\tif r := b.refusals[id]; r != nil && false {\n"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-60",
+  "case": "9 | a refusal changes its number within a mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\tif r := b.refusals[id]; r != nil && r.store != b.store {\n",
+    "new": "\tif r := b.refusals[id]; r != nil {\n"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-61",
+  "case": "9 | a dropped copy gives a waiting refusal no number",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif c.store == b.store {\n\t\t\tb.renumbers(c.id, c.Seq, now)\n\t\t}\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-62",
+  "case": "9 | a dropped copy of another mailbox gives a refusal its number",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif c.store == b.store {\n\t\t\tb.renumbers(c.id, c.Seq, now)\n\t\t}\n",
+    "new": "\t\tb.renumbers(c.id, c.Seq, now)\n"
+   }
+  ]
+ },
+ {
+  "id": "v35-3",
+  "case": "receipts: a new store keeps the highest place sent",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "m.reach, m.sentMost = nil, nil, spot{}, spot{}, 0, 0",
+    "new": "m.reach = nil, nil, spot{}, spot{}, 0"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-50",
+  "case": "7 | the answered place outlives its mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "m.copies, m.own, m.answered, m.stands, m.reach, m.sentMost = nil, nil, spot{}, spot{}, 0, 0",
+    "new": "m.copies, m.own, m.stands, m.reach, m.sentMost = nil, nil, spot{}, 0, 0"
+   }
+  ]
+ },
+ {
+  "id": "F14",
+  "case": "RD11 the read after a recovery waits for an older pause",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif b.read.number == 0 {\n\t\t\tb.read.at = b.read.until\n\t\t}\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "F14-wait",
+  "case": "RD10 a sign-in ends the wait that the service named for a read",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\t\tb.read.at = b.read.until\n",
+    "new": "\t\t\tb.read.at, b.read.until = time.Time{}, time.Time{}\n"
+   }
+  ]
+ },
+ {
+  "id": "core-end-refusal",
+  "case": "14 the end does not wait for a refusal",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif r.store == b.store {\n\t\t\treturn true\n\t\t}\n\t}\n\t_, owes := b.confirms()",
+    "new": "\t_ = r\n\t}\n\t_, owes := b.confirms()"
+   }
+  ]
+ },
+ {
+  "id": "F4",
+  "case": "RC8 a copy handled after the mailbox moved is not named",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tb.names(seenCopy{spot{Seq: i.copy.Seq, LogID: i.copy.LogID, LogSeq: i.copy.LogSeq}, i.key})\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "F5-mail",
+  "case": "RD8 the answer to an older heartbeat frees a refused read",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\tif h.store != b.store {\n\t\tif b.store == \"\" {\n",
+    "new": "\tb.freed(now)\n\tif h.store != b.store {\n\t\tif b.store == \"\" {\n"
+   }
+  ]
+ },
+ {
+  "id": "v38-5",
+  "case": "HB6 a heartbeat from before a move brings the old mailbox back",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": " || h.store != b.store && h.at.Before(b.enteredAt)",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v38-7",
+  "case": "HB4 the receipt's pause grows on after other_mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tb.receipt.tries = 0\n\t\tif stale",
+    "new": "\t\tif stale"
+   }
+  ]
+ },
+ {
+  "id": "v38-19",
+  "case": "13 store | a not now holds the read of the next mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "b.hostNumber, b.enteredAt, b.restUntil = 0, now, time.Time{}",
+    "new": "b.hostNumber, b.enteredAt = 0, now"
+   }
+  ]
+ },
+ {
+  "id": "v39-rc6-1",
+  "case": "4 RC6 | each own place is kept for ever",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tm.own = slices.Delete(m.own, 0, max(0, len(m.own)-ownPlaces))\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-rc6-2",
+  "case": "4 RC6 | another mailbox keeps the own places",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "m.copies, m.own, m.answered, m.stands, m.reach, m.sentMost = nil, nil, spot",
+    "new": "m.copies, m.answered, m.stands, m.reach, m.sentMost = nil, spot"
+   }
+  ]
+ },
+ {
+  "id": "v39-rc6-3",
+  "case": "4 RC6 | an own place that is confirmed is forgotten",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\t\tif own := m.ownBelow(c.Seq); own.Seq > at.Seq {\n\t\t\t\tat = own\n\t\t\t}\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-3",
+  "case": "5 | an old answer counts after a page with a lower place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif b.shown != 0 && b.shown <= place.Seq {\n\t\t\tplace = b.ownBelow(b.shown)\n\t\t}\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-6",
+  "case": "1 | a dropped page names no number",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\tm.hasNumber(p.MailboxID, c.MessageID, c.Seq)\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-7",
+  "case": "4 | a dropped page takes no place back",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "named && after == nil && p.MailboxID == m.store {\n\t\tm.standsBelow(p)",
+    "new": "named && after == nil && p.MailboxID == m.store && false {\n\t\tm.standsBelow(p)"
+   }
+  ]
+ },
+ {
+  "id": "v39-8",
+  "case": "4 | a dropped page behind a number takes the place back",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "named && after == nil && p.MailboxID == m.store {\n\t\tm.standsBelow(p)",
+    "new": "named && p.MailboxID == m.store {\n\t\tm.standsBelow(p)"
+   }
+  ]
+ },
+ {
+  "id": "v39-9",
+  "case": "4 | a dropped page of another mailbox takes the place back",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "named && after == nil && p.MailboxID == m.store {\n\t\tm.standsBelow(p)",
+    "new": "named && after == nil {\n\t\tm.standsBelow(p)"
+   }
+  ]
+ },
+ {
+  "id": "v39-10",
+  "case": "1 | a dropped live copy names no number",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\tif !known && c.id != \"\" {\n\t\t\tm.hasNumber(c.store, c.id, c.Seq)\n\t\t}\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-11",
+  "case": "1 | the numbers of a mailbox that was left are kept for ever",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\tmaps.DeleteFunc(b.heard, func(h storeID, _ uint64) bool { return h.store != b.store && !b.holds(h.id) })\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-12",
+  "case": "1 | the numbers of read copies stay noted",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tmaps.DeleteFunc(m.heard, func(h storeID, seq uint64) bool { return h.store == m.store && seq <= m.number.Seq })\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-13",
+  "case": "1 | a read that is owed keeps no number",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "comes := b.read.number != 0 || b.reading != readingStands",
+    "new": "comes := b.read.number != 0"
+   }
+  ]
+ },
+ {
+  "id": "v39-14",
+  "case": "1 | a finished message forgets the number of a dropped page",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tif d, done := m.done[id]; done && store == m.store {\n\t\tm.done[id] = max(d, seq)\n\t\treturn\n\t}\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-15",
+  "case": "11 | a wait that a page names holds each first mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif b.store == \"\" {\n\t\t\tb.store = a.Result.MailboxID\n\t\t}\n\t\tb.pageIsDropped(*a.Result, b.readAfter)\n\t\tb.gapsStand(a.Result.Gaps)\n\t\tb.read = boxCall{at: now}\n\t\tif b.store == a.Result.MailboxID {\n",
+    "new": "\t\tb.pageIsDropped(*a.Result, b.readAfter)\n\t\tb.gapsStand(a.Result.Gaps)\n\t\tb.read = boxCall{at: now}\n\t\tif b.store == \"\" || b.store == a.Result.MailboxID {\n"
+   }
+  ]
+ },
+ {
+  "id": "v39-19",
+  "case": "1 | the numbers of a mailbox go when it is left",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\t\tm.notes(m.store, c.id, c.Seq)\n\t\t}\n\t}\n\tfor id, d := range m.done {\n\t\tm.notes(m.store, id, d)\n",
+    "new": "\t\t}\n\t}\n\tfor id := range m.done {\n"
+   }
+  ]
+ },
+ {
+  "id": "v39-20",
+  "case": "1 | a handled message forgets its number of the mailbox that comes back",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "max(d, c.Seq, m.heard[storeID{m.store, c.id}])",
+    "new": "max(d, c.Seq)"
+   }
+  ]
+ },
+ {
+  "id": "v39-21",
+  "case": "9 | the answer clears a gap that a page still names",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tb.sent.Gaps = slices.DeleteFunc(slices.Clone(b.sent.Gaps), isGap)\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v39-22",
+  "case": "9 | a confirmed gap that comes back is only kept from the host",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\t\tb.savesGap(native.SessionGapID{Session: g.Session, GapID: g.GapID})\n\t\t}\n\t\tb.sent",
+    "new": "\t\t}\n\t\tb.sent"
+   }
+  ]
+ },
+ {
+  "id": "v39-24",
+  "case": "9 | a gap that comes back goes out before the list is saved",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif b.knows(g.GapID) {\n\t\t\tcontinue\n\t\t}\n\t\tisGap",
+    "new": "\t\tisGap"
+   }
+  ]
+ },
+ {
+  "id": "v39-25",
+  "case": "9 | a confirmed gap stays known after its page",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\tb.takesGaps(a.Result.Gaps)\n\tb.confirmedGaps = nil\n",
+    "new": "\tb.takesGaps(a.Result.Gaps)\n"
+   }
+  ]
+ },
+ {
+  "id": "v39-27",
+  "case": "13 | a refusal keeps the number of the mailbox that was left",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "store != b.store && first != 0 {\n\t\tseq, store = first, b.store\n\t}",
+    "new": "store != b.store && first != 0 {\n\t\tseq, store = i.seq, i.store\n\t}"
+   }
+  ]
+ },
+ {
+  "id": "v39-30",
+  "case": "13 | a \"not now\" for a copy that the new mailbox has not shown holds the mail",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\tif seq == 0 {\n\t\t\tb.items",
+    "new": "\t\tif seq == 0 && false {\n\t\t\tb.items"
+   }
+  ]
+ },
+ {
+  "id": "v39-32",
+  "case": "2 | a full row holds the read for another mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "b.otherStore || b.isFree(now) && b.isMore()",
+    "new": "b.isFree(now) && b.isMore()"
+   }
+  ]
+ },
+ {
+  "id": "v39-33",
+  "case": "2 | a \"not now\" holds the read for another mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "now.Before(b.restUntil) && !b.otherStore ||",
+    "new": "now.Before(b.restUntil) ||"
+   }
+  ]
+ },
+ {
+  "id": "v39-34",
+  "case": "3 | the numbers of a dropped page are not heard of",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\t\t\tm.hears(c.Seq)\n\t\t}\n\t}\n\tif _, named",
+    "new": "\t\t}\n\t}\n\tif _, named"
+   }
+  ]
+ },
+ {
+  "id": "v39-39",
+  "case": "13 | a \"not now\" goes by the number of the mailbox that was left",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\t\t\tseq = b.numberOf(i.key)\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "v44-2",
+  "case": "HB13 | a handled message of the mailbox before does not count under its new number",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\thostHasIt := b.isDone(c.MessageID)\n",
+    "new": "\thostHasIt := false\n"
+   }
+  ]
+ },
+ {
+  "id": "F3",
+  "case": "RD5 a new connection shortens the pause",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\tb.online, b.restUntil = true, time.Time{}\n",
+    "new": "\tb.online, b.restUntil, b.pauseUntil = true, time.Time{}, time.Time{}\n"
+   }
+  ]
+ },
+ {
+  "id": "v39-18",
+  "case": "3 | the page of a try that was given up is heard",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "\tif a == nil || !b.read.ends(number) {\n\t\treturn false, nil\n\t}\n\tlearned :=",
+    "new": "\tif a != nil && a.Result != nil && b.read.number != number {\n\t\tb.pageIsDropped(*a.Result, b.readAfter)\n\t}\n\tif a == nil || !b.read.ends(number) {\n\t\treturn false, nil\n\t}\n\tlearned :="
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-21",
+  "case": "end | a gap with the host does not hold the end",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "return i.gap != nil && i.gap.Session == b.session && !i.saved })",
+    "new": "return i.gap != nil && i.gap.Session == b.session && !i.saved && i.state != open })"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-22",
+  "case": "end | a gap that was put off does not hold the end",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "return i.gap != nil && i.gap.Session == b.session && !i.saved })",
+    "new": "return i.gap != nil && i.gap.Session == b.session && !i.saved && i.state != putOff })"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-23",
+  "case": "end | a gap that waits for a slot does not hold the end",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "return i.gap != nil && i.gap.Session == b.session && !i.saved })",
+    "new": "return i.gap != nil && i.gap.Session == b.session && !i.saved && i.state != waiting })"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-24",
+  "case": "end | a gap of another session holds the end",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "return i.gap != nil && i.gap.Session == b.session && !i.saved })",
+    "new": "return i.gap != nil && !i.saved })"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-25",
+  "case": "end | a gap saved by an answer holds the end while the host has it",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "return i.gap != nil && i.gap.Session == b.session && !i.saved })",
+    "new": "return i.gap != nil && i.gap.Session == b.session })"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-26",
+  "case": "end | only a gap with the word holds the end",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/inbox.go",
+    "old": "return i.gap != nil && i.gap.Session == b.session && !i.saved })",
+    "new": "return i.gap != nil && i.gap.Session == b.session && !i.saved && i.slept })"
+   }
+  ]
+ },
+ {
+  "id": "mailbox34-40",
+  "case": "7 | a lower answer replaces the own place",
+  "edits": [
+   {
+    "file": "packages/envoy/nativeclient/mailbox.go",
+    "old": "\tif at.Seq > m.answered.Seq {\n\t\tm.answered = at\n\t}\n",
+    "new": "\tm.answered = at\n"
+   }
+  ]
+ }
+]

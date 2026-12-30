@@ -28,6 +28,8 @@ const (
 
 type verdict struct {
 	do     reaction
+	named  bool
+	own    bool
 	epoch  uint64
 	holder *native.RoleLeaseHolder
 	wait   time.Duration
@@ -39,11 +41,24 @@ type standing struct {
 	wanted    bool
 	held      bool
 	epoch     uint64
-	newer     bool
 	lost      bool
 	forbidden bool
 	wishes    bool
 	ending    bool
+}
+
+func (s standing) owns(h *native.RoleLeaseHolder) bool {
+	return h != nil && h.Session == s.session && h.ClientInstanceID == s.instance
+}
+
+func (s standing) names(do reaction, epoch uint64, h *native.RoleLeaseHolder) verdict {
+	v := verdict{do: do, named: true, epoch: epoch}
+	if s.owns(h) {
+		v.own = !h.HandedBack
+	} else {
+		v.holder = h
+	}
+	return v
 }
 
 func waitOf(retryAfterMs uint64) verdict {
@@ -61,23 +76,29 @@ func afterClaim(raw []byte, s standing) (verdict, error) {
 	if err != nil {
 		return verdict{}, err
 	}
+	do := lose
 	switch {
 	case a.Result == native.RoleClaimResultUnavailable:
 		return waitOf(a.RetryAfterMs), nil
-	case a.Result == native.RoleClaimResultHeld && (!s.wanted || s.forbidden):
-		return verdict{do: giveUp, epoch: a.HolderEpoch}, nil
 	case a.Result == native.RoleClaimResultHeld:
-		return verdict{do: hold, epoch: a.HolderEpoch}, nil
-	case !s.wanted:
-		return verdict{}, nil
+		do = hold
+		if !s.wanted || s.forbidden {
+			do = giveUp
+		}
+		return verdict{do: do, named: true, own: true, epoch: a.HolderEpoch}, nil
 	case a.Reason == native.RoleClaimRefusalNotAllowed:
-		return verdict{do: forbid}, nil
-	case a.Holder != nil && a.Holder.Session == s.session && a.Holder.ClientInstanceID != s.instance:
-		return verdict{do: pend}, nil
+		if s.wanted {
+			return verdict{do: forbid}, nil
+		}
+		return verdict{}, nil
+	case !s.wanted:
+		do = nothing
+	case s.owns(a.Holder):
+		do = claimInTurn
 	case a.Holder != nil && a.Holder.Session == s.session:
-		return verdict{do: claimInTurn}, nil
+		do = pend
 	}
-	return verdict{do: lose, holder: a.Holder}, nil
+	return s.names(do, 0, a.Holder), nil
 }
 
 func afterRead(raw []byte, s standing) (verdict, error) {
@@ -85,55 +106,52 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 	if err != nil {
 		return verdict{}, err
 	}
-	concerns := s.held || s.lost
 	switch a.Result {
 	case native.LeaseResultUnavailable:
 		return waitOf(a.RetryAfterMs), nil
 	case native.LeaseResultNotAllowed:
-		if concerns || s.wishes {
+		if s.held || s.lost || s.wishes {
 			return verdict{do: forbid}, nil
 		}
 		return verdict{}, nil
-	case native.LeaseResultNoLease:
-		switch {
-		case s.newer:
-		case s.held:
-			return verdict{do: claimAgain}, nil
-		case s.lost:
-			return verdict{do: lose}, nil
-		}
-		return verdict{}, nil
 	}
-	h := a.Holder
+	return s.names(s.afterLease(a), a.HolderEpoch, a.Holder), nil
+}
+
+func (s standing) afterLease(a native.RoleLeaseRead) reaction {
+	concerns, h := s.held || s.lost, a.Holder
 	switch {
-	case a.HolderEpoch < s.epoch:
-	case s.ending && h == nil:
-		if a.HolderEpoch > s.epoch {
-			return verdict{do: claimAgain}, nil
+	case a.Result == native.LeaseResultNoLease:
+		switch {
+		case s.held:
+			return claimAgain
+		case s.lost:
+			return lose
 		}
+	case s.ending && h == nil:
 	case h == nil || h.Session != s.session:
 		if concerns || !s.wanted || s.ending {
-			return verdict{do: lose, holder: h}, nil
+			return lose
 		}
 	case h.ClientInstanceID != s.instance:
 		if !s.wanted || s.ending {
-			return verdict{do: lose, holder: h}, nil
+			return lose
 		}
 		if concerns {
-			return verdict{do: pend}, nil
+			return pend
 		}
 	case s.ending && h.HandedBack:
 	case s.ending && s.wanted:
-		return verdict{do: hold, epoch: a.HolderEpoch}, nil
+		return hold
 	case s.held && s.wanted && a.HolderEpoch == s.epoch && !h.HandedBack:
 	case s.wanted && !s.forbidden && h.HandedBack:
-		return verdict{do: claimSoftly, epoch: a.HolderEpoch}, nil
+		return claimSoftly
 	case s.wanted && !s.forbidden:
-		return verdict{do: holdAndClaim, epoch: a.HolderEpoch}, nil
+		return holdAndClaim
 	case !h.HandedBack:
-		return verdict{do: giveUp, epoch: a.HolderEpoch}, nil
+		return giveUp
 	}
-	return verdict{}, nil
+	return nothing
 }
 
 var errPageStands = errors.New("nativeclient: a page says that more follows and goes no further")
@@ -183,26 +201,26 @@ func afterRelease(raw []byte) (verdict, error) {
 	return v, err
 }
 
-func beforeHardClaim(raw []byte, s standing) (v verdict, epoch *uint64, err error) {
+func beforeHardClaim(raw []byte, s standing) (_ verdict, epoch *uint64, err error) {
 	a, err := native.DecodeRoleLeaseRead(raw)
 	if err != nil {
 		return verdict{}, nil, err
 	}
-	switch h := a.Holder; {
+	do := nothing
+	switch {
 	case a.Result == native.LeaseResultUnavailable:
 		return waitOf(a.RetryAfterMs), nil, nil
 	case a.Result == native.LeaseResultNotAllowed:
 		return verdict{do: forbid}, nil, nil
-	case h != nil && h.Session == s.session && h.ClientInstanceID == s.instance:
-		if s.wanted && s.held && a.HolderEpoch == s.epoch && !h.HandedBack {
-			return verdict{do: hold, epoch: s.epoch}, nil, nil
+	case s.owns(a.Holder):
+		do = s.afterLease(a)
+		if s.wanted && s.held && a.HolderEpoch == s.epoch && !a.Holder.HandedBack {
+			do = hold
 		}
-		v, err = afterRead(raw, s)
-		return v, nil, err
 	case a.Result == native.LeaseResultLease:
-		return verdict{}, &a.HolderEpoch, nil
+		epoch = &a.HolderEpoch
 	}
-	return verdict{}, nil, nil
+	return s.names(do, a.HolderEpoch, a.Holder), epoch, nil
 }
 
 func afterBlindClaim(raw []byte, s standing) (verdict, error) {
@@ -212,7 +230,7 @@ func afterBlindClaim(raw []byte, s standing) (verdict, error) {
 	case v.do == lose && v.holder == nil:
 		v.do = claimSoftly
 	case v.do == nothing && s.held:
-		v = verdict{do: holdAndClaim, epoch: s.epoch}
+		v.do = holdAndClaim
 	}
 	return v, err
 }

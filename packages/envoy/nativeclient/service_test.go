@@ -71,9 +71,10 @@ type letter struct {
 }
 
 type service struct {
-	visible bool
-	t       testing.TB
-	mu      sync.Mutex
+	visible  bool
+	hidesAll bool
+	t        testing.TB
+	mu       sync.Mutex
 
 	leases map[nativeclient.Role]*lease
 	mail   map[nativeclient.Role][]*letter
@@ -289,7 +290,7 @@ func (s *service) arrives(r request) treatment {
 }
 
 func (s *service) sees(authority string, r nativeclient.Role) bool {
-	return s.visible || authority != "narrow" || r.Project != planner.Project
+	return s.visible || authority != "narrow" || r.Project != planner.Project && !s.hidesAll
 }
 
 func (l *lease) holder() *native.RoleLeaseHolder {
@@ -320,7 +321,7 @@ func (s *service) serve(r request) []byte {
 		case mine && !l.handedBack:
 			l.authority = r.Authority
 		case l != nil && !l.free && !l.handedBack && c.Mode == native.RoleClaimModeSoft && l.session != c.PreviousSessionID,
-			l != nil && !l.free && c.IfEpoch != nil && *c.IfEpoch != l.epoch:
+			l != nil && !l.free && c.IfEpoch != nil && *c.IfEpoch != l.epoch && !(mine && l.handedBack):
 			return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: l.holder()})
 		default:
 			l = s.grant(r.Role, mySession, c.ClientInstanceID)

@@ -26,6 +26,7 @@ type wish struct {
 	seen     *uint64
 	seenRead bool
 	blind    bool
+	answered bool
 }
 
 type holder struct {
@@ -49,7 +50,6 @@ type holder struct {
 
 	held      bool
 	epoch     uint64
-	dead      uint64
 	heldSince time.Time
 	leaseless bool
 	owes      bool
@@ -62,21 +62,20 @@ type holder struct {
 	saidAt   time.Time
 	movedAt  time.Time
 
-	claimDue   bool
-	claimAt    time.Time
-	claimWhy   purpose
-	lastClaim  try
-	unowned    []find
-	heard      sighting
-	lookedAt   time.Time
-	renewed    time.Time
-	out        []try
-	namedEpoch uint64
-	leaseGone  bool
-	lastAgain  time.Time
-	agains     int
-	pends      int
-	pending    bool
+	claimDue  bool
+	claimAt   time.Time
+	claimWhy  purpose
+	lastClaim try
+	unowned   []find
+	known     record
+	lookedAt  time.Time
+	renewed   time.Time
+	out       []try
+	leaseGone bool
+	lastAgain time.Time
+	agains    int
+	pends     int
+	pending   bool
 
 	releasing   bool
 	releasesOut int
@@ -222,6 +221,7 @@ func (h *holder) step() (next time.Time) {
 			h.askLoss, h.losing = false, h.begin(h.newAsk(afterLoss), now)
 		}
 		if h.mayAsk() {
+			h.serveWish(now)
 			if c := h.nextAsk(now); c != nil {
 				h.asking = h.begin(c, now)
 			}
@@ -271,6 +271,11 @@ func (h *holder) step() (next time.Time) {
 		if at := h.besideUntil(); now.Before(at) {
 			sooner(at)
 		}
+		if h.checkNow && h.asking != nil {
+			if at := h.placeUntil(h.asking); now.Before(at) {
+				sooner(at)
+			}
+		}
 		if h.searches() {
 			sooner(h.nextLook())
 		}
@@ -311,9 +316,20 @@ func (h *holder) hasRoomForALook(now time.Time) bool {
 	return false
 }
 
-func (h *holder) keptItsPlace(c *call, now time.Time) bool {
+func (h *holder) placeUntil(c *call) time.Time {
 	since := h.unheard[c.key]
-	return !since.IsZero() && !now.Before(since.Add(h.s.times.Repeat))
+	if since.IsZero() && c.open != 0 {
+		since = c.since
+	}
+	if since.IsZero() {
+		return since
+	}
+	return since.Add(h.s.times.Repeat)
+}
+
+func (h *holder) keptItsPlace(c *call, now time.Time) bool {
+	until := h.placeUntil(c)
+	return !until.IsZero() && !now.Before(until)
 }
 
 func (h *holder) besideUntil() (at time.Time) {
@@ -376,7 +392,7 @@ func (h *holder) claimsOut() []*call {
 func (h *holder) waited(now time.Time) {
 	for _, c := range h.claimsOut() {
 		if !now.Before(c.at) {
-			c.open, c.paused, h.lastCall = 0, false, lastCall{verb: c.verb, answer: "none", at: now}
+			h.noAnswer(c, now)
 		}
 	}
 }
@@ -403,14 +419,14 @@ func (h *holder) react(c *call, v verdict) {
 	case hold:
 		switch {
 		case letsGo:
-		case v.epoch > h.dead:
+		case !h.known.ended(v.epoch):
 			h.hold(v.epoch, now)
 			if claims {
 				h.endWish(c)
 				h.claimDue = false
 			}
 		case claims:
-			h.heldTooLate(now)
+			h.heldTooLate(c, now)
 		}
 	case pend:
 		h.endEpoch(goneToAnother)
@@ -435,9 +451,7 @@ func (h *holder) react(c *call, v verdict) {
 			h.claimSoon(now, routine)
 		}
 	case claimSoftly:
-		if v.epoch == 0 || v.epoch >= h.epoch {
-			h.endEpoch(claimedAgain)
-		}
+		h.endEpoch(claimedAgain)
 		h.askLoss, h.lossBy = false, time.Time{}
 		if claims {
 			h.claimSoon(now, routine)
@@ -449,11 +463,10 @@ func (h *holder) react(c *call, v verdict) {
 			h.claimInTurn(now)
 		}
 	case giveUp:
-		if v.epoch > h.dead {
+		if !h.known.ended(v.epoch) {
 			h.giveUp(v.epoch, now)
 		}
 	case claimAgain:
-		h.sees(c.went, 0, nil)
 		h.claimAgain(now)
 	case askHolder:
 		h.superseded(now)
@@ -464,9 +477,10 @@ func (h *holder) claimSoon(at time.Time, why purpose) {
 	h.claimDue, h.claimAt, h.claimWhy = true, at, why
 }
 
-func (h *holder) heldTooLate(now time.Time) {
+func (h *holder) heldTooLate(c *call, now time.Time) {
 	lost := !h.lossBy.IsZero()
 	h.askLoss = h.askLoss || lost
+	h.wish.answered = h.wish.open && (lost || c.went.Before(h.known.asked))
 	if h.wish.open || !lost {
 		h.claimInTurn(now)
 	}
@@ -489,6 +503,20 @@ func (h *holder) answers(c *call) bool {
 func (h *holder) endWish(c *call) {
 	if h.answers(c) {
 		h.wish = wish{number: h.wish.number}
+	}
+}
+
+func (h *holder) serveWish(now time.Time) {
+	o := h.known.holder
+	switch {
+	case !h.wish.open || h.releasing:
+	case h.wish.answered && h.hasLease():
+		h.wish, h.claimDue = wish{number: h.wish.number}, false
+	case h.wish.answered && o != nil && o.Session != h.s.cfg.Session:
+		h.wish, h.claimDue = wish{number: h.wish.number}, false
+		h.lose(o)
+	case !h.wish.force && !h.wish.blind && !h.claimDue:
+		h.claimSoon(now, routine)
 	}
 }
 
@@ -524,7 +552,7 @@ func (h *holder) leased(epoch uint64, now time.Time) {
 
 func (h *holder) finds(epoch uint64, now time.Time) {
 	switch {
-	case epoch <= h.dead:
+	case h.known.ended(epoch):
 	case h.wanted:
 		h.adopt(epoch, now)
 	default:
@@ -608,14 +636,14 @@ func (h *holder) newEpoch(epoch uint64) {
 		h.asking = nil
 	}
 	h.releaseEnds()
-	h.epoch, h.dead = epoch, max(h.dead, epoch-1)
+	h.epoch = epoch
 }
 
 func (h *holder) endEpoch(how epochEnd) {
 	if how == claimedAgain && (!h.wanted || h.ending) {
 		how = givenUp
 	}
-	h.dead = max(h.dead, h.epoch)
+	h.known.end(h.epoch)
 	h.releaseEnds()
 	switch how {
 	case claimedAgain:
@@ -678,7 +706,7 @@ func (h *holder) forbid(now time.Time) {
 	h.knowsHolder()
 	h.newWish(wish{})
 	h.forbidden, h.checkOwn = true, true
-	if h.epoch > h.dead {
+	if !h.known.ended(h.epoch) {
 		h.release(now)
 	}
 	if h.wanted {
@@ -897,7 +925,7 @@ func (h *holder) released(mode string) {
 	h.letGo = true
 	h.knowsHolder()
 	switch {
-	case h.epoch <= h.dead:
+	case h.known.ended(h.epoch):
 		h.leave()
 	case !h.held:
 		h.release(h.now())

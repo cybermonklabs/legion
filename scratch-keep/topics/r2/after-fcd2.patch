@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/nativeclient/follows_tries_test.go b/packages/envoy/nativeclient/follows_tries_test.go
+index 576058547be..6a78c74ee47 100644
+--- a/packages/envoy/nativeclient/follows_tries_test.go
++++ b/packages/envoy/nativeclient/follows_tries_test.go
+@@ -1031,3 +1031,18 @@ func TestFollows_FO18_WhatTheHostAnswersAfterTheEndIsIgnored(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestFollows_FO18_TheLibraryWakesForTheBoundOfTheEnd(t *testing.T) {
++	t.Parallel()
++	r := signedInWith(t, topicC)
++	r.beats("l1", 11, wantsNames)
++	r.brings("list start, on l1:11")
++	bound := r.now.Add(20 * time.Second)
++	r.f.end(bound)
++	r.brings()
++	if at := r.f.wake(r.now); at != bound {
++		t.Fatalf("with a sign-in out the library wakes after %s, want at the bound of the end, after 20s", at.Sub(r.now))
++	}
++	r.now = bound
++	r.brings("list end l1:11")
++}

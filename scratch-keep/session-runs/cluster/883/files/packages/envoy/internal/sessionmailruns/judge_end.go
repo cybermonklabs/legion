@@ -1,0 +1,272 @@
+package sessionmailruns
+
+import (
+	"slices"
+	time "github.com/sjawhar/envoy/internal/runclock"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type endKnown struct {
+	endWithin   time.Duration
+	endAt       time.Time
+	endSent     bool
+	endAnswered bool
+	goodbye     bool
+	upAt        time.Time
+	listEnd     endTries
+	presenceEnd endTries
+	gone        bool
+	over        bool
+	starts      map[string]bool
+	beatWasOpen bool
+	endsNone    bool
+}
+
+type endTries struct {
+	first, last time.Time
+	latest      time.Duration
+}
+
+const (
+	endAgainLeast = 250 * time.Millisecond
+	endAgainShort = time.Second / 3
+	endAgainMost  = time.Second
+	endsShare     = 5 * time.Second
+)
+
+func (e *endTries) goes(left time.Duration) (tooSoon time.Duration) {
+	now := time.Now()
+	if e.first.IsZero() {
+		e.first, e.latest = now, min(endAgainMost, max(endAgainShort, left/4))
+	} else {
+		tooSoon = e.last.Add(endAgainLeast).Sub(now)
+	}
+	e.last = now
+	return tooSoon
+}
+
+func (e *endTries) again(key, statement, text string, up, over time.Time) []debt {
+	from, within := e.last.Add(e.latest), 10*time.Millisecond
+	if from.Before(up) {
+		from, within = up, atOnce
+	}
+	if latest := e.first.Add(endsShare); latest.Before(over) {
+		over = latest
+	}
+	if e.first.IsZero() || !from.Before(over) {
+		return nil
+	}
+	return []debt{{key: key + " " + e.last.String(), statement: statement, text: text, from: from, within: within}}
+}
+
+func (w *world) judgeStops(within time.Duration) {
+	if within == 0 {
+		within = w.bound
+	}
+	w.endWithin, w.endAt = within, time.Now()
+	w.dropWaiting()
+	w.check()
+}
+
+func (w *world) startHeard(c call, a answer) {
+	if c.heartbeat != nil && c.heartbeat.End != "" && a.heartbeat != nil && a.heartbeat.Presence == native.HeartbeatPresenceEnded {
+		w.gone = true
+	}
+	if c.list == nil {
+		return
+	}
+	delete(w.starts, c.requestID)
+	temporary := a.refusal != nil && (a.refusal.Code == native.SessionCallRefusalUnavailable || a.refusal.Code == native.SessionCallRefusalBadRequest)
+	if !a.unreadable() && !temporary {
+		clear(w.starts)
+	}
+	if c.list.End != "" && a.list != nil {
+		w.endAnswered = true
+	}
+}
+
+func (w *world) boundLeft() time.Duration { return time.Until(w.endAt.Add(w.endWithin)) }
+
+func (w *world) judgeListEnd(c call) {
+	tooSoon := w.listEnd.goes(w.boundLeft())
+	switch {
+	case !w.ending:
+		w.fail("stop", "%s goes out, and the host has not ended the session", c)
+	case w.listID == "":
+		w.fail("end for good", "%s names a list, and no answer of this program has named one", c)
+	case c.list.End != w.listID:
+		w.fail("end for good", "%s names another list than %s", c, w.listID)
+	case len(w.starts) > 0 && w.boundLeft() > givenUpAfter:
+		w.fail("end for good", "%s goes out while the sign-in has no answer", c)
+	case !w.endSent && w.boundLeft() > givenUpAfter && w.holdsTheEnd() != "":
+		w.fail("end for good", "%s goes out, and %s", c, w.holdsTheEnd())
+	case tooSoon > clockGrain:
+		w.fail("end for good", "%s goes out again %s before its time", c, tooSoon)
+	}
+	w.endSent = true
+}
+
+func (w *world) judgeGoodbye() {
+	first, tooSoon := !w.goodbye, w.presenceEnd.goes(w.boundLeft())
+	w.goodbye = true
+	if w.ending && tooSoon > clockGrain {
+		w.fail("end for good", "the end of the presence goes out again %s before its time", tooSoon)
+	}
+	if first {
+		w.beatWasOpen, w.endsNone = w.paceOf(callHeartbeat).open != nil, w.listID == ""
+	}
+	if w.gone && !w.beatWasOpen {
+		w.fail("stop", "the presence ends again, and the service has answered that it ended")
+	}
+	switch waits := w.waitsAtStop(); {
+	case !w.stopping && !w.ending:
+		w.fail("stop", "the presence ends, and the host has not said so")
+	case first && w.ending && len(w.starts) > 0 && w.boundLeft() > givenUpAfter:
+		w.fail("end for good", "the presence ends while the sign-in has no answer")
+	case first && w.ending && !w.endSent && w.boundLeft() > givenUpAfter && w.holdsTheEnd() != "":
+		w.fail("end for good", "the presence ends, and %s", w.holdsTheEnd())
+	case first && w.stopping && waits != "" && w.boundLeft() > givenUpAfter:
+		w.fail("stop", "the presence ends %s before the bound is over, and %s", w.boundLeft(), waits)
+	}
+}
+
+func (w *world) waitsAtStop() string {
+	for _, x := range w.items {
+		if x.open {
+			return "the host still has " + x.name
+		}
+	}
+	if w.newestUnsaid() {
+		return "no receipt has named " + w.nameOf(w.newest.MessageID) + ", which is handled"
+	}
+	for name, state := range w.gaps {
+		if state == gapSaved {
+			return "no receipt has confirmed " + name
+		}
+	}
+	if place, known := w.place(); known && w.firstPage && w.knowsPlace && place.Seq > w.confirmed {
+		return "no receipt has named the place " + native.FormatSequence(place.Seq)
+	}
+	return ""
+}
+
+// holdsTheEnd says what an end for good still has to wait for, within its bound: an open call, and a receipt or a
+// refusal that can still go.
+func (w *world) holdsTheEnd() string {
+	for _, x := range w.items {
+		if x.open {
+			return "the host still has " + x.name
+		}
+	}
+	if !w.firstPage && w.noList {
+		return ""
+	}
+	for _, r := range w.refusals {
+		if !r.over && r.seq > 0 {
+			return "the refusal of " + r.message.name + " has no answer"
+		}
+	}
+	return w.waitsAtStop()
+}
+
+func (w *world) owesEnd() []debt {
+	if !w.stopping && !w.ending || !w.up {
+		return nil
+	}
+	var out []debt
+	quiet := w.waitsAtStop() == ""
+	for _, p := range w.pace {
+		quiet = quiet && p.open == nil
+	}
+	if !w.goodbye {
+		out = append(out, debt{key: "goodbye", statement: "stop", text: "the presence does not end within the bound", from: w.endAt.Add(w.endWithin - w.data.World.AnswerAfter.d()), within: time.Millisecond})
+		if w.stopping && quiet {
+			out = append(out, debt{key: "goodbye now", statement: "stop", text: "the presence does not end, and nothing is left to wait for", within: atOnce})
+		}
+	}
+	switch {
+	case !w.ending || w.listID == "" || w.endAnswered || w.endsNone:
+	case !w.endSent && len(w.starts) == 0 && w.holdsTheEnd() == "" && !w.mayHoldTheEnd():
+		out = append(out, debt{key: "end", statement: "end for good", text: "the end of the list does not go out", within: atOnce})
+	case !w.endSent:
+		out = append(out, debt{key: "end at last", statement: "end for good", text: "the end of the list does not go out within the bound", from: w.endAt.Add(w.endWithin), within: time.Millisecond})
+	case !w.paceOf(native.SessionCallVerbList).unfit:
+		out = append(out, w.listEnd.again("end again", "end for good", "the end of the list has no answer, and does not go out again", w.upAt, w.endAt.Add(w.endWithin))...)
+	}
+	switch {
+	case !w.ending || w.gone || w.paceOf(callHeartbeat).unfit:
+	case w.goodbye:
+		out = append(out, w.presenceEnd.again("goodbye again", "end for good", "the end of the presence has no answer, and does not go out again", w.upAt, w.endAt.Add(w.endWithin))...)
+	case w.endSent || w.listID == "" && len(w.starts) == 0 && w.holdsTheEnd() == "" && !w.mayHoldTheEnd():
+		out = append(out, debt{key: "goodbye beside", statement: "end for good", text: "the presence does not end, and nothing holds it any more", within: atOnce})
+	}
+	return out
+}
+
+func (h *hostRecord) savedGapOf(mailbox string, seq uint64) bool {
+	return slices.ContainsFunc(h.gaps, func(g native.SessionMailPageGap) bool { return g.MailboxID == mailbox && g.LastLost >= seq })
+}
+
+func (w *world) judgeOtherReceipt() {
+	for _, c := range w.stores.box.copies {
+		if c.seq <= w.stores.record.place.Seq {
+			c.message.elsewhere = true
+		}
+	}
+}
+
+func (w *world) judgeQuiet() {
+	running := w.out != nil && w.up && !w.stopping && !w.ending
+	w.over = true
+	if !running {
+		return
+	}
+	s := w.stores
+	for i := range s.box.copies {
+		c := &s.box.copies[i]
+		if c.gap || c.passed || !s.stands(c) || !s.sees(w.rights, c.message.project) || c.seq <= w.data.World.FirstNumber {
+			continue
+		}
+		if !w.host.handled[c.message.id] && !c.message.elsewhere && !slices.Contains(s.record.refused, c.seq) && !s.refusedOnce[c.message.id] && !w.host.savedGapOf(s.box.id, c.seq) {
+			w.failOnce("given", c.message.name+" is neither handled nor refused in the end")
+		}
+	}
+	if len(s.record.gaps) > 0 {
+		w.failOnce("gap", "the service still has a gap that nobody confirmed: "+gapName(s.record.gaps[0].GapID))
+	}
+	if place := s.record.place.Seq; place < s.box.last && s.list != nil && s.list.rights == w.rights {
+		w.failOnce("place", "the place is "+native.FormatSequence(place)+" in the end, and the last copy is "+native.FormatSequence(s.box.last))
+	}
+	var waits []string
+	for _, c := range w.host.Changes {
+		waits = append(waits, c.ID+" "+w.data.shortTopic(c.Topic))
+	}
+	if len(waits) > 0 {
+		w.failOnce("wish", "a word of the host has no answer in the end: "+waits[0])
+	}
+	if s.list == nil {
+		w.failOnce("list in the end", "the service has no list in the end")
+		return
+	}
+	if s.list.rights == w.rights && !sameTopics(s.list.topics, w.notOwn(w.host.follows)) {
+		w.fail("list in the end", "the list has %v, and the host follows %v", w.short(s.list.topics), w.short(w.host.follows))
+	}
+	if w.host.List == nil || s.list.rights == w.rights && w.host.List.At != s.list.SessionListBase {
+		w.failOnce("list in the end", "the host has saved another list than the service has")
+	}
+	if w.host.ListWasAsked {
+		w.failOnce("the mark", "the mark still stands in the end")
+	}
+}
+
+// notOwn leaves out the session's own names, which no list has.
+func (w *world) notOwn(topics []string) []string {
+	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return w.data.how(topic).Own })
+}
+
+// mayHoldTheEnd says that the first place of this program still has no answer. The end may wait for it, and need not.
+func (w *world) mayHoldTheEnd() bool {
+	_, known := w.place()
+	return known && w.firstPage && !w.knowsPlace && !w.paceOf(native.SessionCallVerbReceipt).unfit
+}

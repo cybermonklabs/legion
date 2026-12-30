@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"slices"
 	"testing"
 	"time"
@@ -47,7 +48,7 @@ func TestAClaimCanWinUntilItIsSettled(t *testing.T) {
 			want  bool
 		}{
 			{"no epoch of ours", 0, func(*holder) {}, c.other},
-			{"one that an answer named", 5, func(h *holder) { h.namedEpoch = 5 }, c.other},
+			{"one that an answer named", 5, func(h *holder) { h.known = record{epoch: 5} }, c.other},
 			{"one that an earlier look named", 5, func(h *holder) { answerLook(h, start.Add(-time.Minute), 5) }, c.other},
 			{"a new one", 5, func(*holder) {}, c.ofOurs},
 		} {
@@ -104,6 +105,18 @@ func TestASightingBelongsToTheClaimsThatWereOut(t *testing.T) {
 	answerLook(h, start.Add(4*time.Second), 7)
 	if len(h.out) != 1 {
 		t.Error("a claim is settled by the late answer to a look that is older than another one")
+	}
+}
+
+func TestAClaimOfLongAgoMayHaveWonTheEpochThatALookNames(t *testing.T) {
+	t.Parallel()
+	h, start := loneHolder(), time.Now()
+	for i, went := range []time.Duration{0, 30 * time.Minute} {
+		h.goesOut(&call{verb: native.RoleCallVerbClaim, open: uint64(i + 1), went: start.Add(went)})
+	}
+	answerLook(h, start.Add(30*time.Minute+time.Second), 7)
+	if got := numbers(h.out); !slices.Equal(got, []uint64{2}) {
+		t.Errorf("the claims %d can still win, want the second, since the first may have won the epoch", got)
 	}
 }
 
@@ -170,15 +183,15 @@ func TestTheLooksOfTheEndingStandApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.answered(claim, 1, raw, nil)
+	isAnswered(h, claim, 1, raw, nil)
 	if slices.ContainsFunc(h.looks, func(look *call) bool { return look.open == 0 }) || len(h.looks) != 3 {
 		t.Error("the answer to one claim ends the looks for another one")
 	}
 
-	h.answered(newer, 5, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 60000}), nil)
+	isAnswered(h, newer, 5, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 60000}), nil)
 	until := h.pauses[native.RoleCallVerbRead].until
 	for i, answer := range []native.RoleLeaseRead{{Result: native.LeaseResultUnavailable, RetryAfterMs: 1000}, {Result: native.LeaseResultNoLease}} {
-		h.answered([]*call{oldest, older}[i], uint64(3+i), leaseRead(t, answer), nil)
+		isAnswered(h, []*call{oldest, older}[i], uint64(3+i), leaseRead(t, answer), nil)
 		if got := h.pauses[native.RoleCallVerbRead].until; until.IsZero() || !got.Equal(until) {
 			t.Errorf("after an older look is answered %s the next one may go at %s, want the %s that the service named", answer.Result, got, until)
 		}
@@ -207,7 +220,7 @@ func TestTheEndingHonorsOnlyThePauseNamedForRead(t *testing.T) {
 
 func noteLook(h *holder, asked time.Time) *call {
 	c := h.newAsk(atEnd)
-	c.went = asked
+	c.went, c.knew = asked, h.known.epoch
 	h.goesOut(c)
 	h.looks = append(h.looks, c)
 	return c
@@ -215,7 +228,7 @@ func noteLook(h *holder, asked time.Time) *call {
 
 func answerLook(h *holder, asked time.Time, epoch uint64) {
 	c := noteLook(h, asked)
-	h.looked(asked, c.could, epoch)
+	h.learns(c, try{went: asked, knew: c.knew}, verdict{named: true, own: epoch != 0, epoch: epoch}, true)
 	h.forget(c)
 }
 
@@ -234,64 +247,81 @@ type move struct {
 }
 
 const (
-	theLeasesAreLost = iota
+	quiet = iota
+	theLeasesAreLost
 	anotherTakesTheRole
+	theOtherLetsItGo
 )
 
 func TestNoOrderSettlesAClaimThatCanStillWin(t *testing.T) {
 	t.Parallel()
 	const margin = 10
+	const nobodys, ours, theirs = 0, 1, 2
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	other := &native.RoleLeaseHolder{Session: "s2", ClientInstanceID: "p2", HolderState: native.HolderLive}
 	played := 0
 	for _, times := range [][4]int{{0, 5, 2, 7}, {0, 5, 2, 11}, {0, 5, 8, 16}, {0, 5, 11, 13}, {0, 12, 2, 11}, {0, 12, 13, 23}} {
 		h := loneHolder()
 		play := func(order []move) {
 			played++
-			h.out, h.unowned, h.looks, h.lookedAt, h.namedEpoch = nil, nil, nil, time.Time{}, 0
+			h.out, h.unowned, h.looks, h.lookedAt, h.known = nil, nil, nil, time.Time{}, record{}
 			var lease, last, known uint64
+			var calls [4]*call
 			var named [4]uint64
+			var own, gone, fresh, overtaken [4]bool
 			var done [4]step
 			var settled [2]bool
-			taken := false
-			var looks [4]*call
 			var candidates [4][2]bool
-			var fresh [4]bool
-			var overtaken [4]bool
+			whose := nobodys
 			for i, m := range order {
-				c, went := m.call, start.Add(time.Duration(times[m.call])*time.Second)
+				c, went := m.call, start.Add(time.Duration(times[m.call%4])*time.Second)
 				if m.what != nothingYet {
 					done[c] = m.what
 				}
 				switch {
+				case m.what == nothingYet && m.call == theLeasesAreLost:
+					lease, whose = 0, nobodys
+				case m.what == nothingYet && m.call == anotherTakesTheRole:
+					last++
+					lease, whose = last, theirs
 				case m.what == nothingYet:
-					lease, taken = 0, m.call == anotherTakesTheRole
+					whose = nobodys
 				case m.what == goesOut && c < 2:
-					h.goesOut(&call{verb: native.RoleCallVerbClaim, open: uint64(c), went: went})
+					calls[c] = &call{verb: native.RoleCallVerbClaim, open: uint64(c), went: went, knew: known}
+					h.goesOut(calls[c])
 					for look := 2; look < 4; look++ {
 						if done[look] != nothingYet && done[look] != answers {
 							overtaken[look] = true
 						}
 					}
 				case m.what == goesOut:
-					looks[c] = noteLook(h, went)
+					calls[c] = noteLook(h, went)
 					for i := range settled {
 						candidates[c][i] = done[i] != nothingYet && !settled[i]
 					}
 				case m.what == arrives:
-					if lease == 0 && c < 2 && !taken {
+					if whose == nobodys && c < 2 {
 						last++
-						lease = last
+						lease, whose = last, ours
 					}
-					named[c] = lease
-				case m.what == answers && c < 2:
-					h.claimAnswered(uint64(c), named[c])
-					settled[c], known = true, max(known, named[c])
+					if own[c] = whose == ours; own[c] || c >= 2 {
+						named[c] = lease
+					}
 				case m.what == answers:
-					h.looked(went, looks[c].could, named[c])
-					h.forget(looks[c])
-					fresh[c] = !overtaken[c] && named[c] > known && (c == 3 || done[3] != answers)
-					for i := range settled {
-						settled[i] = settled[i] || done[i] != nothingYet && times[c] >= times[i]+margin
+					v := verdict{named: true, own: own[c], epoch: named[c]}
+					if !own[c] && whose == theirs {
+						v.holder = other
+					}
+					gone[c] = !own[c]
+					fresh[c] = c >= 2 && !overtaken[c] && own[c] && named[c] > known && (c == 3 || done[3] != answers)
+					h.learns(calls[c], try{number: uint64(c), went: went, knew: calls[c].knew}, v, c != 0 || done[1] == nothingYet)
+					if c < 2 {
+						settled[c] = true
+					} else {
+						h.forget(calls[c])
+						for i := range settled {
+							settled[i] = settled[i] || done[i] != nothingYet && times[c] >= times[i]+margin
+						}
 					}
 					known = max(known, named[c])
 				}
@@ -315,7 +345,7 @@ func TestNoOrderSettlesAClaimThatCanStillWin(t *testing.T) {
 				}
 				for c := range settled {
 					isOut := slices.ContainsFunc(h.out, func(t try) bool { return t.number == uint64(c) })
-					canWin := done[c] == goesOut || done[c] == arrives && named[c] == lease && lease > known
+					canWin := done[c] == goesOut || done[c] == arrives && own[c] && named[c] == lease && whose == ours && lease > known
 					switch {
 					case canWin && !isOut:
 						t.Fatalf("claim %d can still win and counts as settled after %v, sent and asked at %d", c, order[:i+1], times)
@@ -323,10 +353,17 @@ func TestNoOrderSettlesAClaimThatCanStillWin(t *testing.T) {
 						t.Fatalf("claim %d is settled and still looked for after %v, sent and asked at %d", c, order[:i+1], times)
 					}
 				}
+				isOver := known == 0
+				for c, call := range calls {
+					isOver = isOver || gone[c] && cmp.Or(named[c], call.knew) == known
+				}
+				if h.known.epoch != known || h.known.ended(known) != isOver || isOver && known != 0 && whose == ours && lease == known {
+					t.Fatalf("epoch %d is the highest that is known, and over %t, and the library knows %d, over %t, after %v, sent and asked at %d", known, isOver, h.known.epoch, h.known.over, order[:i+1], times)
+				}
 			}
 		}
-		var goOn func(order []move, done [4]step, lost bool)
-		goOn = func(order []move, done [4]step, lost bool) {
+		var goOn func(order []move, done [4]step, world int)
+		goOn = func(order []move, done [4]step, world int) {
 			if done == [4]step{answers, answers, answers, answers} {
 				play(order)
 				return
@@ -335,11 +372,15 @@ func TestNoOrderSettlesAClaimThatCanStillWin(t *testing.T) {
 			if len(order) > 0 {
 				last = order[len(order)-1]
 			}
-			if !lost {
+			turns := func(to int) { goOn(append(order[:len(order):len(order)], move{nothingYet, to}), done, to) }
+			if world == quiet {
 				if max(done[0], done[1]) >= arrives {
-					goOn(append(order[:len(order):len(order)], move{nothingYet, theLeasesAreLost}), done, true)
+					turns(theLeasesAreLost)
 				}
-				goOn(append(order[:len(order):len(order)], move{nothingYet, anotherTakesTheRole}), done, true)
+				turns(anotherTakesTheRole)
+			}
+			if world == anotherTakesTheRole {
+				turns(theOtherLetsItGo)
 			}
 			for c, at := range times {
 				if done[c] == answers || done[c] == nothingYet && slices.ContainsFunc([]int{0, 1, 2, 3}, func(o int) bool {
@@ -353,12 +394,179 @@ func TestNoOrderSettlesAClaimThatCanStillWin(t *testing.T) {
 				if next[c] != arrives && atTheService && !(last.what == arrives && (c == last.call || next[c] == goesOut && last.call < 2 && at >= times[last.call]+margin)) {
 					continue
 				}
-				goOn(append(order[:len(order):len(order)], move{next[c], c}), next, lost)
+				goOn(append(order[:len(order):len(order)], move{next[c], c}), next, world)
 			}
 		}
-		goOn(nil, [4]step{}, false)
+		goOn(nil, [4]step{}, quiet)
 	}
-	if t.Logf("%d orders", played); played < 20000 {
+	if t.Logf("%d orders", played); played < 60000 {
 		t.Error("these are not all")
+	}
+}
+
+func TestTheHostLastHearsOfTheHighestEpochThatAnAnswerNamed(t *testing.T) {
+	t.Parallel()
+	const second, third = "01a2a80a-e8ad-7241-9081-1218b905bbb0", "01a2a80a-e8ad-7241-9081-1218b905ccc0"
+	const first = uint64(5)
+	for _, sessions := range [][]string{{second, third}, {second, loneSession, third}, {loneSession, second, loneSession}} {
+		var raws [2][]([]byte)
+		for i, session := range sessions {
+			holder := &native.RoleLeaseHolder{Session: session, ClientInstanceID: "process-1", HolderState: native.HolderLive}
+			raws[0] = append(raws[0], leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: first + uint64(i), Holder: holder}))
+			claim := native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: holder}
+			if session == loneSession {
+				claim = native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: first + uint64(i)}
+			}
+			raw, err := native.EncodeRoleClaimAnswer(claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raws[1] = append(raws[1], raw)
+		}
+		most, played := 4, 0
+		if len(sessions) > 2 {
+			most = 3
+		}
+		play := func(order []move, kinds [4]int) {
+			h, start := loneHolder(), time.Now()
+			h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
+			var asked [4]*call
+			top, unnamed := -1, -1
+			for _, m := range order {
+				lease, claims := kinds[m.call]%len(sessions), kinds[m.call]/len(sessions)
+				if m.what == goesOut {
+					if lease < top {
+						return
+					}
+					c := h.newAsk(beside)
+					if claims == 1 {
+						c = h.newClaim(routine)
+					}
+					h.tries++
+					c.open, c.went, c.knew = h.tries, start.Add(time.Duration(m.call)*time.Second), h.known.epoch
+					asked[m.call] = c
+					continue
+				}
+				h.claimed(false)
+				h.claimDue, h.lossBy = false, start
+				c := asked[m.call]
+				c.wish = h.wish.number
+				isAnswered(h, c, c.open, raws[claims][lease], nil)
+				h.serveWish(start)
+				if claims == 1 && sessions[lease] != loneSession {
+					unnamed = max(unnamed, lease)
+				} else {
+					top = max(top, lease)
+				}
+			}
+			if top < unnamed {
+				return
+			}
+			played++
+			want := WordLost
+			if sessions[top] == loneSession {
+				want = WordHeld
+			}
+			if h.told != want || want == WordLost && h.loser.Session != sessions[top] || (want == WordHeld) != h.hasLease() {
+				t.Fatalf("the leases were of %q, and the answers to %v came in the order %v: the host last heard %q and of %s, want %q of %s", sessions, kinds, order, h.told, h.loser.Session, want, sessions[top])
+			}
+		}
+		var goOn func(order []move, done [4]step, kinds [4]int, n int)
+		goOn = func(order []move, done [4]step, kinds [4]int, n int) {
+			if len(order) == 2*n {
+				play(order, kinds)
+				return
+			}
+			for c := range n {
+				if done[c] == answers || done[c] == nothingYet && c > 0 && done[c-1] == nothingYet {
+					continue
+				}
+				next := done
+				next[c] = map[step]step{nothingYet: goesOut, goesOut: answers}[done[c]]
+				if next[c] == answers {
+					goOn(append(order[:len(order):len(order)], move{answers, c}), next, kinds, n)
+					continue
+				}
+				for kind := range 2 * len(sessions) {
+					kinds[c] = kind
+					goOn(append(order[:len(order):len(order)], move{goesOut, c}), next, kinds, n)
+				}
+			}
+		}
+		for n := 1; n <= most; n++ {
+			goOn(nil, [4]step{}, [4]int{}, n)
+		}
+		if t.Logf("%d orders of the leases of %q", played, sessions); played < 1000 {
+			t.Error("these are not all")
+		}
+	}
+}
+
+func TestAnEpochThatIsGoneStaysGoneHoweverOldTheQuestionIs(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	other := &native.RoleLeaseHolder{Session: "s2", ClientInstanceID: "p2", HolderState: native.HolderLive}
+	r := record{epoch: 9, holder: other, asked: now}
+	if r.takes(try{knew: 9, went: now.Add(-time.Second)}, verdict{named: true}) != overtaken || r.holder != other {
+		t.Errorf("an older question takes the holder's name from a later one: %+v", r)
+	}
+	if !r.ended(9) {
+		t.Error("an older question finds epoch 9 gone, and the role can still be held under it")
+	}
+	if r.takes(try{knew: 9, went: now.Add(time.Second)}, verdict{named: true, own: true, epoch: 9}); !r.ended(9) {
+		t.Error("a later answer that names epoch 9 brings it back")
+	}
+}
+
+func TestARefusalSpeaksOfTheHighestEpochThatWasKnownWhenItsClaimWent(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.s.ctx = t.Context()
+	h.link, _ = loneLink(h.s)
+	h.wanted, h.epoch, h.known = true, 9, record{epoch: 10, over: true, asked: now.Add(-time.Minute)}
+	h.asking = h.newClaim(routine)
+	h.send(h.asking, now)
+	if h.lastClaim.knew != 10 || h.known.takes(h.lastClaim, verdict{named: true}) != counts {
+		t.Errorf("the role had epoch 9 and another session has 10: the claim goes out with %d, and its refusal does not count for %+v", h.lastClaim.knew, h.known)
+	}
+	h.disconnected(true)
+}
+
+func TestAnAnswerThatAsksNothingOfTheLibraryStillSaysWhoHasTheRole(t *testing.T) {
+	t.Parallel()
+	other := &native.RoleLeaseHolder{Session: "01a2a80a-e8ad-7241-9081-1218b905bbb0", ClientInstanceID: "other", HolderState: native.HolderLive}
+	mine := &native.RoleLeaseHolder{Session: loneSession, ClientInstanceID: "process-1", HolderState: native.HolderLive}
+	claim := func(a native.RoleClaimAnswer) []byte {
+		raw, err := native.EncodeRoleClaimAnswer(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for name, run := range map[string]struct {
+		held  bool
+		claim bool
+		raw   []byte
+		want  record
+	}{
+		"a look that confirms the hold":       {held: true, raw: leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: mine}), want: record{epoch: 9}},
+		"a look that names the next holder":   {held: true, raw: leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 10, Holder: other}), want: record{epoch: 10, over: true, holder: other}},
+		"a claim that is not allowed":         {claim: true, raw: claim(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}), want: record{epoch: 9}},
+		"a look that is not allowed":          {raw: leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}), want: record{epoch: 9}},
+		"a claim of a role that nobody wants": {claim: true, raw: claim(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: other}), want: record{epoch: 9, over: true, holder: other}},
+	} {
+		h, now := loneHolder(), time.Now()
+		h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
+		h.wanted, h.held, h.epoch, h.known = run.held, run.held, 9, record{epoch: 9}
+		c := h.newAsk(routine)
+		if run.claim {
+			c = h.newClaim(routine)
+		}
+		c.open, c.went, c.knew = 1, now, 9
+		isAnswered(h, c, 1, run.raw, nil)
+		got := h.known
+		if got.asked = (time.Time{}); got.epoch != run.want.epoch || got.over != run.want.over || (got.holder == nil) != (run.want.holder == nil) || got.holder != nil && got.holder.Session != run.want.holder.Session {
+			t.Errorf("after %s the library knows %+v, want %+v", name, got, run.want)
+		}
 	}
 }

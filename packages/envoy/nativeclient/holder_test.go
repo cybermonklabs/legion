@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -115,6 +116,7 @@ func TestAPageTakenInAfterTheMailStoodStillIsDroppedWithItsConnection(t *testing
 	t.Parallel()
 	h := loneHolder()
 	h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+	h.known = record{epoch: 7}
 	h.row.flow()
 	h.row.stop()
 	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
@@ -207,17 +209,19 @@ func TestAPageOfOlderRightsStillEndsItsEpoch(t *testing.T) {
 			h, now := loneHolder(), time.Now()
 			h.wanted, h.held, h.owes = true, true, true
 			h.newEpoch(7)
+			h.known = record{epoch: 7}
 			h.link = &link{s: h.s}
 			h.s.changes = 1
 			c := h.newRead(now)
 			c.open, c.knew, c.went = 1, 7, now
 			h.reading = c
 			h.newEpoch(run.epoch)
+			h.known = record{epoch: run.epoch}
 			raw, err := native.EncodeRoleCatchupAnswer(run.answer)
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.answered(c, 1, raw, nil)
+			isAnswered(h, c, 1, raw, nil)
 			if h.hasLease() == run.ends || h.forbidden {
 				t.Errorf("a page of older rights says %s of epoch 7, and epoch %d is usable %t and the role forbidden %t, want it to end %t and never forbidden", run.answer.Result, run.epoch, h.hasLease(), h.forbidden, run.ends)
 			}
@@ -236,6 +240,7 @@ func TestAReceiptOfOlderRightsEndsNoEpoch(t *testing.T) {
 			h, now := loneHolder(), time.Now()
 			h.wanted, h.held, h.owes = true, true, true
 			h.newEpoch(7)
+			h.known = record{epoch: 7}
 			h.link = &link{s: h.s}
 			h.s.changes = 1
 			c := h.newEnd("one", 1, nil)
@@ -245,7 +250,7 @@ func TestAReceiptOfOlderRightsEndsNoEpoch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.answered(c, 1, raw, nil)
+			isAnswered(h, c, 1, raw, nil)
 			if !h.hasLease() || h.ends["one"] == nil {
 				t.Errorf("a receipt of older rights is answered %s, and the epoch is usable %t and the receipt still owed %t, want both", result, h.hasLease(), h.ends["one"] != nil)
 			}
@@ -257,6 +262,7 @@ func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
+	h.known = record{epoch: 7}
 	h.row.flow()
 	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
@@ -332,6 +338,7 @@ func TestTheNextPageWaitsUntilTheHostHasTheLastCopy(t *testing.T) {
 			t.Parallel()
 			h := loneHolder()
 			h.held, h.epoch, h.readWanted = true, 7, true
+			h.known = record{epoch: 7}
 			h.row.flow()
 			h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 			_, started, given, _ := h.row.next()
@@ -369,6 +376,7 @@ func TestACopyOfAnOlderReadingHoldsUpNoNewOne(t *testing.T) {
 		return []*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}
 	}
 	h.held, h.epoch, h.readWanted = true, 7, true
+	h.known = record{epoch: 7}
 	h.row.flow()
 	h.row.add(one(), 1, false)
 	_, started, given, _ := h.row.next()
@@ -420,11 +428,13 @@ func TestTheAnswerToAnOldReleaseLeavesTheNewOne(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
+	h.known = record{epoch: 7}
 	h.release(now)
 	old := h.nextAsk(now)
 	h.asking = old
+	h.known = record{epoch: 8}
 	h.giveUp(8, now)
-	old.react(verdict{do: settled})
+	old.react(verdict{do: settled}, counts)
 	if !h.releasing || !h.held || h.epoch != 8 {
 		t.Errorf("after the answer for epoch 7 a release is owed %t, and the role is held %t under epoch %d, want both for 8", h.releasing, h.held, h.epoch)
 	}
@@ -433,6 +443,7 @@ func TestTheAnswerToAnOldReleaseLeavesTheNewOne(t *testing.T) {
 func TestALeaseThatIsFoundAgainGivesTheHostNoMoreTime(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
+	h.known = record{epoch: 7}
 	h.finds(7, now)
 	by := h.releaseBy
 	if !h.releasing || !by.After(now) {
@@ -442,6 +453,7 @@ func TestALeaseThatIsFoundAgainGivesTheHostNoMoreTime(t *testing.T) {
 		epoch uint64
 		want  time.Time
 	}{{7, by}, {8, by.Add(time.Second)}} {
+		h.known = record{epoch: run.epoch}
 		if h.finds(run.epoch, now.Add(time.Second)); !h.releaseBy.Equal(run.want) {
 			t.Errorf("a second later the lease is found under epoch %d, and its release waits until %s, want %s", run.epoch, h.releaseBy, run.want)
 		}
@@ -454,6 +466,7 @@ func TestTheReceiptsOfADeadEpochLookOnce(t *testing.T) {
 	l, sent := loneLink(h.s)
 	h.link, h.s.ctx = l, t.Context()
 	h.wanted, h.held, h.owes, h.epoch = true, true, true, 8
+	h.known = record{epoch: 8}
 	superseded, err := native.EncodeRoleEndAnswer(native.RoleEndAnswer{Result: native.RoleEndResultSuperseded})
 	if err != nil {
 		t.Fatal(err)
@@ -464,13 +477,13 @@ func TestTheReceiptsOfADeadEpochLookOnce(t *testing.T) {
 		h.ends[id].open, h.ends[id].went = uint64(i+1), now
 		receipts = append(receipts, h.ends[id])
 	}
-	h.answered(receipts[0], 1, superseded, nil)
+	isAnswered(h, receipts[0], 1, superseded, nil)
 	h.step()
 	by := h.lossBy
 	if !slices.Equal(*sent, []string{native.RoleCallVerbRead}) || by.IsZero() {
 		t.Fatalf("after the first receipt is superseded %v go out, and the loss is told by %s, want one look", *sent, by)
 	}
-	h.answered(receipts[1], 2, superseded, nil)
+	isAnswered(h, receipts[1], 2, superseded, nil)
 	h.step()
 	if !slices.Equal(*sent, []string{native.RoleCallVerbRead}) || !h.lossBy.Equal(by) {
 		t.Errorf("after the second receipt of the same epoch %v have gone out, and the loss is told by %s, want the one look and %s", *sent, h.lossBy, by)
@@ -481,6 +494,7 @@ func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
+	h.known = record{epoch: 7}
 	h.row.flow()
 	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
@@ -514,6 +528,7 @@ func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
+	h.known = record{epoch: 7}
 	h.row.flow()
 	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
@@ -538,7 +553,7 @@ func TestAnOlderAnswerLeavesTheClaimOfTheWishAsItIs(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, the claim is out %t", name, out), func(t *testing.T) {
 				t.Parallel()
 				h := loneHolder()
-				h.dead, h.lastAgain = 3, time.Now()
+				h.known, h.lastAgain = record{epoch: 3, over: true}, time.Now()
 				older := &call{verb: native.RoleCallVerbClaim, wish: h.wish.number}
 				h.claimed(false)
 				if out {
@@ -625,7 +640,13 @@ func TestALookAtALeaseThatWasHandedBack(t *testing.T) {
 			t.Parallel()
 			h := loneHolder()
 			h.wanted, h.held, h.owes, h.epoch = true, true, true, 8
-			h.decided(&call{verb: native.RoleCallVerbRead, why: beside}, verdict{do: claimSoftly, epoch: seen})
+			h.known = record{epoch: 8}
+			h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
+			look := h.newAsk(beside)
+			look.open, look.went, look.knew = 1, time.Now(), 8
+			isAnswered(h, look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: seen, Holder: &native.RoleLeaseHolder{
+				Session: loneSession, ClientInstanceID: "process-1", HolderState: native.HolderLive, HandedBack: true,
+			}}), nil)
 			if h.hasLease() == (seen == 8) {
 				t.Errorf("the session holds the epoch 8 %t after the look", h.hasLease())
 			}
@@ -641,12 +662,13 @@ func TestANewerEpochEndsTheReleaseOfTheOneBefore(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
 	h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+	h.known = record{epoch: 7}
 	h.release(now)
-	h.hold(9, now)
+	holds(h, 9, now)
 	if h.releasing || !h.hasLease() || h.epoch != 9 {
 		t.Errorf("a release is owed %t, and the session holds the epoch %d %t, want a whole hold of 9", h.releasing, h.epoch, h.hasLease())
 	}
-	h.decided(&call{verb: native.RoleCallVerbClaim, why: renewal}, verdict{do: hold, epoch: 8})
+	h.decided(&call{verb: native.RoleCallVerbClaim, why: renewal}, verdict{do: hold, epoch: 8}, counts)
 	if !h.hasLease() || h.epoch != 9 {
 		t.Errorf("after an older claim is answered the session holds the epoch %d %t, want 9", h.epoch, h.hasLease())
 	}
@@ -654,35 +676,48 @@ func TestANewerEpochEndsTheReleaseOfTheOneBefore(t *testing.T) {
 
 func TestARefusalThatIsLate(t *testing.T) {
 	t.Parallel()
+	names := func(h *holder, age time.Duration, holder *native.RoleLeaseHolder) {
+		h.known.takes(try{went: time.Now().Add(-age), knew: h.known.epoch}, verdict{named: true, holder: holder})
+	}
 	other := &native.RoleLeaseHolder{Session: "s3", ClientInstanceID: "p3", HolderState: "live"}
 	for name, run := range map[string]struct {
-		do     reaction
-		before func(h *holder)
-		claims bool
-		lost   bool
+		session string
+		before  func(h *holder)
+		claims  bool
+		looks   bool
+		lost    bool
 	}{
-		"nobody has the role":                       {do: lose, claims: true},
-		"nobody has it, and it was pending":         {do: pend, claims: true},
-		"another session has it":                    {do: lose, before: func(h *holder) { h.sees(time.Now(), 0, other) }, lost: true},
-		"an older look named nobody":                {do: lose, before: func(h *holder) { h.sees(time.Now(), 0, other); h.sees(time.Now().Add(-time.Second), 0, nil) }, lost: true},
-		"the host has asked again":                  {do: lose, before: func(h *holder) { h.newWish(wish{open: true}) }},
-		"the session has the lease":                 {do: lose, before: func(h *holder) { h.held, h.epoch = true, 8 }},
-		"the program ends":                          {do: lose, before: func(h *holder) { h.ending = true }},
-		"a look waits for a claim without an epoch": {do: lose, before: func(h *holder) { h.wish.blind = true }, claims: true},
+		"nobody has the role":                       {claims: true},
+		"nobody has it, and it was pending":         {session: "s1", claims: true},
+		"another session has it":                    {before: func(h *holder) { names(h, 0, other) }, lost: true},
+		"an older look named nobody":                {before: func(h *holder) { names(h, 0, other); names(h, time.Second, nil) }, lost: true},
+		"the host has asked again":                  {before: func(h *holder) { h.newWish(wish{open: true, force: true}) }},
+		"the session has the lease":                 {before: func(h *holder) { h.held, h.epoch, h.known = true, 8, record{epoch: 8} }},
+		"the program ends":                          {before: func(h *holder) { h.newWish(wish{}); h.ending = true }},
+		"a look waits for a claim without an epoch": {before: func(h *holder) { h.wish.blind = true }, looks: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := loneHolder()
+			h.s.cfg.Session, h.s.cfg.ClientInstanceID = "s1", "p1"
 			h.claimed(false)
 			c := h.nextAsk(time.Now())
-			c.went = time.Now().Add(-3 * time.Second)
-			h.sees(time.Now().Add(-2*time.Second), 0, nil)
+			c.open, c.went = 1, time.Now().Add(-3*time.Second)
+			names(h, 2*time.Second, nil)
 			if run.before != nil {
 				run.before(h)
 			}
-			h.decided(c, verdict{do: run.do, holder: &native.RoleLeaseHolder{Session: "s2", ClientInstanceID: "p2", HolderState: "live"}})
-			if h.claimDue != run.claims || h.wish.blind {
-				t.Errorf("one more claim is due %t, want %t; a look for a blind claim waits %t", h.claimDue, run.claims, h.wish.blind)
+			raw, err := native.EncodeRoleClaimAnswer(native.RoleClaimAnswer{
+				Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther,
+				Holder: &native.RoleLeaseHolder{Session: cmp.Or(run.session, "s2"), ClientInstanceID: "p2", HolderState: "live"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			isAnswered(h, c, 1, raw, nil)
+			h.serveWish(time.Now())
+			if h.claimDue != run.claims || h.wish.blind != run.looks || h.wish.open != (run.claims || run.looks || name == "the host has asked again") {
+				t.Errorf("one more claim is due %t, want %t; a look goes for the wish %t, want %t; the wish is open %t", h.claimDue, run.claims, h.wish.blind, run.looks, h.wish.open)
 			}
 			if told := h.told == WordLost; told != run.lost || run.lost && h.loser.Session != "s3" || h.told == WordPending {
 				t.Errorf("the host hears %q by %q, want a loss %t", h.told, h.loser.Session, run.lost)
@@ -691,31 +726,101 @@ func TestARefusalThatIsLate(t *testing.T) {
 	}
 }
 
+func TestAnOvertakenRefusalInTheSessionsOwnNameLeavesANewerHold(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
+	h.claimed(false)
+	holds(h, 8, now)
+	h.wish.open = true
+	c := h.newClaim(routine)
+	h.asking, c.open, c.went = c, 1, now.Add(-time.Second)
+	h.lastClaim.number = 1
+	raw, err := native.EncodeRoleClaimAnswer(native.RoleClaimAnswer{
+		Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther,
+		Holder: &native.RoleLeaseHolder{Session: loneSession, ClientInstanceID: "process-1", HolderState: native.HolderLive},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	isAnswered(h, c, 1, raw, nil)
+	h.serveWish(now)
+	if !h.hasLease() || h.epoch != 8 || h.claimDue || h.wish.open {
+		t.Errorf("the session holds the epoch %d %t, a claim is due %t, and the wish is open %t, want the hold of 8 and nothing more", h.epoch, h.hasLease(), h.claimDue, h.wish.open)
+	}
+}
+
+func TestAnOpenWishEndsOnlyOnceItsOwnClaimIsAnswered(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		set           func(*holder, time.Time)
+		claims, isEnd bool
+	}{
+		"nothing serves it": {set: func(*holder, time.Time) {}, claims: true},
+		"another session has the role, and its claim has no answer yet": {set: func(h *holder, now time.Time) {
+			h.known = record{epoch: 8, over: true, holder: &native.RoleLeaseHolder{Session: "s3", ClientInstanceID: "p3"}, asked: now}
+		}, claims: true},
+		"another session has the role, and its claim was refused": {set: func(h *holder, now time.Time) {
+			h.known = record{epoch: 8, over: true, holder: &native.RoleLeaseHolder{Session: "s3", ClientInstanceID: "p3"}, asked: now}
+			h.wish.answered = true
+		}, isEnd: true},
+		"the session holds the role, and its claim was refused": {set: func(h *holder, _ time.Time) {
+			h.held, h.epoch, h.known, h.wish.answered = true, 8, record{epoch: 8}, true
+		}, isEnd: true},
+		"the session is the last known holder, and its epoch is over": {set: func(h *holder, now time.Time) {
+			h.epoch, h.known = 8, record{epoch: 8, over: true, holder: &native.RoleLeaseHolder{Session: loneSession, ClientInstanceID: "process-1"}, asked: now}
+		}, claims: true},
+		"the service told its claim to wait": {set: func(h *holder, now time.Time) {
+			h.asking = h.newClaim(routine)
+			h.asking.went, h.asking.paused, h.asking.at = now, true, now.Add(30*time.Minute)
+		}},
+		"its claim waits for its turn": {set: func(h *holder, now time.Time) { h.claimSoon(now.Add(time.Minute), routine) }},
+		"a release has no answer yet": {set: func(h *holder, now time.Time) {
+			h.held, h.epoch, h.known = true, 8, record{epoch: 8}
+			h.release(now)
+			h.asking = h.newRelease()
+			h.asking.open, h.asking.went, h.asking.at = 1, now.Add(-6*time.Second), now.Add(time.Minute)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			l, sent := loneLink(h.s)
+			h.link, h.s.ctx = l, t.Context()
+			h.claimed(false)
+			h.claimDue = false
+			run.set(h, now)
+			h.step()
+			if got := slices.Contains(*sent, native.RoleCallVerbClaim); got != run.claims || h.wish.open == run.isEnd {
+				t.Errorf("%v go out, and the wish is open %t, want a claim %t and the wish at its end %t", *sent, h.wish.open, run.claims, run.isEnd)
+			}
+			h.disconnected(true)
+		})
+	}
+}
+
 func TestAnEpochIsOverWhereverTheRoleGoes(t *testing.T) {
 	t.Parallel()
 	for name, ends := range map[string]func(*holder){
 		"another process of the session has the role": func(h *holder) {
-			h.decided(&call{verb: native.RoleCallVerbRead, why: beside}, verdict{do: pend})
+			h.decided(&call{verb: native.RoleCallVerbRead, why: beside}, verdict{do: pend}, counts)
 		},
 		"a look before a claim by force finds no lease": func(h *holder) {
 			h.claimed(true)
 			look := h.nextAsk(time.Now())
-			look.knew = h.epoch
+			look.open, look.knew = 1, h.epoch
 			raw, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultNoLease})
 			if err != nil {
 				panic(err)
 			}
-			v, err := look.read(raw)
-			if err != nil {
-				panic(err)
-			}
-			look.react(v)
+			isAnswered(h, look, 1, raw, nil)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := loneHolder()
 			h.wanted, h.held, h.owes, h.epoch = true, true, true, 8
+			h.known = record{epoch: 8}
 			ends(h)
 			h.released(native.RoleReleaseModeRelease)
 			if h.releasing {
@@ -734,6 +839,7 @@ func TestAnEpochThatArrivesAfterNotAllowedGoesBackAtOnce(t *testing.T) {
 		t.Fatal("the host gets no message")
 	}
 	h.forbidden = true
+	h.known = record{epoch: 9}
 	h.giveUp(9, now)
 	if c := h.nextAsk(now); c == nil || c.verb != native.RoleCallVerbRelease || c.epoch != 9 {
 		t.Errorf("beside a call that the host has open the next call is %+v, want the release of 9", c)
@@ -783,6 +889,15 @@ func loneLink(s *Session) (l *link, sent *[]string) {
 	return &link{s: s, conn: sendOnly{sent: sent}, rights: Rights{Context: loneContext}}, sent
 }
 
+func holds(h *holder, epoch uint64, now time.Time) {
+	h.known.takes(try{went: now}, verdict{named: true, own: true, epoch: epoch})
+	h.hold(epoch, now)
+}
+
+func isAnswered(h *holder, c *call, number uint64, raw []byte, err error) {
+	h.answered(c, try{number: number, went: c.went, knew: c.knew, link: h.link}, raw, err)
+}
+
 func TestAClaimGoesOutOnlyBeforeTheEndBegins(t *testing.T) {
 	t.Parallel()
 	ends := func(s *Session) {
@@ -823,14 +938,16 @@ func TestAReceiptGoesOutOnlyBeforeAnotherHolderIsNamed(t *testing.T) {
 			h.link = l
 			h.s.ctx = t.Context()
 			h.held, h.owes, h.epoch = true, true, 8
+			h.known = record{epoch: 8}
 			look := h.newAsk(routine)
 			look.open, look.went, look.knew, look.at = 1, now, 8, now.Add(time.Minute)
 			h.asking = look
 			h.end(loneContext, 1, nil, now)
 			answer := func() {
-				h.answered(look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: &native.RoleLeaseHolder{
+				isAnswered(h, look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: &native.RoleLeaseHolder{
 					Session: "01a2a80a-e8ad-7241-9081-1218b905bbb0", ClientInstanceID: "p", HolderState: "live",
 				}}), nil)
+
 			}
 			var want []string
 			if first == "the receipt goes out" {
@@ -868,13 +985,14 @@ func TestAnOlderAnswerEndsNoNewerEpoch(t *testing.T) {
 				t.Parallel()
 				h, now := loneHolder(), time.Now()
 				h.wanted, h.held, h.owes, h.epoch = true, true, true, 8
+				h.known.epoch = 8
 				if why == beforeForce {
 					h.newWish(wish{open: true, force: true})
 				}
 				look := h.newAsk(why)
 				look.open, look.went, look.knew = 1, now, run.knew
 				h.asking = look
-				h.answered(look, 1, leaseRead(t, run.answer), nil)
+				isAnswered(h, look, 1, leaseRead(t, run.answer), nil)
 				if h.hasLease() == run.ends {
 					t.Errorf("the session holds the epoch 8 %t after the answer", h.hasLease())
 				}
@@ -888,9 +1006,11 @@ func TestTheReleaseOfANewerEpochWaitsForNoOlderOne(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.ending, h.endSince, h.endUntil = true, now, now.Add(time.Second)
 	h.held, h.epoch = true, 1
+	h.known = record{epoch: 1}
 	h.release(now)
 	h.asking = h.newRelease()
 	h.asking.open, h.asking.went = 1, now
+	h.known = record{epoch: 2}
 	h.finds(2, now)
 	if c := h.nextAsk(now); !h.mayAsk() || c == nil || c.verb != native.RoleCallVerbRelease || c.epoch != 2 {
 		t.Errorf("a call may go %t, and the next one is %+v, want the release of 2", h.mayAsk(), c)
@@ -919,6 +1039,7 @@ func TestALookGoesBesideAReleaseThatWaits(t *testing.T) {
 		h, now := loneHolder(), time.Now()
 		h.link = &link{s: h.s}
 		h.held, h.epoch, h.lastClaim.went = true, 1, now
+		h.known = record{epoch: 1}
 		h.release(now)
 		h.asking = h.newRelease()
 		h.asking.at = now.Add(30 * time.Minute)
@@ -939,18 +1060,18 @@ func TestAnAnswerUnderReplacedRightsCountsForNothing(t *testing.T) {
 	look := h.newAsk(atEnd)
 	look.open, look.went = 2, now
 	h.s.changes = 1
-	h.answered(look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
+	isAnswered(h, look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
 	if len(h.out) != 1 {
 		t.Error("a claim is settled by an answer that came after the rights had changed")
 	}
 	h.s.changes = 0
-	h.answered(look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
+	isAnswered(h, look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
 	if len(h.out) != 0 {
 		t.Error("a claim is not settled by an answer under the present rights")
 	}
 }
 
-func TestAnOlderLookNamesNoHolder(t *testing.T) {
+func TestAnOlderLookNamesAHigherEpochAfterALaterRefusal(t *testing.T) {
 	t.Parallel()
 	holder := func(session string) *native.RoleLeaseHolder {
 		return &native.RoleLeaseHolder{Session: session, ClientInstanceID: "p", HolderState: "live"}
@@ -966,10 +1087,10 @@ func TestAnOlderLookNamesNoHolder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.answered(claim, 1, raw, nil)
-		h.answered(look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: holder(second), HolderEpoch: 5}), nil)
-		if h.told != WordLost || h.loser.Session != third {
-			t.Errorf("the session ends %t: the host has heard %s of %s in the end, want the loss to %s", ending, h.told, h.loser.Session, third)
+		isAnswered(h, claim, 1, raw, nil)
+		isAnswered(h, look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: holder(second), HolderEpoch: 5}), nil)
+		if h.told != WordLost || h.loser.Session != second {
+			t.Errorf("the session ends %t: the host has heard %s of %s in the end, want the loss to %s", ending, h.told, h.loser.Session, second)
 		}
 	}
 }
@@ -980,6 +1101,7 @@ func TestARenewalWaitsForTheReadBeforeAClaimByForce(t *testing.T) {
 		h, now := loneHolder(), time.Now()
 		h.link = &link{s: h.s}
 		h.wanted, h.held, h.epoch, h.rightsAt = true, true, 7, now.Add(-time.Minute)
+		h.known = record{epoch: 7}
 		h.claimed(true)
 		h.asking = h.newAsk(beforeForce)
 		h.asking.open, h.asking.went = 1, now.Add(-age)
@@ -998,6 +1120,7 @@ func TestANewReadRetiresTheReadFromBeforeTwoReleases(t *testing.T) {
 	h.link, _ = loneLink(h.s)
 	h.wanted, h.held, h.owes = true, true, true
 	h.newEpoch(7)
+	h.known = record{epoch: 7}
 	old := h.newRead(now)
 	old.open, old.went, old.at = 100, now, now.Add(time.Minute)
 	h.reading = old
@@ -1010,12 +1133,12 @@ func TestANewReadRetiresTheReadFromBeforeTwoReleases(t *testing.T) {
 		t.Fatal("the renewed hold starts no new read")
 	}
 	h.released(native.RoleReleaseModeRelease)
-	h.hold(8, now)
+	holds(h, 8, now)
 	raw, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.answered(old, 100, raw, nil)
+	isAnswered(h, old, 100, raw, nil)
 	if !h.hasLease() || h.epoch != 8 {
 		t.Error("the read from before both releases ends the newer hold")
 	}
@@ -1029,6 +1152,7 @@ func TestTheReadAfterALossCancelsTheEarlierLook(t *testing.T) {
 	h.s.ctx = t.Context()
 	h.link, _ = loneLink(h.s)
 	h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+	h.known = record{epoch: 7}
 	old := h.newAsk(beside)
 	ctx, cancel := context.WithCancel(t.Context())
 	old.open, old.went, old.at, old.cancel = 1, now.Add(-time.Second), now.Add(time.Minute), cancel
@@ -1041,9 +1165,10 @@ func TestTheReadAfterALossCancelsTheEarlierLook(t *testing.T) {
 	if ctx.Err() == nil {
 		t.Error("the earlier look remains open beside the read after the loss")
 	}
-	h.answered(old, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8, Holder: &native.RoleLeaseHolder{
+	isAnswered(h, old, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8, Holder: &native.RoleLeaseHolder{
 		Session: "01a2a80a-e8ad-7241-9081-1218b905bbb0", ClientInstanceID: "p", HolderState: native.HolderLive,
 	}}), nil)
+
 	if h.told == WordLost {
 		t.Error("the look from before the loss tells the host who holds the role")
 	}
@@ -1066,22 +1191,24 @@ func TestALateLossNamesANewHolderAndEndsAnOlderHold(t *testing.T) {
 		h.lost(nil)
 		if run.held {
 			h.claimed(false)
-			h.hold(9, now)
+			holds(h, 9, now)
 		}
 		if run.overtaken {
 			later := h.newAsk(beside)
 			later.open, later.went, later.knew = 2, now.Add(-time.Second), 9
 			h.looks = append(h.looks, later)
-			h.answered(later, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: &native.RoleLeaseHolder{
+			isAnswered(h, later, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: &native.RoleLeaseHolder{
 				Session: h.s.cfg.Session, ClientInstanceID: h.s.cfg.ClientInstanceID, HolderState: native.HolderLive,
 			}}), nil)
+
 			if !h.hasLease() {
 				t.Fatal("a look that names the own hold ends it")
 			}
 		}
-		h.answered(look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 10, Holder: &native.RoleLeaseHolder{
+		isAnswered(h, look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 10, Holder: &native.RoleLeaseHolder{
 			Session: second, ClientInstanceID: "second", HolderState: native.HolderLive,
 		}}), nil)
+
 		if run.held {
 			if h.hasLease() || h.told != WordLost || h.loser.Session != second {
 				t.Errorf("the newer named holder leaves an older hold, overtaken %t: held %t, word %s, holder %s", run.overtaken, h.hasLease(), h.told, h.loser.Session)
@@ -1089,6 +1216,57 @@ func TestALateLossNamesANewHolderAndEndsAnOlderHold(t *testing.T) {
 		} else if h.told != WordLost || h.loser.Session != second {
 			t.Errorf("the late name leaves the host with %s by %s, want lost by %s", h.told, h.loser.Session, second)
 		}
+	}
+}
+
+func TestAnOlderLookNamesTheHolderOfAHigherEpochWhateverWasSaidSince(t *testing.T) {
+	t.Parallel()
+	const first, second = "01a2a80a-e8ad-7241-9081-1218b905bbb0", "01a2a80a-e8ad-7241-9081-1218b905ccc0"
+	theirs := func(session string) *native.RoleLeaseHolder {
+		return &native.RoleLeaseHolder{Session: session, ClientInstanceID: "theirs", HolderState: native.HolderLive}
+	}
+	claims := func(t *testing.T, h *holder, went time.Time, a native.RoleClaimAnswer) {
+		t.Helper()
+		raw, err := native.EncodeRoleClaimAnswer(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := h.newClaim(routine)
+		h.tries++
+		c.open, c.went, h.asking = h.tries, went, c
+		isAnswered(h, c, c.open, raw, nil)
+	}
+	for name, since := range map[string]func(*testing.T, *holder, time.Time){
+		"a claim is refused": func(t *testing.T, h *holder, went time.Time) {
+			claims(t, h, went, native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: theirs(first)})
+		},
+		"a look finds no lease": func(t *testing.T, h *holder, went time.Time) {
+			look := h.newAsk(beside)
+			h.tries++
+			look.open, look.went = h.tries, went
+			h.looks = append(h.looks, look)
+			isAnswered(h, look, look.open, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			h.wanted = true
+			late := h.newAsk(afterLoss)
+			h.tries++
+			late.open, late.went = h.tries, now.Add(-20*time.Second)
+			h.losing = late
+			since(t, h, now.Add(-10*time.Second))
+			h.wanted = true
+			claims(t, h, now.Add(-5*time.Second), native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: 9})
+			if !h.hasLease() || h.epoch != 9 {
+				t.Fatalf("after the claim the role is held %t with epoch %d, want 9", h.hasLease(), h.epoch)
+			}
+			isAnswered(h, late, late.open, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 10, Holder: theirs(second)}), nil)
+			if h.hasLease() || h.told != WordLost || h.loser.Session != second {
+				t.Errorf("after the first look names epoch 10 the role is held %t, and the host has last heard %q and of %s, want it lost to %s", h.hasLease(), h.told, h.loser.Session, second)
+			}
+		})
 	}
 }
 
@@ -1100,9 +1278,10 @@ func TestAnOlderLookNamesNoOlderHolder(t *testing.T) {
 		h.tries++
 		look.open, look.went = h.tries, asked
 		h.looks = append(h.looks, look)
-		h.answered(look, look.open, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: epoch, Holder: &native.RoleLeaseHolder{
+		isAnswered(h, look, look.open, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: epoch, Holder: &native.RoleLeaseHolder{
 			Session: session, ClientInstanceID: "theirs", HolderState: native.HolderLive,
 		}}), nil)
+
 	}
 	const first, second, third = "01a2a80a-e8ad-7241-9081-1218b905bbb0", "01a2a80a-e8ad-7241-9081-1218b905ccc0", "01a2a80a-e8ad-7241-9081-1218b905ddd0"
 	h.wanted = true
@@ -1127,6 +1306,7 @@ func TestAHeartbeatReadsBesideARenewalThatWaits(t *testing.T) {
 	l, sent := loneLink(h.s)
 	h.link = l
 	h.wanted, h.held, h.epoch, h.rightsAt = true, true, 7, now.Add(-time.Minute)
+	h.known = record{epoch: 7}
 	h.claimed(false)
 	h.asking = h.nextAsk(now)
 	h.asking.open, h.asking.went = 1, now
@@ -1145,15 +1325,17 @@ func TestALateLookThatNamesANewEpochEstablishesTheWholeHold(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
 	h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+	h.known = record{epoch: 7}
 	h.superseded(now.Add(-6 * time.Second))
 	look := h.newAsk(afterLoss)
 	look.open, look.went, look.knew = 1, now.Add(-6*time.Second), 7
 	h.losing = look
 	h.claimed(false)
 	h.lost(nil)
-	h.answered(look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8, Holder: &native.RoleLeaseHolder{
+	isAnswered(h, look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8, Holder: &native.RoleLeaseHolder{
 		Session: loneSession, ClientInstanceID: "process-1", HolderState: native.HolderLive,
 	}}), nil)
+
 	if !h.hasLease() || h.epoch != 8 {
 		t.Errorf("the late look names our epoch 8, but the whole hold is missing: held %t, epoch %d", h.hasLease(), h.epoch)
 	}
@@ -1203,9 +1385,10 @@ func TestTheEndDoesNotAdoptALeaseThatWasHandedBack(t *testing.T) {
 	look := h.newAsk(atEnd)
 	look.open, look.went = 2, now.Add(time.Millisecond)
 	h.looks = []*call{look}
-	h.answered(look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8, Holder: &native.RoleLeaseHolder{
+	isAnswered(h, look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8, Holder: &native.RoleLeaseHolder{
 		Session: loneSession, ClientInstanceID: "process-1", HolderState: native.HolderLive, HandedBack: true,
 	}}), nil)
+
 	if h.hasLease() {
 		t.Error("the ending adopts the epoch that was handed back")
 	}
@@ -1217,10 +1400,12 @@ func TestAnEndingReceiptFindsItsOwnLeaseWithoutALossTimer(t *testing.T) {
 	h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
 	h.wanted, h.held, h.owes = true, true, true
 	h.newEpoch(7)
+	h.known = record{epoch: 7}
 	h.ending, h.endSince, h.endUntil = true, now, now.Add(time.Minute)
 	h.s.ctx = t.Context()
 	h.s.finished, h.s.roles, h.s.allDone = map[*holder]bool{}, map[Role]*holder{h.role: h}, make(chan struct{})
 	h.superseded(now.Add(-6 * time.Second))
+	h.known = record{epoch: 8}
 	h.finds(8, now)
 	h.step()
 	for word, _, _, _ := h.row.next(); word != nil; word, _, _, _ = h.row.next() {
@@ -1237,6 +1422,7 @@ func TestALateLookAfterAnUnnamedLossStartsNoNewWish(t *testing.T) {
 		h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
 		h.wanted, h.held, h.owes = true, true, true
 		h.newEpoch(7)
+		h.known = record{epoch: 7}
 		h.superseded(now.Add(-6 * time.Second))
 		look := h.newAsk(afterLoss)
 		look.open, look.went, look.knew = 1, now.Add(-6*time.Second), 7
@@ -1248,7 +1434,7 @@ func TestALateLookAfterAnUnnamedLossStartsNoNewWish(t *testing.T) {
 				Session: "01a2a80a-e8ad-7241-9081-1218b905bbb0", ClientInstanceID: "other", HolderState: native.HolderLive,
 			}}
 		}
-		h.answered(look, 1, leaseRead(t, answer), nil)
+		isAnswered(h, look, 1, leaseRead(t, answer), nil)
 		if h.wanted || h.claimDue || h.told != WordLost || h.loser != (native.RoleLeaseHolder{}) {
 			t.Errorf("the late answer names a holder %t: wanted %t, claim due %t, word %s by %+v", names, h.wanted, h.claimDue, h.told, h.loser)
 		}
@@ -1265,20 +1451,22 @@ func TestALateLookOfAnOlderEpochChangesNoNewHold(t *testing.T) {
 		h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
 		h.wanted, h.held, h.owes = true, true, true
 		h.newEpoch(7)
+		h.known = record{epoch: 7}
 		h.superseded(now.Add(-6 * time.Second))
 		look := h.newAsk(afterLoss)
 		look.open, look.went, look.knew = 1, now.Add(-6*time.Second), 7
 		h.losing = look
 		h.lost(nil)
 		h.claimed(false)
-		h.hold(9, now)
+		holds(h, 9, now)
 		who := "01a2a80a-e8ad-7241-9081-1218b905bbb0"
 		if own {
 			who = loneSession
 		}
-		h.answered(look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8, Holder: &native.RoleLeaseHolder{
+		isAnswered(h, look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8, Holder: &native.RoleLeaseHolder{
 			Session: who, ClientInstanceID: "process-1", HolderState: native.HolderLive,
 		}}), nil)
+
 		if !h.hasLease() || h.epoch != 9 || h.told != WordHeld {
 			t.Errorf("the late older lease is ours %t: held %t, epoch %d, word %s", own, h.hasLease(), h.epoch, h.told)
 		}
@@ -1292,13 +1480,15 @@ func TestALateLookUnderReplacedRightsChangesNoHold(t *testing.T) {
 	h.s.cfg.Session, h.s.cfg.ClientInstanceID = loneSession, "process-1"
 	h.wanted, h.held, h.owes = true, true, true
 	h.newEpoch(9)
+	h.known = record{epoch: 9}
 	look := h.newAsk(afterLoss)
 	look.open, look.went, look.knew = 1, now.Add(-6*time.Second), 7
 	h.losing = look
 	h.s.changes = 1
-	h.answered(look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 10, Holder: &native.RoleLeaseHolder{
+	isAnswered(h, look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 10, Holder: &native.RoleLeaseHolder{
 		Session: "01a2a80a-e8ad-7241-9081-1218b905bbb0", ClientInstanceID: "other", HolderState: native.HolderLive,
 	}}), nil)
+
 	if !h.hasLease() || h.epoch != 9 || h.told != "" {
 		t.Errorf("the replaced-rights answer changes the hold: held %t, epoch %d, word %s", h.hasLease(), h.epoch, h.told)
 	}
@@ -1326,8 +1516,10 @@ func TestANewEpochGetsItsReceiptsBeforeAnOverdueRelease(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes = true, true
 	h.newEpoch(1)
+	h.known = record{epoch: 1}
 	h.wanted, h.releasing, h.releaseBy = false, true, now.Add(-time.Second)
 	h.end(loneContext, 1, nil, now)
+	h.known = record{epoch: 2}
 	h.giveUp(2, now)
 	if c := h.nextAsk(now); c != nil {
 		t.Errorf("the new epoch schedules %s before its first receipt has an answer", c.verb)
@@ -1342,13 +1534,14 @@ func TestAHigherHolderlessEpochEndsTheOldLeaseButKeepsWhatIsOwed(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.wanted, h.ending = true, true, true, true
 	h.newEpoch(1)
+	h.known = record{epoch: 1}
 	h.out = []try{{number: 2, went: now}}
 	h.end(loneContext, 1, nil, now)
 	c := h.newAsk(atEnd)
 	c.open, c.went, c.knew = 1, now.Add(time.Millisecond), 1
-	h.answered(c, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 2}), nil)
-	if h.hasLease() || h.dead < 1 {
-		t.Errorf("holderless epoch 2 leaves epoch %d usable with dead epoch %d", h.epoch, h.dead)
+	isAnswered(h, c, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 2}), nil)
+	if h.hasLease() || !h.known.ended(1) {
+		t.Errorf("holderless epoch 2 leaves epoch %d usable with record %+v", h.epoch, h.known)
 	}
 	if len(h.ends) != 1 || !h.owes {
 		t.Error("the holderless epoch drops what is owed")
@@ -1371,10 +1564,10 @@ func TestAnAlreadyOpenReadCannotShortenANewlyNamedPause(t *testing.T) {
 		second.open, second.went = 2, now.Add(time.Second)
 		h.looks = []*call{first, second}
 		time.Sleep(1100 * time.Millisecond)
-		h.answered(first, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 60000}), nil)
+		isAnswered(h, first, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 60000}), nil)
 		until := h.pauses[native.RoleCallVerbRead].until
 		time.Sleep(100 * time.Millisecond)
-		h.answered(second, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
+		isAnswered(h, second, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
 		if got := h.nextLook(); got.Before(until) {
 			t.Errorf("an already-open read shortens the named wait: next %s, named %s", got.Sub(now), until.Sub(now))
 		}
@@ -1394,7 +1587,7 @@ func TestAnUnansweredEndingLookIsNeverSentTwice(t *testing.T) {
 	h.send(c, now)
 	c.cancel()
 	h.s.work.Wait()
-	h.answered(c, c.open, nil, ErrNoAnswer)
+	isAnswered(h, c, c.open, nil, ErrNoAnswer)
 	h.send(c, now.Add(7*time.Second))
 	if !slices.Equal(*sent, []string{native.RoleCallVerbRead}) {
 		t.Errorf("the same ending look sends %v after its missing answer, want one read", *sent)
@@ -1416,7 +1609,9 @@ func TestALateAnswerToAClaimSettlesItUnderThePresentRightsAlone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.answeredLate(c, h.out[0], h.link, raw, nil)
+		sent := h.out[0]
+		sent.link = h.link
+		h.answered(c, sent, raw, nil)
 	}
 	h.s.changes = 1
 	answers(native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: 9})
@@ -1444,5 +1639,26 @@ func TestAClaimWithoutAnAnswerIsToldWhileTheNextOneWaits(t *testing.T) {
 	h.step()
 	if h.lastCall.verb != native.RoleCallVerbClaim || h.lastCall.answer != "none" || h.asking.open != 0 {
 		t.Fatalf("the last call is %q, answered %q, and the claim is open %t; want a claim without an answer", h.lastCall.verb, h.lastCall.answer, h.asking.open != 0)
+	}
+}
+
+func TestALateAnswerFromAConnectionThatIsGoneCountsForNothing(t *testing.T) {
+	t.Parallel()
+	for _, changes := range []int{0, 1} {
+		h, now := loneHolder(), time.Now()
+		h.claimed(false)
+		c := h.newClaim(routine)
+		h.out = []try{{number: 1, went: now, link: &link{s: h.s}}, {number: 2, went: now.Add(5 * time.Second)}}
+		h.s.changes = changes
+		h.link = &link{s: h.s, change: changes}
+		c.open, h.asking = 2, c
+		raw, err := native.EncodeRoleClaimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: 9})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.answered(c, h.out[0], raw, nil)
+		if got := numbers(h.out); h.held || !slices.Equal(got, []uint64{1, 2}) {
+			t.Errorf("the rights have changed %d times, and after an answer from the connection before the role is held %t, and the claims %d can win, want no hold and both", changes, h.held, got)
+		}
 	}
 }
