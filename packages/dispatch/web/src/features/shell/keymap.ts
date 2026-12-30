@@ -268,9 +268,10 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
+  const panel = target.closest(IN_PANEL);
   if (
     takesText(target) ||
-    target.closest(IN_PANEL) !== null ||
+    (panel !== null && panel.getAttribute("aria-modal") !== "true") ||
     document.querySelector(WAITING_PANEL) !== null
   ) {
     return true;
