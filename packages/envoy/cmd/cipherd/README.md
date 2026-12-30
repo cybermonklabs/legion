@@ -49,7 +49,7 @@ The receiver's own settings and credential choices are in `packages/envoy/cmd/in
 The `broker-wake/-/*=<account>` kind admits a broker account to publish only `notifications.envoy.brokerwake.*` and receive acknowledgements under `_INBOX_envoy._broker_wake`.
 It takes no machine ID and only the scope `*`, and multiple broker accounts can each have an entry.
 Without an entry, the auth service admits no broker wake user.
-At the containment step the user sits alone in store-less `BROKER_WAKE`, importing only its wake lane from `JETSTREAM`.
+At the layout step `session`, once `BROKER_NATS_OWN_ACCOUNT_KINDS` names `broker-wake`, the user sits alone in store-less `BROKER_WAKE`, importing only its wake lane from `$G`.
 Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
 
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
@@ -64,6 +64,9 @@ webhook-listener, dispatch and edge-listener entry's machine id in `BROKER_NATS_
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 With the auth service off, it reads neither list.
+`BROKER_NATS_OWN_ACCOUNT_KINDS` names the kinds that sit in accounts of their own at a hub with the layout step `session`, with a space between them, and `session` for every session.
+Without it each client stays in the hub's global account, and a word that is no such kind stops the start.
+The start record names its value as `own_account_kinds`.
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
 Render both variables before deploying a release that requires them; an older release ignores them.

@@ -217,7 +217,7 @@ func textOf(faults *[]error, where string, raw any, form string, valid func(stri
 }
 
 var (
-	accountForm = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	accountForm = regexp.MustCompile(`^(\$G|[A-Z][A-Z0-9_]*)$`)
 	subjectForm = regexp.MustCompile(`^((\*|[^\p{Cc}\pZ.*>]+)\.)*(\*|>|[^\p{Cc}\pZ.*>]+)$`)
 	placeholder = regexp.MustCompile(`(^|\.)\$[0-9+-]|\{\{`)
 )

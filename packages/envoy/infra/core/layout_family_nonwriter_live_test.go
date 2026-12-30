@@ -15,14 +15,15 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
-type clientsGrant struct {
+type programGrant struct {
 	name        string
+	account     string
 	identities  []string
 	allow, deny []string
 	connect     func(t *testing.T) *rigClient
 }
 
-func (g clientsGrant) admits(subject string) bool {
+func (g programGrant) admits(subject string) bool {
 	matches := func(pattern string) bool { return natsserver.SubjectMatchesFilter(subject, pattern) }
 	return slices.ContainsFunc(g.allow, matches) && !slices.ContainsFunc(g.deny, matches)
 }
@@ -51,7 +52,7 @@ func listenerFamily(identity string) bool {
 	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener
 }
 
-func requireListenerExposure(t *testing.T, family string, g clientsGrant, subject string) {
+func requireListenerExposure(t *testing.T, family string, g programGrant, subject string) {
 	t.Helper()
 	require.True(t, slices.ContainsFunc(g.identities, listenerFamily), "%s reaches %s, which only the listener family's grants reach with no deny", g.name, family)
 	require.True(t, g.admits(subject), "%s's grant refuses %s: drive the family as every other", g.name, subject)
@@ -111,16 +112,16 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	return grant
 }
 
-func clientsGrants(t *testing.T, r *stepRig, step natslayout.Step) []clientsGrant {
+func programGrants(t *testing.T, r *stepRig, step natslayout.Step) []programGrant {
 	t.Helper()
-	var grants []clientsGrant
+	var grants []programGrant
 	for _, u := range r.hub.auth.Users {
 		identities, ok := rigStaticIdentities[u.Name]
 		if !ok {
 			continue
 		}
 		name, seed := u.Name, r.hub.seeds[u.Name]
-		grants = append(grants, clientsGrant{name: name, identities: identities, allow: u.Publish.Allow, deny: u.Publish.Deny, connect: func(t *testing.T) *rigClient {
+		grants = append(grants, programGrant{name: name, account: natslayout.GlobalAccount, identities: identities, allow: u.Publish.Allow, deny: u.Publish.Deny, connect: func(t *testing.T) *rigClient {
 			if name == rigSessions {
 				return mustConnect(t, r.s.url, name)
 			}
@@ -128,22 +129,12 @@ func clientsGrants(t *testing.T, r *stepRig, step natslayout.Step) []clientsGran
 		}})
 	}
 	for _, p := range reviewed.Placements(string(step)) {
-		if p.Account != natslayout.ClientsAccount || p.Kind == natslayout.KindStatic {
+		if p.Account != natslayout.ClientsAccount || p.Kind == natsgrant.KindCatchupAnswer {
 			continue
 		}
 		kind := p.Kind
-		if kind == natslayout.KindSession {
-			grant, err := natsgrant.Session("non-writer")
-			require.NoError(t, err)
-			grants = append(grants, clientsGrant{name: "callout-session", allow: grant.Publish, deny: grant.PublishDeny, connect: func(t *testing.T) *rigClient {
-				c, err := r.callout.sessionClient(t, r.s.url, "non-writer")
-				require.NoError(t, err, "the session was refused")
-				return c
-			}})
-			continue
-		}
 		grant := calloutGrant(t, kind)
-		grants = append(grants, clientsGrant{name: "callout-" + kind, identities: calloutIdentities[kind], allow: grant.Publish, deny: grant.PublishDeny, connect: func(t *testing.T) *rigClient {
+		grants = append(grants, programGrant{name: "callout-" + kind, account: p.Account, identities: calloutIdentities[kind], allow: grant.Publish, deny: grant.PublishDeny, connect: func(t *testing.T) *rigClient {
 			c, err := service(t, r.s.url, kind, "", "")
 			require.NoError(t, err, "the callout refused %s", kind)
 			return c
@@ -176,16 +167,16 @@ func familyName(pattern string) string {
 	return strings.Join(tokens, "-")
 }
 
-// A non-writer in CLIENTS is refused a family that a CLIENTS writer publishes by its own grant, at
-// each step: the family crosses from CLIENTS and an import belongs to the whole account, so the
-// layout cannot refuse it there. With the notification stream in its holder, for each family that
-// crosses from CLIENTS by the reviewed rows (writerSubjects), each grant the render or natsgrant builds
-// for an identity that sits in CLIENTS and writes no part of the family (clientsGrants: the rig's
-// static users, Dispatch's, the daemon's and the session user's among them, and each kind the
-// reviewed placements put in CLIENTS, a session among them, under natsgrant's grant of it), whose
-// publish allow meets the family, publishes an instance of where they meet: the server sends its
-// permissions violation and the stream's message count stays. The twin: a writer of the family in
-// CLIENTS publishes the same subject and the stream stores it. Dispatch's grant, its static user's
+// A non-writer is refused a family that a writer beside it publishes by its own grant, at each
+// step: in $G it stands beside the store, and from CLIENTS the family crosses and an import belongs
+// to the whole account, so the layout can refuse it in neither. With the notification stream in its
+// holder, for each family that crosses from CLIENTS by the reviewed rows (writerSubjects), each
+// grant the render or natsgrant builds for an identity that writes no part of the family
+// (programGrants: the rig's static users in $G, Dispatch's, the daemon's and the session user's
+// among them, and each kind the reviewed placements put in CLIENTS, under natsgrant's grant of it),
+// whose publish allow meets the family, publishes an instance of where they meet: the server sends
+// its permissions violation and the stream's message count stays. The twin: a writer of the family
+// in the same account publishes the same subject and the stream stores it. Dispatch's grant, its static user's
 // and the callout's, reaches such a family, notifications.envoy.resume.>, through its
 // notifications.> allow, and its deny refuses it. The listener family's grants reach one such
 // family with no deny of it, the github_rate lane (listenerExposedFamilies), as they reach it with
@@ -193,8 +184,8 @@ func familyName(pattern string) string {
 // cross from CLIENTS - the kept lane's expiry, role, for and cursor families, the takeover lane,
 // both exception families and a project's wake lane - need no row: Dispatch, the listener and the
 // webhook listener write each of them, the host's and the listener host's users are the
-// listener's, and no other grant in CLIENTS reaches them, since the session pattern's and a
-// session's publish only reply inboxes and agent stream frames, the daemon's only its JetStream
+// listener's, and no other of these grants reaches them, since the session pattern's
+// publish only reply inboxes and agent stream frames, the daemon's only its JetStream
 // calls and the github_rate lane it writes, the edge listener's only the lanes it writes, and
 // every other kind's only JetStream calls and its own inbox. A family a CLIENTS writer
 // publishes that no crossing carries from CLIENTS (notifications.envoy.deliver.>,
@@ -204,7 +195,7 @@ func familyName(pattern string) string {
 // (notifications.legion.*.input.v1.>), which no crossing carries from CLIENTS either, has no row,
 // since no grant of the tree denies it: Dispatch's and the listener's notifications.> allow reach
 // it, and only the layout refuses its CLIENTS publish.
-func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
+func TestANonWriterIsRefusedByItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -213,11 +204,11 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 			r := startStepRig(t, step, nil, "", added...)
 			side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 			notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
-			grants := clientsGrants(t, r, step)
+			grants := programGrants(t, r, step)
 			conns := map[string]*rigClient{}
 			for _, g := range grants {
 				conns[g.name] = g.connect(t)
-				require.Equal(t, natslayout.ClientsAccount, r.s.account(t, conns[g.name].Conn), g.name)
+				require.Equal(t, g.account, r.s.account(t, conns[g.name].Conn), g.name)
 			}
 			rows, exposed := 0, 0
 			for _, f := range reviewed.Families() {
@@ -225,7 +216,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 					continue
 				}
 				exposure := slices.Contains(listenerExposedFamilies, f.Pattern)
-				writes := func(g clientsGrant) bool {
+				writes := func(g programGrant) bool {
 					return slices.ContainsFunc(g.identities, func(identity string) bool { return slices.Contains(f.Writers, identity) })
 				}
 				for _, g := range grants {
@@ -239,7 +230,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 							continue
 						}
 						rows++
-						writer := slices.IndexFunc(grants, func(w clientsGrant) bool { return writes(w) && w.admits(subject) })
+						writer := slices.IndexFunc(grants, func(w programGrant) bool { return w.account == g.account && writes(w) && w.admits(subject) })
 						t.Run(familyName(f.Pattern)+"/"+g.name, func(t *testing.T) {
 							require.True(t, bus.StreamCaptures(subject), "the notification stream does not capture %s", subject)
 							before := streamMsgs(t, notifications)
@@ -247,14 +238,14 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 								require.Equal(t, before, streamMsgs(t, notifications), "%s's publish of %s was stored", g.name, subject)
 							})
 							t.Run("twin", func(t *testing.T) {
-								require.GreaterOrEqual(t, writer, 0, "no writer of %s in CLIENTS publishes %s", f.Pattern, subject)
+								require.GreaterOrEqual(t, writer, 0, "no writer of %s in %s publishes %s", f.Pattern, g.account, subject)
 								requireStored(t, conns[grants[writer].name].Conn, notifications, subject)
 							})
 						})
 					}
 				}
 			}
-			require.NotZero(t, rows, "no grant of a non-writer in CLIENTS reaches a family a CLIENTS writer publishes")
+			require.NotZero(t, rows, "no grant of a non-writer reaches a family a CLIENTS writer publishes")
 			require.NotZero(t, exposed, "no listener grant reaches a family of listenerExposedFamilies: drop it from the list")
 		})
 	}

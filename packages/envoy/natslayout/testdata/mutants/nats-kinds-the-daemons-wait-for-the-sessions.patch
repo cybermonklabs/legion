@@ -1,0 +1,14 @@
+# nats-kinds-the-daemons-wait-for-the-sessions: the setting may not name the daemons before the sessions, though they depend on nobody.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/changed_kinds_daemon
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -46,7 +46,7 @@
+ 		}
+ 		k.names = append(k.names, word)
+ 	}
+-	for _, sender := range append([]string{natsgrant.KindDispatch}, listenerKinds...) {
++	for _, sender := range append([]string{natsgrant.KindDispatch, natsgrant.KindDaemon}, listenerKinds...) {
+ 		if k.Has(sender) && !k.Has(KindSession) {
+ 			return Kinds{}, fmt.Errorf("natslayout: %s names %s without %s, which has to change over first: it would hear nothing more of what %s sends", KindsVariable, sender, KindSession, sender)
+ 		}
