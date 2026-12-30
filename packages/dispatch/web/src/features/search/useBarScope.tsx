@@ -28,7 +28,7 @@ export interface BarScope {
   readonly context: { path: string; project: string; issue: string; block: string };
 }
 
-export function useBarScope(query: string): BarScope {
+export function useBarScope(): BarScope {
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
   const [pageProject] = useState(() =>
@@ -70,7 +70,7 @@ export function useBarScope(query: string): BarScope {
         setScopeLevel("block");
         return true;
       }
-      if (event.key === "Backspace" && query === "" && canWiden) {
+      if (event.key === "Backspace" && event.currentTarget.value === "" && canWiden) {
         setScopeLevel("project");
         return true;
       }

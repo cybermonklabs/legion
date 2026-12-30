@@ -280,7 +280,7 @@ export function PendingWritesIndicator(): ReactNode {
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
+                      {conflict === undefined && !notHeld && row.draftOnly === undefined ? (
                         <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>

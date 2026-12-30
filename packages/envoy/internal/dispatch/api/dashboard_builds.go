@@ -2,14 +2,16 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
@@ -18,7 +20,7 @@ var dashboardEntryChunk = regexp.MustCompile(contracts.DashboardEntryChunkPatter
 
 const pageBuildMaxBytes = 256
 
-const buildRetiredAfter = time.Hour
+const buildRetiredAfter = 10 * time.Minute
 
 type dashboardBuilds struct {
 	Serving string   `json:"serving"`
@@ -50,30 +52,89 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s *server) retiredBuild(ctx context.Context, build string) (live string, retired bool, err error) {
-	if len(build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(build) {
-		return "", false, nil
+type buildRetirement struct {
+	entry     string
+	retired   bool
+	available bool
+}
+
+func isDashboardEntry(build string) bool {
+	return len(build) <= pageBuildMaxBytes && dashboardEntryChunk.MatchString(build)
+}
+
+func (s *server) retiredBuild(ctx context.Context, build string) (buildRetirement, error) {
+	if !isDashboardEntry(build) {
+		return buildRetirement{available: true}, nil
 	}
-	builds, err := processes.LiveDashboardBuilds(ctx, s.Deps.Store.Pool)
-	if err != nil || len(builds) != 1 {
-		return "", false, err
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return buildRetirement{}, nil
 	}
-	err = s.Deps.Store.Pool.QueryRow(ctx, `
-		select b.entry,
-			b.entry <> '' and b.entry <> $2
-			and b.first_started_at < now() - make_interval(secs => $3)
-			and not exists (
-				select 1 from dashboard_builds o
-				where o.build <> b.build
-				  and greatest(o.last_started_at, o.last_live_at) >= now() - make_interval(secs => $3))
-			and not exists (
-				select 1 from server_processes p
-				where p.dashboard_build <> b.build and p.dashboard_build <> ''
-				  and p.heartbeat_at >= now() - make_interval(secs => $3))
-		from dashboard_builds b
-		where b.build = $1`, builds[0], build, buildRetiredAfter.Seconds()).Scan(&live, &retired)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+	var verdict buildRetirement
+	err := s.Deps.Store.Pool.QueryRow(ctx, `
+		with live as (
+			select count(distinct dashboard_build) as builds, min(dashboard_build) as build
+			from server_processes
+			where heartbeat_at > now() - make_interval(secs => $3) and dashboard_build <> ''
+		)
+		select coalesce(b.entry, ''),
+			coalesce(b.entry <> '' and b.entry <> $1 and greatest(
+				b.first_started_at,
+				(select max(o.last_live_at) from dashboard_builds o where o.build <> b.build),
+				(select max(p.heartbeat_at) from server_processes p
+				 where p.dashboard_build <> b.build and p.dashboard_build <> '')
+			) <= now() - make_interval(secs => $2), false),
+			live.builds > 1 or coalesce(b.entry <> '', false)
+		from live
+		left join dashboard_builds b on live.builds = 1 and live.build = b.build`,
+		build, buildRetiredAfter.Seconds(), processes.LiveWindow.Seconds(),
+	).Scan(&verdict.entry, &verdict.retired, &verdict.available)
+	return verdict, err
+}
+
+type retiredPageVerdictKey struct{}
+
+func writeBuildRetired(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	core.WriteError(w, r, apicode.BuildRetired, "this page runs a version of Dispatch that is retired: reload it to receive updates")
+}
+
+func checksPageRetirement(route core.ApiRoute) bool {
+	return route.Method == http.MethodPost &&
+		(route.Pattern == "/api/v1/issues/{key}/messages" ||
+			route.Pattern == "/api/v2/issues/{key}/search-intake")
+}
+
+func (s *server) refuseRetiredPage(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		build := r.Header.Get(contracts.DispatchWebBuildHeader)
+		if route.AllowRetiredComposer && (len(r.Header.Values(contracts.DispatchWebBuildHeader)) != 1 ||
+			strings.ContainsAny(build, ",?# \t") ||
+			slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchIssueComposerMessageSource})) {
+			next(w, r)
+			return
+		}
+		if !isDashboardEntry(build) || build == s.Deps.DashboardEntry {
+			next(w, r)
+			return
+		}
+		retired, checked := r.Context().Value(retiredPageVerdictKey{}).(bool)
+		if !checked {
+			verdict, err := s.retiredBuild(r.Context(), build)
+			if err != nil {
+				s.Log().Warn("dispatch: could not read whether a request's page build is retired", "error", err)
+			}
+			if err != nil || !verdict.available {
+				w.Header().Set("Cache-Control", "no-store")
+				core.WriteError(w, r, apicode.DatabaseUnavailable, "the serving dashboard build could not be verified: retry this request")
+				return
+			}
+			retired = verdict.retired
+			r = r.WithContext(context.WithValue(r.Context(), retiredPageVerdictKey{}, retired))
+		}
+		if retired {
+			writeBuildRetired(w, r)
+			return
+		}
+		next(w, r)
 	}
-	return live, retired, err
 }

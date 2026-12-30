@@ -35,6 +35,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
 		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"AllowRetiredComposer": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",

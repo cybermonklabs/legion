@@ -80,6 +80,7 @@
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
+      "DATABASE_UNAVAILABLE": 503,
       "DEPLOYS_ONLY_TOKEN": 403,
       "INTERNAL": 500,
       "INVALID_LIMIT": 400,

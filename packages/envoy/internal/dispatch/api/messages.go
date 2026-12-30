@@ -100,7 +100,7 @@ func (s *server) confirmSearchIntakeDestination(ctx context.Context, tx pgx.Tx, 
 	if err := lockNewIssueSettings(ctx, tx); err != nil {
 		return err
 	}
-	set, err := s.configuredNewIssue(ctx, tx)
+	set, err := s.ConfiguredNewIssue(ctx, tx)
 	if err != nil {
 		return err
 	}

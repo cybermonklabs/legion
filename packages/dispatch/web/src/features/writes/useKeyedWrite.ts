@@ -21,6 +21,7 @@ import {
 
 import {
   apiErrorMessage,
+  isBuildRetired,
   NETWORK_ERROR_MESSAGE,
   type WriteBounds,
   type WriteMethod,
@@ -363,6 +364,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     ...options,
     mutationFn: (press) => {
       const { key, unseen, variables } = press;
+      const stopped = writes
+        .picked({ pressedKey: key })
+        .find((row) => isStoppedRow(row) && !row.claimed);
       setUnanswered(undefined);
       const spec = {
         detail: (detail === undefined ? null : detail(variables)) as D,
@@ -382,19 +386,13 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         rereads: rereads?.(variables),
         stored,
         subject: subject?.(variables),
+        takesPlaceOf: stopped?.id,
         unseen,
       } as const;
-      const replaceStoppedRow = () => {
-        const stopped = writes
-          .picked({ pressedKey: key })
-          .find((row) => isStoppedRow(row) && !row.claimed);
-        if (stopped !== undefined) writes.supersede(stopped.id);
-      };
       let started: Promise<TData | null>;
       if (request !== undefined) {
         const builtRequest = request(variables);
         const builtTarget = target(variables);
-        replaceStoppedRow();
         started = writes.run({
           ...spec,
           request: builtRequest,
@@ -403,7 +401,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         });
       } else {
         const builtMethod = methodOf(variables);
-        replaceStoppedRow();
         started = writes.run({
           ...spec,
           method: builtMethod,
@@ -762,7 +759,10 @@ export function useSubjectWrites<TData>({
             const onKeptRefusal = onKeptErrorRef.current;
             if (outcome.kind === "landed") {
               onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write, body);
-            } else if (outcome.kind === "refused" && outcome.refusal instanceof SendStoppedError) {
+            } else if (
+              outcome.kind === "refused" &&
+              (outcome.refusal instanceof SendStoppedError || isBuildRetired(outcome.refusal))
+            ) {
               alertedKeptRef.current = outcome.write.id;
               setAlertedKeptId(outcome.write.id);
             } else if (outcome.kind === "refused" && retriesRef.current === undefined) {

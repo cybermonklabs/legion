@@ -7,6 +7,7 @@ import {
   ApiError,
   busyRetryAfterMs,
   goesUnderKey,
+  isBuildRetired,
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
@@ -112,7 +113,12 @@ export class WriteDiscardedError extends Error {
 }
 
 export function retriesUnderItsKey(refusal: Error | undefined): boolean {
-  return refusal instanceof SendStoppedError && !(refusal instanceof SendAnewError);
+  return (
+    (refusal !== undefined &&
+      isBuildRetired(refusal) &&
+      unseenBefore.get(refusal) === "under-key") ||
+    (refusal instanceof SendStoppedError && !(refusal instanceof SendAnewError))
+  );
 }
 
 export type Unseen = "elsewhere" | "under-key";
@@ -279,6 +285,7 @@ export interface KeyedWriteOptions {
   readonly goneIsDone?: boolean;
   readonly leftOpen?: (unseen: Unseen) => void;
   readonly login?: string;
+  readonly once?: boolean;
   readonly planned?: WriteRequest;
   readonly refused?: () => void;
   readonly sent?: (request: WriteRequest) => void;
@@ -344,6 +351,7 @@ export async function writeUnderKey<T>(
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
           key,
           login,
+          once: options.once,
           progress: options.uploading,
           sent: told,
         });
@@ -378,8 +386,8 @@ export async function writeUnderKey<T>(
         } else {
           unauthorizedWhileSignedIn = false;
         }
-        failed?.();
-        if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) {
+        if (options.once !== true) failed?.();
+        if (options.once === true || !(await pause(wait.ms, wait.wakes, signal, ownRoute))) {
           const stopped = new SendStoppedError();
           if (answered && unseen === undefined) stopped.cause = error;
           throw endingOf(stopped, unseen);

@@ -6,6 +6,7 @@ import {
   ApiError,
   api,
   goesUnderKey,
+  isBuildRetired,
   removedEvenIfGone,
   type WriteBounds,
   type WriteMethod,
@@ -31,8 +32,10 @@ import {
   endingOf,
   KEYED_SEND_ATTEMPT_MS,
   type RetryWords,
+  refusedByDispatch,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
+  SendInterruptedError,
   SendStoppedError,
   type Unseen,
   unseenUnderANewKey,
@@ -62,7 +65,12 @@ export type WriteState =
   | { readonly status: "queued" }
   | { readonly status: "sending" }
   | { readonly status: "late"; readonly stopping: boolean }
-  | { readonly status: "refused"; readonly refusal: Error; readonly claimed: boolean }
+  | {
+      readonly status: "refused";
+      readonly refusal: Error;
+      readonly claimed: boolean;
+      readonly draftOnly?: string;
+    }
   | { readonly status: "made"; readonly answer: unknown };
 
 export interface WriteBase<D = unknown> {
@@ -79,6 +87,7 @@ export interface WriteBase<D = unknown> {
   readonly target: string | undefined;
   readonly issue: string | undefined;
   readonly pressedAt: number;
+  readonly draftPressedAt?: number;
   readonly joined: number;
   readonly sent: boolean;
   readonly uploaded: number | undefined;
@@ -102,6 +111,7 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { stored, subject, target, unseen, uploaded } = write;
   return {
     detail,
+    draftPressedAt: write.draftPressedAt,
     id,
     issue,
     joined,
@@ -195,6 +205,7 @@ export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | un
 
 export function writeDraft(write: Write): string | undefined {
   if (write.status !== "refused") return undefined;
+  if (write.draftOnly !== undefined) return write.draftOnly;
   const kind = kinds.get(write.kind);
   if (!isConflict(write.refusal) && kind?.recoverInIndicator?.(write.detail) !== true) {
     return undefined;
@@ -215,6 +226,58 @@ export const plainWrite = defineWriteKind<null>({
   name: "write",
 });
 
+function isAutomaticSearchMessage({
+  detail,
+  kind,
+  label,
+  presentation,
+  request,
+}: KeptWrite): boolean {
+  if (request?.method !== "POST") return false;
+  if (/^\/api\/v2\/issues\/[^/]+\/search-intake$/.test(request.path)) return true;
+  if (kind !== plainWrite.name || detail !== null || presentation !== "indicator") return false;
+  const issue = /^\/api\/v1\/issues\/([^/]+)\/messages$/.exec(request.path)?.[1];
+  return issue !== undefined && label === `The first message on ${issue}`;
+}
+
+function savedSearchWords({
+  detail,
+  issue,
+  kind,
+  label,
+  presentation,
+}: Pick<KeptWrite, "detail" | "issue" | "kind" | "label" | "presentation">): string | undefined {
+  if (
+    kind !== plainWrite.name ||
+    detail !== null ||
+    presentation !== "indicator" ||
+    issue == null
+  ) {
+    return undefined;
+  }
+  const suffix = `” to the agent on ${issue}`;
+  return label.startsWith("“") && label.endsWith(suffix)
+    ? label.slice(1, -suffix.length)
+    : undefined;
+}
+
+const BODY_AUTO_REPLAY_MS = SEND_DEADLINE_MS;
+const REPLAY_CLOCK_ORIGIN = performance.timeOrigin;
+
+function replayClock(): number {
+  return REPLAY_CLOCK_ORIGIN + performance.now();
+}
+
+function replaysRetiredSend(request: Pick<WriteRequest, "method" | "path"> | null): boolean {
+  return (
+    request?.method === "POST" &&
+    (request.path === "/api/v1/broadcasts" ||
+      /^\/api\/v1\/(?:agents\/[^/]+\/messages|issues\/[^/]+\/(?:messages|comments))$/.test(
+        request.path
+      ))
+  );
+}
+
 export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
   WriteShown &
   (
@@ -232,12 +295,26 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
 
 type InlineRefusal = boolean | ((refusal: Error) => boolean | "claim");
 
+interface WriteRecovery {
+  readonly draftPressedAt?: number;
+  readonly onRefusedLabelKept?: () => void;
+  /** Called once the complete request is recoverable, so the previous draft can be removed. */
+  readonly onRequestKept?: () => void;
+  /** Return true only if a durable copy replaced this definitively refused request. */
+  readonly keepRefusedDraft: (refusal: Error) => boolean;
+}
+
 type WriteShown =
   | {
       readonly presentation: "quiet";
       readonly endsAfterMs?: number;
+      readonly recovery?: never;
     }
-  | { readonly presentation: Exclude<Presentation, "quiet">; readonly endsAfterMs?: undefined };
+  | {
+      readonly presentation: Exclude<Presentation, "quiet">;
+      readonly endsAfterMs?: undefined;
+      readonly recovery?: WriteRecovery;
+    };
 
 interface WriteSpecBase<D, K> {
   readonly kind: WriteKind<D, K>;
@@ -255,7 +332,7 @@ interface WriteSpecBase<D, K> {
   readonly endsWithSession?: boolean;
   readonly keyed?: false;
   readonly stored?: false;
-  readonly takesPlaceOf?: number;
+  readonly takesPlaceOf?: number | readonly number[];
   readonly press?: WritePress;
   readonly unseen?: Unseen;
 }
@@ -373,7 +450,8 @@ interface Keeping {
 
 interface Entry {
   write: Write;
-  attempt: Attempt<unknown>;
+  attempt: Attempt<unknown> | undefined;
+  replaySince: number | undefined;
   request: WriteRequest | null;
   stop: AbortController;
   readonly file: File | undefined;
@@ -391,8 +469,13 @@ interface Entry {
   outdated: boolean;
   takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
   replaces: readonly string[];
+  singleReplay?: boolean;
+  stagedFor?: string;
   readonly endsWithSession: boolean;
   readonly inline: InlineRefusal;
+  readonly keepRefusedDraft?: WriteRecovery["keepRefusedDraft"];
+  onRefusedLabelKept?: () => void;
+  onRequestKept?: () => void;
   out: boolean;
 }
 
@@ -514,7 +597,14 @@ export class Writes {
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
-    const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
+    const chosen =
+      typeof spec.takesPlaceOf === "number" ? [spec.takesPlaceOf] : (spec.takesPlaceOf ?? []);
+    const sameKey = this.picked({ key }).find(
+      (row) => row.login === login && row.status === "refused"
+    );
+    const replaces = (sameKey === undefined ? chosen : [...chosen, sameKey.id]).flatMap((id) =>
+      this.#handOver(id)
+    );
     if (spec.endsWithSession === true && login !== undefined) {
       this.#signingOut.add(login);
       this.#holdWritesOf(login);
@@ -531,6 +621,9 @@ export class Writes {
       follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
       held: false,
       inline: spec.inline ?? false,
+      keepRefusedDraft: spec.recovery?.keepRefusedDraft,
+      onRefusedLabelKept: spec.recovery?.onRefusedLabelKept,
+      onRequestKept: spec.recovery?.onRequestKept,
       keeping: undefined,
       out: false,
       outdated: false,
@@ -538,6 +631,7 @@ export class Writes {
       refreshesUnanswered: spec.refreshesUnanswered,
       rereads: spec.rereads,
       replaces,
+      replaySince: replayClock(),
       request: request ?? null,
       stop: new AbortController(),
       stored: spec.stored,
@@ -546,6 +640,7 @@ export class Writes {
       unkept: false,
       write: {
         detail: spec.detail,
+        draftPressedAt: spec.recovery?.draftPressedAt,
         id: this.#nextId(),
         issue: spec.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
@@ -597,35 +692,70 @@ export class Writes {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
+    if (entry.attempt === undefined) return;
     if (isConflict(entry.write.refusal)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
     }
+    if (entry.stagedFor !== undefined) {
+      const old = entry.stagedFor;
+      this.#kept.releaseForRetry(old);
+      if (
+        this.#kept.hasSavedRequest(old) !== false ||
+        !this.#kept.promoteStagedRetry(entry.write.key, old)
+      ) {
+        return;
+      }
+      entry.stagedFor = undefined;
+      this.#retryUnder(entry, entry.write.key, entry.write.sent, pressed);
+      return;
+    }
     const old = entry.write.key;
     const { refusal } = entry.write;
-    if (!anew && retriesUnderItsKey(refusal)) {
+    const search = savedSearchWords(entry.write) !== undefined;
+    if (
+      !anew &&
+      (retriesUnderItsKey(refusal) || (search && refusal instanceof ApiError && refusal.beforeKey))
+    ) {
       this.#retryUnder(entry, old, entry.write.sent, pressed);
       return;
     }
+    if (search && !this.#kept.disableReplay(old)) return;
     const key = newSendKey();
+    if (search && this.#kept.hasSavedRequest(old) !== false) {
+      const replacement: Entry = {
+        ...entry,
+        replaces: [...entry.replaces, old],
+        write: { ...entry.write, unseen: unseenUnderANewKey(refusal) },
+      };
+      this.#retryUnder(replacement, key, false, pressed, old);
+      return;
+    }
+    entry.replaces = [...entry.replaces, old];
     entry.write = { ...entry.write, unseen: unseenUnderANewKey(refusal) };
     const { file } = entry;
     const { login } = entry.write;
     if (file !== undefined && login !== undefined) {
       this.#keepFile(entry, key, login, file, () => {
-        this.#kept.forget(old);
-        void this.#files.delete(old);
         this.#retryUnder(entry, key, false, pressed);
       });
       return;
     }
-    this.#kept.forget(old);
     this.#retryUnder(entry, key, false, pressed);
   }
 
-  #retryUnder(entry: Entry, key: string, sent: boolean, press: WritePress): void {
+  #retryUnder(
+    entry: Entry,
+    key: string,
+    sent: boolean,
+    press: WritePress,
+    replacesSaved?: string
+  ): void {
     entry.stop = new AbortController();
+    const replaySince = replayClock();
+    entry.replaySince = replacesSaved === undefined ? replaySince : undefined;
+    entry.singleReplay = undefined;
     entry.follows = pressFollowsWrite(press, kinds.get(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
@@ -638,6 +768,28 @@ export class Writes {
       status: "queued",
       uploaded: undefined,
     };
+    if (replacesSaved !== undefined) {
+      this.#keep(entry, replacesSaved);
+      if (!entry.write.stored) return;
+      this.#kept.releaseForRetry(replacesSaved);
+      const stillSaved = this.#kept.hasSavedRequest(replacesSaved);
+      if (stillSaved === true) {
+        this.#kept.abandonStagedRetry(replacesSaved);
+        return;
+      }
+      if (stillSaved === undefined || !this.#kept.promoteStagedRetry(key, replacesSaved)) {
+        entry.stagedFor = replacesSaved;
+        this.#entries.set(entry.write.id, entry);
+        this.#show(entry, {
+          ...baseOf(entry.write),
+          claimed: false,
+          refusal: new SendInterruptedError(),
+          status: "refused",
+        });
+        return;
+      }
+      entry.replaySince = replaySince;
+    }
     this.#join(entry, "sending");
   }
 
@@ -660,6 +812,18 @@ export class Writes {
     if (entry === undefined) return false;
     const waiting = entry.write.status === "queued" && !entry.write.sent;
     if (entry.write.status !== "refused" && !waiting) return false;
+    if (
+      savedSearchWords(entry.write) !== undefined &&
+      !this.#kept.discardSearchWrite(entry.write.key, entry.stagedFor)
+    ) {
+      if (waiting) {
+        const interrupted = new SendInterruptedError();
+        entry.turn?.settled.reject(interrupted);
+        entry.turn = undefined;
+        this.#refused(entry, interrupted);
+      }
+      return false;
+    }
     const discarded = new WriteDiscardedError();
     this.#ended(entry, { refusal: discarded });
     entry.press?.reject(discarded);
@@ -682,15 +846,14 @@ export class Writes {
     return true;
   }
 
-  #handOver(id: number, key: string): readonly string[] {
+  #handOver(id: number): readonly string[] {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused") return [];
     clearTimeout(entry.expiry);
     this.#entries.delete(id);
-    if (entry.file !== undefined) void this.#files.delete(entry.write.key);
     this.#publish([entry]);
     const kept = [entry.write.key, entry.takenUpFrom?.key, ...entry.replaces];
-    return kept.filter((name): name is string => name !== undefined && name !== key);
+    return kept.filter((name): name is string => name !== undefined);
   }
 
   claim(id: number): boolean {
@@ -722,6 +885,7 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
+      replaySince: replayClock(),
       replaces: [],
       request,
       stop: new AbortController(),
@@ -840,6 +1004,7 @@ export class Writes {
     this.#signingOut.delete(login);
     this.#signingOutElsewhere.delete(login);
     this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+    this.#kept.dropLogin(login);
     for (const listener of this.#signedOut) listener(login);
   }
 
@@ -907,6 +1072,10 @@ export class Writes {
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
     for (const loaded of this.#kept.load(login)) {
       if (held.has(loaded.key)) continue;
+      if (isAutomaticSearchMessage(loaded)) {
+        this.#kept.forget(loaded.key);
+        continue;
+      }
       const kept = adoptedByItsKind(loaded);
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
@@ -930,15 +1099,43 @@ export class Writes {
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
+    const keptRefusal = kept.state.status === "refused" ? kept.state.refusal : undefined;
+    const retired =
+      keptRefusal?.kind === "api" &&
+      keptRefusal.status === 410 &&
+      keptRefusal.code === "BUILD_RETIRED";
+    const searchWords = savedSearchWords(kept);
+    const refusedSearch = retired && kept.unseen === undefined && searchWords !== undefined;
     const refused =
-      kept.state.status === "refused" &&
-      kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
-        ? kept.state.refusal
+      keptRefusal !== undefined &&
+      !(retired && !refusedSearch && replaysRetiredSend(request)) &&
+      kind.refusalOfAnotherBuild?.(detail, keptRefusal) !== true
+        ? keptRefusal
         : undefined;
     const out = refused === undefined;
     const checks = kind.checksOnTakeUp?.(detail) === true;
-    const onItsOwn = checks || (out && resumesOnItsOwn(kept.pressedAt, now));
-    if (attempt === undefined || (kept.presentation === "quiet" && !onItsOwn)) {
+    const replaySince = searchWords === undefined ? kept.replaySince : kept.replayPermit;
+    const replayAge = replaySince === undefined ? undefined : replayClock() - replaySince;
+    const mayHaveStopped =
+      kept.presentation !== "quiet" &&
+      ((kept.request !== null && ("body" in kept.request || "form" in kept.request)) ||
+        kind.draft !== undefined) &&
+      (kept.unseen === "elsewhere" ||
+        kept.state.status === "late" ||
+        replayAge === undefined ||
+        !(replayAge >= 0 && replayAge < BODY_AUTO_REPLAY_MS));
+    const onItsOwn =
+      kept.stagedFor === undefined &&
+      (checks ||
+        (out &&
+          !mayHaveStopped &&
+          resumesOnItsOwn(kept.pressedAt, now) &&
+          (kept.replayPermit === undefined ||
+            (attempt !== undefined &&
+              kept.sent &&
+              searchWords !== undefined &&
+              this.#kept.takeReplayPermit(kept.key, kept.login, kept.replayPermit)))));
+    if (kept.presentation === "quiet" && !onItsOwn) {
       this.#kept.forget(kept.key);
       if (file !== undefined) void this.#files.delete(kept.key);
       return;
@@ -958,12 +1155,16 @@ export class Writes {
       press: undefined,
       request: checks ? null : request,
       stop: new AbortController(),
-      replaces: [],
+      replaySince: searchWords === undefined ? kept.replaySince : undefined,
+      replaces: kept.stagedFor === undefined ? [] : [kept.stagedFor],
+      singleReplay: onItsOwn && kept.replayPermit !== undefined,
+      stagedFor: kept.stagedFor,
       takenUpFrom: checks ? { detail, key: kept.key } : undefined,
       turn: undefined,
       unkept: false,
       write: {
         detail,
+        draftPressedAt: kept.draftPressedAt,
         id: this.#nextId(),
         issue: kept.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
@@ -986,15 +1187,24 @@ export class Writes {
         sent: checks ? false : kept.sent,
         signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),
         status: "queued",
-        stored: false,
+        stored: refusedSearch || kept.stagedFor !== undefined,
         subject: kept.subject,
         target: kept.target ?? undefined,
         unseen: kept.unseen,
         uploaded: undefined,
       },
     };
-    if (onItsOwn) {
+    if (attempt !== undefined && onItsOwn) {
       this.#join(entry, checks ? "sending" : resumedFrom(kept.state));
+      return;
+    }
+    const draftOnly =
+      refusedSearch || attempt === undefined
+        ? (kind.draft?.(entry.write) ?? searchWords)
+        : undefined;
+    if (attempt === undefined && draftOnly === undefined) {
+      this.#kept.forget(kept.key);
+      if (file !== undefined) void this.#files.delete(kept.key);
       return;
     }
     const carried = this.#carried.get(kept.key);
@@ -1005,9 +1215,17 @@ export class Writes {
       now,
       entry.write.unseen
     );
-    const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
+    const write: Write = {
+      ...entry.write,
+      claimed: false,
+      refusal,
+      status: "refused",
+      ...(draftOnly === undefined ? {} : { draftOnly }),
+    };
     this.#entries.set(entry.write.id, entry);
-    this.#update(entry, { ...write, claimed: this.#claimed(write, refusal) });
+    const recovered = { ...write, claimed: this.#claimed(write, refusal) };
+    if (refusedSearch) this.#show(entry, recovered);
+    else this.#update(entry, recovered);
   }
 
   #join(entry: Entry, from: From): void {
@@ -1104,10 +1322,13 @@ export class Writes {
           }, SEND_DEADLINE_MS)
         : undefined;
     const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
-    const attempt: Attempt<unknown> = (bounds) =>
-      alreadyDone === undefined
-        ? entry.attempt(bounds)
-        : removedEvenIfGone(entry.attempt(bounds), alreadyDone);
+    const attempt: Attempt<unknown> = (bounds) => {
+      const send = entry.attempt;
+      if (send === undefined) return Promise.reject(new SendInterruptedError());
+      return alreadyDone === undefined
+        ? send(bounds)
+        : removedEvenIfGone(send(bounds), alreadyDone);
+    };
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
@@ -1116,6 +1337,7 @@ export class Writes {
         leftOpen: (unseen) => {
           if (current()) this.#update(entry, { ...entry.write, unseen });
         },
+        once: entry.singleReplay,
         planned: entry.request ?? undefined,
         sent: (request) => {
           this.#carried.set(entry.write.key, request.method);
@@ -1162,12 +1384,13 @@ export class Writes {
           const held = entry.held;
           entry.held = false;
           if (current()) {
-            const fellBack = this.#fallBack(entry, refusal);
+            const fellBack = entry.singleReplay !== true && this.#fallBack(entry, refusal);
             if (fellBack && !held) {
               if (!stop.signal.aborted) return decided();
               refusal = endingOf(new SendStoppedError(), entry.write.unseen);
             }
-            if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
+            if (held && entry.singleReplay !== true && (fellBack || retriesUnderItsKey(refusal)))
+              this.#rejoin(entry);
             else {
               if (refusal instanceof SendStoppedError && refusal.cause instanceof ApiError) {
                 refusal = refusal.cause;
@@ -1185,7 +1408,7 @@ export class Writes {
     const made = kinds.get(entry.write.kind)?.fallback?.(entry.write.detail, refusal);
     if (made === undefined) return false;
     const { detail, request } = made;
-    this.#kept.forget(entry.write.key);
+    entry.replaces = [...entry.replaces, entry.write.key];
     entry.attempt = (bounds) => api.send(request, bounds);
     entry.request = request;
     const key = newSendKey();
@@ -1270,8 +1493,17 @@ export class Writes {
       void askSignInAgain(this.#client);
       return;
     }
+    const draftKept = refusedByDispatch(refusal) && entry.keepRefusedDraft?.(refusal) === true;
+    const savedDraft = kinds.get(entry.write.kind)?.draft?.(entry.write);
+    const retiringBody = isBuildRetired(refusal) && entry.request?.body !== undefined;
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
-    const stays = inline !== true && entry.write.presentation !== "quiet";
+    const stays =
+      !draftKept &&
+      entry.write.presentation !== "quiet" &&
+      (entry.keepRefusedDraft !== undefined ||
+        inline !== true ||
+        savedDraft !== undefined ||
+        retiringBody);
     const unseen = endedWithoutVerdict(refusal) ? entry.write.unseen : undefined;
     entry.write = { ...entry.write, unseen };
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };
@@ -1374,13 +1606,21 @@ export class Writes {
   }
 
   #forget(entry: Entry): void {
+    if (entry.stagedFor !== undefined && !this.#kept.abandonStagedRetry(entry.stagedFor)) return;
     this.#kept.forget(entry.write.key);
-    if (entry.takenUpFrom !== undefined) this.#kept.forget(entry.takenUpFrom.key);
-    for (const name of entry.replaces) this.#kept.forget(name);
+    if (entry.takenUpFrom !== undefined) this.#forgetReplaced([entry.takenUpFrom.key]);
+    this.#forgetReplaced(entry.replaces);
     if (entry.file !== undefined) void this.#files.delete(entry.write.key);
     const { keeping } = entry;
     if (keeping !== undefined && keeping.key !== entry.write.key) {
       void this.#files.delete(keeping.key);
+    }
+  }
+
+  #forgetReplaced(keys: readonly string[]): void {
+    for (const key of keys) {
+      this.#kept.forget(key);
+      void this.#files.delete(key);
     }
   }
 
@@ -1391,20 +1631,31 @@ export class Writes {
     this.#publish([entry]);
   }
 
-  #keep(entry: Entry): void {
+  #keep(entry: Entry, stagedFor?: string): void {
+    if (entry.stagedFor !== undefined) return;
     const { takenUpFrom, write } = entry;
     const state = keptState(write);
     if (write.login === undefined || state === undefined || entry.outdated) return;
     const standsFor = takenUpFrom !== undefined && takenUpFrom.detail === write.detail;
     if (entry.stored === false || entry.unkept || entry.keeping?.key === write.key || standsFor) {
-      this.#kept.keepNothing({ key: write.key, presentation: write.presentation, state });
+      this.#kept.keepNothing(
+        { key: write.key, presentation: write.presentation, state },
+        entry.replaces.includes(write.key)
+      );
       if (write.stored !== standsFor) entry.write = { ...write, stored: standsFor };
       return;
     }
     const kind = kinds.get(write.kind);
-    const kept = this.#kept.keep({
+    const refusedSearch =
+      write.status === "refused" &&
+      isBuildRetired(write.refusal) &&
+      refusedByDispatch(write.refusal) &&
+      savedSearchWords(write) !== undefined;
+    if (refusedSearch) this.#carried.delete(write.key);
+    const snapshot: KeptWrite = {
       carried: this.#carried.get(write.key) ?? null,
       detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
+      ...(write.draftPressedAt === undefined ? {} : { draftPressedAt: write.draftPressedAt }),
       issue: write.issue ?? null,
       key: write.key,
       keyed: write.keyed,
@@ -1417,20 +1668,41 @@ export class Writes {
           ? "indicator"
           : write.presentation,
       pressedAt: write.pressedAt,
+      ...(!refusedSearch && entry.replaySince !== undefined
+        ? { replaySince: entry.replaySince }
+        : {}),
       request: entry.request === null ? null : keptRequest(entry.request),
       sent: write.sent,
       state,
       ...(write.subject === undefined ? {} : { subject: write.subject }),
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
+    };
+    const kept = this.#kept.keep(snapshot, {
+      keepRefusedLabel: refusedSearch,
+      separateReplay: savedSearchWords(write) !== undefined,
+      stagedFor,
     });
-    if (write.stored !== kept) entry.write = { ...write, stored: kept };
-    if (!kept) return;
+    const stored = kept !== false;
+    if (write.stored !== stored) entry.write = { ...write, stored };
+    if (stagedFor !== undefined) return;
+    if (kept === "label") {
+      const onRefusedLabelKept = entry.onRefusedLabelKept;
+      entry.onRefusedLabelKept = undefined;
+      onRefusedLabelKept?.();
+      return;
+    }
+    if (!kept || (entry.request === null && kind?.resume === undefined)) return;
     const replaced =
       takenUpFrom === undefined ? entry.replaces : [takenUpFrom.key, ...entry.replaces];
     entry.takenUpFrom = undefined;
     entry.replaces = [];
-    for (const name of replaced) this.#kept.forget(name);
+    this.#forgetReplaced(replaced.filter((key) => key !== write.key));
+    if (entry.request !== null && entry.onRequestKept !== undefined) {
+      const onRequestKept = entry.onRequestKept;
+      entry.onRequestKept = undefined;
+      onRequestKept();
+    }
   }
 
   #show(entry: Entry, write: Write): void {
