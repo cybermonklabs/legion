@@ -33,7 +33,7 @@ To run a named Dispatch API test on the build service, send one Bazel label to t
 ```sh
 "$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
   --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test \
-  --test-arg '-test.run=^TestNoListingRequestReadsMoreOnTheGenericPlan$'
+  --test-arg '-test.run=^TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader$'
 ```
 
 Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.

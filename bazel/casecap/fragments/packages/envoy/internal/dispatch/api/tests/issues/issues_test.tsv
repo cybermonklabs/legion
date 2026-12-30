@@ -305,6 +305,7 @@
 ["TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose"]	300
 ["TestEveryRouteAnsweringAnIssueCarriesItsDueDate"]	300
 ["TestEveryRouteRefusesABadProjectKeyInOneWording"]	300
+["TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader"]	300
 ["TestEveryWriteOfAStatusOrAParentKeepsTheRule"]	300
 ["TestGatedStepsOnTheProjectRow"]	300
 ["TestInboxOrdersOpenAsksByIssuePriority"]	300
