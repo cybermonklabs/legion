@@ -639,7 +639,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		var processed bool
 		if err := st.Pool().QueryRow(ctx, `select stopped_by, exists (
 			select 1 from processed_events where source = 'dispatch' and event_id = $2)
-			from issues where key = $1`, custodyTestIssue, intake.DispatchEventID(outsideResumeTodoEventID)).Scan(&stoppedBy, &processed); err != nil ||
+			from issues where key = $1`, custodyTestIssue, "dispatch-20925").Scan(&stoppedBy, &processed); err != nil ||
 			stoppedBy != want || processed != wantProcessed {
 			t.Fatalf("stopped_by = %q, resume event processed = %t, error = %v, want %q/%t", stoppedBy, processed, err, want, wantProcessed)
 		}
