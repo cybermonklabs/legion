@@ -2266,9 +2266,7 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 	if err != nil {
 		return nil, err
 	}
-	if watch := watchedTurns.Load(); watch != nil {
-		tx = watch.opened(tx)
-	}
+	tx = watchOpened(tx)
 	var request *requestTx
 	if settings != nil {
 		request = &requestTx{Tx: tx}
