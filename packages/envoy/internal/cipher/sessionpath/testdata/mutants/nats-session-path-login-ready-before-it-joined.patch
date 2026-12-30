@@ -3,15 +3,15 @@
 # must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/1-silent-before-the-change-is-sent
 --- a/packages/envoy/cmd/cipherd/natscallout_boot.go
 +++ b/packages/envoy/cmd/cipherd/natscallout_boot.go
-@@ -6,6 +6,7 @@
- 	"fmt"
+@@ -7,6 +7,7 @@
+ 	"log/slog"
  	"strings"
  	"sync/atomic"
 +	"time"
  
  	"github.com/jackc/pgx/v5/pgxpool"
  
-@@ -84,8 +85,12 @@
+@@ -123,8 +124,12 @@
  }
  
  func loginReady(callout *atomic.Pointer[natscallout.Service]) func() error {

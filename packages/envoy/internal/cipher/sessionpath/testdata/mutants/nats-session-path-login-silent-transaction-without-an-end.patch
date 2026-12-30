@@ -1,14 +1,14 @@
 # nats-session-path-login-silent-transaction-without-an-end: the server keeps a connection that says nothing within a transaction for ever, and with it the lock of the migrations.
 # package: ./internal/cipher/logindb/
 # must fail: TestTheServerEndsASilentMigrationByItself
---- a/packages/envoy/internal/cipher/logindb/logindb.go
-+++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -185,7 +185,7 @@
- const (
- 	dialLimit         = 2 * time.Second
- 	unansweredLimit   = 25 * time.Second
--	idleInTransaction = time.Minute
-+	idleInTransaction = time.Duration(0)
- )
+--- a/packages/envoy/internal/cipher/store/silence.go
++++ b/packages/envoy/internal/cipher/store/silence.go
+@@ -17,7 +17,7 @@
+ // then ends the connection, and with it the transaction's locks, once it has waited a minute for the next statement,
+ // or for as long as the connection's own setting says where that names a time.
+ const EndSilentTransaction = `select pg_catalog.set_config('idle_in_transaction_session_timeout',
+-	case pg_catalog.current_setting('idle_in_transaction_session_timeout') when '0' then '1min'
++	case pg_catalog.current_setting('idle_in_transaction_session_timeout') when '0' then '0'
+ 		else pg_catalog.current_setting('idle_in_transaction_session_timeout') end, true)`
  
- // leaveDeadConnections has a pool find out that a connection is dead, and give up its place.
+ const (
