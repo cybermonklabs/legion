@@ -604,6 +604,9 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SocketAccess.Invalidate)
 		deps.Notices.OnConnected(s.SessionRecords.Forget)
 	}
+	if set.Has(roles.API) && deps.Store != nil && deps.Store.Pool != nil {
+		s.startSocketAccessRefresh(lifetime)
+	}
 	s.LegionFenceChecks, s.LegionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)

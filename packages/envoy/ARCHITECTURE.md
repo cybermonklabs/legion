@@ -786,6 +786,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
   A pass reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
 
+- An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds.
+  The event that took the project away names the project, so it goes only to those who still see it.
+  The view reads its reader again before it sends an event that can take a project away, since the database's notice of the change can come later or never.
+  That read keeps the epoch of the reader before it, so the notice still makes the view send again what it left out.
+  A page that was away learns of the loss from the event log at its resume.
+  A group's change does not record whom it took out, so a resume across one tells each reader outside the group to read all again.
+  No event records when a person's limit began, so a limited member's page reads all again at each resume.
+  The access notice of the database can get lost, so each process with an open socket also asks every five seconds whether anything is restricted, and if so each socket reads its reader again (`internal/dispatch/api/socket_access_refresh.go`).
+
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
   Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`EventAnswerPayload`, `internal/dispatch/api/core/events.go`), and the stored event keeps it for the reads that decide who may see the event.
