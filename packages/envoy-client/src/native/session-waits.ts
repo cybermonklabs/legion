@@ -55,9 +55,7 @@ export const blocked = (before: Pace): Pace => ({ ...before, hold: "blocked" });
 export function regular(before: Pace, now: number): Pace {
   const { hold, refused, ...rest } = before;
   if (hold !== "blocked") return before;
-  if (rest.wait === undefined) return opened(rest, now);
-  const until = Math.max(now, rest.closedUntil ?? now);
-  return { ...rest, wait: cutTo({ ...rest.wait, tries: 0 }, until) };
+  return rest.wait === undefined ? opened(rest, now) : reconnect(rest, now);
 }
 
 /** The call goes again at once, but for a wait that the service has named and the pause of a list that was overtaken. */
@@ -100,9 +98,9 @@ export function readAtOnce(before: Pace, now: number): Pace | undefined {
   return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
 }
 
-/** @internal After the nth list in a row that has to go again: the first retry goes at once, and the next ones wait. This pause names no call, so a new connection leaves it as it is. */
+/** @internal After the nth list in a row that has to go again: the first retry goes at once, and the next ones wait. This pause names no call, so neither a new connection nor the regular heartbeat ends it. */
 export function overtaken(before: Pace, nth: number, now: number, random: () => number): Pace {
-  if (nth < 2 || before.hold === "blocked") return before;
+  if (nth < 2) return before;
   const { until } = ask(
     0,
     now,

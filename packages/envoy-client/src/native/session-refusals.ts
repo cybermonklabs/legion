@@ -77,6 +77,12 @@ export function restore(state: Refusals, store: string, now: number): Refusals {
   return { ...state, pending, closed };
 }
 
+/** The service closes a refusal that is `pending` no more: the message's next one waits, whichever mailbox shows it. */
+export function close(state: Refusals, id: string, until: number): Refusals {
+  const last = state.closed.get(id) ?? until;
+  return { ...state, closed: new Map(state.closed).set(id, Math.max(last, until)) };
+}
+
 export function paced(state: Refusals, change: (pace: Refusal, id: string) => Pace): Refusals {
   const pending = new Map<string, Refusal>();
   for (const [id, refusal] of state.pending) {

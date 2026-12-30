@@ -149,10 +149,9 @@ export type Attempt = { readonly call: number; readonly pages: number } & (
 
 export type Lane = "list" | "mail" | "receipt" | "end";
 
-/** A try whose answer a newer one has made needless. It can still be the first to name another mailbox. */
+/** A try whose answer a newer one or another mailbox has made needless. It can still be the first to name a mailbox, and a wait in it holds the refusal of its message. */
 interface PastTry {
-  readonly naming: Naming | undefined;
-  readonly pages: number;
+  readonly attempt: Attempt;
   readonly until: number;
 }
 
@@ -294,8 +293,7 @@ export function outdate(turn: Turn, which: (attempt: Attempt) => boolean): void 
   const until = turn.now + TRY_MS;
   const past = new Map([...turn.state.past].filter(([, one]) => turn.now < one.until));
   for (const attempt of turn.state.attempts)
-    if (which(attempt))
-      past.set(attempt.call, { naming: namingOf(attempt), pages: attempt.pages, until });
+    if (which(attempt)) past.set(attempt.call, { attempt, until });
   update(turn, { past, attempts: turn.state.attempts.filter((attempt) => !which(attempt)) });
 }
 

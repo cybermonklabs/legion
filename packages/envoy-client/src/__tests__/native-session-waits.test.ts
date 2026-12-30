@@ -99,7 +99,7 @@ test("RD8: a call that rested goes with the regular beat, keeps its standstill a
   const twice = sent(sent({}, 1, 0, none), 2, 5_000, none);
   const open = regular(blocked({ ...twice, closedUntil: 60_000 }), 30_000);
   expect(open).toEqual({
-    wait: { call: 2, since: 0, missingSince: 0, tries: 0, until: 60_000 },
+    wait: { since: 0, missingSince: 0, tries: 0, until: 60_000 },
     closedUntil: 60_000,
   });
   expect(sent(open, 3, 60_000, none).wait?.until).toBe(65_000);

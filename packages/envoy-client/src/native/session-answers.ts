@@ -22,7 +22,7 @@ import {
 import type { Entry } from "./row";
 import { countAtHost, ingest, movedStore, queueGaps, restore } from "./session-delivery";
 import { answeredHere, heardElsewhere, type Naming } from "./session-elsewhere";
-import { paced, answer as refusalAnswered } from "./session-refusals";
+import { close, paced, answer as refusalAnswered } from "./session-refusals";
 import {
   type Attempt,
   drop,
@@ -62,9 +62,12 @@ function paceTo(turn: Turn, attempt: Attempt, pace: Pace): void {
     lane(turn, attempt.kind, pace);
     return;
   }
-  update(turn, {
-    refusals: paced(turn.state.refusals, (old, id) => (id === attempt.messageId ? pace : old)),
-  });
+  const { messageId } = attempt;
+  const { refusals } = turn.state;
+  if (refusals.pending.has(messageId))
+    update(turn, { refusals: paced(refusals, (old, id) => (id === messageId ? pace : old)) });
+  else if (pace.closedUntil !== undefined)
+    update(turn, { refusals: close(refusals, messageId, pace.closedUntil) });
 }
 
 function settle(
@@ -149,13 +152,8 @@ function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
 }
 
 /** Whether a sign-in takes the place of this list, or a newer try has done so. */
-function isAbandoned({ attempts, follows }: Session, attempt: Attempt): boolean {
-  return (
-    attempt.kind === "list" &&
-    ((isSignInOwed(follows) && !attempt.list.signIn) ||
-      attempts.some(({ kind, call }) => kind === "list" && call > attempt.call))
-  );
-}
+const isAbandoned = ({ follows }: Session, attempt: Attempt): boolean =>
+  attempt.kind === "list" && isSignInOwed(follows) && !attempt.list.signIn;
 
 function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): void {
   const isEnded = attempt.kind === "mail" && isPast(turn.state.mailbox, attempt.read);
@@ -228,6 +226,10 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     );
     return;
   }
+  if (isRepeated(turn, attempt)) {
+    defer(turn, attempt, paceOf(turn, attempt));
+    return;
+  }
   const verb = attempt.kind === "end" ? "list" : attempt.kind;
   if (!turn.state.unfit.has(verb))
     turn.acts.push({ kind: "tell", notice: { kind: "call-unfit", call: verb } });
@@ -237,11 +239,17 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
 
 function hearPast(turn: Turn, call: number, answer: SessionAnswer): void {
   const past = turn.state.past.get(call);
+  if (past === undefined || turn.now >= past.until) return;
+  const { attempt } = past;
+  const ms = "refusal" in answer ? answer.refusal.retry_after_ms : undefined;
+  if (attempt.kind === "refuse" && ms !== undefined)
+    defer(turn, attempt, named(paceOf(turn, attempt), ms, turn.now, turn.random));
+  const naming = namingOf(attempt);
   const { mailbox_id = undefined } =
     "refusal" in answer ? answer.refusal : "mailbox_id" in answer.result ? answer.result : {};
-  if (past === undefined || turn.now >= past.until || mailbox_id === undefined) return;
-  hearElsewhere(turn, call, past.naming, mailbox_id);
-  restore(turn, mailbox_id, past.pages);
+  if (mailbox_id === undefined || ("refusal" in answer && mailbox_id === naming?.store)) return;
+  hearElsewhere(turn, call, naming, mailbox_id);
+  restore(turn, mailbox_id, attempt.pages);
 }
 
 export function answer(turn: Turn, call: number, answer: SessionAnswer): void {

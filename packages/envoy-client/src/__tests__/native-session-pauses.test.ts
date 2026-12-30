@@ -165,14 +165,22 @@ test("RD10: only the first answer to a refusal counts, also where it names anoth
   expect(rig.state.refusals.pending.has("m1")).toBe(true);
 });
 
-test.each(["m1", "m2"])(
-  "rule 11: the wait that the service names for a refusal outlives a word on another mailbox, and the page of %s",
-  (mailbox_id) => {
+test.each([
+  ["m1", "before it"],
+  ["m2", "before it"],
+  ["m1", "after it"],
+  ["m2", "after it"],
+])(
+  "rule 11: the wait that the service names for a refusal outlives a word on another mailbox, and the page of %s, where it comes %s",
+  (mailbox_id, order) => {
     const rig = idle();
     saveAll(rig);
     comes(rig, copy(1)).word("m1", "never");
-    answerTo(rig, rig.last("refuse"), refusal("unavailable", { retry_after_ms: 30_000 }));
-    beat(rig.advance(100), { ...known(), mailbox_id: "m2" });
+    const wait = refusal("unavailable", { retry_after_ms: 30_000 });
+    const refused = rig.last("refuse");
+    if (order === "before it") answerTo(rig, refused, wait).advance(100);
+    beat(rig, { ...known(), mailbox_id: "m2" });
+    if (order === "after it") answerTo(rig, refused, wait).advance(100);
     rig.answer("mail", page([copy(1)], 1n, { mailbox_id }));
     const sent = rig.calls("refuse").length;
     expect(rig.advance(29_999).calls("refuse")).toHaveLength(sent);
@@ -275,13 +283,49 @@ test("rule 11: a late bad_request to a list whose sign-in still waits its turn c
   expect(rig.last("list").request.request).toMatchObject({ start: true });
 });
 
-test("rule 11: a bad_request to an older try of a list counts for nothing while a newer one is out", () => {
+test.each(["list", "mail", "receipt", "refuse"] as const)(
+  "rule 11: a bad_request to an older try counts for nothing while a newer one is out: %s",
+  (verb) => {
+    const rig = idle();
+    saveAll(rig);
+    if (verb === "list") changes(rig, "c1");
+    else if (verb === "mail") beat(rig, known(2n));
+    else comes(rig, copy(1)).word("m1", verb === "refuse" ? "never" : "handled");
+    const old = rig.last(verb);
+    const newer = rig.advance(5_000).last(verb);
+    expect(newer.call).toBeGreaterThan(old.call);
+    answerTo(rig, old, refusal("bad_request"));
+    expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+    expect(rig.advance(14_999).last(verb).call).toBe(newer.call);
+    expect(rig.advance(15_000).last(verb).call).toBeGreaterThan(newer.call);
+  }
+);
+
+test("rule 13: a late answer that names the mailbox which its own call has named says nothing of the present one", () => {
   const rig = idle();
   saveAll(rig);
-  const old = changes(rig, "c1").last("list");
-  const newer = rig.advance(5_000).last("list");
-  expect(newer.call).toBeGreaterThan(old.call);
-  answerTo(rig, old, refusal("bad_request"));
-  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
-  expect(rig.advance(15_000).last("list").call).toBeGreaterThan(newer.call);
+  comes(rig, copy(1)).word("m1", "never");
+  const old = rig.last("refuse");
+  beat(rig, { ...known(), mailbox_id: "m2" });
+  answerTo(rig, old, refusal("other_mailbox", { mailbox_id: "m1" }));
+  rig.answer("mail", page([], 0n, { mailbox_id: "m2" }));
+  const reads = rig.calls("mail").length;
+  expect(rig.advance(60_000).calls("mail")).toHaveLength(reads);
+  expect(rig.state.mailbox).toMatchObject({ store: "m2", reading: "stands" });
+});
+
+test("rule 7: the pause of a change that was overtaken goes on where the service has called a newer try wrong", () => {
+  const { rig } = new Overtaken().changed().changed();
+  const older = rig.advance(5_000).last("list");
+  const newer = rig.advance(10_000).last("list");
+  expect(newer.call).toBeGreaterThan(older.call);
+  answerTo(rig, newer, refusal("bad_request"));
+  const result = { status: "changed", context_id: "c", list: { ...list, list_seq: 9n } };
+  answerTo(rig, older, { result });
+  saveAll(rig);
+  const { length } = rig.calls("list");
+  const fence = heartbeatFence(rig.state);
+  rig.event({ kind: "heartbeat", regular: true, fence, mail: { ...known(), list_seq: 9n } }).run();
+  expect(rig.advance(19_999).calls("list")).toHaveLength(length);
+  expect(rig.advance(20_000).calls("list")).toHaveLength(length + 1);
 });
