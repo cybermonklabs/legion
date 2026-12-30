@@ -52,14 +52,15 @@ func needsServer(problem string) string {
 %s   The command makes databases, extensions and roles there. It replays the migrations in the databases. So the login must be a superuser.
    On a machine with Docker, start a server. The script prints the URL after DATABASE_URL=:
      packages/envoy/scripts/dev-postgres.sh
-   In a Legion pod, the login of the pod's test server is not a superuser. Start another server:
+   In a Legion pod, the login of the pod's test server is not a superuser. Start another server. Run these lines and the stop below in one shell:
      server=$(mktemp -d)
      /usr/lib/postgresql/18/bin/initdb --pgdata "$server/data" --username postgres --auth trust --encoding UTF8 --locale en_US.utf8
      /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" --log "$server/log" --wait --options "-c listen_addresses=127.0.0.1 -c port=55432 -c unix_socket_directories=$server -c shared_preload_libraries=pg_textsearch" start
    Then give its URL:
      %[1]s "postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
-   After the cut, stop it:
-     /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" stop`, urlFlag, because(problem))
+   After the cut, stop it and delete its files:
+     /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" stop
+     rm -r "$server"`, urlFlag, because(problem))
 }
 
 func needsRecorded(problem string) string {
@@ -67,10 +68,12 @@ func needsRecorded(problem string) string {
 %s   Run this query on each database that a running Dispatch server uses. The query only reads.
      %s
    The guide of your deployment gives the list of its databases and the way to read them.
-   To run the query with psql and the URL of a login that can read:
-     psql "$URL" --no-psqlrc -c "%[2]s" > production.tsv
+   Keep the files outside the checkout:
+     rows=$(mktemp -d)
+   To run the query with psql and the URL of a login that can read, run this line for each database, with a file of its own:
+     psql "$URL" --no-psqlrc -c "%[2]s" > "$rows/production.tsv"
    Give each file with a name that you choose:
-     --recorded production=production.tsv --recorded staging=staging.tsv
+     --recorded production="$rows/production.tsv" --recorded staging="$rows/staging.tsv"
    Name each database. The command cannot find one that you do not name, and that one can lack a file that the baseline covers.`, because(problem), recordedQuery)
 }
 
@@ -124,16 +127,19 @@ var calibrationText = steps(`
 {{if .isNew}}The new baseline{{else}}The baseline {{.name}}{{end}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time.
 {{- if .isNew}}
 Until the checkout holds the calibration, coldmigration_test fails.
+The calibration does not use the PostgreSQL server of the cut. If you started one, stop it now.
 {{- end}}
-Do these steps from the root of the checkout.
+Do these steps from the root of the checkout. Run the lines of one step in one shell.
 
-{{if .isNew}}1. Commit the new files, if they are not in a commit:
+{{if .isNew}}1. Commit the new files, if they are not in a commit. If the checkout is on main, first make a branch for the pull request:
+     git switch --create next-baseline
+   Then commit:
      git add {{.migrations}}/{{.name}} {{.pins}}
      git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations"
 {{- else}}1. Commit the change that needs the calibration, if it is not in a commit.
 {{- end}}
 
-2. Push a scratch branch that holds the workflow of the calibration. The push starts the three jobs:
+2. Push a scratch branch that holds the workflow of the calibration. The push starts the three jobs. It also prints a link that opens a pull request. Do not use the link, because the scratch branch never merges:
      scratch=$(mktemp -d)
      git worktree add --detach "$scratch" HEAD
      cp {{.workflow}} "$scratch/.github/workflows/cold-migration-calibration.yaml"
@@ -144,8 +150,10 @@ Do these steps from the root of the checkout.
 
 3. Read the state and the conclusion of the run:
      gh run list --branch {{.branch}}
-   When they are "completed" and "success", go to step 4.
-   When they are "completed" and "failure", a job made no record. Find the cause:
+   The three jobs take about 10 minutes. If the run is not "completed", read it again later. You can also stop here. This command prints these steps again:
+     {{.command}}{{if not .isNew}} --calibrate{{end}}
+   When the run is "completed" with the conclusion "success", go to step 4.
+   When it is "completed" with another conclusion, a job made no record. Find the cause:
      gh run view --log-failed "$(gh run list --branch {{.branch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
    If the cause is in the checkout, correct it and commit the correction. Then do step 2 again.
 
