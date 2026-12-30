@@ -103,7 +103,7 @@ func (t *watchedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 
 func (t *watchedTx) watchRows(sql string) {
 	if t.opening && waitsForRows(sql) {
-		t.watch.fault(t, "waits in its opening for a row's lock: "+strings.Join(strings.Fields(sql), " "))
+		t.watch.fault(t, "waits in its opening for a row's lock, which store.LockRows only tries: "+strings.Join(strings.Fields(sql), " "))
 	}
 }
 
