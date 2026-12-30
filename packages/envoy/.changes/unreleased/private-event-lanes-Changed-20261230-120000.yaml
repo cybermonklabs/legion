@@ -15,7 +15,10 @@ body: |-
   is longer. About 6,000 follows of an issue, or 4,500 of a document with a long name, fit in one
   NATS message of 1 MiB. A registration past that is refused with `413`. A relay that restarts
   with such a list gives the consumer the public subjects of the topics alone, as the release
-  before did, and writes a warning: the session keeps its public messages and gets no private event.
+  before did, and writes a warning: the session gets no private event. It gets its public messages
+  for about an hour more, because each later registration is refused too, and after an hour without
+  an accepted one the listener removes the session's entry and its consumer. A shorter list ends
+  this.
 
   A stopped session gets no wake for an event of a private project: these wakes are missing
   until the private wake channel is there. The listener counts them in
