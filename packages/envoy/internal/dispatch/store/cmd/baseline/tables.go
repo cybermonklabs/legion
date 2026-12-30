@@ -162,8 +162,8 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 	listed, err := conn.Query(ctx, `select n.nspname, c.relname
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and not c.relispartition and `+userSchema("n.nspname")+`
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
-		order by 1, 2`)
+			and not (n.nspname = 'public' and c.relname = any($1))
+		order by 1, 2`, runnerTables)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}

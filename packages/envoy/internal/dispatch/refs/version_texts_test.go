@@ -1,8 +1,11 @@
+//go:build testhooks
+
 package refs
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"testing"
@@ -10,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 type storeUnread struct{ t *testing.T }
@@ -61,7 +65,7 @@ func heldVersions(t *testing.T, c *VersionTexts) []int {
 func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	t.Parallel()
 	const document = "00000000-0000-4000-8000-000000000001"
-	installed := pmdoc.SchemaVersion()
+	installed := pmdoc.ServedSchema()
 	key := func(version int) versionKey {
 		return versionKey{artifactID: document, version: version, schema: installed}
 	}
@@ -99,11 +103,80 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 		t.Fatalf("the cache parsed %d versions, want none: every version was put or held", parses)
 	}
 
-	other := versionKey{artifactID: document, version: versionTextsHeld + 3, schema: installed + 1}
+	other := versionKey{artifactID: document, version: versionTextsHeld + 3, schema: pmdoc.Schema{}}
 	cache.put(other, texts(other.version))
 	asked := 0
 	if text, _, err := cache.BlockText(ctx, storeAsked{&asked}, document, other.version, "b"); err == nil || asked != 1 {
-		t.Fatalf("block b of version %d, held under schema version %d alone, answers %q, error %v, after %d statements; want the one read of the store that a version not held under schema version %d makes",
-			other.version, other.schema, text, err, asked, installed)
+		t.Fatalf("block b of version %d, held under another schema alone, answers %q, error %v, after %d statements; want the one read of the store that a version not held under the served schema makes",
+			other.version, text, err, asked)
+	}
+}
+
+type storedVersionRow struct {
+	number int
+	text   string
+}
+
+func (r storedVersionRow) Scan(targets ...any) error {
+	if len(targets) != 5 {
+		return fmt.Errorf("a stored version scans 5 columns, not %d", len(targets))
+	}
+	text := r.text
+	*targets[0].(*int), *targets[1].(**string), *targets[2].(*bool), *targets[3].(*int), *targets[4].(**int) = r.number, &text, false, 0, nil
+	return nil
+}
+
+type storeOfOneVersion struct{ row storedVersionRow }
+
+func (s storeOfOneVersion) QueryRow(context.Context, string, ...any) pgx.Row { return s.row }
+
+func (s storeOfOneVersion) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("the store is not read here")
+}
+
+func renderedBlockText(t *testing.T, markdown, blockID string) string {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range offsets {
+		if offset.ID == blockID {
+			return rendered[offset.From:offset.To]
+		}
+	}
+	t.Fatalf("the rendering holds no block %s", blockID)
+	return ""
+}
+
+// A block's text read from a version after a schema install that keeps the schema's version and
+// respells the block answers the installed schema's rendering of the block.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestABlockTextReadAfterASchemaInstallAnswersTheInstalledSchemasRendering(t *testing.T) {
+	const document = "00000000-0000-4000-8000-000000000002"
+	const markdown = ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph.\n"
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	versionStore := storeOfOneVersion{row: storedVersionRow{number: 1, text: markdown}}
+	var cache VersionTexts
+	before, held, err := cache.BlockText(context.Background(), versionStore, document, 1, "c1")
+	if err != nil || !held || before != renderedBlockText(t, markdown, "c1") {
+		t.Fatalf("block c1 before the install answers %q, held %t, error %v; want %q", before, held, err, renderedBlockText(t, markdown, "c1"))
+	}
+	installed := pmdoc.SchemaVersion()
+	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+		t.Fatalf("install the schema that makes callout's kind creatable: %v", err)
+	}
+	want := renderedBlockText(t, markdown, "c1")
+	if pmdoc.SchemaVersion() != installed || want == before {
+		t.Fatalf("the install moved the schema version from %d to %d and the block's rendering from %q to %q; want the same version and another rendering",
+			installed, pmdoc.SchemaVersion(), before, want)
+	}
+	if got, held, err := cache.BlockText(context.Background(), versionStore, document, 1, "c1"); err != nil || !held || got != want {
+		t.Errorf("block c1 after the install answers %q, held %t, error %v; want the installed schema's %q", got, held, err, want)
 	}
 }
