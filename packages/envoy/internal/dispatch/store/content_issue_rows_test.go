@@ -12,7 +12,7 @@ import (
 )
 
 func contentIssueChildrenKeyCase() rowSecurityKeyCase {
-	tables := []string{"issue_external_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules"}
+	tables := []string{"issue_external_links", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules"}
 	return rowSecurityKeyCase{
 		Name:              "issue-links-roles-and-task-stamps",
 		Tables:            tables,

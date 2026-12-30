@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
+const requestPoolName = "request"
+
 type requestPart struct {
 	requestObservation
 	system *Pool
@@ -56,7 +58,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	if system.IsRequest() {
 		return nil, errors.New("store: a request pool opens beside the system pool, not beside another request pool")
 	}
-	config := system.Config()
+	config := system.ConfigNamed(requestPoolName)
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
@@ -88,7 +90,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
+		turns: system.turns, request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -287,7 +289,7 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 	if err != nil {
 		return nil, nil, err
 	}
-	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error { return endStatement(ctx, tx, failed) }, nil
+	return txStatement{ctx: ctx, tx: p.request.observed(tx, settings), sql: sql, args: args}, func(failed error) error { return endStatement(ctx, tx, failed) }, nil
 }
 
 func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, settings *viewerSettings, sql string) (pgx.Tx, error) {
@@ -298,9 +300,6 @@ func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, settin
 	if err := observeRequestViewer(ctx, tx, sql); err != nil {
 		rollbackBounded(ctx, tx)
 		return nil, err
-	}
-	if settings.form == asRequestRole {
-		return p.request.observed(tx, nil), nil
 	}
 	return tx, nil
 }

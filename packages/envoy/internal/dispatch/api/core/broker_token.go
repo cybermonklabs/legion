@@ -79,7 +79,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	verified, err := s.Deps.BrokerTokens.VerifyHeld(r.Context(), r)
 	if err != nil {
-		return model.Actor{}, false, s.VerifyRefusal(err)
+		return model.Actor{}, false, s.VerifyRefusal(r.Context(), err)
 	}
 	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
 		if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, caller); err != nil {
@@ -95,7 +95,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
-		return model.Actor{}, false, s.VerifyRefusal(err)
+		return model.Actor{}, false, s.VerifyRefusal(r.Context(), err)
 	}
 
 	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
@@ -219,7 +219,7 @@ func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
 	return nil, false
 }
 
-func (s *Server) VerifyRefusal(err error) error {
+func (s *Server) VerifyRefusal(ctx context.Context, err error) error {
 	if refusal, refused := BrokerTokenRefusal(err); refused {
 		return refusal
 	}
@@ -230,7 +230,7 @@ func (s *Server) VerifyRefusal(err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(ctx, err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
@@ -313,11 +313,11 @@ func (records *sessionRecords) Forget() {
 	records.forgotten++
 }
 
-func proofStoreFault(err error) string {
+func proofStoreFault(ctx context.Context, err error) string {
 	var refused *pgconn.PgError
 	var unconnected *pgconn.ConnectError
 	switch {
-	case errors.Is(err, context.Canceled):
+	case store.ClientLeft(ctx, err):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
 		return "timeout"

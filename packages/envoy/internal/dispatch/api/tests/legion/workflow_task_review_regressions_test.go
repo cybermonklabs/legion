@@ -616,6 +616,19 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 			}
 		})
 	}
+	for _, path := range []string{"/api/v1/issues/" + waiter.Issue.Key + "/steps", "/api/v2/issues/" + waiter.Issue.Key + "/step-tasks", "/api/v2/issues/" + waiter.Issue.Key + "?include=blocker_evidence"} {
+		t.Run(path, func(t *testing.T) {
+			for _, authorized := range []bool{true, false} {
+				body := read(t, path, authorized).Body.String()
+				if !strings.Contains(body, publicRef) {
+					t.Errorf("%s lost the visible need for approved=%t: %s", path, authorized, body)
+				}
+				if strings.Contains(body, privateRef) != authorized {
+					t.Errorf("%s names the private need = %t for approved=%t: %s", path, !authorized, authorized, body)
+				}
+			}
+		})
+	}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version+"-finished-plans", func(t *testing.T) {
 			path := "/api/" + version + "/projects/" + core.LegionProjectOfForTest(waiter.Issue.Key) + "/plans"
@@ -1148,6 +1161,14 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 				checkAuthors(t, path, versions, foreign, wantAuthors)
 				checkAuthors(t, path, versions, local, control.Payload.Version.Authors)
 			}
+
+			t.Run("v1 project artifacts", func(t *testing.T) {
+				path := "/api/v1/projects/" + sourceProject + "/artifacts"
+				rows := apitest.DecodeBody[[]artifactAttributionRead](t, read(t, path))
+				plan := findArtifact(t, rows, document.ID)
+				checkPlanAuthors(t, path, plan.Versions)
+				checkCreator(t, findArtifact(t, rows, note.ID).Artifact, note.ID, wantNoteCreator)
+			})
 
 			for _, readForm := range []struct{ name, query string }{
 				{"v1 issue artifacts default", ""},

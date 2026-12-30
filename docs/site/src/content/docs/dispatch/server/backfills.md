@@ -9,7 +9,9 @@ The job starts after boot and holds the lease `key-fill`, so one process fills a
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
 It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
 An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
-Where `watched_until` of that row holds a time, a program watches the fill and moves the time on. Once the time has passed, the job stops on purpose, and it goes on by itself after that program is repaired or restarted. Empty, the default, asks for no watch.
+Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.
+Once the time has passed, the job stops on purpose, and it goes on by itself after that program is repaired or restarted.
+Empty, the default, asks for no watch.
 Before each commit the job checks that the batch changed nothing but keys.
 A batch that would change anything else is rolled back, and the job pauses itself with the reason in `stopped_because` of that row, until somebody has repaired the cause and cleared the stop with `envoy-dispatch key-fill clear-stop`.
 A step whose statement fails at every try stops the job in the same way.
@@ -203,7 +205,8 @@ It resolves `$TMPDIR` once to an absolute path, following symbolic links before 
 The source's URL names the role that owns the tables or one with `BYPASSRLS`: the command refuses a login that a row policy holds, since a policy leaves rows out of an answer without an error.
 At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
 The first can hold document text; inspect each named directory before deleting anything.
-If it cannot search the temporary directory or one of its own earlier-run directories, it refuses with that path and error before making its new cluster.
+It leaves unnamed only an empty directory and one that a running command holds locked; where the server of a named directory may still run, the line says so and gives the reason.
+If it cannot search the temporary directory, list one of the same user's earlier-run directories, or look under `/tmp` for the socket of such a run, it refuses with that path and error before making its new cluster.
 It reads the source database's URL only from the file `--source-url-file` names, and prints how many documents it copied and how many it left out for size, counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
 It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read, in batches of at most `--batch-bytes` of stored bytes.
 The stored-byte total includes every variable-size column of the copied version rows, including summaries, authors and task-run maps when the source schema holds them; a row larger than the batch limit is read alone.

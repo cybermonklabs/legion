@@ -86,8 +86,9 @@ type Caller struct {
 	Actor      model.Actor
 	Human      bool
 	Credential *model.Credential
-	// Session is the session that the request's session parameter names, or "".
-	Session string
+	// SessionParameter is the session that the request's session parameter names, or "". Nothing
+	// proves it.
+	SessionParameter string
 }
 
 func (h *Routes) refuse(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
@@ -155,7 +156,8 @@ func (h *Routes) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 
 // writerOrPerson is who writes, for a route that can go on as the caller's person instead. It charges the
 // writer's session, except where the caller is a person whose session parameter names another one: a
-// route that goes on as the writer then charges session itself.
+// route that goes on as the writer then charges session itself. A second charge of the same session
+// changes nothing, so such a route need not know whether the first was made.
 func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (writer model.Actor, session string, ok bool) {
 	writer, session, err := h.Kit.Writer(r, supplied)
 	if err != nil {
@@ -167,11 +169,11 @@ func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied
 		return model.Actor{}, "", false
 	}
 	switch {
-	case !caller.Credential.IsPerson() || caller.Session == "":
+	case !caller.Credential.IsPerson() || caller.SessionParameter == "":
 		err = h.Kit.ChargeWriter(r, session, supplied)
-	case caller.Session == strings.TrimSpace(session):
+	case caller.SessionParameter == strings.TrimSpace(session):
 		if err = h.Kit.ChargeWriter(r, session, supplied); err == nil {
-			err = h.Kit.ChargeActing(r, caller.Session)
+			err = h.Kit.ChargeActing(r, caller.SessionParameter)
 		}
 	}
 	if err != nil {
@@ -233,7 +235,7 @@ func (h *Routes) decode(w http.ResponseWriter, r *http.Request, input any) bool 
 }
 
 func (h *Routes) shaped(r *http.Request, ask asks.Ask) displaymodel.ShapedAsk {
-	return texttrees.NewShapedAsk(ask, texttrees.Wanted(r))
+	return texttrees.NewShapedAsk(ask.Wire(), texttrees.Wanted(r))
 }
 
 func textOf(text *string) string {

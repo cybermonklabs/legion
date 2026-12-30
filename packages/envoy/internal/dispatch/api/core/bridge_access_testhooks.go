@@ -71,6 +71,8 @@ type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
+const CredentialPersonalTokenForTest = credentialPersonalToken
+
 const CredentialSharedTokenForTest = credentialSharedToken
 
 const CredentialSignInForTest = CredentialSignIn
@@ -106,10 +108,6 @@ type LiveStreamFrameFieldsForTest struct {
 	From  *LiveSubscriptionStream
 }
 
-type MountFieldsForTest struct {
-	Route *ApiRoute
-}
-
 type MountKeyForTest = MountKey
 
 func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
@@ -122,10 +120,6 @@ func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput 
 
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
 	return &LiveStreamFrame{frame: f.Frame, from: f.From}
-}
-
-func NewMountForTest(f MountFieldsForTest) *Mount {
-	return &Mount{Route: f.Route}
 }
 
 func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *ParentStatusConflict {

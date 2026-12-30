@@ -44,6 +44,7 @@ go_test(
         "listed_rule_test.go",
         "listed_test.go",
         "lock_waits_test.go",
+        "member_refusal_test.go",
         "not_signed_in_test.go",
         "owner_writes_test.go",
         "person_error_test.go",
@@ -60,6 +61,7 @@ go_test(
         "store_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/access/access_test.tsv",
+    data = ["//packages/envoy/internal/dispatch/model:event_payload_recordings"],  # keep
     embed = [":access"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
@@ -70,6 +72,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/storetest",

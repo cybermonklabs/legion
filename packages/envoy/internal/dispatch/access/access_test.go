@@ -108,6 +108,16 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	}
 }
 
+func TestAVisibilityArgumentReadsBackAsItsViewer(t *testing.T) {
+	t.Parallel()
+	for _, caller := range append(seededCallers(), seededCaller{name: "server", want: *model.ServerViewer}) {
+		got, err := ArgumentViewer(VisibilityArgument(caller.want))
+		if err != nil || !viewersEqual(got, caller.want) {
+			t.Errorf("%s: read the visibility argument: %+v, %v, want %+v", caller.name, got, err, caller.want)
+		}
+	}
+}
+
 type countingQuerier struct {
 	store.Queryer
 	reads int

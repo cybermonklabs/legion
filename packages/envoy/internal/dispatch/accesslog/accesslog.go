@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
@@ -56,6 +58,8 @@ const (
 // (`"message":"dispatch: request"`): the previous-shared-token warning's message starts with the
 // same words.
 const Message = "dispatch: request"
+
+const RolesMessage = "dispatch: roles"
 
 var stderrLogger = slog.New(logging.NewCloudHandler(os.Stderr))
 
@@ -161,6 +165,7 @@ type recorder struct {
 	searchKey              string
 	searchShape            string
 	searchFallback         string
+	overloadRefusal        string
 	searchDegraded         string
 	searchDegradedCause    string
 	nearCopy, relatedCheck notedStep
@@ -175,7 +180,7 @@ type recorder struct {
 	browserTiming                                    bool
 	browserTimingID                                  string
 	request                                          context.Context
-	closedByClient                                   bool
+	closedByClient                                   atomic.Bool
 	hijacked                                         bool
 	flushed                                          bool
 	cut                                              CutSource
@@ -391,7 +396,7 @@ func (rec *recorder) startResponse(status int) {
 	if rec.observer != nil {
 		rec.streaming = streams(status, rec.Header())
 	}
-	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
+	if !rec.browserTiming || rec.closedByClient.Load() || rec.request.Err() != nil {
 		return
 	}
 	if status != http.StatusNotModified && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
@@ -666,7 +671,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		return
 	}
 	err := rec.FlushError()
-	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient || MarkClosedByClient(rec) {
+	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient.Load() || MarkClosedByClient(rec) {
 		completed = true
 		return
 	}
@@ -886,7 +891,39 @@ func LogID(ctx context.Context) string {
 // handler's goroutine, once the handler has written its answer, as the mark is set there.
 func MarkedClosedByClient(ctx context.Context) bool {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	return rec != nil && rec.closedByClient
+	return rec != nil && rec.closedByClient.Load()
+}
+
+// ClientEnded reports whether ctx has itself ended canceled, carries a request's line, and that
+// request's own context has ended canceled: its client ended it while its handler ran
+// (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
+// Detached masks, and a context.WithoutCancel of the request's context, which carries its line
+// but never ends, answer false. A child of that last one, which the server cancels itself, answers
+// true once the client has left.
+// Once a stream's recorded deadline is reached, ClientEnded reports false.
+func ClientEnded(ctx context.Context) bool {
+	if ctx.Err() != context.Canceled {
+		return false
+	}
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil || !errors.Is(rec.request.Err(), context.Canceled) {
+		return false
+	}
+	rec.mu.Lock()
+	deadline := rec.stream.deadline
+	rec.mu.Unlock()
+	return deadline.IsZero() || time.Now().Before(deadline)
+}
+
+// MarkClientEnded marks the line of ctx's request closed by its client when ClientEnded(ctx): the
+// client ended the request while a statement ran on ctx, so the line says StatusClientClosed
+// whatever that statement then answers, a result included, and whatever the handler then writes.
+// store's request-abort handler calls it, on pgx's context-watcher goroutine, when it takes over
+// such a statement; the mark is an atomic, so the line reads it from the handler's goroutine.
+func MarkClientEnded(ctx context.Context) {
+	if ClientEnded(ctx) {
+		ctx.Value(callerKey{}).(*recorder).closedByClient.Store(true)
+	}
 }
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
@@ -1092,6 +1129,19 @@ func NoteReadShape(ctx context.Context, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteOverloadRefusal records that the request's answer refuses work to stay within a limit, under
+// the refusal's error code, which OverloadRefusalsMetric counts once for the answer. A later call
+// replaces the earlier.
+func NoteOverloadRefusal(ctx context.Context, code string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.overloadRefusal = code
+	rec.mu.Unlock()
+}
+
 // CutSource is where the cut of a past-time request came from. Zero means no cut.
 type CutSource uint8
 
@@ -1267,19 +1317,19 @@ func NoteStreamEnd(ctx context.Context, cause string) {
 	}
 }
 
-// Deadline records at, the write deadline the stream set on its connection, on the real clock as
-// a connection's deadline is; a later call replaces it. net/http cancels the request's context
-// when a write fails at that deadline, as it does when the client closes, so from the first call
-// the recorder watches for the context's end and reads when it came: an end at or after the
-// deadline is the server's timeout and not the client's close, so MarkClosedByClient reports false
-// for it, and the line of a stream that ends early names stream_end=timeout beside aborted=true.
-// An end before it is the client's close, as on any route.
+// Deadline records the deadline the stream sets for reads and writes on its connection.
+// The deadline uses the real clock, and a later call replaces it. net/http cancels the
+// request's context if a read or write meets the deadline. The recorder compares the
+// time of the cancel with the deadline and logs stream_end=timeout and aborted=true
+// if the deadline cuts the stream short. A cancel before the deadline is a client close.
 func (s Stream) Deadline(at time.Time) {
 	if s.rec == nil {
 		return
 	}
 	stream := &s.rec.stream
+	s.rec.mu.Lock()
 	stream.deadline = at
+	s.rec.mu.Unlock()
 	if stream.cancelled == nil {
 		cancelled := make(chan time.Time, 1)
 		stream.cancelled = cancelled
@@ -1470,20 +1520,17 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // read that meets the end of the stream), or reset the stream, or a deadline set on the connection
 // ran out. A client that gives up waiting - a page at its own deadline, a proxy at its timeout -
 // closes the same way, so a 499 says the client left, and its line's elapsed_ms says how long it
-// waited. One Dispatch route leaves a deadline set on its connection while its handler works: api's
-// streamed issue listing (GET /api/v1/issues), whose bound is its connection's write deadline and
-// which records that deadline on its line (Stream.Deadline). A cancel at or after it is the
-// server's timeout: MarkClosedByClient reports false, and the stream's line, of an early end,
-// reads stream_end=timeout and aborted=true, a fault and never a 499; only a cancel before it is
-// the client's close. No other route leaves a deadline set on its connection past the end of the
-// body while its handler works (api's readFor), and Dispatch shuts down without closing a
+// waited. Streamed listings set one deadline for reading and writing and record that same deadline
+// on the log line (Stream.Deadline). A cancel at or after it is the server's timeout:
+// MarkClosedByClient reports false, and the line of an early end reads stream_end=timeout and
+// aborted=true. A cancel before it is the client's close. Dispatch shuts down without closing a
 // connection under a request (cmd/dispatch's shutdown). A cancel that Dispatch makes - a handler's
 // own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
 // once its parts are done. A writer this package did not wrap, or one that hides what it wraps
-// (api.keyedAnswer, whose answer a key keeps), reports false. A route that ends the body it has
-// begun when its client closes (api's streamed issue listing) panics with http.ErrAbortHandler
+// (api.keyedAnswer, whose answer a key keeps), reports false. A streamed listing that ends the
+// body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
 // never aborted.
@@ -1498,7 +1545,7 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 			if !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
 				return nil
 			}
-			layer.closedByClient = true
+			layer.closedByClient.Store(true)
 			return layer
 		case Part:
 			return closedRecorder(layer.PartOf())
@@ -1514,22 +1561,28 @@ const closedByClientMessage = "dispatch: request closed by its client"
 
 // ClosedByClient reports whether err failed the request w answers because the request's own
 // client closed it before the answer (a page that navigated away, a closed tab, a search the bar
-// replaced): err is context.Canceled and the client ended the request (MarkClosedByClient). When
-// it did, the request's line says StatusClientClosed and one debug line stands in for the warning
-// or error line a failure writes, written to the logger the request's line goes to (HandlerOn);
-// for a Part, the line and the logger are its request's, and that request's handler marks the
-// line. The caller still answers the request as it answers any other failure, so a client that
-// only half-closed its side and still reads gets the error rather than an empty 200 that would
-// read as success (net/http ends the request's context on that half-close too). Any other failure
-// that reaches a request its client also ended, as a dependency's answer can land together with
-// the close, is that failure and reports false; so does a cancel the client did not cause - a
-// handler's own context, the server's lifetime - which leaves the request's context live, a cancel
-// at or after the deadline a stream recorded (Stream.Deadline), which is the server's timeout, and
-// a writer that hides the request's (api.keyedAnswer). The debug line carries no part of err: its
-// chain carries whatever the request wrapped it in, the caller's own identity among it, and the
-// request line already names the route and the caller (CodeQL go/clear-text-logging).
+// replaced): err is context.Canceled, a 57014 (query_canceled) or pgconn.ErrConnClosed, and the
+// client ended the request (MarkClosedByClient). Whether a 57014 came from the server's cancel of
+// the statement (store's request-abort handler) or from the statement's own bound, which can end
+// it while that cancel is on its way, the request's own context decides, as store.ClientLeft's
+// does. pgconn.ErrConnClosed is what a statement answers on a connection that handler closed
+// because it did not keep it, whatever context the request ran the statement on.
+// When it did, the request's line says StatusClientClosed and one debug line stands in for the
+// warning or error line a failure writes, written to the logger the request's line goes to
+// (HandlerOn); for a Part, the line and the logger are its request's, and that request's handler
+// marks the line. The caller still answers the request as it answers any other failure, so a
+// client that only half-closed its side and still reads gets the error rather than an empty 200
+// that would read as success (net/http ends the request's context on that half-close too). Any
+// other failure that reaches a request its client also ended, as a dependency's answer can land
+// together with the close, is that failure and reports false; so does a cancel the client did not
+// cause - a handler's own context, the server's lifetime - which leaves the request's context
+// live, a cancel at or after the deadline a stream recorded (Stream.Deadline), which is the
+// server's timeout, and a writer that hides the request's (core.KeyedAnswer). The debug line
+// carries no part of err: its chain carries whatever the request wrapped it in, the caller's own
+// identity among it, and the request line already names the route and the caller (CodeQL
+// go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, context.Canceled) && !queryCanceled(err) && !errors.Is(err, pgconn.ErrConnClosed) {
 		return false
 	}
 	rec := markClosedByClient(w)
@@ -1538,6 +1591,11 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	}
 	rec.log().Debug(closedByClientMessage)
 	return true
+}
+
+func queryCanceled(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == pgerrcode.QueryCanceled
 }
 
 // Member writes the line of one member of a read of several single reads (api's
@@ -1735,10 +1793,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
+	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
-	status := rec.status
+	status, closed := rec.status, rec.closedByClient.Load()
 	switch {
-	case rec.closedByClient:
+	case closed:
 		status = StatusClientClosed
 	case status == 0:
 		status = http.StatusOK
@@ -1748,10 +1807,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if rec.observer != nil && !rec.observed {
 		observedEnd, observed := cmp.Or(rec.lastWrite, returned), status
-		if aborted && !rec.closedByClient {
+		if aborted && !closed {
 			observed = http.StatusInternalServerError
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
+	}
+	if rec.observer != nil && overloadRefusal != "" {
+		rec.observer.refused(rec.method, rec.route, status, overloadRefusal)
 	}
 	if rec.observer != nil && rec.priorities.api != 0 {
 		observed := status
@@ -1844,13 +1906,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	} else if rec.stream.end != "" {
 		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
-	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
+	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closed && rec.request.Err() == nil {
 		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}
 	if logID != "" {
 		attrs = append(attrs, slog.String(fieldLogID, logID))
 	}
-	if caller.kind == KindUser && status == http.StatusCreated && !aborted {
+	if caller.kind == KindUser && !aborted {
 		if uploadArtifactID != "" {
 			attrs = append(attrs, slog.String(fieldUploadSource, contracts.DispatchFilePickerUploadSource), slog.String(fieldArtifactID, uploadArtifactID), slog.Int(fieldArtifactVersion, uploadArtifactVersion))
 		}
@@ -1881,7 +1943,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if refusal != "" {
 		attrs = append(attrs, slog.String(fieldCode, Clip(refusal)))
 	}
-	if aborted && !rec.closedByClient {
+	if aborted && !closed {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
 	if page := continuationPage(rec.route, query); page != "" {

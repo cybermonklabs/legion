@@ -47,7 +47,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		Payload: map[string]any{"project": "TT", "project_key": "TT"},
 	})
 	project := appendEvent(t, database, broker, model.Event{
-		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: map[string]any{},
+		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{},
 	})
 	storetest.TurnRowSecurityOn(t, database)
 	tx, err := database.Pool.Begin(ctx)

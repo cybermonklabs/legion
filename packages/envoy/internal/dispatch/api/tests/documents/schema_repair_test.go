@@ -24,19 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func loadStoredDocument(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
-	t.Helper()
-	loaded, err := docs.NewPgVersioned(database).Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load stored document: %v", err)
-	}
-	doc := crdt.New()
-	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		t.Fatalf("decode stored document: %v", err)
-	}
-	return doc
-}
-
 func appendStringEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		text := crafted.FirstText(fragment)
@@ -50,7 +37,7 @@ func appendStringEmbed(ctx context.Context, database *store.Store, artifactID st
 
 func storedBlockID(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
-	for _, child := range loadStoredDocument(t, database, artifactID).GetXmlFragment("prosemirror").Children() {
+	for _, child := range apitest.LoadStoredDocument(t, database, artifactID).GetXmlFragment("prosemirror").Children() {
 		if element, ok := child.(*crdt.YXmlElement); ok {
 			if id, ok := element.GetAttribute(pmdoc.BlockIDAttr); ok && id != "" {
 				return id

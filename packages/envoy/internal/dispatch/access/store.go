@@ -117,7 +117,7 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
 // none), then the project's owner lock, the advisory lock every writer of a project takes
-// (store.LockOwner), and never a row lock on projects (the code-rule analyzer ownerlocks). It
+// (store.LockOwner), and never a row lock on projects. It
 // answers the project's owner as tx reads it in the statement after that lock, nil for a project
 // with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
 // group are sound only after it. The record of a removal's machine-login revocation
@@ -869,10 +869,8 @@ func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key,
 // (model.ProjectAccessEventPayload), to which the broker adds the project's delivery-rank revision
 // as it stores the event.
 func projectChangeEvent(key, change, visibility string, by model.Actor) model.Event {
-	return model.Event{
-		ProjectKey: &key, Type: "project.access_changed", Actor: by.Recorded(),
-		Payload: model.ProjectAccessEventPayload{Project: key, Change: change, Visibility: visibility},
-	}
+	return model.ProjectAccessChanged.New(model.Event{ProjectKey: &key}, by.Recorded(),
+		model.ProjectAccessEventPayload{Project: key, Change: change, Visibility: visibility})
 }
 
 // recordProjectChanges writes, in tx, the server's own record of each project.access_changed of
@@ -1058,10 +1056,7 @@ func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
 }
 
 func groupChangeEvent(name, change string, by model.Actor) model.Event {
-	return model.Event{
-		Type: "access_group.changed", Actor: by.Recorded(),
-		Payload: model.AccessGroupEventPayload{Name: name, Change: change},
-	}
+	return model.AccessGroupChanged.New(model.Event{}, by.Recorded(), model.AccessGroupEventPayload{Name: name, Change: change})
 }
 
 // DeleteGroup deletes group name and takes it off every access list that named it, so a later

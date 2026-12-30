@@ -130,7 +130,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	key := column(table.KeyColumn())
 	home := viewer.seesProject(key)
 	if classes.HoldsOwner(name) {
-		owner, parties := column("owner"), column(table.PartiesColumn())
+		owner, parties := column(table.OwnerColumn()), column(table.PartiesColumn())
 		home += " or (" + key + " is null and ((" + viewer.Open + ") or (" + owner + " is not null and " + parties + " && (" + viewer.Parties + ")::text[])))"
 	} else {
 		home += " or (" + key + " is null and (" + viewer.Open + "))"
@@ -191,8 +191,8 @@ func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expre
 	key := pgx.Identifier{table.KeyColumn()}.Sanitize()
 	expression = key + " is not null and " + key + " <> ''"
 	if classes.HoldsOwner(name) {
-		parties := pgx.Identifier{table.PartiesColumn()}.Sanitize()
-		expression = "num_nonnulls(" + key + ", owner) = 1 and (" + key + " is null or (" + key + " <> '' and " + parties + " is null)) and (owner is null or (owner <> '' and " + parties + " is not null))"
+		owner, parties := pgx.Identifier{table.OwnerColumn()}.Sanitize(), pgx.Identifier{table.PartiesColumn()}.Sanitize()
+		expression = "num_nonnulls(" + key + ", " + owner + ") = 1 and (" + key + " is null or (" + key + " <> '' and " + parties + " is null)) and (" + owner + " is null or (" + owner + " <> '' and " + parties + " is not null))"
 	}
 	if table.HasTargets() {
 		target := pgx.Identifier{table.TargetColumn()}.Sanitize()

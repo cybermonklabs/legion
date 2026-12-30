@@ -333,7 +333,7 @@ func (s *Store) readSources(ctx context.Context, table string, ids []string, fou
 	column, kind := sourceID(table)
 	owner, targets := "null::text, null::text[]", "null::text[], false, null::text[]"
 	if RowSecurityClasses.HoldsOwner(table) {
-		owner = "t.owner, t." + class.PartiesColumn()
+		owner = "t." + class.OwnerColumn() + ", t." + class.PartiesColumn()
 	}
 	switch {
 	case class.HasTargets():

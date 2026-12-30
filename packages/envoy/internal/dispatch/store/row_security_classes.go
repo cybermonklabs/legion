@@ -90,6 +90,9 @@ type RowSecurityParent struct {
 // is in subject_project where project_key has another meaning in the table, or where the earlier
 // build reads another table's project_key by its bare name in a join with this one.
 //
+// OwnerKey names the column that holds the owner of a row of no project, where it is not owner, because the table has
+// an owner of another kind.
+//
 // Parties names the column that holds the persons who may read a row of no project, where it is
 // not parties.
 //
@@ -153,7 +156,8 @@ type RowSecurityParent struct {
 // Holds says what a row of the server's own work names or quotes.
 //
 // Requests says that a request reads or writes a relation of the server's own work, by name,
-// through a view or through a trigger.
+// through a view or through a trigger. Where no policy judges such a relation, its rows hold keys and states and no words
+// of an item. One that holds words of an item needs ClosedLater as well.
 //
 // ClosedLater says which request still uses a relation that no request may use in the end, so that nothing closes it
 // yet. Row security cannot be turned on while RequestRole has a right on it.
@@ -202,8 +206,6 @@ type RowSecurityParent struct {
 // StoredAgain says that a writer deletes rows of the table and stores them again before it asks for its owner locks. The
 // insert then passes keys on only to a row that holds others: a writer who holds the owner lock can hold the rest.
 //
-// ConversationFileLock lets one insert at a time pass keys on below a file of a conversation (conversationFileLockSQL).
-//
 // LeavesUnfilled keeps an insert from stamping a row without keys whose table's fill has not started. That fill reaches
 // the row, since it waits for every transaction that wrote before it started. It cannot see one that has only read, so a
 // repeatable read writer could miss the start, and none may insert into a table with this field. An update leaves such a
@@ -243,6 +245,7 @@ type RowSecurityParent struct {
 type RowSecurityTable struct {
 	Class                           RowSecurityClass
 	Key                             string
+	OwnerKey                        string
 	Parties                         string
 	Parents                         []RowSecurityParent
 	Owner                           string
@@ -286,7 +289,6 @@ type RowSecurityTable struct {
 	stampedLater                    bool
 	FixedKeys                       string
 	StoredAgain                     bool
-	ConversationFileLock            bool
 	LeavesUnfilled                  bool
 	Upserted                        []string
 	JudgedTriggers                  map[string]string
@@ -332,6 +334,14 @@ func (t RowSecurityTable) KeyColumn() string {
 		return t.Key
 	}
 	return "project_key"
+}
+
+// OwnerColumn is the column that holds the owner of a row of the table that is no project's.
+func (t RowSecurityTable) OwnerColumn() string {
+	if t.OwnerKey != "" {
+		return t.OwnerKey
+	}
+	return "owner"
 }
 
 // PartiesColumn is the column that holds the persons who may read a row of the table that is no
@@ -439,7 +449,7 @@ func (l RowSecurityList) KeyColumns(name string) []string {
 	if !table.TargetOnly {
 		columns = append(columns, table.KeyColumn())
 		if l.HoldsOwner(name) {
-			columns = append(columns, "owner", table.PartiesColumn())
+			columns = append(columns, table.OwnerColumn(), table.PartiesColumn())
 		}
 	}
 	if table.HasTargets() {
@@ -764,6 +774,7 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_folds":                  {Class: RowSecurityProject, Placed: issuesProject, Surface: "relationships", Activated: true},
 	"issue_last_event":             {Class: RowSecurityProject, Placed: issuesProject, Surface: "relationships", Activated: true},
 	"issue_resolved":               {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, GenericPlanStamp: true},
+	"issue_role_holder_revisions":  {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_role_holders":           {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_role_session_holders":   {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_sessions":               {Class: RowSecurityProject, Parents: from{lateOf(issueOf("issue_key"))}, Unkeyed: true},
@@ -773,6 +784,7 @@ var RowSecurityClasses = RowSecurityList{
 	"legion_current":               {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_event_cursors":         {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_event_parts":           {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
+	"legion_fences":                {Class: RowSecurityProject, Placed: projectsOwn},
 	"legion_observations":          {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_reads":                 {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_settings":              {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
@@ -845,7 +857,7 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_pending_authors":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_refused_clients":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_retired_clients":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
-	"doc_room_state":                 {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
+	"doc_room_state":                 {Class: RowSecurityOwned, OwnerKey: "owner_key", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_snapshots":                  {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"doc_updates":                    {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"document_block_texts":           {Class: RowSecurityOwned, Parents: from{copiedRowOf(requiredRowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`, "true"))}, Unkeyed: true},
@@ -953,7 +965,7 @@ var RowSecurityClasses = RowSecurityList{
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
-	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Surface: "content"},
+	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content", ClosedLater: "the delete of an untouched document takes its entry away there"},
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
 	"question_document_removals":           {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},
 	"backlink_count_epochs":                {Class: RowSecurityServer, Holds: "the epoch that a change to an ask's counts of any project advances", Requests: true},
@@ -975,7 +987,7 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_rank_issue_revisions":        {Class: RowSecurityServer, Holds: "an issue", Requests: true},
 	"delivery_rank_project_revisions":      {Class: RowSecurityServer, Holds: "a project", Requests: true},
 	"delivery_reconcile_progress":          {Class: RowSecurityServer, Holds: "the repositories that a pass covers", Requests: true},
-	"delivery_session_groups":              {Class: RowSecurityServer, Holds: "a group's name, which can be a session's title, and the sessions that made it", Requests: true},
+	"delivery_session_groups":              {Class: RowSecurityServer, Holds: "a group's name, which can be a session's title, and the sessions that made it", Requests: true, ClosedLater: "the page of deliveries reads the names of the groups there"},
 	"delivery_settings":                    {Class: RowSecurityServer, Holds: "the repositories that deliveries leave out", Requests: true},
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true, ClosedLater: "every edit of a document owes a compaction there"},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true, ClosedLater: "every edit of a document owes a settlement there"},
@@ -984,20 +996,20 @@ var RowSecurityClasses = RowSecurityList{
 	"event_recipients_catch_up":            {Class: RowSecurityNone},
 	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. The write adds its own event, and no request reads one", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the error that quotes it", Requests: true},
-	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
-	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},
-	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository", Requests: true},
-	"github_repository_visibility":         {Class: RowSecurityServer, Holds: "a repository", Requests: true},
-	"github_snippet_files":                 {Class: RowSecurityServer, Holds: "a repository, a path and the file's text", Requests: true},
-	"github_snippet_refs":                  {Class: RowSecurityServer, Holds: "a repository and a path", Requests: true},
+	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository"},
+	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person"},
+	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository"},
+	"github_repository_visibility":         {Class: RowSecurityServer, Holds: "a repository"},
+	"github_snippet_files":                 {Class: RowSecurityServer, Holds: "a repository, a path and the file's text"},
+	"github_snippet_refs":                  {Class: RowSecurityServer, Holds: "a repository and a path"},
 	"outbox_role_undelivered_notes":        {Class: RowSecurityServer, Holds: "an event, its issue and its role, until a notice names it"},
 	"going_run_grants":                     {Class: RowSecurityServer, Holds: "a run, and the person and the token it acts for", Requests: true, ClosedLater: "a run of the command bar is recorded there"},
 	"issue_facts_computed":                 {Class: RowSecurityServer, Holds: "a project", Requests: true},
 	"key_fill_control":                     {Class: RowSecurityServer, Holds: "whether the background key fill is paused, its pace, and how long it is watched", Requests: true, Surface: "content", Activated: true},
 	"key_fills":                            {Class: RowSecurityServer, Holds: "the row that a key fill reached", Requests: true},
-	"meaning_vectors":                      {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true},
-	"meaning_vectors_default":              {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, PartitionOf: "meaning_vectors"},
-	"meaning_vectors_fill":                 {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
+	"meaning_vectors":                      {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, ClosedLater: "the search by meaning reads it"},
+	"meaning_vectors_default":              {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, PartitionOf: "meaning_vectors", ClosedLater: "the search by meaning reads it"},
+	"meaning_vectors_fill":                 {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true, ClosedLater: "the search by meaning reads it"},
 	"meaning_vectors_owner_repairs":        {Class: RowSecurityServer, Holds: "an item whose vectors a worker owes a repair", Requests: true},
 	"merge_bot_judgements":                 {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_outcome_claims":             {Class: RowSecurityServer, Holds: "a repository"},
@@ -1053,15 +1065,24 @@ var RowSecurityClasses = RowSecurityList{
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
+	"embedding_queue":                      {Class: RowSecurityServer, Holds: "the text of an item that waits for its vector", Requests: true, ClosedLater: "each save of a text queues its embedding there"},
+	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
+	"search_upkeep_enqueues":               {Class: RowSecurityServer, Holds: "an item whose text was queued for its vector"},
+	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text", Requests: true, ClosedLater: "the search's coverage report reads it"},
+	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document", Requests: true, ClosedLater: "each delete or change of a document version keeps its former text there"},
+	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true, ClosedLater: "each save of a title or a text marks its change there"},
+	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true, ClosedLater: "each save of a title or a text asks there whether to mark its change"},
+	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true, ClosedLater: "each save of a text that has a vector takes the vector's age out there"},
 	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second, ClosedLater: "the keyword search reads it"},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true, ClosedLater: "the keyword search reads it"},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
-	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
+	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true, ClosedLater: "the check for near copies reads there which items the search index still owes a read"},
 	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true, ClosedLater: "a document's removal queues its words there"},
 	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items", Requests: true, ClosedLater: "the check for related items reads it"},
 	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Requests: true, ClosedLater: "the check for related items reads it"},
 	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true, ClosedLater: "a request may still delete from search_items, and the trigger there takes the words off"},
 	"search_word_projects":                 {Class: RowSecurityServer, Holds: "how many items of a project hold a word, and the item that a fill reached", Requests: true, Surface: "relationships", Activated: true, ClosedLater: "a request may still delete from search_items, and the trigger there takes the words off"},
+	"server_process_session_recording":     {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session"},
 	"session_history_complete":             {Class: RowSecurityServer, Holds: "from when the record of every session's use is complete", Requests: true, Surface: "content", Activated: true},
 	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox", Requests: true, ClosedLater: "a session's move is recorded there"},
 	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true, ClosedLater: "the rules for sessions read it"},
@@ -1096,6 +1117,8 @@ var RowSecurityClasses = RowSecurityList{
 	"embedder_active":                          {Class: RowSecurityNone, Surface: "content"},
 	"embeddings_rate_limit":                    {Class: RowSecurityNone, Surface: "content"},
 	"embeddings_write_counts":                  {Class: RowSecurityNone, Surface: "content"},
+	"search_upkeep_window_slots":               {Class: RowSecurityNone, Surface: "content"},
+	"server_process_search_upkeep":             {Class: RowSecurityNone, Surface: "content"},
 	"event_horizon":                            {Class: RowSecurityNone, Surface: "content"},
 	"github_connections":                       {Class: RowSecurityNone},
 	"github_pending_links":                     {Class: RowSecurityNone},
@@ -1108,7 +1131,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_event_stream":                {Class: RowSecurityNone},
 	"merge_window_file_bootstrap_budget":       {Class: RowSecurityNone},
 	"outbox_kept_expiry_cursor":                {Class: RowSecurityNone},
-	"owner_lock_legacy_mark":                   {Class: RowSecurityNone},
 	"people":                                   {Class: RowSecurityNone},
 	"podview_metric_refreshes":                 {Class: RowSecurityNone},
 	"release_pass_receipts":                    {Class: RowSecurityNone},
@@ -1116,10 +1138,10 @@ var RowSecurityClasses = RowSecurityList{
 	"search_text_versions_fill":                {Class: RowSecurityNone, Surface: "content"},
 	"server_build_announcements":               {Class: RowSecurityNone},
 	"server_process_excerpts_owed_by_document": {Class: RowSecurityNone},
+	"server_process_fence_protocols":           {Class: RowSecurityNone, Surface: "content"},
 	"server_process_keyword_spec_vectors":      {Class: RowSecurityNone, Surface: "content"},
 	"server_process_mergeable_barriers":        {Class: RowSecurityNone},
 	"server_process_rank_lock_order":           {Class: RowSecurityNone},
-	"server_process_session_recording":         {Class: RowSecurityNone},
 	"server_process_version_forms":             {Class: RowSecurityNone, Surface: "content"},
 	"server_processes":                         {Class: RowSecurityNone},
 	"session_projects_filled":                  {Class: RowSecurityNone, Surface: "content"},
@@ -1131,6 +1153,7 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_receipt_uncovered":               {Class: RowSecurityServer, View: true},
 	"ci_repair_needs":                    {Class: RowSecurityOwned, View: true},
 	"document_block_history":             {Class: RowSecurityOwned, View: true},
+	"document_block_text_store":          {Class: RowSecurityOwned, View: true},
 	"graph_edges":                        {Class: RowSecurityLink, View: true},
 	"merge_window_current_file_lists":    {Class: RowSecurityLink, View: true},
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},

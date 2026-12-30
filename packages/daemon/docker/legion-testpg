@@ -11,7 +11,7 @@ broken=$dir/data.broken
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-max_connections=1159
+max_connections=1191
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
