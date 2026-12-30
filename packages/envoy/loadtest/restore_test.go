@@ -459,9 +459,9 @@ func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.
 	}
 }
 
-// writeDumpOfAPolicy writes the dump of an issues table that holds a row and a policy for the role
-// dispatch_app, then drops the database and the role from the server.
-func writeDumpOfAPolicy(t *testing.T, admin *pgx.Conn, server url.URL) string {
+// writeDumpOfIssues writes the dump of an issues table that holds a row and, with policy, a policy
+// for the role dispatch_app, then drops the database and the role from the server.
+func writeDumpOfIssues(t *testing.T, admin *pgx.Conn, server url.URL, policy bool) string {
 	t.Helper()
 	ctx := context.Background()
 	execute := func(conn *pgx.Conn, statements ...string) {
@@ -478,8 +478,10 @@ func writeDumpOfAPolicy(t *testing.T, admin *pgx.Conn, server url.URL) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execute(conn, `create table issues (key text primary key)`, `insert into issues values ('RLS-1')`,
-		`alter table issues enable row level security`, `create policy issue_viewer on issues for all to dispatch_app using (true)`)
+	execute(conn, `create table issues (key text primary key)`, `insert into issues values ('RLS-1')`)
+	if policy {
+		execute(conn, `alter table issues enable row level security`, `create policy issue_viewer on issues for all to dispatch_app using (true)`)
+	}
 	if err := conn.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -495,16 +497,35 @@ func writeDumpOfAPolicy(t *testing.T, admin *pgx.Conn, server url.URL) string {
 	return file
 }
 
+// rolesOfTheMigrations reads the roles that a migrated database's grants and row policies name.
+func rolesOfTheMigrations(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	if err := storetest.OpenWithReadRole(t).Pool.QueryRow(t.Context(), `select array_agg(distinct r.rolname::text)
+		from pg_shdepend d join pg_roles r on r.oid = d.refobjid join pg_database b on b.oid = d.dbid
+		where b.datname = current_database() and d.refclassid = 'pg_authid'::regclass and d.deptype in ('a', 'r')
+			and r.rolname <> current_user`).Scan(&names); err != nil {
+		t.Fatalf("read the roles that the migrations name: %v", err)
+	}
+	if len(names) == 0 {
+		t.Fatal("a migrated database names no role")
+	}
+	return names
+}
+
 // TestARestoreMakesTheRolesOfADumpsPolicy restores, as a login that is no superuser, a dump whose
 // issues table has a policy for dispatch_app into a server that has no such role, and then into a
 // second database of that server, where the roles stand. pg_dump writes the role's name into the
 // policy with --no-owner and --no-privileges too. Each time the policy names dispatch_app, the role
 // can neither log in nor pass row security, and the restoring login can take it and inherits
 // nothing from it. A login that may create no role is refused before the restore writes anything,
-// so the same database takes the next restore. Roles belong to a server, so each case has a server
+// so the same database takes the next restore. A dump without a policy, restored once the server has
+// lost the roles again, brings each role that the migrations name too, since those that run after the
+// restore name them and none makes them again. Roles belong to a server, so each case has a server
 // of its own, and no other test sees them.
 func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 	t.Parallel()
+	named := rolesOfTheMigrations(t)
 	for _, form := range []struct {
 		name    string
 		restore func(t *testing.T, file, target string) error
@@ -550,15 +571,15 @@ func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = admin.Close(context.WithoutCancel(ctx)) }()
-			file := writeDumpOfAPolicy(t, admin, *server)
+			file, bare := writeDumpOfIssues(t, admin, *server, true), writeDumpOfIssues(t, admin, *server, false)
 			for _, statement := range []string{`create role restorer login`, `create database first owner restorer`, `create database second owner restorer`} {
 				if _, err := admin.Exec(ctx, statement); err != nil {
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
 			server.User = url.User("restorer")
-			if err := form.restore(t, file, testdb.DatabaseURL(*server, "first")); err == nil || !strings.Contains(err.Error(), "make the roles that the dump's policies name") {
-				t.Errorf("the restore of a login that may create no role answers %v, want the refusal to name the policies' roles", err)
+			if err := form.restore(t, file, testdb.DatabaseURL(*server, "first")); err == nil || !strings.Contains(err.Error(), "make the roles of Dispatch's migrations") {
+				t.Errorf("the restore of a login that may create no role answers %v, want the refusal to name the migrations' roles", err)
 			}
 			if _, err := admin.Exec(ctx, `alter role restorer createrole`); err != nil {
 				t.Fatal(err)
@@ -588,6 +609,23 @@ func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 					t.Errorf("after the %s restore the policy is %q (want %q), dispatch_app is without a login and every privilege %t, dispatch_row_limited without a login %t, the login can take dispatch_app %t and inherits it %t (want true, true, true, false)",
 						database, policy, want, bound, limited, settable, inherited)
 				}
+			}
+			for _, statement := range []string{`drop database first`, `drop database second`, `drop role dispatch_app`, `drop role dispatch_row_limited`,
+				`drop role if exists dispatch_reader`, `create database third owner restorer`} {
+				if _, err := admin.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			if err := form.restore(t, bare, testdb.DatabaseURL(*server, "third")); err != nil {
+				t.Fatalf("the restore without a policy: %v", err)
+			}
+			var missing []string
+			if err := admin.QueryRow(ctx, `select coalesce(array_agg(n order by n), '{}') from unnest($1::text[]) n
+				where not exists (select from pg_roles where rolname = n and not rolcanlogin)`, named).Scan(&missing); err != nil {
+				t.Fatal(err)
+			}
+			if len(missing) > 0 {
+				t.Errorf("after the restore without a policy the server has no role %s without a login, which the migrations name", strings.Join(missing, ", "))
 			}
 		})
 	}
