@@ -47,7 +47,11 @@ func (b *planBackend) observeRewrite(ctx context.Context, issue model.Issue, art
 		}
 		return goingplan.Observation{}, err
 	}
-	if strings.TrimSpace(found.Markdown) == "" {
+	empty, err := leavesNoText(found.Markdown)
+	if err != nil {
+		return goingplan.Observation{}, err
+	}
+	if empty {
 		return goingplan.Observation{}, emptiedRefusal(artifact.Name)
 	}
 	base.Token = found.Token
@@ -63,8 +67,19 @@ func (b *planBackend) observeRewrite(ctx context.Context, issue model.Issue, art
 }
 
 func emptiedRefusal(name string) goingplan.Refusal {
-	return goingplan.Refusal{Reason: "a direct edit cannot take every block out of a document",
-		Plain: "That takes every block out of " + name + ", and a document keeps some text. Say what it should hold instead."}
+	return goingplan.Refusal{Reason: "a direct edit cannot take all the text out of a document",
+		Plain: "That takes all the text out of " + name + ", and a document keeps some text. Say what it should hold instead."}
+}
+
+func leavesNoText(markdown string) (bool, error) {
+	if strings.TrimSpace(markdown) == "" {
+		return true, nil
+	}
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(pmdoc.TextContent(tree)) == "", nil
 }
 
 func (b *planBackend) approvalVoided(ctx context.Context, artifact model.Artifact) (*goingplan.VoidedApproval, error) {
