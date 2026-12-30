@@ -1409,6 +1409,31 @@ func TestAForeignCancelIsCountedOnItsPool(t *testing.T) {
 	}
 }
 
+// TestADroppedStatementCountsOnTheRequestPoolItRanOn: a request pool copies the system pool's
+// configuration, and what became of a statement dropped on it counts under "requests", its name in
+// Pool.Stats, and not under "system".
+func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	system := servingPool(t, database)
+	requests, err := OpenRequestPool(context.Background(), system)
+	if err != nil {
+		t.Fatalf("open the request pool: %v", err)
+	}
+	const marker = "dropped on a request pool"
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		_, err := requests.Exec(WithViewer(ctx, Viewer{Open: true}), "select pg_sleep(30) /* "+marker+" */")
+		return err
+	})
+	awaitRunning(t, database.Pool, marker, false, 1, request)
+	request.End()
+	if err := request.Answer(t, "the sleep whose client left"); !cancelRequested(err) {
+		t.Fatalf("the sleep whose client left answered %v, want the 57014 of a cancel request", err)
+	}
+	requireDropped(t, system, "requests", DroppedKept)
+	requireDropped(t, system, "system")
+}
+
 type terminateWatch struct {
 	net.Conn
 	terminated chan struct{}
@@ -1801,8 +1826,9 @@ func TestACommitAfterAnEvictionKeepsItsConnection(t *testing.T) {
 
 // TestACommitWhoseCloseIsNotAnsweredEndsAtItsDeadline: the clear before a COMMIT runs no longer than
 // its caller may, and answers the caller's own end, by which a route tells a write stopped at its bound.
+//
+//nolint:paralleltest // its deadline also covers the begin and a statement, which the parallel tests' load could outlast.
 func TestACommitWhoseCloseIsNotAnsweredEndsAtItsDeadline(t *testing.T) {
-	t.Parallel()
 	pool, losing := closeLosingPool(t, openTestStore(t), 1)
 	if _, err := pool.Exec(context.Background(), "select $1::int /* the first in the cache */", 1); err != nil {
 		t.Fatalf("send the first statement: %v", err)
