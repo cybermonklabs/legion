@@ -268,6 +268,10 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		prefix = earlierAttemptInProcessPrefix
 	case notSent(err):
 		prefix, code = notSentPrefix, listenerwire.CodeNotSent
+	case errors.Is(err, store.ErrRoleViewNotReady):
+		code = listenerwire.CodeRoleViewNotReady
+	case errors.Is(err, session.ErrMalformedKnownSession):
+		code = listenerwire.CodeMalformedRecord
 	}
 	if stored || inProcess {
 		code = listenerwire.CodeMaybeStored

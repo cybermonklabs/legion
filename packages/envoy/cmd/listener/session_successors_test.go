@@ -273,6 +273,37 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	}
 }
 
+// A known-session record the bus holds but this build cannot decode is a malformed record, not a
+// bus that did not answer: the successors route answers 503 malformed_record, keeping the
+// bus-unavailable words and Retry-After that deployed clients read.
+func TestTheSuccessorsRouteNamesAKnownSessionRecordItCannotDecode(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
+	const id = "ses_successors_malformed"
+	registerAs(t, known, "", id)
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client, known: known}, "test-machine", logging.New("test"))
+	_, control := readSuccessors(t, mux, id)
+	requireStatus(t, control, http.StatusOK, "control: the successors of "+id+" while its record decodes")
+
+	bucket, err := client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.KnownSessionBucket, err)
+	}
+	if _, err := bucket.Put(id, []byte("malformed")); err != nil {
+		t.Fatalf("store a record of %s that does not decode: %v", id, err)
+	}
+	_, recorder := readSuccessors(t, mux, id)
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusServiceUnavailable ||
+		recorder.Header().Get("Retry-After") != "1" || refusal.Code != listenerwire.CodeMalformedRecord ||
+		!strings.HasPrefix(refusal.Error, busUnansweredPrefix+": ") || !strings.Contains(refusal.Error, "decode the known-session record of "+id) {
+		t.Fatalf("the successors of %s whose record does not decode answered %d (Retry-After %q) %s, want 503, Retry-After 1, code %s and the bus-unavailable words naming the decode",
+			id, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), listenerwire.CodeMalformedRecord)
+	}
+}
+
 func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServingWith(t, edgeTestProjects(t), []bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t))})

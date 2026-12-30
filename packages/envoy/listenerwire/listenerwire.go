@@ -169,6 +169,9 @@ const (
 	// CodeBusUnanswered: the message bus, or a bucket on it, did not answer or failed. A message the
 	// stream may hold is CodeMaybeStored instead.
 	CodeBusUnanswered = "bus_unanswered"
+	// CodeRoleViewNotReady: the listener's copy of the role claims cannot be served, since its
+	// watch of the bucket ended or has not filled; the role claims were not read.
+	CodeRoleViewNotReady = "role_view_not_ready"
 	// CodeStoreConflict: a bucket answered that the record changed under the listener's write, or
 	// is gone, or the record changed under every attempt of a write that then gave up.
 	CodeStoreConflict = "store_conflict"
@@ -245,6 +248,7 @@ var codes = map[string]struct{}{
 	CodeBrokerUnreachable:         {},
 	CodeTokenUnchecked:            {},
 	CodeBusUnanswered:             {},
+	CodeRoleViewNotReady:          {},
 	CodeStoreConflict:             {},
 	CodeStreamFull:                {},
 	CodeNotSent:                   {},

@@ -365,7 +365,7 @@ A `503` written with no code, or with a code `listenerwire` does not export (`li
 `writeJSON` logs it as an error (`requireRefusalCode`),
 and a run of the listener's own tests in which any handler wrote one fails.
 A listener a test starts as a separate process only logs it,
-so each such test reads the code of the answers it checks.
+so such a test catches a wrong or missing code only where it asserts the code itself.
 A refusal of what the caller sent, which the caller must change before it asks again, names no code.
 `/healthz` is a probe, not a refusal, and names none either.
 
@@ -381,14 +381,15 @@ A refusal of what the caller sent, which the caller must change before it asks a
 | `MEMBERSHIP_HELD` | 401 | Dispatch holds the token's person |
 | `DELEGATION_ONLY_TOKEN` | 403 | A delegated token asked for more than its policy permits |
 | `bus_unanswered` | 503 | The message bus or a bucket did not answer; nothing says the message is stored |
+| `role_view_not_ready` | 503 | The listener's copy of the role claims cannot be served, since its watch ended or has not filled; the error keeps the words of a bus that did not answer, which deployed clients read |
 | `stream_full` | 503 | The stream refused the message because it holds its byte limit; nothing was stored |
 | `not_sent` | 503 | Nothing was sent, since the deployed stream does not capture the topic |
 | `maybe_stored` | 503 | An earlier attempt went out unanswered or is still in process, so the stream may hold the message |
 | `stored_copy_unread` | 503 | The stream already knew the message's id, and the listener has no copy it can answer with: it could not read one, found none at the sequence named, or, on a kept role publish, found one that had ended and then failed to keep the message again. The sender sends again under the same key |
 | `store_conflict` | 503 | The store answered that the record changed under the request or is gone, or that it changed under every attempt of a write that then gave up; the error of the last keeps the words of a bus that did not answer, which deployed clients read |
-| `malformed_record` | 503 | A record this build cannot decode (also the `500` of a Legion registry record) |
+| `malformed_record` | 503 | A record this build cannot decode: an interest record, a role claim, or a known-session record (also the `500` of a Legion registry record) |
 | `role_claim_not_written` | 503 | A role claim that wrote no claim, the starting gate's included |
-| `handover_unrecorded` | 503 | A claim whose hand-over record did not store |
+| `handover_unrecorded` | 503 | A claim that landed and stands, whose hand-over was not finished: the hand-over record or the notice of a pending hand-over did not store, or whether the claim may hand over the messages of the session it replaces could not be read |
 | `private_projects_unknown` | 503 | The listener holds no list of private projects that a broker token's request needs |
 | `repositories_unknown` | 503 | An edge listener's read of its projects' repositories gave no whole answer |
 | `registration_repair_failed` | 503 | A registration could not hold the session's stored interests to the private rule |
