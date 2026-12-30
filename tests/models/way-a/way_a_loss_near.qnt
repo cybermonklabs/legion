@@ -42,4 +42,36 @@ module wayALossNear {
   action step = any { work, work, work, work, newMessage, loses, timePasses }
   action stepSoon = any { work, work, work, work, newMessage, loses, timeWithinMinute }
   action stepTaken = any { step, step, step, nondet r = REPLICAS.oneOf() takeover(r) }
+
+
+
+
+
+
+
+  action restores: bool = all {
+    rs.cutTo < 0, bkt.owner != "", log.last > 2,
+    nondet k = 2.to(log.last).oneOf() logRestore(k),
+  }
+  action comesBack: bool = nondet r = REPLICAS.oneOf() any { reconnect(r), readIds(r) }
+  action placeFirst: bool = all {
+    bkt.plog != log.id, bkt.owner != "",
+    any { rsLookAgain(bkt.owner), writeKeys(bkt.owner), writePlace(bkt.owner) },
+  }
+  action workRestored: bool = any { all { bkt.plog == log.id, work }, placeFirst }
+  action newEntry: bool = any {
+    newMessage,
+    all { rs.cutTo >= 0 or log.last < 4, nondet s = SESSIONS.oneOf() rewrite(s) },
+  }
+  action losesRestored: bool = all { bkt.plog == log.id, loses }
+  action stepRestored = any {
+    workRestored, workRestored, workRestored, workRestored, comesBack, newEntry, losesRestored, restores, timePasses,
+    nondet r = REPLICAS.oneOf() takeover(r),
+  }
+
+
+  val keptSignSeen: bool = bkt.sign and ghost.signPlace >= 0 and bkt.owner != "" and rsKeptOther(nodes.get(bkt.owner))
+    and not(rsLookTakes(nodes.get(bkt.owner)).exists(n => rsReadOther(nodes.get(bkt.owner), n)))
+  val restoredSeen: bool = log.id > 1
+  val restoredLossSeen: bool = log.id > 1 and rs.cutTo >= 0
 }

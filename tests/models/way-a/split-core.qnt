@@ -81,8 +81,16 @@ module wayA {
 
 
 
+
+
+
+
+
+
+
   pure val LEAD_LOOK = "off"
-  pure val OLD_LEAD_FORMS = Set("old-lead", "each-copy", "own-copy")
+  pure val KEPT_FORMS = Set("top-copy", "top-copy-once")
+  pure val OLD_LEAD_FORMS = Set("old-lead", "each-copy", "own-copy").union(KEPT_FORMS)
 
 
   pure val LOSS_ONLY_WITH_LEAD_CHANGE = false
@@ -223,13 +231,15 @@ module wayA {
 
 
 
+
+
   type Rep = {
     role: str, paused: bool, conn: int, end: int, late: int, up: bool, idRead: bool, rev: int, knownLog: int,
     knownMbox: int, lk: bool, lpriv: bool, lat: int,
     sc: str -> int, lst: str -> Entry, key: str -> Key, krev: str -> int, pend: str -> Pend, dirty: Set[str], mseen: int,
     fpos: int, funtil: int, rowNum: str -> int, gto: str -> int,
     mine: str -> Row, mineKey: str -> Key, refusedRows: Set[str], placed: int, read: int -> int, looked: bool,
-    goodLead: int, goodNum: int,
+    goodLead: int, goodNum: int, kept: Set[(int, int, int)],
   }
 
 
@@ -622,6 +632,8 @@ module wayA {
       else if (p == "cutCases")
         Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "cut" -> 1, "ageLog" -> 3, "logRestore" -> 1,
           "rewrite" -> 2)
+
+      else if (p == "closeCases") Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "close" -> 1)
       else if (p == "gapCases")
         Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "ageLog" -> 4, "startLoss" -> 1)
 
@@ -810,7 +822,7 @@ module wayA {
       pend: SESSIONS.mapBy(s => IDLE), dirty: Set(), mseen: 0, fpos: 0, funtil: -1, rowNum: SESSIONS.mapBy(s => 0),
       gto: SESSIONS.mapBy(s => 0), mine: SESSIONS.mapBy(s => NOROW),
       mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: 0, read: Map(), looked: false,
-      goodLead: 0, goodNum: 0,
+      goodLead: 0, goodNum: 0, kept: Set(),
     }
     all {
       env' = {
@@ -1503,6 +1515,8 @@ module wayA {
       rowNum: SESSIONS.mapBy(s => bkt.keys.get(s).num), mine: SESSIONS.mapBy(s => NOROW),
       mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: start, read: rsReadAtStart(start), looked: false,
       goodLead: 0, goodNum: start,
+      kept: rsKept(if (bkt.hi.seq > 0) Set((bkt.hi.logId, bkt.hi.seq, bkt.hi.t)) else Set(),
+        if (FAULT == "no-tail-read") Set() else mbox.copies.filter(c => c.at > bkt.m and not(hidden(c)))),
       mseen: max2(bkt.m, if (FAULT == "no-tail-read") bkt.m else mbox.last),
       fpos: mbox.last,
       funtil: if (follow) env.now + FOLLOW else -1,
@@ -1625,10 +1639,10 @@ module wayA {
         if (c.at <= me.key.get(s).num) me.key.get(s) else markKey(me.key.get(s), c.at, c.gapTo > 0, cLog(c), cSeq(c)))
     all {
       not(me.paused), me.role == "owner", seen != Set(),
-      setNode(r, {
+      setNode(r, rsKeeps({
         ...me, key: ks, fpos: maxOf(seen.map(c => c.at)), mseen: max2(me.mseen, maxOf(seen.map(c => c.at))),
         dirty: me.dirty.union(SESSIONS.filter(s => ks.get(s) != me.key.get(s))),
-      }),
+      }, seen)),
     }
 
   def followerDone(me: Rep): bool =
@@ -1898,6 +1912,23 @@ module wayA {
     rsLooks and bkt.plog == log.id and bkt.owner != "" and rsReadOther(nodes.get(bkt.owner), bkt.pseq)
 
 
+  def rsKept(old: Set[(int, int, int)], cs: Set[Copy]): Set[(int, int, int)] =
+    if (not(KEPT_FORMS.contains(LEAD_LOOK))) Set()
+    else
+      val named = old.filter(x => x._1 == log.id)
+        .union(cs.filter(c => c.seq > 0 and c.logId == log.id).map(c => (c.logId, c.seq, stime(c))))
+      val h = maxOf(named.map(x => x._2))
+      named.filter(x => x._2 == h)
+
+  def rsKeeps(me: Rep, cs: Set[Copy]): Rep =
+    val news = rsKept(me.kept, cs.filter(c => not(me.read.keys().contains(c.seq)) or me.read.get(c.seq) != c.uid))
+    if (LEAD_LOOK == "top-copy-once" or news == me.kept) me else { ...me, kept: news, looked: false }
+
+
+  def rsKeptOther(me: Rep): bool = FAULT != "look-drops-kept" and me.kept.exists(x =>
+    x._1 == log.id and x._2 > bkt.pseq and endLost(Set(), { ...NOREC, logId: x._1, seq: x._2, t: x._3 }))
+
+
 
 
   def rsYoungLead: bool = env.now < log.lead.since + MIN
@@ -1919,7 +1950,8 @@ module wayA {
         else c.logId == log.id and c.seq == n and stime(c) == utime(ent(n).uid)))))
   action rsLookAgain(r: str): bool =
     val me = nodes.get(r)
-    val lost = bkt.plog == log.id and (rsLookTakes(me).exists(n => rsReadOther(me, n)) or rsUnsaid(me))
+    val lost = bkt.plog == log.id
+      and (rsLookTakes(me).exists(n => rsReadOther(me, n)) or rsUnsaid(me) or rsKeptOther(me))
     val found = lost and FAULT != "place-without-look"
     all {
       rsLooks, active(me), me.role == "owner", lost or not(me.looked),
@@ -2065,7 +2097,7 @@ module wayA {
     all {
       FAULT != "resend-only", active(me), me.role == "owner",
       pd.st == "lost" or (pd.st == "out" and not(wire.exists(x => x.wid == pd.wid and x.stage == "client"))),
-      setNode(r, {
+      setNode(r, rsKeeps({
         ...me, key: ks, mseen: max2(me.mseen, mbox.last),
         dirty: me.dirty.union(SESSIONS.filter(x => ks.get(x) != me.key.get(x))),
         sc: if (done and itLog(lastItem) == log.id) me.sc.set(s, itSeq(lastItem) + 1) else me.sc,
@@ -2074,7 +2106,7 @@ module wayA {
           else { ...pd, st: "retry", cond: ks.get(s).num, prev: ks.get(s).num }),
         fpos: if (follow) max2(me.fpos, mbox.last) else me.fpos,
         funtil: if (follow) pd.cend + MARGIN else me.funtil,
-      }),
+      }, mbox.copies.filter(c => c.at > me.mseen and not(hidden(c))))),
     }
 
 
@@ -2352,7 +2384,7 @@ module wayA {
       else retried(me, s, pd.items, own, own, pd.gen, k0)
     all {
       active(me), me.role == "owner", pd.st == "check", nxt != me,
-      nodes' = nodes.set(r, nxt),
+      nodes' = nodes.set(r, rsKeeps(nxt, Set(c))),
       ghost' =
         if (not(upper) and damaged and not(lost) and not(emptyAsDamage)) { ...ghost, alerts: ghost.alerts + 1 } else ghost,
       env' = env, log' = log, mbox' = mbox, bkt' = bkt, wire' = wire, keepRest,
@@ -2892,7 +2924,7 @@ module wayA {
 
   def rsDuty: bool = RSLISTPROFILES.contains(env.profile)
 
-  def rsLooks: bool = rsDuty or (LEAD_LOOK != "off" and env.profile == "cutCases")
+  def rsLooks: bool = rsDuty or (LEAD_LOOK != "off" and Set("cutCases", "closeCases").contains(env.profile))
   pure def rsCount(c: RSListCopy): int = if (c.newest.seq > 0) c.newest.entry.count else c.lastCount
   pure def rsNamed(l: int, x: RSListed): RSListId =
     val e = x.entry

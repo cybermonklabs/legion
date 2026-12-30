@@ -2398,6 +2398,68 @@ module wayAReadService {
   run rsTakeoverOnTheWayUnseenSwitch = rsTakenOverOnTheWay.expect(rsLossUnseen)
   run rsTakeoverOnTheWayOwnCopySwitch = rsTakenOverOnTheWay.expect(rsLossSigned)
 
+
+  action rsRefusedFor(s: str): bool =
+    handle("r2", s, false).then(pushAny).then(storeFrom("r2")).then(check("r2", s))
+  action rsTakenOverRefused: bool =
+    rsListsPassed("cutCases").then(publish("B")).then(rsPass("s1")).then(rsPass("s2")).then(pushAny).then(pushAny)
+      .then(logCut(2)).then(publish("A")).then(publish("B")).then(r2Takes).then(storeFrom("r1")).then(storeFrom("r1"))
+      .then(rsRefusedFor("s1")).then(rsRefusedFor("s2")).then(rsCopiesOf("r2", "s1")).then(rsCopiesOf("r2", "s2"))
+      .then(wk("r2"))
+  run rsTakeoverRefusedUnseenSwitch = rsTakenOverRefused.expect(rsLossUnseen)
+  run rsTakeoverRefusedSignedSwitch = rsTakenOverRefused.expect(rsLossSigned)
+
+
+  action rsLossAfterTakeover: bool =
+    r2Takes.then(logCut(2)).then(publish("A")).then(publish("B"))
+      .then(handle("r2", "s1", false)).then(rsCopiesOf("r2", "s1"))
+      .then(handle("r2", "s2", false)).then(rsCopiesOf("r2", "s2")).then(wk("r2"))
+  action rsTakenOverThenLoss: bool =
+    rsListsPassed("cutCases").then(rsNextForBoth("B")).then(rsLossAfterTakeover)
+  run rsTakeoverThenLossUnseenSwitch = rsTakenOverThenLoss.expect(rsLossUnseen)
+  run rsTakeoverThenLossSignedSwitch = rsTakenOverThenLoss.expect(rsLossSigned)
+
+
+  action rsTakenOverRecordThenLoss: bool =
+    rsListsPassed("cutCases").then(rsNextForBoth("B")).then(rsLookAgain("r1")).then(writeRow("r1", "s1"))
+      .then(writeRow("r1", "s2")).then(writeM("r1")).then(rsLossAfterTakeover)
+  run rsTakeoverRecordThenLossUnseenSwitch = rsTakenOverRecordThenLoss.expect(rsLossUnseen)
+  run rsTakeoverRecordThenLossSignedSwitch = rsTakenOverRecordThenLoss.expect(rsLossSigned)
+
+
+
+  action rsTakenOverNoLostCopy: bool =
+    rsListsPassed("cutCases").then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2")).then(logCut(2))
+      .then(publish("A")).then(rsNextForBoth("B")).then(r2Takes).then(rsNewOwnerRound)
+  run rsTakeoverNoLostCopyUnseenSwitch = rsTakenOverNoLostCopy.expect(rsLossUnseen)
+  run rsTakeoverNoLostCopySignedSwitch = rsTakenOverNoLostCopy.expect(rsLossSigned)
+
+
+  val rsNoStop: bool = AtLeastOnce and SignOnlyAfterLoss and not(bkt.sign)
+  val rsNeedlessStop: bool = not(SignOnlyAfterLoss) and bkt.sign
+
+
+  action rsRestoredWhole: bool =
+    rsListsPassed("cutCases").then(publish("B")).then(rsCopy("s1")).then(logRestore(3)).then(r1Again).then(wk("r1"))
+  action rsRestoredLook: bool = rsRestoredWhole.then(rsLookAgain("r1"))
+  run rsRestoredLookStopSwitch = rsRestoredLook.expect(rsNeedlessStop)
+  run rsRestoredLookNoStopSwitch =
+    rsRestoredLook.then(rsCopy("s2")).then(wk("r1")).expect(rsNoStop and bkt.plog == 2 and bkt.pseq == 3)
+
+  action rsRestoredTaken: bool =
+    rsRestoredWhole.then(reconnect("r2")).then(readIds("r2")).then(r2Takes).then(rsCopiesOf("r2", "s1"))
+      .then(rsCopiesOf("r2", "s2")).then(wk("r2"))
+  run rsRestoredTakeoverStopSwitch = rsRestoredTaken.expect(rsNeedlessStop)
+  run rsRestoredTakeoverNoStopSwitch = rsRestoredTaken.expect(rsNoStop and bkt.plog == 2 and bkt.pseq == 3)
+
+
+  action rsClosedOlderList: bool =
+    rsListsPassed("closeCases").then(close).then(readList("r1", false)).then(publish("A")).then(publish("B"))
+      .then(rsCopy("s1")).then(rsCopy("s1")).then(rsPass("s2")).then(rsCopy("s2")).then(readList("r2", true))
+      .then(r2Takes).then(rsNewOwnerRound)
+  run rsClosedOlderListStopSwitch = rsClosedOlderList.expect(rsNeedlessStop)
+  run rsClosedOlderListNoStopSwitch = rsClosedOlderList.expect(rsNoStop and bkt.pseq == 4)
+
   action rsBatchThenLoss: bool =
     rsListsPassed("listLoss").then(publish("B")).then(publish("B"))
       .then(handle("r1", "s1", true)).then(pushAny).then(storeAny).then(handle("r1", "s2", true)).then(pushAny)

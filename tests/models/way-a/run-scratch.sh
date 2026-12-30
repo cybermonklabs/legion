@@ -252,6 +252,73 @@ lossnear() { local v mo st s x; mkdir -p "$work/nl"
       for v in old-lead each-copy own-copy; do echo "$v:single-own:cutCases:stepTaken:$s"; done; done; } |
     xargs -d '\n' -P "${P:-8}" -I{} bash -c 'nearloss_one "$1"' _ {} | sort | tee "$work/lossnear.out"
   for x in "$work"/nl/*.0x91.brief; do [ -e "$x" ] && { head -1 "$x"; tail -110 "$x"; }; done; ! grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/lossnear.out"; }
+# The forms that look at a number of a copy: each run of the repair under each form, with what it has to give.
+common=rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsRestoredTakeoverNoStopSwitch
+nostop=rsRestoredLookNoStopSwitch,rsClosedOlderListNoStopSwitch
+unseen=rsTakeoverOnTheWayUnseenSwitch,rsTakeoverRefusedUnseenSwitch,rsTakeoverNoLostCopyUnseenSwitch
+later=rsTakeoverOnTheWayOwnCopySwitch,rsTakeoverRefusedSignedSwitch
+TOPTABLE="old-lead batch $common,$nostop,$unseen,rsTakeoverUnseenSwitch,rsTakeoverThenLossUnseenSwitch
+each-copy batch $common,$nostop,$unseen,rsTakeoverEachCopySwitch,rsTakeoverThenLossUnseenSwitch
+own-copy batch $common,$later,rsTakeoverOwnCopySwitch,rsTakeoverThenLossSignedSwitch,rsTakeoverNoLostCopySignedSwitch,rsRestoredLookStopSwitch,rsClosedOlderListStopSwitch
+top-copy batch $common,$nostop,$later,rsTakeoverUnseenSwitch,rsTakeoverThenLossSignedSwitch,rsTakeoverNoLostCopyUnseenSwitch
+top-copy-once batch $common,$nostop,$unseen,rsTakeoverUnseenSwitch,rsTakeoverThenLossSignedSwitch
+old-lead single-own $common,$nostop,$unseen,rsTakeoverUnseenSwitch,rsTakeoverThenLossUnseenSwitch,rsTakeoverPastMUnseenSwitch,rsTakeoverRecordThenLossUnseenSwitch
+each-copy single-own $common,$nostop,$unseen,rsTakeoverEachCopySwitch,rsTakeoverThenLossUnseenSwitch,rsTakeoverPastMUnseenSwitch,rsTakeoverRecordThenLossUnseenSwitch
+own-copy single-own $common,$later,rsTakeoverOwnCopySwitch,rsTakeoverThenLossSignedSwitch,rsTakeoverNoLostCopySignedSwitch,rsRestoredLookStopSwitch,rsClosedOlderListStopSwitch,rsTakeoverPastMOwnCopySwitch,rsTakeoverRecordThenLossSignedSwitch
+top-copy single-own $common,$nostop,$later,rsTakeoverUnseenSwitch,rsTakeoverThenLossSignedSwitch,rsTakeoverNoLostCopyUnseenSwitch,rsTakeoverPastMUnseenSwitch,rsTakeoverRecordThenLossSignedSwitch
+top-copy-once single-own $common,$nostop,$unseen,rsTakeoverUnseenSwitch,rsTakeoverThenLossSignedSwitch,rsTakeoverPastMUnseenSwitch,rsTakeoverRecordThenLossSignedSwitch"
+# judge_table GOT: lines "TAG WANT RUN..." on stdin; each run is green if WANT names it, and red else.
+judge_table() { local tag want run w bad=0 n=0; while read -r tag want runs; do for run in $runs; do n=$((n+1)); [[ ",$want," == *",$run,"* ]] && w=green || w=red
+    grep -qE "^$tag \w+ $run $w\$" "$1" && echo "OK $tag $run $w" || { echo "WRONG $tag $run want=$w got=$(grep -E "^$tag \w+ $run " "$1" | grep -oE '\w+$')"; bad=$((bad+1)); }; done; done
+  echo "rows=$n wrong=$bad"; [ $bad = 0 ]; }
+switches() { awk '/^module /{on = ($2 == "wayAReadService")} on && /^ +run rs[A-Za-z]+Switch /{print $2}' "$m"; }
+toplook() { local v mo want a; a=$(switches | tr '\n' ' ')
+  while read -r v mo want; do for run in ${want//,/ }; do [[ " $a " == *" $run "* ]] || { echo "BAD $run stands in no source"; return 1; }; done; done <<< "$TOPTABLE"
+  while read -r v mo want; do lead_copy "$v" true "$mo" >&2; switches | xargs -n 15 | while read -r l; do printf '%s\t%s\t%s\t%s\n' "$d/lead-$v-true-$mo.qnt" wayAReadService "$v.$mo" "${l// /|}"; done; done <<< "$TOPTABLE" | work_off > "$work/top.got" 2>&1
+  while read -r v mo want; do echo "$v.$mo $want $a"; done <<< "$TOPTABLE" | judge_table "$work/top.got" && return 0
+  while read -r v mo want; do echo "## $v.$mo"; WHY=60 why "$v.$mo"; done <<< "$TOPTABLE"; return 1; }
+# The look without the kept number, under "top-copy": the orders that the number finds must lose the message again.
+FAULTTABLE="kept-batch rsTakeoverThenLossUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch,rsTakeoverRefusedUnseenSwitch
+kept-single-own rsTakeoverThenLossUnseenSwitch,rsTakeoverOnTheWayUnseenSwitch,rsTakeoverRefusedUnseenSwitch,rsTakeoverRecordThenLossUnseenSwitch"
+topfault() { local mo tag want a="rsTakeoverThenLossUnseenSwitch rsTakeoverThenLossSignedSwitch rsTakeoverOnTheWayUnseenSwitch rsTakeoverOnTheWayOwnCopySwitch rsTakeoverRefusedUnseenSwitch rsTakeoverRefusedSignedSwitch rsTakeoverRecordThenLossUnseenSwitch rsTakeoverRecordThenLossSignedSwitch"
+  for mo in batch single-own; do lead_copy top-copy true $mo; variant "kept-$mo" 's/^  pure val FAULT = "none"$/  pure val FAULT = "look-drops-kept"/' "$d/lead-top-copy-true-$mo.qnt" || return 1; grep -n '^  pure val FAULT = ' "$work/v/kept-$mo/way_a.qnt"; done
+  for mo in batch single-own; do printf '%s\t%s\t%s\t%s\n' "$work/v/kept-$mo/way_a.qnt" wayAReadService "kept-$mo" "${a// /|}"; done | work_off > "$work/topfault.got" 2>&1
+  while read -r tag want; do echo "$tag $want $a"; done <<< "$FAULTTABLE" | judge_table "$work/topfault.got" && return 0
+  WHY=60 why kept-batch; WHY=60 why kept-single-own; return 1; }
+# The search near one loss under a form of the look: VALUE:MODE:STEP:RULES:SEED, with a comma between two rules.
+nearkept_one() { local v mo st inv seed out e bad=""; IFS=: read -r v mo st inv seed <<< "$1"; out="$work/nk/$v.$mo.$st.$inv.$seed"
+  timeout -k 10 "$LIMIT" "$q" run "$work/nk/$v-$mo/way_a_loss_near.qnt" --main wayALossNear --init 'initProfile("cutCases")' --step "$st" --invariants ${inv//,/ } --witnesses lossHiddenSeen numbersSignSeen placeSignSeen keptSignSeen restoredSeen restoredLossSeen --max-steps 50 --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1; e=$?
+  [ $e = 1 ] && bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE 'AtLeastOnce|SignOnlyAfterLoss' | sort -u | tr '\n' ' ')
+  echo "NEARKEPT $v $mo $st rules=$inv seed=$seed exit=$e broken=[${bad% }] states=$(grep -c '^\[State' "$out") $(grep -oE '(lossHidden|numbersSign|placeSign|keptSign|restored|restoredLoss)Seen was observed in [0-9]+' "$out" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
+  [ $e -gt 1 ] && tail -4 "$out" | cut -c1-300
+  [ $e = 1 ] && { echo "##### $v $mo $st $inv seed=$seed"; node $d/itf.cjs "$out.itf.json" 200 | grep -vE 'log\.ents\[[0-9]+\]\.(before|built|count|ended|firstWrite|fw|fwr|gen|ofSeq|ofWrite|ro|sees|since|stay|topics|write):|pend\[|^  wire|ghost\.(due|topic)|env\.(wid|stored)'; } > "$out.brief"; return 0; }
+export -f nearkept_one
+near_copies() { local v mo; mkdir -p "$work/nk"; for v in "$@"; do for mo in batch single-own; do lead_copy "$v" true "$mo"; mkdir -p "$work/nk/$v-$mo"; cp "$d/lead-$v-true-$mo.qnt" "$work/nk/$v-$mo/way_a.qnt"; cp $d/way_a_loss_near.qnt "$work/nk/$v-$mo/"; done; done
+  "$q" typecheck "$work/nk/$1-batch/way_a_loss_near.qnt"; }
+# near_rows NAME: searches on stdin. Only a search that did not run to its end fails the step.
+near_rows() { xargs -d '\n' -P "${P:-8}" -I{} bash -c 'nearkept_one "$1"' _ {} | sort | tee "$work/$1.out"; ! grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/$1.out"; }
+traces() { local x; for x in "$@"; do [ -e "$x" ] && { head -1 "$x"; tail -110 "$x"; }; done; return 0; }
+nearkept() { local mo s r; near_copies top-copy || return 1
+  for s in 0x91 0x5e1707 0xc0ffee; do for mo in batch single-own; do echo "top-copy:$mo:stepTaken:AtLeastOnce,SignOnlyAfterLoss:$s"; done; done | near_rows nearkept; r=$?; traces "$work"/nk/*.stepTaken.*.0x91.brief; return $r; }
+nearrestored() { local v mo i s r; near_copies top-copy own-copy || return 1
+  for s in 0x91 0x5e1707 0xc0ffee; do for v in top-copy own-copy; do for mo in batch single-own; do for i in AtLeastOnce SignOnlyAfterLoss; do echo "$v:$mo:stepRestored:$i:$s"; done; done; done; done | near_rows nearrestored; r=$?; traces "$work"/nk/*.stepRestored.*.0x91.brief; return $r; }
+# A session that is behind, its mark and the place: the runs under each rule for the mark, then the free search.
+MARKTABLE='as-stored markLosesOne,markLowNotStoredLosesOne,markNoSecondCopy,markCopyShowsLoss
+from-place markFromPlaceGivesBoth,markLowNotStoredLosesOne,markStoredGivesBoth,markNoSecondCopy,markCopyShowsLoss
+from-place-stored markFromPlaceGivesBoth,markStoredFirst,markStoredGivesBoth,markNoSecondCopy,markCopyShowsLoss'
+mark_one() { local rule seed out e bad=""; IFS=: read -r rule seed <<< "$1"; out="$work/mk/$rule.$seed"
+  timeout -k 10 "$LIMIT" "$q" run "$work/mk/$rule.qnt" --main wayAMarkPlace --invariants NoMarkLoss NoSecondCopy SignOnlyAfterCut --witnesses markAbovePlaceSeen markAfterCutSeen copiedBelowMarkSeen signSeen --max-steps 40 --max-samples 50000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1; e=$?
+  [ $e = 1 ] && bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE 'NoMarkLoss|NoSecondCopy|SignOnlyAfterCut' | sort -u | tr '\n' ' ')
+  echo "MARK $rule seed=$seed exit=$e broken=[${bad% }] states=$(grep -c '^\[State' "$out") $(grep -oE '(markAbovePlace|markAfterCut|copiedBelowMark|sign)Seen was observed in [0-9]+' "$out" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
+  [ $e -gt 1 ] && tail -4 "$out" | cut -c1-300
+  [ $e = 1 ] && [ "$seed" = 0x91 ] && { echo "##### $rule seed=$seed"; node $d/itf.cjs "$out.itf.json" 200 | tail -90; } > "$out.brief"; return 0; }
+export -f mark_one
+markplace() { local rule want s bad=0 a src=$d/way_a_mark_place.qnt; mkdir -p "$work/mk"; "$q" typecheck "$src" || return 1
+  a=$(awk '/^ +run mark/{print $2}' "$src" | tr '\n' ' ')
+  while read -r rule want; do sed "s/^  pure val MARK_RULE = \"as-stored\"\$/  pure val MARK_RULE = \"$rule\"/" "$src" > "$work/mk/$rule.qnt"; grep -n 'pure val MARK_RULE' "$work/mk/$rule.qnt" >&2; printf '%s\t%s\t%s\t%s\n' "$work/mk/$rule.qnt" wayAMarkPlace "mark.$rule" "$(xargs <<< "$a" | tr ' ' '|')"; done <<< "$MARKTABLE" | work_off > "$work/mark.got" 2>&1
+  while read -r rule want; do echo "mark.$rule $want $a"; done <<< "$MARKTABLE" | judge_table "$work/mark.got" || { bad=1; while read -r rule want; do echo "## $rule"; WHY=60 why "mark.$rule"; done <<< "$MARKTABLE"; }
+  while read -r rule want; do for s in 0x91 0x5e1707 0xc0ffee; do echo "$rule:$s"; done; done <<< "$MARKTABLE" | xargs -d '\n' -P 6 -I{} bash -c 'mark_one "$1"' _ {} | sort | tee "$work/marksearch.out"
+  cat "$work"/mk/*.brief 2>/dev/null; grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/marksearch.out" && bad=1; return $bad; }
 # The lost message on the form of the shared part's author, in both modes, with the states of one run.
 theirs() { local mode bad=0 t
   for mode in single-own batch; do t="$work/theirs-$mode"; mkdir -p "$t" && cp $d/way_a_loss_in_round.qnt "$t/" && sed "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" $d/working.qnt > "$t/way_a.qnt"
@@ -326,6 +393,11 @@ for want in "$@"; do
     probes) step probes probes || rc=1 ;;
     alone) step alone alone || rc=1 ;;
     leadlook) step leadlook leadlook || rc=1 ;;
+    markplace) step markplace markplace || rc=1 ;;
+    toplook) step toplook toplook || rc=1 ;;
+    topfault) step topfault topfault || rc=1 ;;
+    nearkept) step nearkept nearkept || rc=1 ;;
+    nearrestored) step nearrestored nearrestored || rc=1 ;;
     losssearch) step losssearch losssearch || rc=1 ;;
     lossnear) step lossnear lossnear || rc=1 ;;
     startjudge) step startjudge startjudge || rc=1 ;;
