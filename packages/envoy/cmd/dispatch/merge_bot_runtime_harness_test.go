@@ -180,6 +180,10 @@ type mergeBotRuntime struct {
 	ready                                                            chan struct{}
 	commands                                                         []map[string]any
 	assertions                                                       []runtimeAssertion
+	phaseMu                                                          sync.Mutex
+	phases                                                           []runtimePhase
+	phaseStart                                                       time.Time
+	cgroupStart                                                      int64
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -283,6 +287,8 @@ func runtimeZipEntries(entries ...runtimeZipEntry) []byte {
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *mergeBotRuntime {
 	t.Helper()
 	h := &mergeBotRuntime{t: t, mode: mode, scenario: scenario, runs: map[int64]runtimeRun{}, pushed: map[string]string{}, nextCheck: 5000, ready: make(chan struct{})}
+	h.phaseStart = time.Now()
+	h.cgroupStart = runtimeCgroupUsage()
 	pulls := scenario.Pulls
 	if pulls == 0 {
 		pulls = 3
@@ -317,6 +323,13 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if err := os.MkdirAll(h.trace, 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		h.mark("end")
+		h.phaseMu.Lock()
+		defer h.phaseMu.Unlock()
+		runtimeWrite(t, filepath.Join(h.trace, "phases.json"), runtimeJSON(t, map[string]any{"started": h.phaseStart, "phases": h.phases, "dispatch_cpu": h.dispatchCPU(), "worker_cpu": h.workerCPU(), "cgroup_start": h.cgroupStart, "cgroup_end": runtimeCgroupUsage()}))
+	})
+	h.mark("trace")
 	t.Logf("runtime traces: %s", h.trace)
 	t.Cleanup(func() {
 		for i, p := range h.processes {
@@ -332,6 +345,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	})
 	h.origin = mergewindowtest.NewOrigin(t)
 	h.work = h.origin.Clone(t)
+	h.mark("origin")
+	h.markCleanup("origin")
 	serverRoot := strings.TrimPrefix(h.origin.URL(), "file://")
 	if err := os.MkdirAll(filepath.Join(serverRoot, runtimeOwner), 0700); err != nil {
 		t.Fatal(err)
@@ -364,7 +379,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		run := runtimeRun{ID: int64(100 + i), SHA: head, Branch: h.headRef(i + 1), Event: "pull_request", Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1}
 		h.runs[run.ID] = run
 	}
+	h.mark("commits")
 	h.database = storetest.Open(t)
+	h.mark("database")
+	h.markCleanup("database")
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
@@ -399,16 +417,21 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if mode == "off" || mode == "print" {
 		h.seedInactiveIntents()
 	}
+	h.mark("seed")
 	_, h.nats = testnats.Start(t)
 	ci := makeCIStateBucket(t, h.nats)
 	h.ci = ci
 	t.Cleanup(ci.StopWatch)
 	h.recordCI(ci)
+	h.mark("nats")
+	h.markCleanup("nats")
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
 	h.broker = ciphertest.NewProcessAccountSessionRig(t, brokertokens.Account)
 	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
+	h.mark("github+broker")
+	h.markCleanup("github+broker")
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
 	if !declared || *mergeBotRuntimeControl != "" {
 		worker = cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
@@ -417,6 +440,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.origin.URL(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	h.worker = cmdtest.Start(t, "real conflict worker", cmd)
+	h.mark("worker-start")
+	h.markCleanup("worker")
 	var address string
 	testwait.Until(t, "worker to report its bound port", func() (string, bool) {
 		for line := range strings.SplitSeq(h.worker.Output.String(), "\n") {
@@ -428,6 +453,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		}
 		return h.worker.Output.String(), false
 	})
+	h.mark("worker-serves")
 	if strings.HasSuffix(address, ":0") {
 		t.Fatalf("worker did not report its bound port: %s", address)
 	}
@@ -488,15 +514,20 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		command.Flags = append(command.Flags, h.overlayFlags("server")...)
 		h.binary = cmdtest.BuildCommand(t, command)
 	}
+	h.mark("binary")
 	dispatchSlots.reserve(t, 1)
+	h.mark("slot")
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, time.Second.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()
+	h.mark("server")
+	h.markCleanup("server")
 	if got := defectsServerCommit(t, h.process); got != commit {
 		t.Fatalf("runtime server reports commit %q; its build names %q", got, commit)
 	}
 	h.acceptPulls()
+	h.mark("accept")
 	for _, issue := range slices.Sorted(maps.Keys(scenario.Verifications)) {
 		h.cli("artifact", "--issue", fmt.Sprintf("ACME-%d", issue), "--name", "verification.md", "--content", scenario.Verifications[issue])
 	}
@@ -505,6 +536,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	}
 	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
+	h.mark("publisher")
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
 		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
@@ -512,6 +544,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		}
 		return fmt.Sprint(info.PushBound), info.PushBound
 	})
+	h.mark("intake-bound")
 	for _, p := range h.pulls[:h.visible] {
 		h.publishPull(p)
 	}
@@ -522,6 +555,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		}
 		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, h.lastPublished), info.AckFloor.Stream >= h.lastPublished
 	})
+	h.mark("ready")
+	h.markCleanup("body")
 	close(h.ready)
 	return h
 }
@@ -841,4 +876,60 @@ func (h *mergeBotRuntime) overlayFlags(component string) []string {
 	overlay := filepath.Join(h.trace, "overlay.json")
 	runtimeWrite(h.t, overlay, runtimeJSON(h.t, map[string]any{"Replace": replacements}))
 	return []string{"-overlay", overlay}
+}
+
+type runtimePhase struct {
+	Name string  `json:"name"`
+	At   float64 `json:"at"`
+}
+
+func (h *mergeBotRuntime) mark(name string) {
+	h.phaseMu.Lock()
+	defer h.phaseMu.Unlock()
+	h.phases = append(h.phases, runtimePhase{Name: name, At: time.Since(h.phaseStart).Seconds()})
+}
+
+func (h *mergeBotRuntime) markCleanup(name string) {
+	h.t.Cleanup(func() { h.mark("cleanup:" + name) })
+}
+
+func runtimeProcessCPU(cmd *exec.Cmd) float64 {
+	if cmd == nil || cmd.ProcessState == nil {
+		return -1
+	}
+	return (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Seconds()
+}
+
+func (h *mergeBotRuntime) dispatchCPU() float64 {
+	total := 0.0
+	for _, p := range h.processes {
+		if p.Process == nil {
+			continue
+		}
+		if cpu := runtimeProcessCPU(p.Cmd); cpu >= 0 {
+			total += cpu
+		}
+	}
+	return total
+}
+
+func (h *mergeBotRuntime) workerCPU() float64 {
+	if h.worker == nil {
+		return -1
+	}
+	return runtimeProcessCPU(h.worker.Cmd)
+}
+
+func runtimeCgroupUsage() int64 {
+	b, err := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+	if err != nil {
+		return -1
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "usage_usec "); ok {
+			n, _ := strconv.ParseInt(v, 10, 64)
+			return n
+		}
+	}
+	return -1
 }
