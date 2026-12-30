@@ -76,7 +76,7 @@ func (w *sqlWalker) visitNode(kind string, body json.RawMessage) error {
 		return w.readRoutine(body, false)
 	case "FuncCall":
 		fields, _ := objectFields(body)
-		name, _ := functionName(fields["funcname"])
+		name := functionName(fields["funcname"])
 		switch name {
 		case "ts_stat":
 			return w.readQueryArgument(fields, 0, name)
