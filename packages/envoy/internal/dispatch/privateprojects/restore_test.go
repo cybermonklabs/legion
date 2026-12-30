@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -528,7 +529,7 @@ func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 }
 
 func TestARepairWaitsForNoWriteThatNATSDoesNotTake(t *testing.T) {
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 	r := newRig(t, grant)
 	r.fillPublic(t)
