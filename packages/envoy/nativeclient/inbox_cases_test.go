@@ -4334,3 +4334,142 @@ func TestInbox_HB12_OnlyTheOwnPlaceGoesOutAfterAnAnswerAboveAnOpenCopy(t *testin
 	w.says(41, boxHandled)
 	w.receiptNames(map[string]spot{me: spotOf(42)})
 }
+
+func TestInbox_LO1_AnOpenMessageUnderTwoNumbersOfAThirdMailboxIsGivenOnce(t *testing.T) {
+	t.Parallel()
+	const third = "store-9"
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.b.moves(storeTwo, w.now)
+	w.pump()
+	empty := pageOf(0)
+	empty.MailboxID = storeTwo
+	w.page(empty)
+	w.b.moves(third, w.now)
+	w.pump()
+	five, seven := copyOf(5), copyOf(7)
+	five.MessageID, seven.MessageID = nameOf(1), nameOf(1)
+	p := pageOf(7)
+	p.MailboxID, p.Copies = third, []native.SessionMailCopy{five, seven}
+	w.page(p)
+	w.says(1, boxHandled)
+	w.receiptNames(map[string]spot{me: spotOf(7)})
+	w.receiptStandsAt(spotOf(5))
+	w.opens()
+	p.Copies = p.Copies[1:]
+	w.page(p)
+	w.hears("copy 1")
+}
+
+func TestInbox_RI2_BehindACopyThatComesToLightAtTheOwnPlaceTheOneBeforeCounts(t *testing.T) {
+	t.Parallel()
+	for _, from := range []uint64{0, 3, 4} {
+		t.Run(fmt.Sprintf("the page begins after %d", from), func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			w.page(pageOf(5, 1, 2, 3, 4))
+			for seq := range uint64(4) {
+				w.says(seq+1, boxHandled)
+			}
+			w.reconnect()
+			w.page(pageOf(5, seqs(from+1, 5)...))
+			w.receiptNames(map[string]spot{me: spotOf(4)})
+		})
+	}
+}
+
+func TestInbox_LV7_AfterTheWayBackACopyThatIsPutOffHasItsNumberOfThatMailbox(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.b.moves(storeTwo, w.now)
+	w.pump()
+	there, same := pageOf(5), copyOf(5)
+	same.MessageID = nameOf(1)
+	there.MailboxID, there.Copies = storeTwo, []native.SessionMailCopy{same}
+	w.page(there)
+	w.b.moves(storeOne, w.now)
+	w.pump()
+	w.page(pageOf(0))
+	w.says(1, boxNotNow)
+	w.after(5 * time.Second)
+	if w.mail == nil || w.mail.Reach != 1 {
+		t.Fatalf("the read is %+v, want one up to 1: the number 5 is of the other mailbox", w.mail)
+	}
+}
+
+func TestInbox_RC6_ThePlaceFallsBackToTheGreatestOneThatTheLibraryHadFinished(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name          string
+		first, second native.SessionMailPage
+		want          uint64
+	}{
+		{"copy 6 was hidden between them", pageOf(8, 1, 2, 3, 4, 5, 7, 8), pageOf(8, 6, 7, 8), 5},
+		{"copy 8 was hidden at the own place", pageOf(8, 1, 2, 3, 4, 5, 6, 7), pageOf(8, 8), 7},
+		{"copies 3 and 6 were hidden", pageOf(8, 1, 2, 4, 5, 7, 8), pageOf(8, 6), 5},
+		{"the lower one of two comes to light", pageOf(8, 1, 2, 4, 5, 7, 8), pageOf(8, 3, 6), 2},
+		{"other sessions' copies lie between", pageOf(80, 10, 20, 50, 70, 80), pageOf(80, 60, 70, 80), 50},
+		{"nothing was finished before it", pageOf(8, 2, 3, 4, 5, 6, 7, 8), pageOf(8, 1), 0},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			gap := caseGap(1)
+			w.page(run.first)
+			for _, c := range run.first.Copies {
+				w.says(c.Seq, boxHandled)
+			}
+			for w.receipt != nil {
+				w.confirms()
+			}
+			w.reconnect()
+			run.second.Gaps = pageGaps(gap)
+			w.page(run.second)
+			w.saysKey(gapKey(gap.GapID), boxHandled)
+			want := map[string]spot{}
+			if run.want != 0 {
+				want[me] = spotOf(run.want)
+			}
+			w.receiptNames(want, gap)
+		})
+	}
+}
+
+func TestInbox_RC6_NoMoreThanTheLastOwnPlacesAreKept(t *testing.T) {
+	t.Parallel()
+	const last = ownPlaces + 20
+	w := newInboxCase(t, 16)
+	w.page(pageOf(0))
+	for seq := uint64(1); seq <= last; seq++ {
+		w.live(seq-1, seq)
+		w.says(seq, boxHandled)
+		w.confirms()
+	}
+	if len(w.b.own) != ownPlaces {
+		t.Fatalf("%d own places are kept, want %d", len(w.b.own), ownPlaces)
+	}
+	gap := caseGap(1)
+	w.reconnect()
+	p := pageOf(last, last)
+	p.Gaps = pageGaps(gap)
+	w.page(p)
+	w.saysKey(gapKey(gap.GapID), boxHandled)
+	w.receiptNames(map[string]spot{me: spotOf(last - 1)}, gap)
+}
+
+func TestInbox_RC6_AnotherMailboxHasNoOwnPlaceOfTheFirstOne(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(5, 5))
+	w.says(5, boxHandled)
+	w.confirms()
+	w.b.moves(storeTwo, w.now)
+	w.pump()
+	gap := caseGap(1)
+	p := pageOf(9, 9)
+	p.MailboxID, p.Gaps = storeTwo, pageGaps(gap)
+	w.page(p)
+	w.saysKey(gapKey(gap.GapID), boxHandled)
+	w.receiptNames(map[string]spot{}, gap)
+}

@@ -223,7 +223,7 @@ func (b *inbox) restart(now time.Time, sameConnection bool) {
 func (b *inbox) opens(sign uint64, first listNumber) {
 	if sign != b.sign {
 		b.shuts()
-		b.sign = sign
+		b.sign, b.restUntil = sign, time.Time{}
 		if b.read.number == 0 {
 			b.read.at = b.read.until
 		}
@@ -604,11 +604,6 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 }
 
 func (b *inbox) dropWaiting() {
-	for _, i := range b.items {
-		if i.state != open && i.copy != nil && i.store == b.store {
-			b.hears(i.seq)
-		}
-	}
 	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open })
 }
 

@@ -803,3 +803,60 @@ func TestMailCore_EN1_TheStopWaitsForARefusalThatHasNoAnswer(t *testing.T) {
 		t.Fatal("the refusal and the receipt for copy 1 are answered, and the core is still busy")
 	}
 }
+
+func TestMailCore_LO3_ALiveCopyOfAnotherLogDropsWhatWasPutOff(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.page(pageOf(1, 1))
+	w.c.said(nameOf(1), w.given[0].given, boxNotNow, native.SessionRefuseReason{}, w.now)
+	w.pump()
+	l, whole := coreLive(2, listNumber{"l9", 5})
+	w.c.live(l, whole, w.now)
+	w.pump()
+	w.answer(native.SessionListResult{Status: native.SessionListStatusStored, List: listIn("l9", 6, 0, topicA)})
+	w.passes(5 * time.Second)
+	if len(w.c.box.items) != 0 || w.read == nil || len(w.read.request.After) != 0 || w.read.request.Reach != 2 {
+		t.Fatalf("%d copies wait in memory and the read is %+v, want none and one from the confirmed place up to 2", len(w.c.box.items), w.read)
+	}
+}
+
+func TestMailCore_RD11_TheReadAfterARecoveryWaitsForNoNotNow(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.page(pageOf(1, 1))
+	w.c.said(nameOf(1), w.given[0].given, boxNotNow, native.SessionRefuseReason{}, w.now)
+	w.c.list.beats(followBeat{list: listNumber{listAt(100).LogID, 0}, answers: w.c.list.answers}, w.now)
+	w.pump()
+	w.recovers()
+	before := len(w.reads)
+	w.answer(coreList(native.SessionListStatusStored, 120))
+	if len(w.reads) != before+1 {
+		t.Fatalf("%d reads go once the recovery's sign-in is stored, want one", len(w.reads)-before)
+	}
+	w.page(pageOf(1, 1))
+	w.hasGiven(nameOf(1))
+	w.passes(5 * time.Second)
+	w.hasGiven(nameOf(1), nameOf(1))
+}
+
+func TestMailCore_RD11_TheReadAfterARecoveryWaitsForNoFreeSlot(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(2)
+	w.page(pageOf(2, 1, 2))
+	w.hasGiven(nameOf(1), nameOf(2))
+	w.c.list.beats(followBeat{list: listNumber{listAt(100).LogID, 0}, answers: w.c.list.answers}, w.now)
+	w.pump()
+	w.recovers()
+	before := len(w.reads)
+	w.answer(coreList(native.SessionListStatusStored, 120))
+	if len(w.reads) != before+1 {
+		t.Fatalf("%d reads go once the recovery's sign-in is stored and the row is full, want one", len(w.reads)-before)
+	}
+	w.page(pageOf(3, 1, 2, 3))
+	w.hasGiven(nameOf(1), nameOf(2))
+	w.handles(nameOf(1))
+	w.hasGiven(nameOf(1), nameOf(2), nameOf(3))
+}

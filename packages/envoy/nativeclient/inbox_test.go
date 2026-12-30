@@ -634,7 +634,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		if !w.shut {
 			return false
 		}
-		w.shut = false
+		w.shut, w.readBy = false, time.Time{}
 		w.sign++
 		w.box.opens(w.sign, listNumber{w.log, 1})
 	case "a list answer brings a gap":
@@ -1017,7 +1017,7 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 		w.pageWaitStore = ""
 	}
 	reading := func() string {
-		return fmt.Sprint(b.reading, b.number, b.copies, b.answered, b.stands, b.saved, b.more, b.pastGaps)
+		return fmt.Sprint(b.reading, b.number, b.copies, b.own, b.answered, b.stands, b.saved, b.more, b.pastGaps)
 	}
 	dropped := w.shut || asked.sign != w.sign || b.read.stale || asked.known != b.store && p.MailboxID != b.store
 	before, items := reading(), len(b.items)
@@ -1231,7 +1231,7 @@ func (w *mailWorld) key() string {
 	}
 	b := w.box
 	var s strings.Builder
-	fmt.Fprint(&s, b.reading, b.number.Seq, b.copies, b.answered.Seq, b.reach, b.readReach, b.readWanted, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), later(b.pauseUntil), b.gapHeard, b.saved, "|")
+	fmt.Fprint(&s, b.reading, b.number.Seq, b.copies, b.own, b.answered.Seq, b.reach, b.readReach, b.readWanted, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), later(b.pauseUntil), b.gapHeard, b.saved, "|")
 	fmt.Fprint(&s, b.reads, w.shut, b.pastGaps, b.placeFell, b.sentMost, b.readStore == b.store, b.stands, w.mark, w.answerGap, w.answeredRead != 0, later(w.receiptAfter), w.placesSentTo, w.highestSent, w.pageWaitStore, "|")
 	fmt.Fprint(&s, w.answeredBeat != nil, w.proven, w.word != 0, w.word == w.recovery, slices.Sorted(maps.Keys(w.unread)), slices.Sorted(maps.Keys(w.savedOnce)),
 		w.storeIsOut, w.named, w.dropped, w.long, "|")
@@ -1294,7 +1294,7 @@ func (w *mailWorld) clone() *mailWorld {
 	b := *w.box
 	m := *b.mailbox
 	b.mailbox, v.box = &m, &b
-	m.copies, m.done = slices.Clone(m.copies), maps.Clone(m.done)
+	m.copies, m.own, m.done = slices.Clone(m.copies), slices.Clone(m.own), maps.Clone(m.done)
 	b.items = make([]*boxItem, len(w.box.items))
 	for at, old := range w.box.items {
 		item := *old
@@ -1524,7 +1524,7 @@ func boxState(b *inbox) string {
 	if b.readAfter != nil {
 		fmt.Fprint(&s, *b.readAfter)
 	}
-	fmt.Fprint(&s, b.store, b.log, b.otherStore, b.reading, b.number, b.copies, b.handled, b.answered, b.stands, b.reach, b.more, b.until)
+	fmt.Fprint(&s, b.store, b.log, b.otherStore, b.reading, b.number, b.copies, b.own, b.handled, b.answered, b.stands, b.reach, b.more, b.until)
 	for _, id := range slices.Sorted(maps.Keys(b.done)) {
 		fmt.Fprint(&s, id, b.done[id])
 	}

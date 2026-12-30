@@ -25,6 +25,8 @@ type seenCopy struct {
 	id string
 }
 
+const ownPlaces = 256
+
 type listNumber struct {
 	logID string
 	seq   uint64
@@ -61,6 +63,7 @@ type mailbox struct {
 	reading    reading
 	number     spot
 	copies     []seenCopy
+	own        []spot
 	done       map[string]uint64
 	handled    *native.SessionHandled
 	answered   spot
@@ -87,7 +90,7 @@ func (m *mailbox) moved(store string) bool {
 	}
 	m.store, m.otherStore = store, false
 	m.connected()
-	m.copies, m.answered, m.stands, m.reach, m.sentMost = nil, spot{}, spot{}, 0, 0
+	m.copies, m.own, m.answered, m.stands, m.reach, m.sentMost = nil, nil, spot{}, spot{}, 0, 0
 	m.more, m.until = false, time.Time{}
 	for id := range m.done {
 		m.done[id] = 0
@@ -239,8 +242,8 @@ func (m *mailbox) place() (at spot, moves bool) {
 			break
 		}
 		if !m.isFinished(c) {
-			if at.Seq < m.answered.Seq && m.answered.Seq < c.Seq {
-				at = m.answered
+			if own := m.ownBelow(c.Seq); own.Seq > at.Seq {
+				at = own
 			}
 			return at, at.Seq > m.stands.Seq
 		}
@@ -249,11 +252,20 @@ func (m *mailbox) place() (at spot, moves bool) {
 	return m.number, m.number.Seq > m.stands.Seq
 }
 
+func bySeq(have spot, seq uint64) int { return cmp.Compare(have.Seq, seq) }
+
+func (m *mailbox) ownBelow(seq uint64) spot {
+	if i, _ := slices.BinarySearchFunc(m.own, seq, bySeq); i > 0 {
+		return m.own[i-1]
+	}
+	return spot{}
+}
+
 func (m *mailbox) isWithin(at spot) bool {
 	if m.reading == noReading || at.Seq > m.number.Seq {
 		return false
 	}
-	return at == m.number || at == m.answered || slices.ContainsFunc(m.copies, func(c seenCopy) bool { return c.spot == at })
+	return at == m.number || slices.Contains(m.own, at) || slices.ContainsFunc(m.copies, func(c seenCopy) bool { return c.spot == at })
 }
 
 func (m *mailbox) confirmed(at spot, reads bool) {
@@ -268,7 +280,16 @@ func (m *mailbox) confirmed(at spot, reads bool) {
 }
 
 func (m *mailbox) forget(reads bool) {
-	m.copies = slices.DeleteFunc(m.copies, func(c seenCopy) bool { return c.Seq <= m.answered.Seq && m.isFinished(c) })
+	m.copies = slices.DeleteFunc(m.copies, func(c seenCopy) bool {
+		if c.Seq > m.answered.Seq || !m.isFinished(c) {
+			return false
+		}
+		if i, found := slices.BinarySearchFunc(m.own, c.Seq, bySeq); !found {
+			m.own = slices.Insert(m.own, i, c.spot)
+		}
+		return true
+	})
+	m.own = slices.Delete(m.own, 0, max(0, len(m.own)-ownPlaces))
 	if reads {
 		return
 	}

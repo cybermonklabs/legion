@@ -801,6 +801,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list, its position and stay, its answer gap and its loss notices cross the host boundary in one durable save, so a restart cannot keep the replacement list while losing its warning.
   The host supplies the saved start of possible missing mail before mail opens; a later heartbeat cannot narrow a loss that is already open.
   The host marks a waiting follow whose topic it had before, and the library uses that mark up only in the save that tells the agent of the loss, so a topic lost with its list is told also where no saved list proves it.
+  All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
+  The library keeps the last 256 places that it had finished itself and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
   So the loop hands on the answer to each of them until the call is over, and one that it gives up counts as answered with nothing.
   That a list was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
@@ -810,7 +812,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the service takes a topic off the list, the host's save of that word ends the agent's earlier follow of the topic in the same write, so no restart sends it again; a follow that the agent makes afterwards is a new wish.
   The list in that save no longer has the topic either, and no older list brings it back, so a later start still hears it when another program follows the topic again.
   Only a list that the service has stored for a follow of the topic keeps it, whatever its log and its number, since leaving it out there would lose that follow without a word.
-  Until that save is done the marked follow counts for nothing: it explains no difference of a list, and does not keep the library from asking again itself for a topic that has to wait, or the follow would be gone without a word.
+  Until that save is done the marked follow counts for nothing: it explains no difference of a list.
+  The topic counts as off the saved list as soon as that save waits, so the library does not follow it again itself: the host's save says that it is gone, and only a new wish of the agent brings it back.
   The host keeps no name of the list that an end could use, so the end of a session names the newest list that an answer has named in this program.
   It waits for a sign-in that is out, since the answer can bring another name, and never sends that sign-in again: a repeat would give the ended session a list.
   Only a heartbeat that confirms the host's saved number and write advances the evidence times, since fan-out may not yet have read a newly stored list.
