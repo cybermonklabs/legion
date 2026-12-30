@@ -130,6 +130,27 @@ describe("rule 2: each word about a mailbox that was left asks for a read that g
     expect(run.isReadDue()).toBe(false);
   });
 
+  test("a second copy of an open message brings no read for an older number above it", () => {
+    const run = leaves("m1", "m2");
+    run.hears(copy(5, "e"), "m1");
+    run.reads([], 0);
+    expect(run.hears(copy(1, "a"), "m1")).toBe("give");
+    const read = run.asks({ gaps: true });
+    expect(run.hears(copy(1, "a"), "m1")).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("a dropped copy of the mailbox that a page leaves brings no read for an older number of the next one", () => {
+    const run = leaves("m1", "m2");
+    run.hears(copy(5, "e"), "m1");
+    const read = run.asks();
+    run.hears(copy(1, "x"), "m2");
+    run.isAnswered(read, [], 0);
+    expect(run.state.store).toBe("m1");
+    expect(run.isReadDue()).toBe(false);
+  });
+
   test("a dropped copy of the mailbox that a page leaves brings no read of the next one", () => {
     const run = leaves("m1", "m2");
     run.hears(copy(1, "a"), "m1");
