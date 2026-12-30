@@ -145,6 +145,7 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
+  readonly key?: string;
 };
 
 export async function postDeliveryReply(
@@ -155,7 +156,7 @@ export async function postDeliveryReply(
   userAgent?: string,
   options: DispatchClientOptions = {}
 ): Promise<void> {
-  const { followUp, ...reply } = result;
+  const { followUp, key, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
@@ -172,6 +173,7 @@ export async function postDeliveryReply(
     },
     {
       ...(followUp === undefined ? {} : { followUp }),
+      ...(key === undefined ? {} : { key }),
       ...(delivery.direct === true ? { direct: true } : {}),
     }
   );
@@ -346,6 +348,31 @@ export type RenderInboundResult = {
   readonly cutItem?: CarriedItem;
   readonly payloadShownAsText?: string;
 };
+
+export function isUserTurnCandidate(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
+  return (
+    rendered.envelope?.source === "dispatch" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
+    delivery.issueKey === null &&
+    delivery.broadcastId === undefined &&
+    rendered.dispatchActor?.kind === "user" &&
+    (delivery.mode === "aside" || delivery.mode === "steer")
+  );
+}
+
+export function isPersonsTurn(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const isSideQuestion =
+    rendered.envelope?.source === "dispatch" && rendered.delivery?.mode === "btw";
+  return isSideQuestion || isUserTurnCandidate(rendered);
+}
 
 export function eventPictures(event: DispatchEvent): string[] {
   let text: string | null | undefined;
@@ -1108,6 +1135,7 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
+  readonly late?: boolean;
 }
 
 export type InboundEnvelopeReading =
@@ -1396,13 +1424,14 @@ export type DispatchCardContext = {
   readonly topic: string | undefined;
   readonly toReader: boolean;
   readonly skipNothing: boolean;
+  readonly late: boolean;
 };
 
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
   subject: string | undefined,
-  { skipNothing = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
   return {
     envelope,
@@ -1410,6 +1439,7 @@ export function dispatchCardContext(
     topic: subject ?? envelope.topic,
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
+    late,
   };
 }
 
@@ -1608,7 +1638,8 @@ export function inboundCardRecord(
   const role = isLegionDaemonSession(envelope.source_session ?? "")
     ? undefined
     : envelope.sender?.roles?.[0];
-  const wantsNoReply = envelope.expects_reply === false;
+  const isLateSideQuestion = context.late && event?.delivery?.mode === "btw";
+  const wantsNoReply = isLateSideQuestion || envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
   const sourceIssue =
     parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
@@ -1628,7 +1659,9 @@ export function inboundCardRecord(
     ...(envelope.kept_at === undefined ? {} : { kept_at: inboundTimestamp(envelope.kept_at) }),
     ...(envelope.expires_at === undefined ? {} : { by: inboundTimestamp(envelope.expires_at) }),
     ...(envelope.urgency === undefined ? {} : { urgency: envelope.urgency }),
-    ...(envelope.expects_reply === undefined ? {} : { expects_reply: envelope.expects_reply }),
+    ...(envelope.expects_reply === undefined || isLateSideQuestion
+      ? {}
+      : { expects_reply: envelope.expects_reply }),
     ...(inReplyTo === undefined ? {} : { re: inReplyTo }),
     ...(envelope.supersedes === undefined ? {} : { supersedes: envelope.supersedes }),
     ...(reply === undefined ? {} : { reply_with: reply }),
@@ -1705,12 +1738,12 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  { skipNothing = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
   const reading = readInboundEnvelope(raw, subject, { skipNothing });
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
-  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing });
+  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)
