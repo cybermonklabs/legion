@@ -42,6 +42,18 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			check: "merge-window", pins: []int64{ownApp}, want: true,
 		},
 		{
+			name:  "own_check_missing_unpinned",
+			check: "merge-window", want: true,
+		},
+		{
+			name:  "own_check_unpinned_foreign_failure",
+			check: "merge-window",
+			observed: []mergewindow.GitHubCheckEvidence{
+				{Name: "merge-window", App: ownApp, Run: 43, State: "COMPLETED", Conclusion: "SUCCESS"},
+				{Name: "merge-window", App: foreignApp, Run: 44, State: "COMPLETED", Conclusion: "FAILURE"},
+			},
+		},
+		{
 			name:  "own_check_failed",
 			check: "Legion merge order", pins: []int64{ownApp}, want: true, producer: checknames.MergeOrderCheck,
 			observed: []mergewindow.GitHubCheckEvidence{{Name: "Legion merge order", App: ownApp, Run: 40, State: "COMPLETED", Conclusion: "FAILURE"}},
