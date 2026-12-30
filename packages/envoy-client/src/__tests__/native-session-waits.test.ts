@@ -7,7 +7,9 @@ import {
   isClosed,
   named,
   opened,
+  type Pace,
   reconnect,
+  refusedAgain,
   regular,
   sent,
   unmoved,
@@ -130,4 +132,27 @@ test("rule 12: a call that nothing asks for has no silence before its wait ends,
   const resting = blocked(twice, 6_000);
   expect(idle(resting, 6_000)).toEqual(resting);
   expect(idle(resting, 20_000)).toEqual(resting);
+});
+
+test("rule 12: a wait that a new connection or the regular beat cuts short takes the start of its silence along", () => {
+  const resting = idle(named({}, 30_000, 0, none), 1_000);
+  const { closedUntil, ...free } = { ...resting, wait: { ...resting.wait, call: 1 } } as Pace;
+  const cut = { since: 2_000, missingSince: 2_000, until: 2_000 };
+  expect(reconnect(free, 2_000).wait).toMatchObject(cut);
+  expect(regular({ ...free, blockedAt: 1_500 }, 2_000).wait).toMatchObject(cut);
+  expect(reconnect(resting, 2_000)).toEqual(resting);
+});
+
+test("rule 11: what sets the tries of a read back sets back how often it has heard no_list", () => {
+  const twice = refusedAgain(refusedAgain(sent({}, 1, 0, none), 1, 0, none), 1, 0, none);
+  expect(twice).toMatchObject({ refused: 2, wait: { tries: 2, until: 5_000 } });
+  expect(sent(twice, 2, 5_000, none)).toMatchObject({ refused: 2, wait: { until: 25_000 } });
+  for (const pace of [
+    reconnect(twice, 1_000),
+    regular(blocked(twice, 1_000), 1_000),
+    named(twice, 1_000, 1_000, none),
+    opened(twice, 1_000),
+    answered(twice, 1_000),
+  ])
+    expect(pace.refused).toBeUndefined();
 });

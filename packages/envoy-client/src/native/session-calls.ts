@@ -1,4 +1,11 @@
-import { endSent, isListWanted, isSignInOwed, retryList, startList } from "./follows";
+import {
+  endSent,
+  isListHeldBack,
+  isListWanted,
+  isSignInOwed,
+  retryList,
+  startList,
+} from "./follows";
 import {
   handled,
   isPlaceNew,
@@ -133,9 +140,7 @@ export function restLanes(turn: Turn): void {
     if (pace !== lanes[kind]) lane(turn, kind, pace);
     later(turn, pace.wait?.until);
   }
-  const isHeldBack =
-    follows.hostQuestion !== undefined || follows.news.some(({ holds }) => holds === "list");
-  if (!wants.list && !isHeldBack && turn.state.changedTries > 0) {
+  if (!wants.list && !isListHeldBack(follows) && turn.state.changedTries > 0) {
     if (!turn.state.attempts.some(({ kind }) => kind === "list"))
       lane(turn, "list", opened(turn.state.lanes.list, turn.now));
     update(turn, { changedTries: 0 });

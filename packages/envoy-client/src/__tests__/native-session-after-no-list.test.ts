@@ -54,6 +54,44 @@ for (const tries of [1, 4])
     expect(reads(rig)).toBe(count + 1);
   });
 
+function signsInAgain(rig: Rig): void {
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: false } });
+  saveAll(rig.answer("list", STORED));
+}
+
+test("rule 11: tries without an answer lengthen no pause after a read's no_list, and only the next no_list does", () => {
+  const rig = hears(idle(), 1n);
+  for (const at of [5_000, 15_000]) rig.advance(at);
+  let sent = reads(rig);
+  for (const ms of [5_000, 10_000, 20_000, 30_000, 30_000]) {
+    saysNoList(rig, rig.last("mail").call);
+    signsInAgain(rig);
+    const from = rig.now;
+    expect(reads(rig.advance(from + ms - 1))).toBe(sent);
+    sent += 1;
+    expect(reads(rig.advance(from + ms))).toBe(sent);
+  }
+  saysNoList(rig, rig.last("mail").call);
+  signsInAgain(rig);
+  expect(reads(reconnect(rig).answer("list", STORED))).toBe(sent + 1);
+  saysNoList(rig, rig.last("mail").call);
+  signsInAgain(rig);
+  expect(reads(rig.advance(rig.now + 5_000))).toBe(sent + 2);
+});
+
+test("rule 11: a wait that the service has named outlives a read's no_list", () => {
+  const rig = hears(idle(), 1n);
+  const older = rig.last("mail").call;
+  rig.advance(5_000);
+  const refusal = { code: "unavailable", retry_after_ms: 60_000 };
+  answers(rig, older, { refusal });
+  const sent = reads(rig);
+  saysNoList(rig, rig.last("mail").call);
+  signsInAgain(rig);
+  expect(reads(rig.advance(64_999))).toBe(sent);
+  expect(reads(rig.advance(65_000))).toBe(sent + 1);
+});
+
 test("rule 9: from the no_list of a read on, the page of an older try is dropped whole, also after the sign-in", () => {
   const rig = hears(idle(), 1n);
   const older = rig.last("mail").call;

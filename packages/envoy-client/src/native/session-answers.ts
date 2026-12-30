@@ -40,6 +40,7 @@ import {
   opened,
   overtaken,
   type Pace,
+  refusedAgain,
   unmoved,
 } from "./session-waits";
 
@@ -175,7 +176,11 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
       follows: signIn(turn.state.follows, "start"),
       mailbox: outdateReads(mailbox),
     });
-    defer(turn, attempt, isOutdated ? openedRead(turn) : lanes.mail);
+    defer(
+      turn,
+      attempt,
+      isOutdated ? openedRead(turn) : refusedAgain(lanes.mail, attempt.call, turn.now, turn.random)
+    );
     return;
   }
   if (attempt.kind === "end" && isWait) {
@@ -253,11 +258,11 @@ function listAnswered(
   const isNew = follows.answeredCall !== turn.state.follows.answeredCall;
   const isLost = result.status === "no_list";
   settle(turn, "list", isNew ? Infinity : call, !(isLost && attempt.list.whole));
-  if (!isNew) return;
   update(turn, {
     follows,
     saving: follows.news.some(({ id }) => id === saving?.id) ? saving : undefined,
   });
+  if (!isNew) return;
   if (isLost) owesRead(turn);
   fit(turn, "list");
   if (result.status === "stored") update(turn, { changedTries: 0 });

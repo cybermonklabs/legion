@@ -4,6 +4,7 @@ import {
   currentReceipt,
   gap,
   messages,
+  moves,
   page,
   Rig,
   reconnect,
@@ -130,4 +131,14 @@ test("RD7: an old and a current copy put off together both return from the place
   expect(messages(rig)).toEqual(["m1", "m2"]);
   rig.answer("mail", page([copy(1), copy(2)]));
   expect(messages(rig).slice(2)).toEqual(["m1", "m2"]);
+});
+
+test("RD7: what the host has put off under the mailbox before comes after an older message that only the new mailbox brings", () => {
+  const rig = new Rig()
+    .start()
+    .answer("mail", page([copy(1), copy(4)]))
+    .word("m4", "not-now");
+  moves(rig, page([copy(1), copy(3), copy(4)], 4n, { mailbox_id: "m2" }));
+  rig.word("m1", "handled").advance(5_000);
+  expect(messages(rig).slice(2)).toEqual(["m3", "m4"]);
 });

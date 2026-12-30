@@ -9,6 +9,8 @@ export interface Pace {
   readonly isRepair?: true;
   /** The last receipt is answered with a mailbox that was left, so the wait ends with the page that says which one stands. */
   readonly isElsewhere?: true;
+  /** How many reads in a row have heard `no_list`. What sets the tries of the wait back sets this back too. */
+  readonly refused?: number;
 }
 
 export function sent(
@@ -18,7 +20,17 @@ export function sent(
   random: () => number,
   most = 30_000
 ): Pace {
-  return { wait: ask(call, now, random, before.wait, most) };
+  const { refused } = before;
+  const wait = ask(call, now, random, before.wait, most);
+  return { wait, ...(refused === undefined ? {} : { refused }) };
+}
+
+/** After a read's `no_list`: the pause grows with each such answer in a row, and not with the calls that had none. */
+export function refusedAgain(before: Pace, call: number, now: number, random: () => number): Pace {
+  const { wait, refused = 0, closedUntil = now } = before;
+  const pause = ask(call, now, random, wait && { ...wait, tries: refused }, 30_000);
+  const until = Math.max(Math.min(wait?.until ?? Infinity, pause.until), closedUntil);
+  return { ...before, wait: { ...pause, until }, refused: pause.tries };
 }
 
 export function named(before: Pace, ms: number, now: number, random: () => number): Pace {
@@ -43,18 +55,25 @@ export function blocked(before: Pace, now: number): Pace {
 }
 
 export function regular(before: Pace, now: number): Pace {
-  const { blockedAt, ...rest } = before;
+  const { blockedAt, refused, ...rest } = before;
   if (blockedAt === undefined) return before;
   if (rest.wait === undefined) return rest;
   const until = Math.max(now, rest.closedUntil ?? now);
-  return { ...rest, wait: { ...rest.wait, tries: 0, until } };
+  return { ...rest, wait: cutTo({ ...rest.wait, tries: 0 }, until) };
 }
 
 /** The call goes again at once, unless the service has named a wait. */
 export function reconnect(before: Pace, now: number): Pace {
   if (before.wait === undefined) return before;
+  const { refused, ...rest } = before;
   const wait = recall(before.wait, now);
-  return { ...before, wait: { ...wait, until: Math.max(wait.until, before.closedUntil ?? now) } };
+  return { ...rest, wait: cutTo(wait, Math.max(wait.until, before.closedUntil ?? now)) };
+}
+
+/** The wait ends then, and a silence that was to begin at its end begins with it. */
+function cutTo(wait: Wait, until: number): Wait {
+  const since = Math.min(wait.since, until);
+  return { ...wait, since, missingSince: Math.min(wait.missingSince, until), until };
 }
 
 /** After an answer that settles the call: of its pauses only a wait that the service has named is left. */

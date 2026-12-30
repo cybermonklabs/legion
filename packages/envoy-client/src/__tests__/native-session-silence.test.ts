@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import {
+  answerTo,
+  beat,
   copy,
   idle,
+  known,
   list,
   page,
   Rig,
+  reconnect,
   STORED,
   saveAll,
   session,
@@ -151,4 +155,20 @@ test("RD10: such a receipt ends no standstill of the reads, which is told after 
   expect(
     rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-answers")
   ).toEqual([]);
+});
+
+test("rule 12: the silence of a read that a new connection sends at once begins with that read, not where the pause before would have ended", () => {
+  const rig = beat(idle(), known(1n));
+  const first = rig.last("mail");
+  rig.advance(5_000);
+  expect(rig.last("mail").call).toBeGreaterThan(first.call);
+  answerTo(rig, first, { result: page([copy(1)]) });
+  rig.word("m1", "handled").answer("receipt", acknowledged(1n));
+  expect(rig.advance(7_000).state.lanes.mail.wait).toMatchObject({ since: 15_000 });
+  const sent = rig.calls("mail").length;
+  expect(reconnect(rig).calls("mail")).toHaveLength(sent + 1);
+  expect(silences(rig.advance(126_999))).toEqual([]);
+  expect(silences(rig.advance(127_000))).toEqual([
+    { kind: "tell", notice: { kind: "mail-silent", since: 7_000 } },
+  ]);
 });

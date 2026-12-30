@@ -42,7 +42,8 @@ export const EMPTY_ROW: Row<never> = {
 export function put<T>(
   row: Row<T>,
   items: readonly Named<T>[],
-  isBefore: (one: T, other: T) => boolean
+  isBefore: (one: T, other: T) => boolean,
+  isElsewhere: (one: T, other: T) => boolean = () => false
 ): Row<T> {
   const entries = [...row.entries];
   for (const { key, item } of items) {
@@ -51,7 +52,12 @@ export function put<T>(
     const place: Place =
       old !== undefined && row.paused ? { kind: "put-off", at: row.answeredAt } : WAITING;
     const entry: Entry<T> = { ...old, key, item, place };
-    if (old !== undefined && !isBefore(old.item, item) && !isBefore(item, old.item)) {
+    const hasPlace =
+      old !== undefined &&
+      !isElsewhere(old.item, item) &&
+      !isBefore(old.item, item) &&
+      !isBefore(item, old.item);
+    if (hasPlace) {
       entries[gone] = entry;
       continue;
     }

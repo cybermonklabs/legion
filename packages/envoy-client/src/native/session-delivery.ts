@@ -100,7 +100,8 @@ function queue(turn: Turn, items: readonly Extract<Queued, { readonly mail: unkn
       !("gap" in one) &&
       !("gap" in other) &&
       one.store === other.store &&
-      one.mail.seq < other.mail.seq
+      one.mail.seq < other.mail.seq,
+    (one, other) => !("gap" in one) && !("gap" in other) && one.store !== other.store
   );
   for (const { key } of named) {
     const since = turn.state.putAside.get(key);

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   ack,
+  answerTo,
+  comes,
   copy,
   idle,
   known,
@@ -84,6 +86,18 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
     end(rig).answer("list", { status: "no_list" });
     expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
     nothingMore(rig);
+  });
+
+  test("the answer to a try from before another log names it, though it settles nothing", () => {
+    const rig = idle();
+    saveAll(rig);
+    rig.event({ kind: "changes", changes: [{ id: "a", topic: "T", kind: "follow" }] }).run();
+    const { call } = rig.last("list");
+    comes(rig, copy(1, { log_id: "l2" }));
+    answerTo(rig, { call }, { result: named("other") });
+    expect(rig.last("list").request).toMatchObject({ request: { start: true, base: null } });
+    end(rig).advance(BOUND - SHARE + 1_000);
+    expect(ends(rig)).toEqual(["other"]);
   });
 
   test("a changed that waits for the host names it, and the question holds nothing", () => {

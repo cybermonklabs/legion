@@ -300,6 +300,36 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     expect(follows(rig, "D").calls("list")).toHaveLength(sent + 1);
   });
 
+  test("a follow that waits until its topic's removal is saved is still left to send, so the next list keeps its pause", () => {
+    const rig = followed();
+    changed(rig);
+    const sent = rig.calls("list").length;
+    rig.answer("list", newer(["T"]));
+    expect(rig.state.saving).toBeDefined();
+    saveAll(rig);
+    expect(rig.calls("list")).toHaveLength(sent);
+    waits(rig, 5_000);
+    expect(rig.last("list").request).toMatchObject({ request: { add: ["T"] } });
+  });
+
+  test("so is a word about a move that waits until the removal of its topic is saved", () => {
+    const rig = new Rig().start().answer("mail", page());
+    ack(rig);
+    saveAll(rig);
+    follows(rig, "A");
+    seq += 1n;
+    const both = { ...list, list_seq: seq, topics: ["A", "T"] };
+    rig.answer("list", { ...STORED, list: both, added: ["T"] });
+    saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({ request: { saved: ["T"] } });
+    changed(rig);
+    const sent = rig.calls("list").length;
+    rig.answer("list", newer(["T"]));
+    saveAll(rig);
+    expect(rig.calls("list")).toHaveLength(sent);
+    waits(rig, 5_000);
+  });
+
   test("the pause of a try without an answer stays, though nothing is left to send", () => {
     const rig = overtaken();
     const sent = rig.calls("list").length;
