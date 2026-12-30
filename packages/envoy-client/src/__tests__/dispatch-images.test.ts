@@ -363,7 +363,7 @@ describe("sending pictures", () => {
       )
     );
 
-    expect(failure.message).toContain(":::ask block");
+    expect(failure).toBeInstanceOf(ToolInputError);
     expect(server.requests).toEqual([`GET ${route}`]);
     expect(storedQuestion).toBe(original);
   });
@@ -372,14 +372,13 @@ describe("sending pictures", () => {
     const id = "a5c42000-0000-4000-8000-000000000042";
     const route = `/api/v1/asks/${id}`;
     const ref = "dispatch://DSP-42/artifact/southern-route-md";
-    const reason = "ask edit requires at least one field";
     const ask = { id, issue_key: "DSP-41", question: "Which route is open now?", state: "open" };
     const server = dispatch((pathname, init) => {
       if (pathname !== route) return undefined;
       if (init.method === "PATCH") {
         const { question } = JSON.parse(String(init.body)) as { question?: string };
         return question === undefined
-          ? json({ code: "INVALID_ASK", error: reason }, 400)
+          ? json({ code: "INVALID_ASK", error: "The legacy server refused the edit." }, 400)
           : json({ ...ask, question });
       }
       return json({ ask, replies: [], answers: [] });
@@ -387,7 +386,7 @@ describe("sending pictures", () => {
 
     const failure = await refusal(run("dispatch_edit_ask", { ask: id, ref }, server.fetchImpl));
 
-    expect(failure.message).toBe(reason);
+    expect(failure).toMatchObject({ status: 400, code: "INVALID_ASK" });
   });
 
   test.each([

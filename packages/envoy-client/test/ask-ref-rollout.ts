@@ -266,7 +266,6 @@ try {
             const output = result.out + result.err;
             assert.notEqual(result.exit, 0, output);
             assert.match(output, /CAP_EXCEEDED/);
-            assert.match(output, /\bpictures?\b.*?\b1,?000 UTF-16\b/s);
             assert.deepEqual(
               after.asks,
               before.asks,

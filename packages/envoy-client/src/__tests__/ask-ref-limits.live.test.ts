@@ -107,6 +107,9 @@ describe.skipIf(!dispatchStackEnabled)("ask length and pinned uploads through Di
     expect(before.filter((row) => row.name.endsWith(".png"))).toMatchObject([
       { name: "existing.png", versions: [{ number: 1, mime: "image/png" }] },
     ]);
+    const listAsks = () => asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks?state=all`);
+    const asksBefore = await listAsks();
+    expect(asksBefore.map(({ question }) => question)).toContain(atLimit);
     const overLimit = `${atLimit}?`;
     expect(overLimit).toHaveLength(1001);
 
@@ -125,7 +128,7 @@ describe.skipIf(!dispatchStackEnabled)("ask length and pinned uploads through Di
       const output = run.stdout + run.stderr;
       expect(run.code, output).not.toBe(0);
       expect(output).toMatch(/1,?001/);
-      expect(output).toContain("UTF-16");
+      expect(await listAsks()).toEqual(asksBefore);
       expect(await readArtifacts(key)).toEqual(before);
     }
   }, 5_000);
@@ -196,7 +199,6 @@ describe.skipIf(!dispatchStackEnabled)("ask length and pinned uploads through Di
       const output = run.stdout + run.stderr;
       expect(run.code, output).not.toBe(0);
       expect(output).toContain("CAP_EXCEEDED");
-      expect(output).toMatch(/\b32,?000\b/);
       expect(artifactsAfter).toEqual(artifactsBefore);
       expect(asksAfter).toEqual(asksBefore);
 

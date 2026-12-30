@@ -191,7 +191,7 @@ func (e Edit) of(ask asks.Ask) asks.Wording {
 			wording.Question, wording.QuestionRef = QuestionWithRef(question, ref)
 		} else {
 			wording.Question, wording.QuestionRef = questionWithRefBeforePictures(question, ref)
-			if ref == "" && (e.Ref != nil || ask.QuestionRef != nil) {
+			if ref == "" {
 				wording.QuestionRef = &model.AskQuestionRef{}
 			}
 		}

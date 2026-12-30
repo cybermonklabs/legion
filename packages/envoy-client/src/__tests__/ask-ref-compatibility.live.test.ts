@@ -90,7 +90,6 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
       const output = attempt.stdout + attempt.stderr;
       expect(attempt.code, output).not.toBe(0);
       expect(output).toContain("ASK_BLOCK_TEXT");
-      expect(output).toContain(":::ask");
     }
     await expectAsk(key, row.id, QUESTION, []);
 

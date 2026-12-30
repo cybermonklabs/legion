@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   Dispatch applies its 1,000 UTF-16 code unit limit to the authored question. A reword keeps
   attached references and pinned pictures, and a reference edit can replace or clear the attachment.
-  Dispatch preserves a final `Ref:` line that matches an existing mention on asks made without
-  attachment metadata. On new CLI creates, a typed `Ref:` paragraph stays part of the question.
+  On an older ask without attachment metadata, Dispatch can recover a final `Ref:` line that
+  matches an existing mention on the first question or reference edit. A `Ref:` paragraph typed
+  into a new CLI or browser ask, or into a replacement question, stays part of the question.
   Before uploading pictures, the CLI checks the planned ask on servers that advertise preflight.
   An online dry run uses the same check. If a later refusal leaves pictures behind, the CLI lists
   the stored picture versions.
