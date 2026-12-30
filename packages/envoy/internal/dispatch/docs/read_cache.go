@@ -46,11 +46,11 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
-func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
+func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
 	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
 		return read, "", nil, false, err
 	}
-	markdown, blocks, hasState, err = s.textWithBlocksAndState(ctx, artifactID)
+	markdown, blocks, hasState, err = s.indexedRead(ctx, artifactID)
 	return read, markdown, blocks, hasState, err
 }
 
@@ -176,6 +176,9 @@ func (r *documentReads) get(artifactID string, stamp DocumentStamp, schema pmdoc
 func (r *documentReads) put(read *documentRead) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if pmdoc.ServedSchema() != read.schema {
+		return
+	}
 	if element, ok := r.entries[read.artifactID]; ok {
 		r.removeLocked(element)
 	}

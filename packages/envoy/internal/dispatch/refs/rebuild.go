@@ -495,14 +495,6 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
-var afterReindexPlan func()
-
-// OnReindexPlanForTest sets the hook a re-index runs once it has planned, before it compares the
-// served block schema with the one it read under. nil clears it.
-func OnReindexPlanForTest(hook func()) {
-	afterReindexPlan = hook
-}
-
 func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
@@ -533,9 +525,7 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	if err != nil {
 		return false, err
 	}
-	if afterReindexPlan != nil {
-		afterReindexPlan()
-	}
+	reindexPlanned()
 	if pmdoc.ServedSchema() != schema {
 		return false, nil
 	}
@@ -650,9 +640,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil {
 		return false, err
 	}
-	if afterReindexPlan != nil {
-		afterReindexPlan()
-	}
+	reindexPlanned()
 	if pmdoc.ServedSchema() != schema {
 		return false, ErrSchemaOvertaken
 	}
@@ -675,11 +663,20 @@ func HoldsQuestionCandidate(body string, origins text.Origins) bool {
 	return probe.asked
 }
 
-type questionProbe struct {
-	asked bool
+func WritesMention(body string, origins text.Origins) bool {
+	probe := &questionProbe{}
+	located, _ := mentions.Mentions(body, origins, probe)
+	return len(located) > 0 || probe.asked || probe.askedKeys
 }
 
-func (p *questionProbe) Issues(keys []string) (map[string]bool, error) { return nil, nil }
+type questionProbe struct {
+	asked, askedKeys bool
+}
+
+func (p *questionProbe) Issues(keys []string) (map[string]bool, error) {
+	p.askedKeys = true
+	return nil, nil
+}
 
 func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 	p.asked = true

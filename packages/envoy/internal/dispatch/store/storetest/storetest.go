@@ -126,7 +126,7 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
 // DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
-// //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
+// //packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
 // the URL its service gives of a Postgres of its own that preloads pg_stat_statements. Where the
 // variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
 // DatabaseURLEnv still chooses the server.
@@ -190,7 +190,8 @@ func Open(t testing.TB) *store.Store {
 // end there too; transactional statements' and standalone drops' statement_timeout ends testwait.CleanupShare after it
 // (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
 // transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
-// MainGiveUpAt Deadline throughStore set for session-settings restore and holder diagnosis.
+// MainGiveUpAt Deadline throughStore set (WithBuildDeadline) for session-settings restore and holder
+// diagnosis.
 // The partition step ends at the give-up on the same clock.
 // The pool closes before this returns, so the build is left with no connection.
 //
@@ -297,7 +298,11 @@ func runTemplateSteps(ctx context.Context, database *store.Store) error {
 // a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
 // second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
-	ctx := context.Background()
+	// Where the store holds no Deadline, as in every build without testhooks, the runner restores the
+	// session's settings on this context alone, so a context with no end would let a stalled restore
+	// hang the binary and name nothing.
+	ctx, cancel := testwait.MainReadingContext()
+	defer cancel()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)

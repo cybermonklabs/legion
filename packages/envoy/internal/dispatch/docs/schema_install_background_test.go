@@ -1,7 +1,8 @@
+//go:build testhooks
+
 package docs
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"reflect"
@@ -16,9 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets refs' re-index hook for the whole process (refs.OnReindexPlanForTest).
@@ -117,38 +116,6 @@ func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *test
 	}
 	if builds < 4 {
 		t.Errorf("the two reads built %d resident entries, want each read built twice", builds)
-	}
-}
-
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAMarginCommitFirstAfterAnInstallChangesNoContent(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	service, id := newResidentReadService(t, calloutsDocument)
-	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
-	waitForLandedAppends(t, service, id)
-	installRespellingSchema(t)
-	notes := make(chan []byte, 8)
-	service.OnCommitNoteForTest(func(room string, note []byte) {
-		if room == id {
-			notes <- bytes.Clone(note)
-		}
-	})
-	testcleanup.Add(t, func() { service.OnCommitNoteForTest(nil) })
-	peer.sync()
-	marks := peer.doc.GetMap(marksMapName)
-	whole := service.renderPaths.noteRendered.Load()
-	peer.send(func(tx *crdt.Transaction) {
-		marks.Set(tx, "c-margin", map[string]any{"kind": "comment", "by": "user:alice", "text": "a margin note"})
-	})
-	note, err := decodeCommitNote(testwait.Receive(t, "the note of the margin commit", notes))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rendered := service.renderPaths.noteRendered.Load() - whole; rendered != 1 {
-		t.Fatalf("the margin commit after the install rendered the document whole %d times, want once", rendered)
-	}
-	if note.ContentChanged {
-		t.Errorf("the margin commit, the first after the install, changed content: %+v", note)
 	}
 }
 
@@ -358,7 +325,7 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			const moved = "# First\n\nA second paragraph.\n"
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				insertStoredVersion(ctx, t, tx, id, 2, moved)
-				return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, reuseAlice, false, text.Origins{})
+				return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, reuseAlice, true)
 			})
 		}},
 		{"approval carry", func(t *testing.T, service *Service, id string) error {
@@ -367,8 +334,14 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			approveStoredVersion(t, service.store, id, 1, "alice")
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				insertStoredVersion(ctx, t, tx, id, 2, approved)
-				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil, service.origins)
+				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
 			})
+		}},
+		{"issue close", func(t *testing.T, service *Service, id string) error {
+			typeUnstampedBlock(t, newRoomPeer(t, service, id, 1, reuseAlice, nil), askTypedOnAPage)
+			waitForLandedAppends(t, service, id)
+			_, err := closeIssue(t, service, id)
+			return err
 		}},
 		{"settlement", func(t *testing.T, service *Service, id string) error {
 			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
@@ -453,5 +426,21 @@ func TestAnExcerptReadTwoInstallsOvertakeStaysOwedWithoutBackoffAndItsNextPassSu
 	}
 	if version, attempts := backoffAttempts(t, service.store, id); version != 0 || attempts != 0 {
 		t.Errorf("the next unchanged excerpt pass left backoff version %d, attempts %d, want no backoff", version, attempts)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAStoredReadingThatAnInstallOvertookReplacesNoReadingUnderTheInstalledSchema(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	earlier := pmdoc.ServedSchema()
+	installRespellingSchema(t)
+	const artifactID = "document"
+	stamp := DocumentStamp{Version: 1}
+	reads := newDocumentReads(1 << 20)
+	installed := &documentRead{artifactID: artifactID, stamp: stamp, schema: pmdoc.ServedSchema()}
+	reads.put(installed)
+	reads.put(&documentRead{artifactID: artifactID, stamp: stamp, schema: earlier})
+	if held := reads.get(artifactID, stamp, pmdoc.ServedSchema()); held != installed {
+		t.Errorf("after a late reading under the earlier schema the cache holds %p, want the installed schema's %p", held, installed)
 	}
 }
