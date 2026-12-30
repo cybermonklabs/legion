@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -243,21 +244,34 @@ func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
-	const jobToken = "a-job-token-naming-the-private-project"
-	answer := apitest.LiveJobNamedToken(rig.Caller.Jkt)
-	answer.Projects = []string{apitest.PrivateTestProject}
-	rig.Broker.Says(jobToken, answer)
-	for _, write := range []struct {
-		method, path string
-		body         any
-		status       int
+	named := apitest.LiveJobNamedToken(rig.Caller.Jkt)
+	named.Projects = []string{apitest.PrivateTestProject}
+	for _, job := range []struct {
+		name   string
+		answer ciphertoken.Introspection
+		writes bool
 	}{
-		{http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by a job."}, http.StatusCreated},
-		{http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by a job"}, http.StatusOK},
+		{"a named token of the private project", named, true},
+		{"a public token that lists the private project", apitest.LiveJobPublicToken(rig.Caller.Jkt, apitest.PrivateTestProject), true},
+		{"a public token that lists no project", apitest.LiveJobPublicToken(rig.Caller.Jkt), false},
 	} {
-		if taken := rig.Send(t, jobToken, write.method, write.path, write.body); taken.Code != write.status {
-			t.Errorf("%s %s by a job's token naming the private project: %d %s, want %d",
-				write.method, write.path, taken.Code, strings.TrimSpace(taken.Body.String()), write.status)
+		rig.Broker.Says(job.name, job.answer)
+		for _, write := range []struct {
+			method, path string
+			body         any
+			status       int
+		}{
+			{http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by a job."}, http.StatusCreated},
+			{http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by a job"}, http.StatusOK},
+		} {
+			want := write.status
+			if !job.writes {
+				want = http.StatusNotFound
+			}
+			if taken := rig.Send(t, job.name, write.method, write.path, write.body); taken.Code != want {
+				t.Errorf("%s %s by %s: %d %s, want %d",
+					write.method, write.path, job.name, taken.Code, strings.TrimSpace(taken.Body.String()), want)
+			}
 		}
 	}
 }

@@ -119,6 +119,7 @@ web_test_shards(
     ),
     small = [
         "web/src/components/list",
+        "web/src/features/conversation-tree",
         "web/src/features/issue-threads",
         "web/src/features/push",
     ],
@@ -480,6 +481,29 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_script_test(
+    name = "lint",
+    size = "small",
+    data = glob(
+        [
+            "e2e/**",
+            "scripts/**",
+        ],
+        exclude = [
+            "e2e/__recordings__/**",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+            "e2e/tools/browser-cover/plant/**",
+            "e2e/tools/replay/**",
+        ],
+    ) + [
+        ":design_lint_sources",
+        "//:biome_config",
+    ],
+    script = "lint:gate",
+    tools = ["node"],
+)
+
 _ROUTE_BUDGET_DATA = [
     "web/route-budgets.json",
     "web/scripts/bundle-budget.ts",
@@ -495,9 +519,16 @@ _LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e
     "e2e/tsconfig.json",
 ]
 
-_BUILD_DATA = _LOCAL_BUILD_DATA + _LANE_LABELS + [
+_BUILD_LABELS = [
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/proof-editor:LICENSE",
+    "//packages/proof-editor:srcs",
+    "//scripts:third-party-notices.ts",
 ]
+
+_BUILD_DATA = _LOCAL_BUILD_DATA + _BUILD_LABELS
 
 bun_script_test(
     name = "build",
@@ -514,13 +545,7 @@ _PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith(
     "package.json",
     "tsconfig.base.json",
     "tsconfig.json",
-    "//packages/contracts:srcs",
-    "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    "//packages/proof-editor:LICENSE",
-    "//packages/proof-editor:srcs",
-    "//scripts:third-party-notices.ts",
-]
+] + _BUILD_LABELS
 
 bun_build(
     name = "route_budget_web_dist",
