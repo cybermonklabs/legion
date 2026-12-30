@@ -300,7 +300,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	if err != nil {
 		return nil, err
 	}
-	return s.ReadEventLog(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...)
+	return core.AnswerEvents(s.ReadEventLog(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
