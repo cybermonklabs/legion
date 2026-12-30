@@ -451,7 +451,7 @@ Whether a list, a send or a role check shows a session goes by the projects that
 An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
 While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`; other registrations keep the store warning.
-That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, when the bucket drops the entry two hours after its last write; the session is then admitted with the warning, as a new one is.
+That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, two hours after the entry's `updated_at`, which a repair of the session's consumer does not move either; the session is then admitted with the warning, as a new one is.
 A registration with a broker token that is refused for a topic is answered 403 there too, and changes nothing.
 Unsubscribe and session or interest deletion treat a hidden session as unknown and leave it unchanged.
 A broker caller's own-session mutations require registration continuity; the shared bearer keeps administration of visible sessions.
