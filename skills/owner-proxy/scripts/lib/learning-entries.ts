@@ -30,6 +30,20 @@ registerEntryType("principle_line", (entry) => {
     fields(entry, ["answer_id", "answer_link", "destination"]);
   }
   if (/[\r\n]/.test(String(entry.line))) throw new Error("A learned principle needs one line");
+  if (
+    entry.verification !== undefined &&
+    entry.verification !== "supported" &&
+    entry.verification !== "unverified"
+  ) {
+    throw new Error("A learned principle needs a valid verification result");
+  }
+  if (
+    (entry.verification === "unverified" &&
+      (entry.destination !== "review" || entry.replaces !== undefined)) ||
+    (entry.destination === "review" && entry.verification !== "unverified")
+  ) {
+    throw new Error("An unverified draft can only go to review and cannot replace a principle");
+  }
 });
 registerEntryType("principle_retired", (entry) => {
   if (entry.principle_id === undefined && hasText(entry.line_id)) return;

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -11,6 +11,24 @@ import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const argv = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
   .pathname;
+
+async function learningModelFixture(
+  dir: string,
+  draft: { line: string; replaces?: string },
+  supported = true
+) {
+  await writeFile(
+    join(dir, "omp"),
+    `#!${process.execPath}
+    const [prompt, payload] = (await Bun.stdin.text()).split('\\n');
+    const input = JSON.parse(payload);
+    console.log(JSON.stringify(prompt.startsWith('Verify the proposed principle')
+      ? { span: input.span, supported: ${supported} }
+      : ${JSON.stringify(draft)}));
+    `,
+    { mode: 0o700 }
+  );
+}
 
 test("learn records an owner correction once and leaves report-only principles in the config untouched", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learn-cli-"));
@@ -31,13 +49,8 @@ kinds:
   deployments: off
 `;
     await writeFile(config, configText);
-    const runner = join(dir, "omp");
     const line = "Report migration progress after the second replica catches up.";
-    await writeFile(
-      runner,
-      `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '${JSON.stringify({ line })}'\n`
-    );
-    await chmod(runner, 0o700);
+    await learningModelFixture(dir, { line });
     const ledger = openLedger(ledgerPath);
     const item = "dispatch://EX-7/ask/891c55f0-a8ad-4da7-a7de-e42f4af12594";
     const timing = new Date().toISOString();
@@ -53,7 +66,7 @@ kinds:
         session: "observed-source",
         actor: "person:owner@example.test",
         trigger: "correction",
-        answer: "The lagging replica still needs to catch up.",
+        answer: line,
         link,
         answered_at: timing,
         source: "daily_review",
@@ -147,6 +160,7 @@ kinds:
       newEntry({
         ...replacementAnswer,
         id: undefined,
+        answer: line,
         link: `${item}#b-4`,
       })
     );
@@ -255,11 +269,7 @@ test("an unreadable GitHub destination leaves a usable same-day lesson and pendi
       })
     );
     const line = "Verify recovery from a snapshot before shipping.";
-    await writeFile(
-      join(dir, "omp"),
-      `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '${JSON.stringify({ line })}'\n`,
-      { mode: 0o700 }
-    );
+    await learningModelFixture(dir, { line });
     await writeFile(
       join(dir, "gh"),
       `#!/bin/sh\nprintf 'HTTP/2.0 503 Service Unavailable\\n\\n{}\\n'\nexit 1\n`,
@@ -277,7 +287,7 @@ test("an unreadable GitHub destination leaves a usable same-day lesson and pendi
     expect(saved).toMatchObject([{ answer_id: answer.id, answer_link: answer.link, line }]);
     expect(records.filter((row) => row.type === "principle_update")).toEqual([]);
     const cfg = loadConfig(config);
-    await writeJudgeInstructions(dir, cfg, "EX", records);
+    await writeJudgeInstructions(dir, cfg, "EX", records, undefined, "example/service");
     expect((await Bun.file(join(dir, "instructions.json")).json()).learned).toEqual(saved);
     expect(
       (await pendingLearningWork(cfg, ledger, new Date())).map((work) => work.entry_id)
@@ -288,3 +298,125 @@ test("an unreadable GitHub destination leaves a usable same-day lesson and pendi
     await rm(dir, { recursive: true, force: true });
   }
 }, 20_000);
+
+test("an unsupported draft goes only to a flagged owner review and leaves the verified lesson active", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-unverified-"));
+  try {
+    const ledgerPath = join(dir, "ledger.md");
+    const configPath = join(dir, "owner-proxy.yaml");
+    const native = join(dir, "dispatch.json");
+    const owner = "owner@example.test";
+    const issue = "EX-7";
+    const item = `dispatch://${issue}/ask/891c55f0-a8ad-4da7-a7de-e42f4af12594`;
+    const contradiction = "Remove the backup before checking that it restores.";
+    const actor = { kind: "proxy", actor: "agent:fixture", session: "fixture", project: "EX" };
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        owner: { email: owner, github: "fixture-owner" },
+        ledger: ledgerPath,
+        model: "fixture/model",
+        principles: { text: "Keep backups until verified." },
+        kinds: {
+          approvals: "off",
+          questions: "shadow",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
+    await writeFile(native, JSON.stringify({ snapshot: null, asks: [] }));
+    await symlink(process.execPath, join(dir, "bun"));
+    await writeFile(
+      join(dir, "dispatch"),
+      `#!/usr/bin/env bun
+      const statePath = ${JSON.stringify(native)};
+      const state = await Bun.file(statePath).json();
+      const args = process.argv.slice(2);
+      const arg = (name) => args[args.indexOf(name) + 1];
+      const id = 'fb90cf02-4d7d-44fd-92eb-bec39aacde02';
+      const artifact = 'f9010485-2716-4da8-90de-46d4a337ea36';
+      const route = arg('--path');
+      const askPaths = ['/api/v1/issues/EX-7/asks', '/api/v1/artifacts/' + artifact + '/asks'];
+      let response;
+      if (args[0] === 'artifact') {
+        if (state.snapshot) throw new Error('Repeated review snapshot write');
+        state.snapshot = { slug: arg('--name').replace(/\\.md$/, '-md'), markdown: await Bun.stdin.text() };
+        response = {};
+      } else if (/^\\/api\\/v1\\/(?:issues\\/EX-7|projects\\/EX)\\/artifacts\\//.test(route)) {
+        if (!state.snapshot || !route.endsWith('/' + state.snapshot.slug)) {
+          console.error('dispatch: status: 404');
+          process.exit(1);
+        }
+        response = { id: artifact, kind: 'doc', versions: [{ number: 1 }] };
+      } else if (route.startsWith('/api/v1/artifacts/' + artifact + '/text')) {
+        response = { markdown: state.snapshot.markdown, token: 'snapshot', blocks: [] };
+      } else if (askPaths.some((path) => route === path + '?state=all')) {
+        response = state.asks;
+      } else if (askPaths.includes(route) && arg('--method') === 'POST') {
+        const input = JSON.parse(await Bun.stdin.text());
+        response = { ...input, id, kind: 'question', author: { ...input.actor, proven: true } };
+        state.asks.push(response);
+      } else {
+        throw new Error('Unexpected fixture request ' + JSON.stringify(args));
+      }
+      await Bun.write(statePath, JSON.stringify(state));
+      console.log(JSON.stringify(response));
+    `,
+      { mode: 0o700 }
+    );
+    const ledger = openLedger(ledgerPath);
+    const previous = await ledger.append(
+      newEntry({
+        ...actor,
+        type: "principle_line",
+        destination: "report",
+        line: "Verify restores before removing backups.",
+        answer_id: "fixture-previous",
+        answer_link: item,
+      })
+    );
+    const answer = await ledger.append(
+      newEntry({
+        ...actor,
+        type: "owner_answer",
+        kind: "questions",
+        actor: `person:${owner}`,
+        item,
+        revision: null,
+        mode: "shadow",
+        trigger: "correction",
+        source: "daily_review",
+        answered_at: new Date().toISOString(),
+        answer: "Verify that the backup restores before removing it.",
+        link: item,
+      })
+    );
+    await learningModelFixture(dir, { line: contradiction, replaces: previous.id }, false);
+    const command = () =>
+      Bun.spawnSync(
+        [process.execPath, argv, "learn", "--config", configPath, "--entry", answer.id],
+        {
+          env: { PATH: `${dir}:/usr/bin:/bin`, OMP_SESSION_ID: "fixture", XDG_STATE_HOME: dir },
+        }
+      );
+    const first = command();
+    expect(first.exitCode, first.stdout.toString() + first.stderr.toString()).toBe(0);
+    const config = loadConfig(configPath);
+    const records = await ledger.readDays();
+    await writeJudgeInstructions(dir, config, "EX", records);
+    const inputs = await Bun.file(join(dir, "instructions.json")).json();
+    expect(inputs.learned).toEqual([previous]);
+    expect(records.filter((row) => row.type === "principle_retired")).toEqual([]);
+    const state = await Bun.file(native).json();
+    expect(state.snapshot.markdown).toContain(contradiction);
+    expect(state.asks).toMatchObject([
+      { asked_of: owner, question: expect.stringMatching(/unverified/i) },
+    ]);
+    expect(command().exitCode).toBe(0);
+    expect((await Bun.file(native).json()).asks).toHaveLength(1);
+    expect(await pendingLearningWork(config, ledger, new Date())).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -64,7 +64,15 @@ test.each([
         ),
         executable(
           join(dir, "omp"),
-          `#!/usr/bin/env bun\nconst prompt = await Bun.stdin.text();\nif (!prompt.includes(${JSON.stringify(sourceText)})) throw new Error('Missing evidence from native answer');\nconsole.log(${JSON.stringify(JSON.stringify({ line: lesson }))});\n`
+          `#!/usr/bin/env bun
+const [prompt, json] = (await Bun.stdin.text()).split('\\n');
+if (!json.includes(${JSON.stringify(sourceText)})) throw new Error('Missing evidence from native answer');
+const input = JSON.parse(json);
+const output = prompt.startsWith('Verify the proposed principle')
+  ? { span: input.span, supported: true }
+  : ${JSON.stringify({ line: lesson })};
+console.log(JSON.stringify(output));
+`
         ),
       ]);
       const now = new Date();

@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { field } from "./json.ts";
+import { field, stringField } from "./json.ts";
 import { writeJudgeInstructions } from "./judge-instructions.ts";
 import {
   type DispatchItem,
@@ -13,6 +13,7 @@ import {
   type JudgeFacts,
 } from "./judge-packet.ts";
 import { JUDGE_TIMEOUT_MS, type JudgeJob } from "./judge-work.ts";
+import { githubItemRepository, githubRepo } from "./learning-github-api.ts";
 
 interface WithheldField {
   source: string;
@@ -106,6 +107,18 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   return packet;
 }
 
+function judgeRepository(item: JudgedItem, facts: JudgeFacts): string | undefined {
+  const native = githubItemRepository(item.item);
+  if (native || !item.issue) return native;
+  const issue = facts.evidence.find((entry) => entry.link === `dispatch://${item.issue}`);
+  if (!issue) return;
+  try {
+    return githubRepo(stringField(JSON.parse(issue.text), "resolved_repo"));
+  } catch {
+    return;
+  }
+}
+
 export async function prepareJudgeInputs(
   directory: string,
   job: JudgeJob,
@@ -113,6 +126,7 @@ export async function prepareJudgeInputs(
   records: ProxyEntry[]
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
+  const repository = judgeRepository(item, facts);
   const [, , instructionsRevision] = await Promise.all([
     writeFile(
       join(directory, "facts.json"),
@@ -130,9 +144,16 @@ export async function prepareJudgeInputs(
       }),
       { mode: 0o600 }
     ),
-    writeJudgeInstructions(directory, config, job.work.project, records, item.evidence_at),
+    writeJudgeInstructions(
+      directory,
+      config,
+      job.work.project,
+      records,
+      item.evidence_at,
+      repository
+    ),
   ]);
-  return { item, facts, instructionsRevision };
+  return { item, facts, instructionsRevision, repository };
 }
 
 export async function readInitialJudgeReads(logPath: string, offset: number): Promise<string> {

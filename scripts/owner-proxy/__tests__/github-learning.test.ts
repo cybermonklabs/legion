@@ -65,6 +65,8 @@ if (options.cmd[0] === 'dispatch') {
 if (options.cmd[0] === 'omp') {
   const [prompt, json] = (await options.stdin.text()).split('\\n');
   const input = JSON.parse(json);
+  if (prompt.startsWith('Verify the proposed principle'))
+    return { code: 0, body: JSON.stringify({ span: input.span, supported: true }) };
   const later = input.item.endsWith('/25');
   const answer = prompt.startsWith('Choose the ARCHITECTURE.md')
     ? { path: later && !state.keepPath ? 'runner/ARCHITECTURE.md' : 'ARCHITECTURE.md' }

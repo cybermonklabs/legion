@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { activePrincipleLines } from "./active-principles.ts";
+import { activePrincipleLines, principleRepositories } from "./active-principles.ts";
 import { captureCommand, dispatchApiAnswer, getOk } from "./commands.ts";
 import { effectiveMode, loadConfig, type Principles, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
@@ -96,15 +96,20 @@ export async function readJudgeInstructions(
   config: ProxyConfig,
   project: string,
   records: readonly ProxyEntry[],
-  asOf?: string
+  asOf?: string,
+  repository?: string
 ) {
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
   const cut = asOf === undefined ? Infinity : Date.parse(asOf);
   if (Number.isNaN(cut)) throw new Error("The instructions need a valid evidence cut");
-  const learned = activePrincipleLines(records, cut).filter(
-    (entry) => entry.project === undefined || entry.project === project
-  );
+  const repositoryFor = principleRepositories(records, cut);
+  const scope = repository?.toLowerCase();
+  const learned = activePrincipleLines(records, cut).filter((entry) => {
+    if (entry.project !== undefined && entry.project !== project) return false;
+    const repo = repositoryFor(entry);
+    return repo === undefined || repo === scope;
+  });
   const skill = await bundledInstructions("SKILL.md");
   const holds = await bundledInstructions("references/never-decide.md");
   const instructions = {
@@ -133,7 +138,8 @@ export async function finalJudgeMode(
   records: readonly ProxyEntry[],
   cut: string | undefined,
   judged: string,
-  materialized: string
+  materialized: string,
+  repository?: string
 ) {
   const { kind, project, mode: workMode } = job.work;
   const config = loadConfig(job.configPath);
@@ -142,7 +148,8 @@ export async function finalJudgeMode(
   if (workMode === "shadow" || judged !== materialized) return "shadow";
   if (cut === undefined) return "decide";
   try {
-    return (await readJudgeInstructions(config, project, records)).revision === judged
+    return (await readJudgeInstructions(config, project, records, undefined, repository))
+      .revision === judged
       ? "decide"
       : "shadow";
   } catch {
@@ -155,9 +162,16 @@ export async function writeJudgeInstructions(
   config: ProxyConfig,
   project: string,
   records: readonly ProxyEntry[],
-  asOf?: string
+  asOf?: string,
+  repository?: string
 ): Promise<string> {
-  const { instructions, revision } = await readJudgeInstructions(config, project, records, asOf);
+  const { instructions, revision } = await readJudgeInstructions(
+    config,
+    project,
+    records,
+    asOf,
+    repository
+  );
   await writeFile(join(directory, "instructions.json"), JSON.stringify(instructions), {
     mode: 0o600,
   });

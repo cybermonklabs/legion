@@ -16,7 +16,10 @@ const source = `dispatch://${issue}/ask/67bc55f3-41fd-4e84-8670-dbcddb2f4abb`;
 const pull = "https://github.com/sjawhar/legion-smoke/pull/23";
 const facts = {
   subject: "Should this release proceed?",
-  evidence: [{ link: `dispatch://${issue}`, text: "A replica has not been verified." }],
+  evidence: [
+    { link: `dispatch://${issue}`, text: '{"resolved_repo":"sjawhar/legion-smoke"}' },
+    { link: source, text: "A replica has not been verified." },
+  ],
 };
 
 const model = `#!${process.execPath}

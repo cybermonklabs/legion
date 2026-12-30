@@ -69,7 +69,7 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
-    const { item, facts, instructionsRevision } = await prepareJudgeInputs(
+    const { item, facts, instructionsRevision, repository } = await prepareJudgeInputs(
       directory,
       job,
       config,
@@ -157,7 +157,8 @@ async function runJudge(job: JudgeJob) {
           latestRecords,
           item.evidence_at,
           judgedRevision,
-          instructionsRevision
+          instructionsRevision,
+          repository
         );
     if (mode === "off") {
       await cancel();

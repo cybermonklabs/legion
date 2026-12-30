@@ -104,8 +104,8 @@ export async function pendingLearningWork(
       entry.type === "learning_skipped" ||
       (entry.type === "principle_line" &&
         (!entry.replaces || retired.has(entry.replaces)) &&
-        (!active.has(entry.id) ||
-          entry.destination === "report" ||
+        ((entry.verification !== "unverified" &&
+          (!active.has(entry.id) || entry.destination === "report")) ||
           records.some(
             (update) => update.type === "principle_update" && update.principle_id === entry.id
           )))

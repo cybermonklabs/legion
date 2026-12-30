@@ -20,29 +20,42 @@ for (const [scope, key, reviewPath, reviewRef] of [
     `dispatch://${project}/artifact/principles-md`,
   ],
 ]) {
-  test(`${scope} document publishes one review ask on its Dispatch owner`, async () => {
-    const ref = `dispatch://${key}/artifact/principles-md`;
-    const metadata = `/api/v1/${scope}/${key}/artifacts/principles-md`;
-    const lesson = {
-      id: "01KDX2C4000000000000000000",
-      owner: { email, github: "example-owner" },
-      line: "Check the backup before removing the old replica.",
-      answerLinks: [`dispatch://${issue}/ask/${ask}`],
-    };
-    const program = `
+  test.each(["retry", "revert", "revert before ask", "uncertain ask"])(
+    `${scope} document publishes one review ask after %s`,
+    async (scenario) => {
+      const ref = `dispatch://${key}/artifact/principles-md`;
+      const metadata = `/api/v1/${scope}/${key}/artifacts/principles-md`;
+      const lesson = {
+        id: "01KDX2C4000000000000000000",
+        owner: { email, github: "example-owner" },
+        line: "Check the backup before removing the old replica.",
+        answerLinks: [`dispatch://${issue}/ask/${ask}`],
+      };
+      const program = `
       import assert from 'node:assert/strict';
       import { publishDirect } from ${JSON.stringify(modulePath)};
       import { recordReviewIntent } from ${JSON.stringify(modulePath.replace("learning-direct.ts", "learning-review-ask.ts"))};
+      import { recoverReviewAsks } from ${JSON.stringify(modulePath.replace("learning-direct.ts", "learning-review-ask.ts"))};
+      import { reconcileLearning } from ${JSON.stringify(modulePath.replace("learning-direct.ts", "learning-ledger.ts"))};
       process.env.OMP_SESSION_ID = 'publication-agent';
       const ref = ${JSON.stringify(ref)};
       const lesson = ${JSON.stringify(lesson)};
       const reviewPath = ${JSON.stringify(reviewPath)};
       const versions = [{ number: 1 }];
       let markdown = ${JSON.stringify(baseline)};
+      const history = new Map([[1, markdown]]);
       const asks = [];
       const requests = [];
+      let hideAsk = false;
       const rows = [];
       const ledger = { readDays: async () => rows, append: async (entry) => { rows.push(entry); return entry; } };
+      const scenario = ${JSON.stringify(scenario)};
+      const revert = () => {
+        markdown = ${JSON.stringify(baseline)};
+        const number = versions.at(-1).number + 1;
+        versions.push({ number, summary: 'Restore the previous version', authors: [{kind: 'user', id: lesson.owner.email}] });
+        history.set(number, markdown);
+      };
       Bun.spawn = ({ cmd, stdin }) => {
         assert.equal(cmd[0], 'dispatch');
         const arg = (name) => cmd[cmd.indexOf(name) + 1];
@@ -52,7 +65,10 @@ for (const [scope, key, reviewPath, reviewRef] of [
             const [edit] = JSON.parse(await stdin.text());
             assert.equal(edit.op, 'insert');
             markdown += edit.markdown + '\\n';
-            versions.push({ number: 2, summary: arg('--summary') });
+            const number = versions.at(-1).number + 1;
+            versions.push({ number, summary: arg('--summary') });
+            history.set(number, markdown);
+            if (scenario === 'revert before ask') revert();
             return { code: 0, body: {} };
           }
           assert.equal(cmd[1], 'api');
@@ -62,14 +78,17 @@ for (const [scope, key, reviewPath, reviewRef] of [
             return { code: 0, body: { id: ${JSON.stringify(artifact)}, kind: 'doc', versions } };
           if (path === ${JSON.stringify(`/api/v1/artifacts/${artifact}/text?blocks=true`)})
             return { code: 0, body: { markdown, token: 'document-version', blocks: [] } };
-          if (path === reviewPath + '?state=all') return { code: 0, body: asks };
+          if (path.startsWith(${JSON.stringify(`/api/v1/artifacts/${artifact}/versions/`)}))
+            return { code: 0, body: { markdown: history.get(Number(path.split('/').at(-1))) } };
+          if (path === reviewPath + '?state=all') return { code: 0, body: hideAsk ? [] : asks };
           if (path === reviewPath && arg('--method') === 'POST') {
             const payload = JSON.parse(await stdin.text());
             assert.equal(payload.asked_of, lesson.owner.email);
-            assert.ok(payload.question.includes(ref + '@v2'));
+            assert.ok(payload.question.includes(ref + '@v' + versions.at(-1).number));
             assert.equal(rows.at(-1).review_intent.question, payload.question);
             const row = {
-              ...payload, id: ${JSON.stringify(ask)}, kind: 'question', author: {...payload.actor, proven:true},
+              ...payload, id: asks.length === 0 ? ${JSON.stringify(ask)} : 'd77f829e-71e9-4ba5-96f8-6d3d7dd7b164',
+              kind: 'question', author: {...payload.actor, proven:true},
               waiting_on_person: payload.asked_of, asked_of: null
             };
             asks.push(row);
@@ -90,18 +109,57 @@ for (const [scope, key, reviewPath, reviewRef] of [
       const target = { kind: 'document', ref };
       const plan = { project: 'SMOKE', target, publication_id: lesson.id, principle_id: lesson.id };
       const publish = () => publishDirect(target, lesson, async () => {}, recordReviewIntent(ledger, plan));
+      if (scenario === 'uncertain ask') {
+        hideAsk = true;
+        await assert.rejects(publish(), /did not read back/);
+        assert.equal(asks.length, 1);
+        await assert.rejects(publish(), /review ask/);
+        assert.equal(asks.length, 1, 'an ambiguous POST must not be sent again');
+        hideAsk = false;
+      }
       const first = await publish();
+      if (scenario === 'revert') {
+        // The native ask exists but the publisher died before saving its receipt.
+        rows.splice(rows.findIndex((row) => row.review_ask), 1);
+        revert();
+        const line = { type: 'principle_line', id: lesson.id, at: new Date().toISOString(),
+          project: lesson.project, line: lesson.line, answer_links: lesson.answerLinks };
+        rows.unshift(line);
+        const records = rows.slice();
+        await recoverReviewAsks(ledger, records);
+        await reconcileLearning({ owner: lesson.owner }, ledger, records);
+      }
       const repeated = await publish();
-      console.log(JSON.stringify({ first, repeated, versions, asks, requests }));
+      console.log(JSON.stringify({ first, repeated, versions, asks, requests, markdown,
+        retired: rows.find((row) => row.type === 'principle_retired') }));
     `;
-    const result = Bun.spawnSync([process.execPath, "-e", program]);
-    if (result.exitCode !== 0)
-      throw new Error(result.stderr.toString() || result.stdout.toString());
-    const { first, repeated, versions, asks, requests } = JSON.parse(result.stdout.toString());
-    expect(first).toMatchObject({ link: `${ref}@v2`, reviewAsk: `${reviewRef}/ask/${ask}` });
-    expect(repeated).toEqual(first);
-    expect(versions).toHaveLength(2);
-    expect(asks).toHaveLength(1);
-    expect(requests.filter((path: string) => path === reviewPath)).toHaveLength(1);
-  });
+      const result = Bun.spawnSync([process.execPath, "-e", program]);
+      if (result.exitCode !== 0)
+        throw new Error(result.stderr.toString() || result.stdout.toString());
+      const resultBody = JSON.parse(result.stdout.toString());
+      const { first, repeated, versions, asks, requests } = resultBody;
+      if (scenario === "revert before ask") {
+        expect(first).toMatchObject({ link: `${ref}@v2`, ownerReverted: true });
+        expect(repeated).toEqual(first);
+        expect(versions).toHaveLength(3);
+        expect(asks).toHaveLength(0);
+        expect(requests).not.toContain(reviewPath);
+        expect(resultBody.markdown).toBe(baseline);
+        return;
+      }
+      expect(first).toMatchObject({ link: `${ref}@v2`, reviewAsk: `${reviewRef}/ask/${ask}` });
+      if (scenario === "revert") {
+        expect(resultBody).toMatchObject({
+          retired: { reason: "owner_reverted_document" },
+          repeated: { ...first, ownerReverted: true },
+          markdown: baseline,
+        });
+      } else {
+        expect(repeated).toEqual(first);
+      }
+      expect(versions).toHaveLength(scenario === "revert" ? 3 : 2);
+      expect(asks).toHaveLength(1);
+      expect(requests.filter((path: string) => path === reviewPath)).toHaveLength(1);
+    }
+  );
 }

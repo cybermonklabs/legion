@@ -56,7 +56,9 @@ export async function planPublication(
   if (existing) return existing;
   if (line.target) return line;
   const principles = line.principles as Principles | undefined;
-  let target: Destination = await learningDestination(config, answer, principles);
+  let target: Destination =
+    (line.intended_target as Destination | undefined) ??
+    (await learningDestination(config, answer, principles));
   const previous = records.find((entry) => entry.id === line.replaces);
   const publication = previous && latestPublication(records, previous.id);
   const receipt = asObject(publication?.receipt);

@@ -16,6 +16,12 @@ export function githubRepo(value: string): string | undefined {
     : undefined;
 }
 
+export function githubItemRepository(item: unknown): string | undefined {
+  if (typeof item !== "string") return;
+  const candidate = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|actions)\//i.exec(item)?.[1];
+  return candidate ? githubRepo(candidate) : undefined;
+}
+
 export async function resolveGitHubPath(file: string): Promise<GitHubDestination | undefined> {
   const cwd = dirname(resolve(file));
   const root = await captureCommand(["git", "rev-parse", "--show-toplevel"], {

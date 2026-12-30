@@ -39,13 +39,8 @@ function reviewIntent(entry: ProxyEntry): ReviewIntent | undefined {
   return { parent, ref, question, owner, session };
 }
 
-function sameRequest(first: ReviewRequest, second: ReviewRequest) {
-  return (
-    first.parent === second.parent &&
-    first.ref === second.ref &&
-    first.question === second.question &&
-    first.owner === second.owner
-  );
+function sameReviewContainer(first: ReviewRequest, second: ReviewRequest) {
+  return first.parent === second.parent && first.ref === second.ref && first.owner === second.owner;
 }
 
 async function originalQuestion(ask: Record<string, unknown>, id: string) {
@@ -86,7 +81,10 @@ async function findReviewAsk(intents: readonly ReviewIntent[]) {
       continue;
     const ref = `${first.ref}/ask/${String(ask.id)}`;
     const id = reviewAskId(ref);
-    if (id && (await originalQuestion(ask, id)) === first.question) matches.add(ref);
+    if (!id) continue;
+    const question = await originalQuestion(ask, id);
+    if (intents.some((intent) => intent.session === author.id && intent.question === question))
+      matches.add(ref);
   }
   if (matches.size > 1)
     throw new Error(`More than one native learning review ask exists for ${first.ref}`);
@@ -112,6 +110,10 @@ async function saveIntent(ledger: Ledger, plan: ProxyEntry, intent: ReviewIntent
   );
 }
 
+function reviewKey(row: ProxyEntry) {
+  return JSON.stringify([row.principle_id, row.publication_id]);
+}
+
 export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
   return async (
     parent: string,
@@ -119,41 +121,38 @@ export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
     question: string,
     owner: Owner,
     stop: () => Promise<void>,
-    options?: { label: string; description: string }[]
+    options?: { label: string; description: string }[],
+    recoverOnly = false
   ) => {
-    const intent = {
-      parent,
-      ref,
-      question,
-      owner: owner.email.toLowerCase(),
-      session: proxySession(),
-    };
-    const records = (await ledger.readDays()).filter(
-      (row) => row.principle_id === plan.principle_id
-    );
-    const previous = records.flatMap((row) => {
-      const saved = reviewIntent(row);
-      return saved && sameRequest(saved, intent) ? [saved] : [];
-    });
+    const records = (await ledger.readDays()).filter((row) => reviewKey(row) === reviewKey(plan));
+    const previous = records.flatMap((row) => reviewIntent(row) ?? []);
+    const request = { parent, ref, question, owner: owner.email.toLowerCase() };
+    if (previous.some((intent) => !sameReviewContainer(intent, request)))
+      throw new Error("The owner or parent of the saved review ask changed");
+    const savedAsk = records.findLast(learningReviewAskId)?.review_ask;
+    if (typeof savedAsk === "string") return savedAsk;
     let ask = await findReviewAsk(previous);
+    if (!ask && recoverOnly) return undefined;
+    if (!ask && previous.length)
+      throw new Error(`Delivery of the owner review ask for ${ref} remains uncertain`);
+    const intent = previous[0] ?? { ...request, session: proxySession() };
     if (!ask) {
       await stop();
-      if (!previous.some((value) => value.session === intent.session))
-        await saveIntent(ledger, plan, intent);
+      await saveIntent(ledger, plan, intent);
       await stop();
       await captureCommand(
         ["dispatch", "api", "--method", "POST", "--path", parent, "--body-file", "-"],
         {
           stdin: JSON.stringify({
             asked_of: owner.email,
-            question,
+            question: intent.question,
             options,
             actor: { kind: "session", id: intent.session },
           }),
           timeoutMs: 30_000,
         }
       );
-      ask = await findReviewAsk([...previous, intent]);
+      ask = await findReviewAsk([intent]);
     }
     if (!ask) throw new Error(`The owner review ask for ${ref} did not read back`);
     if (!records.some((row) => learningReviewAskId(row) === reviewAskId(ask))) {
@@ -186,14 +185,15 @@ export async function recoverReviewAsks(
   const known = new Set(
     records.filter((row) => learningReviewAskId(row)).map((row) => row.principle_id)
   );
-  const pending = new Map<unknown, { plan: ProxyEntry; intents: ReviewIntent[] }>();
+  const pending = new Map<string, { plan: ProxyEntry; intents: ReviewIntent[] }>();
   for (const row of records) {
     const intent = reviewIntent(row);
     if (!intent || known.has(row.principle_id)) continue;
     if (item && !reviewContainerIncludes(intent, item)) continue;
-    const current = pending.get(row.principle_id);
-    if (current && sameRequest(current.intents[0], intent)) current.intents.push(intent);
-    else pending.set(row.principle_id, { plan: row, intents: [intent] });
+    const key = reviewKey(row);
+    const current = pending.get(key);
+    if (current && sameReviewContainer(current.intents[0], intent)) current.intents.push(intent);
+    else pending.set(key, { plan: row, intents: [intent] });
   }
   for (const { plan, intents } of pending.values()) {
     let ask: string | undefined;

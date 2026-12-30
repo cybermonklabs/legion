@@ -1,20 +1,17 @@
+import { principleRepositories } from "./active-principles.ts";
 import type { ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { recoverRejectedGitHubAnswer } from "./learning-closed-pull.ts";
-import { publishDirect } from "./learning-direct.ts";
+import { publishDirect, publishUnverifiedReview } from "./learning-direct.ts";
 import { actorFields, latestPublication, requireLearningLive } from "./learning-ledger.ts";
-import { draftLearning, sourceIssue } from "./learning-plan.ts";
+import { draftLearning, learningDestination, sourceIssue } from "./learning-plan.ts";
 import { planPublication, publishPlannedGitHub } from "./learning-publication.ts";
 import { activePrincipleLines, answerText, learningAnswer } from "./learning-records.ts";
 import { recordReviewIntent } from "./learning-review-ask.ts";
 import type { Destination, Lesson } from "./learning-types.ts";
 import { learningWebLink } from "./learning-web-link.ts";
 import type { Ledger } from "./ledger.ts";
-
-function matchingLine(answer: ProxyEntry, line: ProxyEntry) {
-  return line.project === answer.project;
-}
 
 async function recordLesson(
   config: ProxyConfig,
@@ -30,7 +27,13 @@ async function recordLesson(
     })
   )
     records = await ledger.readDays();
-  const active = activePrincipleLines(records).filter((entry) => matchingLine(answer, entry));
+  const principles = config.projects[answer.project ?? ""]?.principles ?? config.principles;
+  const target = await learningDestination(config, answer, principles);
+  const repository = target.kind === "github" ? target.repo.toLowerCase() : undefined;
+  const repositoryFor = principleRepositories(records);
+  const sameScope = (entry: ProxyEntry) =>
+    entry.project === answer.project && repositoryFor(entry) === repository;
+  const active = activePrincipleLines(records).filter(sameScope);
   const sameAnswer = (entry: ProxyEntry) => {
     if (entry.answer_id === answer.id) return true;
     const publication = latestPublication(records, entry.id);
@@ -47,7 +50,7 @@ async function recordLesson(
   const rejected = records.find(
     (entry) =>
       entry.type === "principle_line" &&
-      matchingLine(answer, entry) &&
+      sameScope(entry) &&
       sameAnswer(entry) &&
       records.some(
         (retired) =>
@@ -68,18 +71,12 @@ async function recordLesson(
       })
     );
   }
-  const principles = config.projects[answer.project ?? ""]?.principles ?? config.principles;
-  const destination = principles?.text
-    ? "report"
-    : principles?.document
-      ? "document"
-      : principles?.path
-        ? "file"
-        : "github";
   const draft = await draftLearning(config, answer, active);
-  const previous = draft.replaces
-    ? active.find((entry) => entry.id === draft.replaces)
-    : active.find((entry) => entry.line === draft.line);
+  const previous = draft.supported
+    ? draft.replaces
+      ? active.find((entry) => entry.id === draft.replaces)
+      : active.find((entry) => entry.line === draft.line)
+    : undefined;
   const earlierLinks = Array.isArray(previous?.answer_links) ? previous.answer_links : [];
   const answerLinks = [...new Set([...earlierLinks, answer.link])];
   await requireLearningLive(config, ledger, live);
@@ -94,8 +91,10 @@ async function recordLesson(
       answer_links: answerLinks,
       answer_text: answer.answer,
       trigger: answer.trigger,
-      destination,
-      principles: destination === "report" ? undefined : principles,
+      destination: draft.supported ? target.kind : "review",
+      verification: draft.supported ? "supported" : "unverified",
+      intended_target: target,
+      principles: target.kind === "report" ? undefined : principles,
       replaces: previous?.id,
     })
   );
@@ -122,10 +121,12 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
   const line = existing ?? (await recordLesson(config, ledger, records, answer));
   if (line.type === "learning_skipped")
     return { skipped: true, reason: line.reason, principle: line.principle_id };
+  const unverified = line.verification === "unverified";
   const stop = async () => {
     await requireLearningLive(config, ledger, line);
   };
   if (
+    !unverified &&
     line.replaces &&
     !records.some(
       (entry) => entry.type === "principle_retired" && entry.principle_id === line.replaces
@@ -144,42 +145,56 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
       })
     );
   }
-  if (line.destination === "report") return { principle: line.id, destination: "report" };
+  if (line.destination === "report" && !unverified)
+    return { principle: line.id, destination: "report" };
   const prior = latestPublication(records, line.id);
-  if (prior) return { principle: line.id, destination: prior.destination, link: prior.link };
-  if (existing && !activePrincipleLines(records).some((entry) => entry.id === line.id))
+  const verification = unverified ? { verification: "unverified" } : {};
+  if (prior)
+    return {
+      principle: line.id,
+      destination: prior.destination,
+      link: prior.link,
+      ...verification,
+    };
+  if (
+    existing &&
+    !unverified &&
+    !activePrincipleLines(records).some((entry) => entry.id === line.id)
+  )
     return { skipped: true, reason: "lesson_inactive", principle: line.id };
-  const plan = await planPublication(config, ledger, records, answer, line, stop);
-  const target = plan.target as Destination;
-  if (target.kind === "report") return { principle: line.id, destination: "report" };
+  const plan = unverified
+    ? undefined
+    : await planPublication(config, ledger, records, answer, line, stop);
+  const target = plan?.target as Destination | undefined;
+  if (target?.kind === "report") return { principle: line.id, destination: "report" };
+  if (!unverified && !target) throw new Error("The learned principle has no publication target");
   const lesson: Lesson = {
-    id: String(plan.publication_id),
+    id: String(plan?.publication_id ?? answer.id),
     project: String(answer.project),
     issue: sourceIssue(config, answer),
     owner: config.owner,
     line: String(line.line),
-    previousLine: answerText(plan.previous_line),
+    previousLine: answerText(plan?.previous_line),
     answerLinks: line.answer_links as string[],
     answerLink: link,
   };
   const receipt =
-    target.kind === "github"
-      ? await publishPlannedGitHub(ledger, records, line, plan, target, lesson, stop)
-      : await publishDirect(target, lesson, stop, recordReviewIntent(ledger, plan));
-  await ledger.append(
-    newEntry({
-      ...actorFields(),
-      project: answer.project,
-      type: "principle_update",
-      principle_id: line.id,
-      destination: target.kind,
-      receipt: Object.fromEntries(
-        Object.entries(receipt).filter(([, value]) => value !== undefined)
-      ),
-      link: receipt.link,
-      review_ask: "reviewAsk" in receipt ? receipt.reviewAsk : undefined,
-    })
-  );
+    plan && target
+      ? target.kind === "github"
+        ? await publishPlannedGitHub(ledger, records, line, plan, target, lesson, stop)
+        : await publishDirect(target, lesson, stop, recordReviewIntent(ledger, plan))
+      : await publishUnverifiedReview(lesson, stop, (parent, ref, ...request) => {
+          const reviewPlan = newEntry({
+            ...actorFields(),
+            type: "principle_target",
+            project: line.project,
+            principle_id: line.id,
+            publication_id: lesson.id,
+            target: { kind: "document", ref },
+          });
+          return recordReviewIntent(ledger, reviewPlan)(parent, ref, ...request);
+        });
+  const destination = receipt.destination.kind;
   if ("ownerReverted" in receipt && receipt.ownerReverted) {
     await requireLearningLive(config, ledger);
     await ledger.append(
@@ -188,10 +203,24 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
         type: "principle_retired",
         project: line.project,
         principle_id: line.id,
-        reason: "owner_reverted_file",
+        reason: destination === "document" ? "owner_reverted_document" : "owner_reverted_file",
         link: receipt.link,
       })
     );
   }
-  return { principle: line.id, destination: target.kind, link: receipt.link };
+  await ledger.append(
+    newEntry({
+      ...actorFields(),
+      project: answer.project,
+      type: "principle_update",
+      principle_id: line.id,
+      destination,
+      receipt: Object.fromEntries(
+        Object.entries(receipt).filter(([, value]) => value !== undefined)
+      ),
+      link: receipt.link,
+      review_ask: "reviewAsk" in receipt ? receipt.reviewAsk : undefined,
+    })
+  );
+  return { principle: line.id, destination, link: receipt.link, ...verification };
 }

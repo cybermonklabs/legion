@@ -172,6 +172,15 @@ for (const scenario of [
           ],
         })
       );
+      await ledger.append(
+        newEntry({
+          ...agent,
+          kind: "proxy",
+          type: "daily_report",
+          day: now.toISOString().slice(0, 10),
+          state: "local",
+        })
+      );
       const plan = await ledger.append(
         newEntry({
           ...agent,
