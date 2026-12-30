@@ -340,7 +340,7 @@ func TestAReplayedUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
 	input := readReplayInput(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 
 	atHead := replayUpload(t, head, input)
 	t.Logf("this head: %d blocks both texts hold, %d repeated blocks held in place, %d took another id, %d comments name another block",

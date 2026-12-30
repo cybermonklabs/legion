@@ -440,7 +440,7 @@ func timesOf(times [][]time.Duration, index int) []time.Duration {
 func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 	times := uploadTimes(t, []string{base, head}, shapes)
 	atBase, atHead := times[0], times[1]
 	for index, shape := range shapes {
@@ -486,7 +486,7 @@ func testUploadCosts(t *testing.T, shapes []costShape, measure func(*testing.T, 
 	for _, shape := range shapes {
 		t.Run(shape.name, func(t *testing.T) {
 			base := baseRelease(t)
-			head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+			head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 			times := measure(t, []string{base, head}, []costShape{shape})
 			atBase, atHead := times[0][0], times[1][0]
 			t.Logf("%s: the upload took %s at this head and %s under the base release", shape.name, atHead, atBase)
@@ -777,7 +777,7 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 func TestAnAnchoredReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 	times := anchoredUploadTimes(t, []string{base, head}, shapes)
 	atBase, atHead := times[0], times[1]
 	for index, shape := range shapes {
