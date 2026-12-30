@@ -722,6 +722,60 @@ test.each([
   },
 )
 
+test.each(["before", "after"] as const)(
+  "a person's card on its way as a Stop begins, which the mod asks to write %s the Stop ends, is not written, and its person is told",
+  async (when) => {
+    const f = await fixture()
+    const asks = Promise.withResolvers<void>()
+    const told: (string | undefined)[] = []
+    const ways: string[] = []
+    const delivery = createClaudeRecordDelivery({
+      identity: new SessionIdentity(sessionId, "/tmp"),
+      runtime: () => f.runtime,
+      notifier: {
+        notification: async () => undefined,
+        async card({ mayWrite }) {
+          ways.push("handed over")
+          await asks.promise
+          try {
+            await mayWrite?.()
+          } catch (error) {
+            ways.push("refused")
+            throw error
+          }
+          ways.push("written")
+          return { settlement: new Promise<MessageEnd>(() => undefined) }
+        },
+      },
+      router: () => undefined,
+      reply: async (_, { error }) => {
+        told.push(error)
+      },
+      stderr: () => undefined,
+    })
+    const first = delivery.enqueue(attemptOfPost(1), openDelivery).catch(() => false)
+    await until("the card to be on its way", () => ways.length === 1)
+    const stop = delivery.markWaitingPersonMessages()
+    if (when === "before") asks.resolve()
+    await settled()
+    expect(ways).toEqual(["handed over"])
+    stop.finish([])
+    asks.resolve()
+    await until("Claude Code to have its answer", () => ways.length === 2)
+    expect(ways).toEqual(["handed over", "refused"])
+    expect(await first).toBe(false)
+    await until("the end of the card to be saved", async () => {
+      return (await f.runtime.read()).completions.length > 0
+    })
+
+    expect(await delivery.enqueue(attemptOfPost(1), openDelivery)).toBe(true)
+    expect(ways).toHaveLength(2)
+    expect(told).toEqual([CLAUDE_STOP_NOT_KNOWN])
+    const { completions } = await f.runtime.read()
+    expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["stop-not-known"])
+  },
+)
+
 test("a saved card whose Stop said that its outcome is not known stays away, also from the session after a /clear", async () => {
   const f = await fixture()
   await savedCard(f.runtime, attemptOfPost(1))

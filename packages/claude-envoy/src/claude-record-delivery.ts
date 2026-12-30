@@ -857,7 +857,7 @@ interface PersonEntry {
   state: "waiting" | "handed" | "withdrawn"
   inEffect: boolean
   isNamedByStop: boolean
-  isStandingCard: boolean
+  isHandedCard: boolean
   readonly mayHaveIt: () => void
   readonly noteRefused: () => Promise<void>
   readonly leftOut: () => void
@@ -1039,7 +1039,7 @@ export function createClaudeRecordDelivery(
                 return true
               },
               mayHaveIt: () => {
-                if (notKnown !== undefined) return
+                if (notKnown !== undefined || runtime.wasCarried(identity)) return
                 tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
                 runtime.stopped(identity, saveNotKnown())
               },
@@ -1056,7 +1056,7 @@ export function createClaudeRecordDelivery(
               state: "waiting",
               inEffect: false,
               isNamedByStop: false,
-              isStandingCard: false,
+              isHandedCard: false,
             }
       const start = (): void => {
         check()
@@ -1294,13 +1294,11 @@ export function createClaudeRecordDelivery(
         }
         if (owed === undefined) openCards.add(save)
         saveOldestCards()
-        if (entry !== undefined) entry.isStandingCard = true
         try {
           if ((await runtime.carriedEnd(identity, settlement, check)) !== "taken") {
             throw new Error("Claude Code gave this card back before a request carried it")
           }
         } finally {
-          if (entry !== undefined) entry.isStandingCard = false
           openCards.delete(save)
         }
       }
@@ -1336,6 +1334,7 @@ export function createClaudeRecordDelivery(
         const written = await guard(async () => {
           start()
           if (isHeld) return undefined
+          if (entry !== undefined) entry.isHandedCard = !isBridged
           input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
             return await input.notifier.notification(notification, deliveryKey)
@@ -1702,7 +1701,7 @@ export function createClaudeRecordDelivery(
               entry.isNamedByStop ||= isNamed
               entry.stopped.resolve(isNamed ? "withdrawn" : "not-known")
               entry.withdrawnInputs.resolve(withdrawnInputs)
-              if (entry.isStandingCard) entry.mayHaveIt()
+              if (entry.isHandedCard) entry.mayHaveIt()
             }
           }
           stops.delete(hold.promise)
@@ -1722,7 +1721,7 @@ export function createClaudeRecordDelivery(
       const pending = new Set<PersonEntry>()
       const saves = [...people].flatMap((entry) => {
         if (!named.has(entry.id) || entry.saved === undefined || isSinceStop(entry)) return []
-        if (entry.isStandingCard) {
+        if (entry.isHandedCard) {
           entry.mayHaveIt()
           return []
         }

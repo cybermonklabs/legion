@@ -152,6 +152,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A person's message that has its line, and that no request has carried yet, is one that Claude Code has, as the person's turn or as a card: the person is told that its outcome is not known.
   So is one whose line has a saved name and is not on disk yet, since Claude Code writes its lines a moment later.
   That holds for each attempt by itself, and also where Claude Code refuses the Stop's note.
+  The same is told of a person's card that is on its way to Claude Code as the Stop begins (`isHandedCard` in `src/claude-record-delivery.ts`), and the mod, which asks before it writes, does not write that card after the Stop.
   The Stop's answer does not wait for a card.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
