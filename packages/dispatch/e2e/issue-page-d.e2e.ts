@@ -361,7 +361,10 @@ async function holdInboxCode(page: Page) {
       .then(() => route.continue())
       .catch((error: unknown) => {
         // Removing the last route can let Playwright handle the request first.
-        if (error instanceof Error && error.message === "route.continue: Route is already handled!") {
+        if (
+          error instanceof Error &&
+          error.message === "route.continue: Route is already handled!"
+        ) {
           return;
         }
         continueFailure ??= { error };
@@ -439,8 +442,8 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
             expect(await page.evaluate(() => window.innerWidth)).toBe(width);
             await expect.poll(() => focusedNodeId(page)).toBe(commentId);
             const issueUrl = page.url();
-            await tree(page).evaluate(
-              (outline) => Reflect.set(window, "outlineBeforeBack", outline)
+            await tree(page).evaluate((outline) =>
+              Reflect.set(window, "outlineBeforeBack", outline)
             );
 
             if (width === 390) {
