@@ -115,13 +115,6 @@ func wantOldest(t *testing.T, got ConsumerLag, waiting uint64, oldest *jetstream
 	}
 }
 
-func wantOldestUnknown(t *testing.T, got ConsumerLag, waiting uint64, when string) {
-	t.Helper()
-	if got.Waiting != waiting || !got.OldestAt.IsZero() || got.OldestAge != 0 || got.Unavailable != OldestNotHeld {
-		t.Fatalf("%s %s = %+v, want %d waiting, no age, and %q", got.Name, when, got, waiting, OldestNotHeld)
-	}
-}
-
 func TestTheLagGivesTheOldestMessageTheDaemonHoldsThroughItsRedeliveries(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
@@ -227,7 +220,7 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			later := publishLagWake(t, js, stream, waitsAnHour)
 			if row.err == nil {
 				awaitHeld(t, wakeProgress(t, consumers), "the ack that seemed sent, and a later message's nak", later.Sequence)
-				wantOldestUnknown(t, wakeLag(t, consumers), 2, "with an ack lost")
+				wantOldest(t, wakeLag(t, consumers), 2, sent, "with an ack lost")
 			} else {
 				awaitHeld(t, wakeProgress(t, consumers), "the refused ack, and a later message's nak", sent.Sequence, later.Sequence)
 				wantOldest(t, wakeLag(t, consumers), 2, sent, "with an ack refused")
@@ -277,7 +270,7 @@ func TestTheLagDropsAMessageAnotherProcessSettled(t *testing.T) {
 	}
 }
 
-func TestTheLagAfterARestartIsExactOrNotKnown(t *testing.T) {
+func TestTheLagAfterARestartIsExact(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name          string
@@ -317,11 +310,7 @@ func TestTheLagAfterARestartIsExactOrNotKnown(t *testing.T) {
 			if info := consumerInfo(t, stream, wakeConsumerName(after.spec.Project)); info.NumAckPending != 2 {
 				t.Fatalf("control: the server counts %d messages unacknowledged, want the one of before the restart and the one of after", info.NumAckPending)
 			}
-			if got := wakeLag(t, after); row.othersBefore {
-				wantOldestUnknown(t, got, 2, "after a restart, where "+row.name)
-			} else {
-				wantOldest(t, got, 2, unseen, "after a restart, where "+row.name)
-			}
+			wantOldest(t, wakeLag(t, after), 2, unseen, "after a restart, where "+row.name)
 		})
 	}
 }

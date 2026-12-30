@@ -23,15 +23,20 @@ func TestTheKeeperOfThePrivateLanesExistsBeforeTheStreamTakesThem(t *testing.T) 
 		"private.*.notifications.dispatch.record.>",
 		"private.*.notifications.legion.wake",
 	}
+	const before, own = 10, 11
+	const keeperName = "keep-to-max-age-g11"
+	if RetentionDurable != keeperName {
+		t.Fatalf("the keeper is %s, want %s: every listener of a lower generation must leave the stream that carries the private lanes alone", RetentionDurable, keeperName)
+	}
 	cluster, js := startClusterJetStream(t)
 	previous := slices.DeleteFunc(slices.Clone(streamCarriedSubjects), isPrivate)
 	if len(previous)+len(private) != len(streamCarriedSubjects) {
 		t.Fatalf("the stream carries %q, want the %d private lanes %q among them and no other", streamCarriedSubjects, len(private), private)
 	}
 	oldKeeper := RetentionDurableConfig()
-	oldKeeper.Durable = RetentionDurableName(streamConfigGeneration - 1)
+	oldKeeper.Durable = RetentionDurableName(before)
 	oldKeeper.FilterSubjects = slices.Clone(previous)
-	stored := interestStreamOfGeneration(t, js, interestStream{generation: streamConfigGeneration - 1, replicas: 1, subjects: previous}, oldKeeper)
+	stored := interestStreamOfGeneration(t, js, interestStream{generation: before, replicas: 1, subjects: previous}, oldKeeper)
 	sniffer := testnats.Connect(t, cluster.URLs()[0])
 	requests := make(chan *nats.Msg, 256)
 	for _, subject := range []string{"$JS.API.STREAM.UPDATE." + Stream, "$JS.API.CONSUMER.CREATE." + Stream + ".>"} {
@@ -43,7 +48,7 @@ func TestTheKeeperOfThePrivateLanesExistsBeforeTheStreamTakesThem(t *testing.T) 
 		t.Fatal(err)
 	}
 	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
-	create := "$JS.API.CONSUMER.CREATE." + Stream + "." + RetentionDurable
+	create := "$JS.API.CONSUMER.CREATE." + Stream + "." + keeperName
 	update := "$JS.API.STREAM.UPDATE." + Stream
 	var order []string
 	testwait.Until(t, "the create of the private lanes' keeper and the stream's update", func() ([]string, bool) {
@@ -76,7 +81,10 @@ func TestTheKeeperOfThePrivateLanesExistsBeforeTheStreamTakesThem(t *testing.T) 
 		stored = append(stored, ack.Sequence)
 	}
 	requireStored(t, js, stored)
-	keeper, err := js.ConsumerInfo(Stream, RetentionDurable)
+	if stamped := readStream(t, js, Stream).Config.Metadata[streamGenerationKey]; stamped != strconv.Itoa(own) {
+		t.Fatalf("the stream that carries the private lanes is stamped generation %q, want %d", stamped, own)
+	}
+	keeper, err := js.ConsumerInfo(Stream, keeperName)
 	if err != nil {
 		t.Fatalf("read the keeper: %v", err)
 	}
@@ -85,7 +93,7 @@ func TestTheKeeperOfThePrivateLanesExistsBeforeTheStreamTakesThem(t *testing.T) 
 	}
 	newer := readStream(t, js, Stream).Config
 	newer.Metadata = stampGeneration(newer.Metadata)
-	newer.Metadata[streamGenerationKey] = strconv.Itoa(streamConfigGeneration + 1)
+	newer.Metadata[streamGenerationKey] = strconv.Itoa(own + 1)
 	if _, err := js.UpdateStream(&newer); err != nil {
 		t.Fatal(err)
 	}

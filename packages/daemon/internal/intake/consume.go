@@ -909,8 +909,8 @@ const (
 )
 
 // OldestNotHeld is a ConsumerLag's Unavailable where messages wait and the oldest is neither held by
-// this process nor named by the stream's number after the consumer's ack floor, which a scoped daemon
-// does not read.
+// this process nor found in the stream by the consumer's filters, which a scoped daemon does not ask
+// for.
 const OldestNotHeld = "the age of the oldest waiting message is not known: NATS answers and keeps the waiting messages, and this daemon is still to receive the oldest of them"
 
 var errOldestNotHeld = errors.New(OldestNotHeld)
@@ -978,15 +978,17 @@ func (p *consumerProgress) lastHandled() time.Time {
 	return p.handled
 }
 
-// Lag is how far each durable consumer is behind its stream. It never searches the stream by
-// subject: for a quiet filter the server reads to the stream's end under the stream's lock. The
-// oldest waiting message is the oldest this process was delivered and has not settled. Where it
-// holds none, or the server counts more unacknowledged messages than it holds, that is the message
-// after the consumer's ack floor, if a filter takes it: JetStream keeps the floor just below the
-// oldest message it delivered and has not settled, or at the last it delivered once all are settled.
-// If no filter takes it, the floor dates from before a quiet time and that message's time says
-// nothing. A scoped daemon's grant holds no STREAM.MSG.GET, and it opens no probe for the age, so
-// there only a message that this process holds has an age.
+// Lag is how far each durable consumer is behind its stream. The oldest waiting message is the
+// oldest this process was delivered and has not settled. Where it holds none, or the server counts
+// more unacknowledged messages than it holds, that is the first message after the consumer's ack
+// floor that a filter of the consumer takes: JetStream keeps the floor just below the oldest message
+// it delivered and has not settled, or at the last it delivered once all are settled. Lag asks the
+// server for that message by each filter and never by its number alone, since the message at a
+// number can be a private one of another project. For a quiet filter the server reads to the
+// stream's end under the stream's lock, so Lag asks only where this process cannot tell, one filter
+// after another, and asks no more once it has the message right after the floor. A scoped daemon's
+// grant holds no STREAM.MSG.GET, and it opens no probe for the age, so there only a message that
+// this process holds has an age.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	lags := make([]ConsumerLag, len(c.lanes))
 	var reads sync.WaitGroup
@@ -1038,18 +1040,27 @@ func (c *Consumers) oldestWaiting(ctx context.Context, progress *consumerProgres
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	message, err := c.stream.GetMsg(read, next)
-	eventline.APIError("Consumers.oldestWaiting", "STREAM.MSG.GET", err)
-	if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
+	var first *jetstream.RawStreamMsg
+	for _, filter := range consumerFilters(info.Config) {
+		message, err := c.stream.GetMsg(read, next, jetstream.WithGetMsgSubject(filter))
+		eventline.APIError("Consumers.oldestWaiting", "STREAM.MSG.GET", err)
+		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
+			continue
+		}
+		if err != nil {
+			return time.Time{}, fmt.Errorf("read the oldest waiting message: %w", err)
+		}
+		if first == nil || message.Sequence < first.Sequence {
+			first = message
+		}
+		if first.Sequence == next {
+			break
+		}
+	}
+	if first == nil {
 		return time.Time{}, errOldestNotHeld
 	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read the oldest waiting message: %w", err)
-	}
-	if !slices.ContainsFunc(consumerFilters(info.Config), func(filter string) bool { return filterTakes(filter, message.Subject) }) {
-		return time.Time{}, errOldestNotHeld
-	}
-	return message.Time, nil
+	return first.Time, nil
 }
 
 func consumerFilters(config jetstream.ConsumerConfig) []string {

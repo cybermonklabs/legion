@@ -254,6 +254,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/listenerwire",

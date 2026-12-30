@@ -2372,7 +2372,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   behind its stream; …` ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)). They can
   also be one event that keeps failing: a retried event keeps the time it was first stored, and the
   consumer hands on every event stored after it while it waits out its retry, so only that event
-  waits. The daemon gives this age from the messages it holds, and gives none rather than an
+  waits. The daemon gives this age from the messages it holds or, without `scoped_nats_intake`, from
+  the first message that NATS finds for the consumer's own filters. It gives none rather than an
   estimate: `oldest unknown`, with the reason under `unavailable`.
 - **`STALLED`** (`stalled`) is messages waiting and none of that consumer's handled for 60
   seconds, since the last one (`lastHandledAt`) or, before the first, since the daemon started.
@@ -2400,16 +2401,17 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
   reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
   `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
-  `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
-  restart it ends once JetStream delivers again what the daemon before had put back: within five
-  minutes, or after a longer retry delay. While the daemon works
+  `stalled` are right, and the daemon is still to receive the oldest of those messages. Without
+  `scoped_nats_intake` it shows only where the messages were handled during the reading: read again.
+  With the setting, after a restart it ends once JetStream delivers again what the daemon before had
+  put back: within five minutes, or after a longer retry delay. While the daemon works
   through a backlog, a reading taken between two messages can show it too: read again. When it
   stays, the daemon takes no messages from that consumer: read its `STALLED` entry and the daemon's
   log.
   `read the oldest waiting message: …` leaves `waiting` and `stalled` standing and the oldest
-  unknown (`oldest unknown` on the text line); that read has one second of its own, and the daemon
-  makes it only when it does not hold the oldest message itself, and never with
-  `scoped_nats_intake`. NATS refuses a
+  unknown (`oldest unknown` on the text line). The daemon asks NATS once for each filter of the
+  consumer, all within one second, only when it does not hold the oldest message itself, and never
+  with `scoped_nats_intake`. NATS refuses a
   request the daemon's user has no grant for without answering it, so a missing grant shows as
   `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
   its NATS user lacks that grant` naming the subject. With subject

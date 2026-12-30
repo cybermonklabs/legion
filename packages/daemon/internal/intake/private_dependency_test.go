@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -38,12 +39,15 @@ func TestBothDaemonIntakeModesReceiveTheirPrivateDependencyWake(t *testing.T) {
 			if err := consumers.StartDispatch(ctx); err != nil {
 				t.Fatal(err)
 			}
+			wake, err := json.Marshal(report.NewTaskDependencyWake(71, "CAPTURE-3", "CAPTURE"))
+			if err != nil {
+				t.Fatal(err)
+			}
 			const subject = "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.workflow.task.dependency_changed"
 			body, err := json.Marshal(map[string]any{
 				"event_id": "dispatch-71", "source": "dispatch", "source_event_id": "71", "trace_id": "dispatch-71",
 				"topic": subject, "dedupe_key": "dispatch-71:dependency:CAPTURE-3", "issued_at": 1,
-				"payload_summary": "CAPTURE-3 task dependency changed",
-				"payload": `{"id":71,"issue_key":"CAPTURE-3","project":"CAPTURE","type":"workflow.task.dependency_changed"}`,
+				"payload_summary": "CAPTURE-3 task dependency changed", "payload": string(wake),
 			})
 			if err != nil {
 				t.Fatal(err)

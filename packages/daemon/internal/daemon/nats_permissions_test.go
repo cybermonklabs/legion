@@ -605,13 +605,8 @@ func requireDaemonGrantLag(t *testing.T, lags []intake.ConsumerLag, consumers []
 		t.Fatalf("lag under the daemon grant = %+v, want one of each consumer %q", lags, consumers)
 	}
 	for _, lag := range lags {
-		first, unavailable := lag.Name == dispatchGrantConsumer, intake.OldestNotHeld
-		if first {
-			unavailable = ""
-		}
-		if lag.Waiting != 1 || lag.OldestAt.IsZero() == first || lag.Unavailable != unavailable {
-			t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting, with its time for %s, whose event is the stream's first, and %q for the others",
-				lag.Name, lag, dispatchGrantConsumer, intake.OldestNotHeld)
+		if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
+			t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting, with its time", lag.Name, lag)
 		}
 	}
 }

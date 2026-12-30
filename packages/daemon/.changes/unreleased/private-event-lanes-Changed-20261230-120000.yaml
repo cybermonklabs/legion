@@ -5,6 +5,11 @@ body: |-
   settles that issue's earlier given-up events on either subject. No program publishes on
   these subjects yet.
 
+  For the age of a consumer's oldest waiting message, a daemon with unscoped intake asks NATS by
+  the consumer's own filters and no longer by a message's number, so it receives no private
+  message of another project. It asks one filter after another, and only when it does not hold
+  the oldest message itself.
+
   The consumer that a daemon with scoped intake opens for its own project's private events
   filters on `project.*`. Roll out the Secrets Broker of this release first: an earlier one
   refuses that filter, and the daemon's intake then does not open.

@@ -62,7 +62,6 @@ export function privateDispatchMatches(
 ): boolean {
   if (!subject.startsWith("private.")) return true;
   if (
-    envelope.source !== "dispatch" ||
     envelope.payload === undefined ||
     (envelope.topic !== subject && envelope.topic !== publicForm(subject))
   ) {
@@ -79,6 +78,15 @@ export function privateDispatchMatches(
   const record = dispatchRecordSubjectParts(subject);
   const owned = privateEventSubjectParts(subject);
   if (record === undefined && owned === undefined) return false;
+  if (envelope.source === "envoy") {
+    return (
+      envelope.event_id !== undefined &&
+      envelope.dedupe_key === `envoy.too_large.${envelope.event_id}` &&
+      fields.reason === "too_large" &&
+      fields.original_topic === envelope.topic
+    );
+  }
+  if (envelope.source !== "dispatch") return false;
   const project = record?.project ?? owned?.project;
   const key = record?.issueKey ?? owned?.issue ?? null;
   const type = record?.eventType ?? owned?.type;

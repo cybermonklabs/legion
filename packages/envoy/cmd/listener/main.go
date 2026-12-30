@@ -729,7 +729,7 @@ func main() {
 	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
 		fatalListener(err)
 	}
-	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
+	logger := newListenerLogger(cfg.MachineID, instance, os.Stderr)
 	process := metrics.NewProcessIdentity()
 	records := newCensusRecords(logger, lines.LifetimeID(), lines.LifetimeStart(), instance, listenerCensusProcessRecordInterval())
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")

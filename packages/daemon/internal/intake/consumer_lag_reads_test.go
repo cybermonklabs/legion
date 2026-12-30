@@ -3,22 +3,25 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const unrelatedLagSubject = "notifications.unrelated.intake.lag"
 
-func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
+func TestTheLagAsksByItsConsumersFiltersOnlyForWhatItDoesNotHold(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
@@ -47,8 +50,8 @@ func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
 	}
 	undelivered := reads.taken(t)
-	if len(undelivered) != 1 || undelivered[0].NextFor != "" || undelivered[0].Seq != stored.Sequence {
-		t.Errorf("the lag with a message no consumer delivered sent the message reads %+v, want only sequence %d", undelivered, stored.Sequence)
+	if want := (messageRead{Seq: stored.Sequence, NextFor: filters[0]}); len(undelivered) != 1 || undelivered[0] != want {
+		t.Errorf("the lag with a message no consumer delivered sent the message reads %+v, want only %+v, whose answer is the message right after the ack floor", undelivered, want)
 	}
 
 	entered := make(chan struct{}, 1)
@@ -68,6 +71,39 @@ func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 	}
 	if held := reads.taken(t); len(held) != 0 {
 		t.Errorf("the lag with the one waiting message in its handler sent the message reads %+v, want none", held)
+	}
+}
+
+func TestTheLagNeverAsksForAnotherProjectsPrivateMessage(t *testing.T) {
+	t.Parallel()
+	js := testnats.JetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	dispatch := dispatchConsumerName(consumers.spec.Project)
+	filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects
+	const others = "private.OTHER.notifications.dispatch.issue.OTHER.OTHER-1.issue.updated"
+	if filtersTake(filters, others) {
+		t.Fatalf("control: the Dispatch consumer filters %q take %s", filters, others)
+	}
+	publish(t, js, others, []byte(`{}`))
+	oldest := storedMessage(t, stream, publish(t, js, "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence)
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	awaitWaiting(t, stream, dispatch, 2)
+	reads := watchMessageReads(t, js.Conn())
+
+	wantOldest(t, lagNamed(t, consumers.Lag(testwait.Context(t)), dispatch), 2, oldest, "with another project's private message right after its ack floor")
+	var asked []string
+	for _, read := range reads.taken(t) {
+		asked = append(asked, read.NextFor)
+	}
+	if !slices.Equal(asked, filters) {
+		t.Errorf("the lag asked for messages by %q, want one read for each filter of the consumer, %q", asked, filters)
+	}
+
+	at, err := consumers.oldestWaiting(testwait.Context(t), newConsumerProgress(dispatch), &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{
+		FilterSubjects: []string{unrelatedLagSubject, legionWakeSubject}}})
+	if !errors.Is(err, errOldestNotHeld) || !at.IsZero() {
+		t.Errorf("the oldest message of filters that take none = %s, %v; want no time and %q", at, err, OldestNotHeld)
 	}
 }
 
