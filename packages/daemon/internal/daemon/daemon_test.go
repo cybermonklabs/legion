@@ -954,10 +954,7 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 	}
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d; body %s", status, body)
-	}
+	body := d.stateBody()
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
@@ -1553,12 +1550,110 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
-func (d *daemon) state() api.State {
+const stateChangedWhileReading = `{"error":"state changed while reading"}`
+
+func TestAStateReadThatAChangeCutShortIsTakenAgain(t *testing.T) {
+	t.Parallel()
+	r := newObservedRig(t)
+	var requests atomic.Int32
+	var version atomic.Uint64
+	r.src.flowVersion = func() [2]uint64 {
+		if requests.Load() == 1 {
+			version.Add(1)
+		}
+		return [2]uint64{version.Load()}
+	}
+	route := api.NewServer("127.0.0.1", 0, api.Options{
+		State: r.src, StateTransactions: r.claims.Pool(), OperatorToken: testOperatorToken, Log: quietLogger(),
+	}).Handler
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		route.ServeHTTP(w, request)
+	}))
+	defer server.Close()
+	d := &daemon{t: t, client: server.Client(), base: server.URL}
+	if state := d.state(); len(state.Issues) == 0 || requests.Load() != 2 {
+		t.Fatalf("the state holds %d issues after %d requests, want the seeded ones after 2", len(state.Issues), requests.Load())
+	}
+}
+
+func TestAStateReadRefusedForAnotherReasonIsAFailure(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"another 503":                   {http.StatusServiceUnavailable, `{"error":"state unavailable"}`},
+		"a 503 with no body":            {http.StatusServiceUnavailable, ""},
+		"the words with another status": {http.StatusInternalServerError, stateChangedWhileReading},
+	} {
+		if answered, err := stateAnswered(answer.status, []byte(answer.body)); answered || err == nil {
+			t.Errorf("%s: answered %t, error %v; want an error", name, answered, err)
+		}
+	}
+}
+
+func stateAnswered(status int, body []byte) (bool, error) {
+	switch {
+	case status == http.StatusOK:
+		return true, nil
+	case status == http.StatusServiceUnavailable && string(bytes.TrimSpace(body)) == stateChangedWhileReading:
+		return false, nil
+	}
+	return false, fmt.Errorf("GET the state = %d; body %s", status, body)
+}
+
+func (d *daemon) readStateBody() ([]byte, bool) {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		d.t.Fatalf("GET the state = %d; body %s", status, body)
+	answered, err := stateAnswered(status, body)
+	if err != nil {
+		d.t.Fatal(err)
 	}
+	return body, answered
+}
+
+func (d *daemon) readState() (api.State, bool) {
+	d.t.Helper()
+	body, answered := d.readStateBody()
+	if !answered {
+		return api.State{}, false
+	}
+	return d.decodeState(body), true
+}
+
+func (d *daemon) stateMeets(want func(api.State) bool) func() bool {
+	return func() bool {
+		d.t.Helper()
+		state, answered := d.readState()
+		return answered && want(state)
+	}
+}
+
+func untilStateAnswers(t testing.TB, ask func() (int, []byte)) (int, []byte) {
+	t.Helper()
+	var status int
+	body := testwait.Until(t, "a read of the state that no change cut short", func() ([]byte, bool) {
+		var body []byte
+		status, body = ask()
+		answered, err := stateAnswered(status, body)
+		return body, answered || err != nil
+	})
+	return status, body
+}
+
+func (d *daemon) stateBody() []byte {
+	d.t.Helper()
+	return testwait.Until(d.t, "a read of the state that no change cut short", d.readStateBody)
+}
+
+func (d *daemon) state() api.State {
+	d.t.Helper()
+	return d.decodeState(d.stateBody())
+}
+
+func (d *daemon) decodeState(body []byte) api.State {
+	d.t.Helper()
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		d.t.Fatalf("decode the state %s: %v", body, err)
