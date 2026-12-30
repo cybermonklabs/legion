@@ -14,7 +14,7 @@
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). Scale alone fills
+// progress as the boot's reconciliation leaves it (issueColumns). Scale, Sized and the access trees fill
 // issue_resolved and priority_members through the functions their triggers call, in batches, and
 // session_titles in one statement, and the three hold the rows the triggers would write. The
 // fixture freezes the SQL and JSON shapes shared with the base server, without importing its
@@ -60,7 +60,7 @@ func begin(ctx context.Context, db DB) (pgx.Tx, error) {
 }
 
 // Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, Tenth, AccessTree,
-// Scale(n) or Sized(n).
+// SmallAccessTree, Scale(n) or Sized(n).
 type Profile struct {
 	name   string
 	issues int
@@ -120,6 +120,10 @@ var (
 	// 32 links in PA, the deepest a write allows; one of the tree's leaves has no
 	// event. Its issues carry Production's per-issue fields.
 	AccessTree = Profile{name: "access-tree"}
+	// SmallAccessTree is AccessTree with 400 issues under its root in place of 900, still 6 levels
+	// deep and more than one page of 250 for the outsider: for a test that reads the whole list many
+	// times.
+	SmallAccessTree = Profile{name: "small-access-tree"}
 )
 
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
@@ -266,7 +270,9 @@ func layoutOf(profile Profile) (*layout, error) {
 	case profile.name == "sized":
 		return sizedLayout(profile), nil
 	case profile == AccessTree:
-		return accessTreeLayout(), nil
+		return accessTreeLayout(profile, accessTreeIssues), nil
+	case profile == SmallAccessTree:
+		return accessTreeLayout(profile, smallAccessTreeIssues), nil
 	case profile.name == "scale" && profile.issues > maxRankedNumber:
 		return nil, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
 	case profile.name == "scale" && profile.issues > 0:

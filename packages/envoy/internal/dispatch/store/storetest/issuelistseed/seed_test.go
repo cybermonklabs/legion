@@ -529,15 +529,29 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 // the priorities its corpus names, the stating child under the hidden middle with its own priority
 // and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
 // links and no deeper, the two roots blocked across into the private project, a leaf and an issue
-// with no event, and its private project's access as the access package stores it.
+// with no event, and its private project's access as the access package stores it. SmallAccessTree
+// holds the same over 403 issues.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	t.Parallel()
-	database, corpus := seeded(t, AccessTree)
-	projects := corpus.ProjectKeys()
-	if got, depth := below(t, database, corpus.Root); got != accessTreeIssues+3 || depth != 6 {
-		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, accessTreeIssues+3)
+	for _, tree := range []struct {
+		profile         Profile
+		issues, private int
+	}{{AccessTree, accessTreeIssues, 100}, {SmallAccessTree, smallAccessTreeIssues, 40}} {
+		t.Run(tree.profile.String(), func(t *testing.T) {
+			t.Parallel()
+			holdsItsAccessTree(t, tree.profile, tree.issues, tree.private)
+		})
 	}
-	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < 100 || inPrivate >= accessTreeIssues {
+}
+
+func holdsItsAccessTree(t *testing.T, profile Profile, issues, private int) {
+	t.Helper()
+	database, corpus := seeded(t, profile)
+	projects := corpus.ProjectKeys()
+	if got, depth := below(t, database, corpus.Root); got != issues+3 || depth != 6 {
+		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, issues+3)
+	}
+	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < private || inPrivate >= issues {
 		t.Errorf("%d of the tree's issues are in %s, want a part of it", inPrivate, corpus.PrivateProject)
 	}
 	var visibility, owner string
@@ -691,7 +705,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	if got := productionLayout().corpus.LargestProjectReader; got != "" {
 		t.Fatalf("Production's layout names the largest project's reader %q, want none", got)
 	}
-	l := accessTreeLayout()
+	l := accessTreeLayout(AccessTree, accessTreeIssues)
 	l.corpus.LargestProjectReader = LargestProjectReader
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -755,67 +769,80 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// Scale's seed fills issue_resolved, priority_members and session_titles with their triggers off
-// (layout.fillDerived). It leaves the three tables with the rows the triggers write, every trigger
-// in the state it had, and every other table with as many rows.
-func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+// The seeds of Scale and of AccessTree fill issue_resolved, priority_members and session_titles with
+// their triggers off (layout.fillDerived). Each leaves the three tables with the rows the triggers
+// write, every trigger in the state it had, and every other table with as many rows.
+func TestASeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const issues = 2*derivedBatch + derivedBatch/2
-	type written struct {
-		resolved, members, titles, triggers, counts []string
-	}
-	write := func(inBatches bool) written {
-		l := scaleLayout(issues)
-		if !l.derivedInBatches {
-			t.Fatal("Scale's layout does not fill its derived tables in batches")
-		}
-		l.derivedInBatches = inBatches
-		database := storetest.Open(t)
-		started := time.Now()
-		if _, err := seed(t.Context(), database.Pool, Scale(issues), l); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("seeded %s, in batches %t, in %s", Scale(issues), inBatches, time.Since(started).Round(time.Millisecond))
-		lines := func(query string) []string {
-			rows, err := database.Pool.Query(t.Context(), query)
-			if err != nil {
-				t.Fatalf("%s: %v", query, err)
-			}
-			read, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("%s: %v", query, err)
-			}
-			return read
-		}
-		counts := lines(`select format('select %L || '' '' || count(*) from public.%I', c.relname, c.relname)
-			from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by c.relname`)
-		return written{
-			resolved: lines(`select to_jsonb(r)::text from issue_resolved r order by issue_key`),
-			members:  lines(`select to_jsonb(m)::text from priority_members m order by priority_id, issue_key`),
-			titles:   lines(`select to_jsonb(s)::text from session_titles s order by session_id`),
-			triggers: lines(`select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`),
-			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
-		}
-	}
-	batched, triggered := write(true), write(false)
-	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
-		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
-			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)
-	}
-	for _, kept := range []struct {
-		what      string
-		got, want []string
+	for _, seeded := range []struct {
+		profile Profile
+		layout  func() *layout
 	}{
-		{"the rows of issue_resolved", batched.resolved, triggered.resolved},
-		{"the rows of priority_members", batched.members, triggered.members},
-		{"the rows of session_titles", batched.titles, triggered.titles},
-		{"the triggers' states", batched.triggers, triggered.triggers},
-		{"the tables' row counts", batched.counts, triggered.counts},
+		{Scale(issues), func() *layout { return scaleLayout(issues) }},
+		{AccessTree, func() *layout { return accessTreeLayout(AccessTree, accessTreeIssues) }},
 	} {
-		if !slices.Equal(kept.got, kept.want) {
-			t.Errorf("%s differ: %d lines in batches, %d through the triggers, first in batches alone %q, first through the triggers alone %q",
-				kept.what, len(kept.got), len(kept.want), firstMissing(kept.got, kept.want), firstMissing(kept.want, kept.got))
+		t.Run(seeded.profile.String(), func(t *testing.T) {
+			t.Parallel()
+			batched, triggered := writtenBySeed(t, seeded.profile, seeded.layout(), true), writtenBySeed(t, seeded.profile, seeded.layout(), false)
+			if len(triggered.resolved) != len(seeded.layout().issues) || len(triggered.members) == 0 || len(triggered.titles) == 0 {
+				t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
+					len(triggered.resolved), len(triggered.members), len(triggered.titles), len(seeded.layout().issues))
+			}
+			for _, kept := range []struct {
+				what      string
+				got, want []string
+			}{
+				{"the rows of issue_resolved", batched.resolved, triggered.resolved},
+				{"the rows of priority_members", batched.members, triggered.members},
+				{"the rows of session_titles", batched.titles, triggered.titles},
+				{"the triggers' states", batched.triggers, triggered.triggers},
+				{"the tables' row counts", batched.counts, triggered.counts},
+			} {
+				if !slices.Equal(kept.got, kept.want) {
+					t.Errorf("%s differ: %d lines in batches, %d through the triggers, first in batches alone %q, first through the triggers alone %q",
+						kept.what, len(kept.got), len(kept.want), firstMissing(kept.got, kept.want), firstMissing(kept.want, kept.got))
+				}
+			}
+		})
+	}
+}
+
+type writtenRows struct {
+	resolved, members, titles, triggers, counts []string
+}
+
+func writtenBySeed(t *testing.T, profile Profile, l *layout, inBatches bool) writtenRows {
+	t.Helper()
+	if !l.derivedInBatches {
+		t.Fatalf("%s's layout does not fill its derived tables in batches", profile)
+	}
+	l.derivedInBatches = inBatches
+	database := storetest.Open(t)
+	started := time.Now()
+	if _, err := seed(t.Context(), database.Pool, profile, l); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
+	lines := func(query string) []string {
+		rows, err := database.Pool.Query(t.Context(), query)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
 		}
+		read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return read
+	}
+	counts := lines(`select format('select %L || '' '' || count(*) from public.%I', c.relname, c.relname)
+		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by c.relname`)
+	return writtenRows{
+		resolved: lines(`select to_jsonb(r)::text from issue_resolved r order by issue_key`),
+		members:  lines(`select to_jsonb(m)::text from priority_members m order by priority_id, issue_key`),
+		titles:   lines(`select to_jsonb(s)::text from session_titles s order by session_id`),
+		triggers: lines(`select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`),
+		counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
 	}
 }
 
