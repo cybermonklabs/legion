@@ -853,11 +853,11 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	if testing.Short() {
 		perBlock, rounds = 7, 10
 	}
-	// Not parallel: each document's trials are CPU-bound work of this one case.
 	t.Run("documents", func(t *testing.T) {
 		for index, fx := range loadFixtures(t) {
 			name := "fixture " + fx.Name
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				doc, err := FromJSON(fx.PMJSON)
 				if err != nil {
 					t.Fatal(err)
@@ -880,6 +880,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 			}
 			name := "corpus " + filepath.Base(path)
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				spliceDifferential(t, name, doc, perBlock, rounds, uint64(1000+index), tally)
 			})
 		}
