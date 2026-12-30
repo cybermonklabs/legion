@@ -169,7 +169,7 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 		}
 	} else {
 		owed := m.expiryCandidate("", streamID, stored)
-		known.MatchEach(stored.Subject, func(record session.KnownSession) { add(record, owed) })
+		known.MatchEach(contracts.PublicForm(stored.Subject), func(record session.KnownSession) { add(record, owed) })
 	}
 	if err := known.ReadErr(); err != nil {
 		return nil, err
@@ -199,7 +199,7 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 	if named, underForm := formSession(stored.Subject); underForm {
 		return named == r.record.SessionID
 	}
-	subject := strings.Split(stored.Subject, ".")
+	subject := strings.Split(contracts.PublicForm(stored.Subject), ".")
 	var topics []string
 	for i, topic := range r.record.Topics {
 		if slices.ContainsFunc(r.forms[i], func(form []string) bool { return bus.TokensContain(form, subject) }) &&

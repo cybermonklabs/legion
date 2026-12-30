@@ -329,8 +329,8 @@ func TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst(t *testing.T)
 	}
 	exec(`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
 (1, 'issue.created', 'PUB', 'PUB-1', 'user', 'ann@example.com', '2026-12-20 09:00:00', '{"key":"PUB-1","status":"in_progress","labels":["type:proof"],"created_at":"2026-12-20T09:00:00Z"}', now64(3))`)
-	exec(`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
-(2, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', now64(3))`)
+	exec(`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, written_at) VALUES
+(2, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', 'notifications.dispatch.record.PUB.PUB-1.step.recorded', 'PUB', now64(3))`)
 	refreshTimeline(t, store)
 	refreshCI(t, store)
 	refreshSegments(t, store)

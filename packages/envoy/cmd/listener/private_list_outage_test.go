@@ -324,7 +324,8 @@ func TestARegistrationRefusedInAListOutageRenewsTheRolesItsProcessHolds(t *testi
 		}, renews: []string{unnamed}},
 		{name: "naming no process, over a claim no such registration renewed", noProcess: true, claim: func(claim *store.RoleClaim) { claim.ClientInstanceID = "" }},
 		{name: "whose session's entry names another machine", entry: func(entry *session.SessionEntry) { entry.MachineID = "another-machine" }},
-		{name: "whose session's entry names other projects", entry: func(entry *session.SessionEntry) { entry.Projects = []string{"INFRA", "OPS"} }},
+		{name: "whose session's entry names a project more, which the registration takes from it first", entry: func(entry *session.SessionEntry) { entry.Projects = []string{"INFRA", "OPS"} }, renews: []string{own, unnamed}},
+		{name: "whose session's entry names no project of the token", entry: func(entry *session.SessionEntry) { entry.Projects = []string{"OPS"} }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

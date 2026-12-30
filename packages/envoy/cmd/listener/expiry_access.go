@@ -9,6 +9,9 @@ import (
 
 func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
 	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
+	if project, verdict, record := privateRecordFrame(scope); record {
+		return privateRecordFacts(project, verdict)
+	}
 	named, unread := privateFrameProjects(scope)
 	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
 	facts := session.ExpiryAccessFacts{
@@ -38,18 +41,36 @@ func (s copyScope) references() (projects []string, unread string) {
 	return slices.Compact(slices.Sorted(slices.Values(projects))), ""
 }
 
+func privateRecordFacts(project string, verdict frameVerdict) session.ExpiryAccessFacts {
+	if verdict.action != framePass {
+		return session.ExpiryAccessFacts{PrivateRecord: true, Unread: verdict.reason,
+			EdgeRules: []session.ExpiryAccessRule{{Reason: verdict.reason}}}
+	}
+	return session.ExpiryAccessFacts{PrivateRecord: true, Projects: []string{project},
+		EdgeRules: []session.ExpiryAccessRule{{Project: project}}}
+}
+
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
-		projects, admitted := m.delivery.admissions.of(sessionID)
-		if !admitted {
-			return frameHolds()
+		projects, verdict := m.edgeProjects(sessionID)
+		if verdict.action != framePass {
+			return verdict
 		}
 		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
 	}
-	if m.private == nil {
+	if m.private == nil && !facts.PrivateRecord {
 		return framePasses()
 	}
 	held, service := m.privateScope(sessionID)
+	if facts.PrivateRecord {
+		verdict := framePasses()
+		if facts.Unread != "" {
+			verdict = frameDrops(facts.Unread)
+		} else if !slices.ContainsFunc(facts.Projects, func(project string) bool { return slices.Contains(held.projects, project) }) {
+			verdict = frameDrops(withheldPrivateProject)
+		}
+		return privateRecordAccess(held, service, verdict)
+	}
 	if service {
 		return framePasses()
 	}

@@ -247,8 +247,13 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 			if err != nil {
 				t.Fatalf("read %s: %v", namesConsumer(index), err)
 			}
-			if info.Config.FilterSubject != "" || !slices.Equal(info.Config.FilterSubjects, consumerFilterSubjects(subjects)) {
-				t.Fatalf("%s filters %q and %v after the migration, want no filter subject and %v", namesConsumer(index), info.Config.FilterSubject, info.Config.FilterSubjects, consumerFilterSubjects(subjects))
+			want := []string{
+				"notifications.agent.>", "notifications.dispatch.>", "notifications.github.>", "notifications.slack.>",
+				"notifications.legion.>", "notifications.ghostwispr.>", "notifications.whatsapp.>", "notifications.team.>",
+				"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
+			}
+			if info.Config.FilterSubject != "" || !slices.Equal(info.Config.FilterSubjects, want) {
+				t.Fatalf("%s filters %q and %v after the migration, want no filter subject and %v: nothing its notifications.> did not match", namesConsumer(index), info.Config.FilterSubject, info.Config.FilterSubjects, want)
 			}
 		}
 	})
