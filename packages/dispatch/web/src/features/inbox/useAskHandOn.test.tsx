@@ -1,16 +1,18 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, DispatchEvent, InboxRow } from "../../api/types";
@@ -211,6 +213,8 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
 
 const S3_HAND_ON =
   "Dispatch has not confirmed the hand-on of this question: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
+const UNSURE_HAND_ON =
+  "Dispatch has not confirmed the hand-on of this question: it may have been made.";
 const S4_HAND_ON =
   "Not sent: this page was closed before the hand-on of this question went out. A Retry sends the same change again, which is the same however often it is made.";
 
@@ -225,11 +229,54 @@ function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   );
 }
 
-async function handTo(login: string): Promise<void> {
-  const user = userEvent.setup();
+async function handTo(login: string, user: UserEvent = userEvent.setup()): Promise<void> {
   await user.click(await screen.findByRole("button", { name: pickNamed("Hand this question to") }));
   await user.click(await screen.findByRole("option", { name: new RegExp(`^${login}\\b`) }));
 }
+
+test.each([
+  {
+    ending: "for good",
+    refusal: new ApiError(409, { code: "ASK_CLOSED", error: "the question is closed" }),
+    retries: false,
+    said: `${UNSURE_HAND_ON} Dispatch's last answer: "the question is closed".`,
+  },
+  {
+    ending: "before its key was read",
+    refusal: refusedBeforeKey(),
+    retries: true,
+    said: `${UNSURE_HAND_ON} Dispatch's last answer: "This attempt was forbidden". A Retry sends the same change again, which is the same however often it is made.`,
+  },
+])(
+  "a hand-on that lost its answer and was then refused $ending gives Dispatch's reason, and a Retry only where one can help",
+  async ({ refusal, retries, said }) => {
+    jest.useFakeTimers();
+    const handedOn = answerAskHandOns()
+      .mockRejectedValueOnce(new NetworkError("/api/v1/asks/ask-1/asked-of", new TypeError()))
+      .mockRejectedValueOnce(refusal);
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+      { login: "alice" },
+      { login: "bob" },
+    ]);
+    const view = render(handOnPage(signedInClient(), issueAsk({ id: "ask-1" })));
+    try {
+      await tick(0);
+      await handTo("bob", userOnFakeClock());
+      await tick(2_000);
+      expect(handedOn).toHaveBeenCalledTimes(2);
+      const alert = screen.getByRole("alert");
+      expect(alert.querySelector("p")?.textContent).toBe(said);
+      expect(within(alert).queryAllByRole("button", { name: "Retry" })).toHaveLength(
+        retries ? 1 : 0
+      );
+    } finally {
+      view.unmount();
+      listUsers.mockRestore();
+      handedOn.mockRestore();
+      realClock();
+    }
+  }
+);
 
 test("nothing went out: a hand-on a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry makes it", async () => {
   const ask = issueAsk({ id: "ask-1" });

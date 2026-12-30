@@ -10,7 +10,7 @@ import {
 import type { ReadHold } from "../../api/query-client";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { decidedNote } from "../writes/keyed-write";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -36,15 +36,15 @@ function actionFailure(
   id: string,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
-  const retryable = !apiErrorCodeIn(action.error, permanentRefusals);
   const reason = apiErrorMessage(action.error, "Could not save this action.");
-  return {
-    id,
-    message: retryable
-      ? (stoppedNote(action, "this action", "saved") ?? reason)
-      : decidedNote(action.error, "this action", "saved", reason),
-    retryable,
-  };
+  if (apiErrorCodeIn(action.error, permanentRefusals)) {
+    return {
+      id,
+      message: decidedNote(action.error, "this action", "saved", reason),
+      retryable: false,
+    };
+  }
+  return { id, ...writeFailure(action, "this action", "saved", reason) };
 }
 
 interface CommentActionQueueOptions<TContext> {

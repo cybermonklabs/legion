@@ -30,7 +30,7 @@ import {
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { decidedNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { refusedNote, useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
@@ -330,6 +330,15 @@ export function AgentTokensSection(): ReactNode {
     revoking: revokeToken.isPending,
   };
   const edited = tokens.data?.find((token) => token.id === editing);
+  const scopesFailure =
+    edited === undefined || !setTokenScopes.isError || setTokenScopes.variables?.id !== edited.id
+      ? undefined
+      : writeFailure(
+          setTokenScopes,
+          `the scopes of ${edited.name}`,
+          "changed",
+          refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
+        );
   const callerRefusal = me.isError ? (
     <QueryError
       message={CALLER_UNREAD}
@@ -344,15 +353,22 @@ export function AgentTokensSection(): ReactNode {
       : mintError?.code === "TOKEN_PROJECTS_INPUT"
         ? mintError.message
         : undefined;
+  const mintFailure =
+    projectRefusalMessage === undefined
+      ? writeFailure(createToken, "the new agent token", "made", "Couldn't create the agent token.")
+      : {
+          message: decidedNote(
+            createToken.error,
+            "the new agent token",
+            "made",
+            projectRefusalMessage
+          ),
+          retryable: false,
+        };
   const mintRefusal = createToken.isError ? (
     <QueryError
-      message={
-        projectRefusalMessage === undefined
-          ? (stoppedNote(createToken, "the new agent token", "made") ??
-            "Couldn't create the agent token.")
-          : decidedNote(createToken.error, "the new agent token", "made", projectRefusalMessage)
-      }
-      onRetry={projectRefusalMessage === undefined ? createToken.retry : undefined}
+      message={mintFailure.message}
+      onRetry={mintFailure.retryable ? createToken.retry : undefined}
       retrying={createToken.isPending}
     />
   ) : null;
@@ -591,16 +607,13 @@ export function AgentTokensSection(): ReactNode {
           onCancel={() => setEditing(undefined)}
           onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
           refusal={
-            setTokenScopes.isError && setTokenScopes.variables?.id === edited.id ? (
+            scopesFailure === undefined ? null : (
               <QueryError
-                message={
-                  stoppedNote(setTokenScopes, `the scopes of ${edited.name}`, "changed") ??
-                  refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
-                }
-                onRetry={setTokenScopes.retry}
+                message={scopesFailure.message}
+                onRetry={scopesFailure.retryable ? setTokenScopes.retry : undefined}
                 retrying={setTokenScopes.isPending}
               />
-            ) : null
+            )
           }
           saving={setTokenScopes.isPending}
           token={edited}

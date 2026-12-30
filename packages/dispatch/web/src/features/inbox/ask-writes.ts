@@ -96,11 +96,13 @@ export function useAskWrites<TData, P, TContext = unknown>(
     });
   const { mutate, owns, retryOf } = useKeyedWrite<TData, P, TContext>({
     ...options,
-    onEndedElsewhere: (press) =>
+    onEndedElsewhere: (press, refusal) => {
+      if (refusal !== undefined) return decide(press, refusal);
       setNewest((current) => {
         const askId = askIdOf(press);
         return current.get(askId)?.press === press ? without(current, askId) : current;
-      }),
+      });
+    },
     onError: (error, press, result, context) => {
       options.onError?.(error, press, result, context);
       decide(press, error);

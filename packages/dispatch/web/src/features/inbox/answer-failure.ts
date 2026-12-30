@@ -1,7 +1,7 @@
 import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { decidedNote, endedWithoutVerdict } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { stoppedNote, writeFailure } from "../writes/useKeyedWrite";
 
 export interface AskAnswerFailure {
   message: string;
@@ -45,10 +45,6 @@ function decidedReason(error: Error): string | undefined {
   }
 }
 
-export function answerDecided(error: Error): boolean {
-  return decidedReason(error) !== undefined;
-}
-
 export function answerFailure(answer: {
   readonly closed?: boolean;
   readonly error: Error;
@@ -65,10 +61,7 @@ export function answerFailure(answer: {
       retryable: false,
     };
   }
-  return {
-    message: stoppedNote(answer, "your answer", "saved") ?? "Could not save your answer.",
-    retryable: true,
-  };
+  return writeFailure(answer, "your answer", "saved", "Could not save your answer.");
 }
 
 export function clarificationFailure(clarification: {

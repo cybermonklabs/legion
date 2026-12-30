@@ -24,6 +24,7 @@ import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
   expiredRetryNote,
+  lastAnswerText,
   notConfirmedRowText,
   notConfirmedText,
   notSentRowText,
@@ -119,7 +120,7 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 
-function refusedByItsHandler(ending: Error): boolean {
+export function refusedByItsHandler(ending: Error): ending is ApiError {
   return (
     ending instanceof ApiError &&
     !ending.beforeKey &&
@@ -185,13 +186,14 @@ export function retryNote(
 export type StoppedControl =
   | { readonly method: WriteMethod; readonly stopped: Error }
   | { readonly again: string; readonly method: WriteMethod; readonly stopped: Error }
-  | { readonly anew: string; readonly stopped?: SendStoppedError };
+  | { readonly anew: string; readonly stopped?: Error };
 
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
+  const { stopped } = control;
+  const unsure =
+    stopped instanceof SendInterruptedError ? notSentText(what) : notConfirmedText(what, made);
   const lead =
-    control.stopped instanceof SendInterruptedError
-      ? notSentText(what)
-      : notConfirmedText(what, made);
+    stopped instanceof ApiError ? `${unsure} ${lastAnswerText(stopped.message)}` : unsure;
   if ("anew" in control) {
     return `${lead} ${control.anew}`;
   }
@@ -216,7 +218,7 @@ export function notConfirmedRowNote(
   { keyed, label, lastAnswer, made, words }: RowWrite,
   ending: Error
 ): string {
-  const last = lastAnswer === undefined ? "" : ` Dispatch's last answer: "${lastAnswer}".`;
+  const last = lastAnswer === undefined ? "" : ` ${lastAnswerText(lastAnswer)}`;
   return `${notConfirmedRowText(label, made)}${last} ${retryNote(keyed, ending, made, words)}`;
 }
 

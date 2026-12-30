@@ -82,7 +82,7 @@ const FORBIDDEN = "This attempt was forbidden";
 interface ShownWrite {
   readonly error: string | undefined;
   readonly press: () => void;
-  readonly retry: () => void;
+  readonly retry: (() => void) | undefined;
 }
 
 const ANSWER_SURFACE: PressSurface = {
@@ -168,12 +168,12 @@ test.each(INBOX_WRITES)(
       expect(tries).toEqual({ [lost.id]: 2, [refused.id]: 1 });
       expectBoth();
 
-      act(() => result.current(lost).retry());
+      act(() => result.current(lost).retry?.());
       await tick(0);
       expect(tries).toEqual({ [lost.id]: 3, [refused.id]: 1 });
       expectBoth();
 
-      act(() => result.current(refused).retry());
+      act(() => result.current(refused).retry?.());
       await tick(0);
       expect(tries).toEqual({ [lost.id]: 3, [refused.id]: 2 });
       expectBoth();
@@ -228,6 +228,60 @@ test("a write of the Inbox that a Retry in Pending changes makes leaves the Inbo
     realClock();
   }
 });
+
+test("a Retry in Pending changes that Dispatch refuses for good is what the Inbox says of its question", async () => {
+  jest.useFakeTimers();
+  const answered = answerAskAnswers();
+  const { result, unmount, writes } = await refusedDecline(answered);
+  try {
+    answered.mockRejectedValueOnce(
+      new ApiError(409, { code: "ASK_CLOSED", error: "the question is closed" })
+    );
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await tick(0);
+    expect(writes.rows()).toMatchObject([{ refusal: { code: "ASK_CLOSED" } }]);
+    expect(result.current.of(ASK.id).error).toMatchObject({ code: "ASK_CLOSED" });
+
+    answered.mockResolvedValueOnce(ASK);
+    act(() => result.current.retry(ASK.id, DECLINE_SURFACE));
+    await tick(0);
+    expect(writes.rows()).toEqual([]);
+    expect(result.current.of(ASK.id).isError).toBe(false);
+  } finally {
+    unmount();
+    writes.clear();
+    answered.mockRestore();
+    realClock();
+  }
+});
+
+test.each(INBOX_WRITES.filter(({ refusal }) => refusal === FORBIDDEN))(
+  "a $name that Dispatch refuses for good after a lost answer gives its reason and no Retry",
+  async ({ answers, doubt, useShown }) => {
+    jest.useFakeTimers();
+    const answered = answers()
+      .mockRejectedValueOnce(
+        new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
+      )
+      .mockRejectedValueOnce(
+        new ApiError(409, { code: "ASK_CLOSED", error: "the question is closed" })
+      );
+    const { result, unmount } = renderHook(useShown, { wrapper: signedIn() });
+    try {
+      act(() => result.current(ASK).press());
+      await tick(2_000);
+      expect(answered).toHaveBeenCalledTimes(2);
+      expect(result.current(ASK).error).toBe(
+        `${doubt} Dispatch's last answer: "the question is closed".`
+      );
+      expect(result.current(ASK).retry).toBeUndefined();
+    } finally {
+      unmount();
+      answered.mockRestore();
+      realClock();
+    }
+  }
+);
 
 test("a Retry in the Inbox goes under the key that a Retry in Pending changes was stopped under", async () => {
   jest.useFakeTimers();

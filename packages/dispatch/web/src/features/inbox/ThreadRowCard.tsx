@@ -13,7 +13,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, rowPriority, rowType } from "./list-row";
@@ -57,6 +57,10 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
       return queryClient.invalidateQueries({ queryKey: myRepliesKey });
     },
   });
+  const failure =
+    markRead.error === null
+      ? undefined
+      : writeFailure(markRead, "this thread's read mark", "saved", markRead.error.message);
   return (
     <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
@@ -73,17 +77,15 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
         )}
         <DismissControl shown thread={thread} />
       </div>
-      {markRead.isError ? (
+      {failure === undefined ? null : (
         <div className="mt-2">
           {}
           <QueryError
-            message={
-              stoppedNote(markRead, "this thread's read mark", "saved") ?? markRead.error.message
-            }
-            onRetry={markRead.retry}
+            message={failure.message}
+            onRetry={failure.retryable ? markRead.retry : undefined}
           />
         </div>
-      ) : null}
+      )}
     </>
   );
 }

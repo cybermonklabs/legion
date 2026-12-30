@@ -35,8 +35,10 @@ import {
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
+  decidedNote,
   endedWithoutVerdict,
   refusedByDispatch,
+  refusedByItsHandler,
   retriesUnderItsKey,
   SendStoppedError,
   stoppedWriteNote,
@@ -55,6 +57,7 @@ import {
   type WriteKind,
   type Writes,
 } from "./write-store";
+import { lastAnswerText } from "./write-words";
 
 export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Omit<
   UseMutationOptions<TData | null, DefaultError, TVariables, TContext>,
@@ -74,7 +77,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
     result: TContext,
     context: MutationFunctionContext
   ) => unknown;
-  readonly onEndedElsewhere?: (variables: TVariables) => void;
+  readonly onEndedElsewhere?: (variables: TVariables, refusal?: Error) => void;
   readonly reread?: (variables: TVariables) => Promise<unknown>;
   readonly rereads?: (variables: TVariables) => QueryKey;
   readonly keyed?: false;
@@ -220,6 +223,12 @@ interface FailedPress<TVariables> {
   readonly row: number | undefined;
 }
 
+interface EndedElsewhere<TVariables> {
+  readonly press: Press<TVariables>;
+  readonly pressedKey: string;
+  readonly refusal: Error;
+}
+
 export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   TData | null,
   DefaultError,
@@ -271,9 +280,27 @@ export function endedUnseen<
 export function stoppedNote<
   W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
 >(write: W, what: string, made: string): string | undefined {
-  return endedUnseen(write)
-    ? stoppedWriteNote(what, made, { method: write.method, stopped: write.error })
-    : undefined;
+  if (!endedUnseen(write)) return undefined;
+  const { error, method } = write;
+  return refusedByItsHandler(error)
+    ? decidedNote(error, what, made, lastAnswerText(error.message))
+    : stoppedWriteNote(what, made, { method, stopped: error });
+}
+
+export interface WriteFailure {
+  readonly message: string;
+  readonly retryable: boolean;
+}
+
+export function writeFailure<
+  W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
+>(write: W, what: string, made: string, refused: string): WriteFailure {
+  const doubted = stoppedNote(write, what, made);
+  return {
+    message: doubted ?? refused,
+    retryable:
+      doubted === undefined || !(write.error instanceof Error && refusedByItsHandler(write.error)),
+  };
 }
 
 export function refusedRetryNote(refused: Error): string {
@@ -373,6 +400,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const [unanswered, setUnanswered] = useState<UnansweredLanding<TVariables> | undefined>(
     undefined
   );
+  const [elsewhere, setElsewhere] = useState<readonly EndedElsewhere<TVariables>[]>([]);
   const forgetUnanswered = useCallback(() => setUnanswered(undefined), []);
   const methodOf = (variables: TVariables): WriteMethod =>
     request !== undefined
@@ -605,11 +633,12 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     [anew, pressAgain]
   );
   const newest = mutation.variables;
+  const later = mutation.isError ? elsewhere.find(({ press }) => press === newest) : undefined;
+  const newestEnding = later === undefined ? mutation.error : later.refusal;
   const newestMethod =
-    newest !== undefined && endedWithoutVerdict(mutation.error)
+    newest !== undefined && endedWithoutVerdict(newestEnding)
       ? methodOf(newest.variables)
       : undefined;
-  const newestEnding = mutation.error;
   const retry = useCallback(() => {
     if (newest === undefined) return;
     const before = failed.current.find(({ press }) => press === newest);
@@ -617,13 +646,13 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     else pressAgain(before);
   }, [anew, newest, newestEnding, pressAgain]);
   const owns = useCallback((key: string) => ownKeys.current.has(key), []);
-  const lateKey = newest?.key;
+  const lateKey = later?.pressedKey ?? newest?.key;
   const subjectWrites = useSubjectWrites<TData>({
     drawnFor,
     onKeptError,
     onKeptSuccess,
     own: {
-      lateName: lateKey ?? "",
+      lateName: [lateKey ?? "", ...elsewhere.map(({ pressedKey }) => pressedKey)].join(":"),
       lateOf: (row) => (lateKey !== undefined && row.pressedKey === lateKey ? true : undefined),
       lateWrites: lateKey === undefined ? [] : [{ pressedKey: lateKey }],
       owns,
@@ -635,13 +664,28 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onEndedElsewhereRef.current = onEndedElsewhere;
   useEffect(
     () =>
-      writes.onOutcome(({ kind, write }) => {
-        if (kind === "refused") return;
+      writes.onOutcome((outcome) => {
+        const { write } = outcome;
         const over = failed.current.find(({ row }) => row === write.id);
         if (over === undefined) return;
-        failed.current = failed.current.filter((each) => each !== over);
-        if (over.press === newestMade.current) reset();
-        onEndedElsewhereRef.current?.(over.press.variables);
+        const { press } = over;
+        if (outcome.kind !== "refused") {
+          failed.current = failed.current.filter((each) => each !== over);
+          if (press === newestMade.current) reset();
+          onEndedElsewhereRef.current?.(press.variables);
+          return;
+        }
+        if (refusedRow(writes, write.id) === undefined) return;
+        const { refusal } = outcome;
+        failed.current = failed.current.map((each) =>
+          each === over ? { ...over, ending: refusal } : each
+        );
+        ownKeys.current.add(write.pressedKey);
+        setElsewhere((before) => [
+          { press, pressedKey: write.pressedKey, refusal },
+          ...before.filter((each) => each.press !== press),
+        ]);
+        onEndedElsewhereRef.current?.(press.variables, refusal);
       }),
     [reset, writes]
   );
@@ -650,6 +694,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     ...subjectWrites,
     again,
     anew,
+    error: newestEnding,
     forgetUnanswered,
     method: newestMethod,
     mutate,
@@ -769,7 +814,7 @@ export function useSubjectWrites<TData>({
   }, [writes]);
 
   const keptRow = useWriteSelection(
-    `kept:${drawnFor ?? ""}:${shownRefused?.id ?? ""}`,
+    `kept:${own.lateName}:${drawnFor ?? ""}:${shownRefused?.id ?? ""}`,
     ofSubject ?? [],
     (rows) => {
       if (drawnFor === undefined) return undefined;
