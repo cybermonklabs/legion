@@ -42,14 +42,6 @@ func (t *BuildTester) log() *slog.Logger {
 	return slog.Default()
 }
 
-func (t *BuildTester) worker() string {
-	names := slices.Sorted(maps.Keys(t.Workers))
-	if len(names) == 0 {
-		return ""
-	}
-	return names[0]
-}
-
 // BuildReadState is how far a run is.
 type BuildReadState int
 
@@ -246,7 +238,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			return BuildRead{}, err
 		}
 		if why != "" {
-			if !managerJob.CompletedAt.IsZero() && now.Before(managerJob.CompletedAt.Add(t.Settings.EndGrace)) {
+			if !managerJob.CompletedAt.IsZero() && now.Before(managerJob.CompletedAt.Add(t.Settings.EndGrace)) || t.changedSinceDue(run) {
 				return pending(j)
 			}
 			return t.lose(ctx, s, push.N, jobs, j, why, now)
@@ -441,11 +433,16 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	lose := func(reason string) (bool, error) {
 		return true, t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: j.name, Reason: reason, At: now})
 	}
+	refuse := func(cluster string) (bool, error) {
+		reason := fmt.Sprintf("the manager placed the Job on cluster %q, which is not one of the workers Dispatch reads (%s)",
+			cluster, strings.Join(slices.Sorted(maps.Keys(t.Workers)), ", "))
+		return true, t.append(ctx, s, push, BuildEvent{Kind: BuildJobRefused, Job: j.name, Reason: reason, At: now})
+	}
 	if j.unknown || !j.created {
 		return lose("the create's outcome is unknown, so a Job of its name and token is not Dispatch's")
 	}
-	if j.admitted && j.worker != t.worker() {
-		return lose(fmt.Sprintf("Dispatch cannot read worker %q, where the manager placed the Job", j.worker))
+	if _, known := t.Workers[j.worker]; j.admitted && !known {
+		return refuse(j.worker)
 	}
 	byToken, err := t.Manager.ListJobs(ctx, t.Settings.TokenLabel, j.token)
 	if err != nil {
@@ -509,8 +506,8 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 			}
 			return lose(fmt.Sprintf("the Job was admitted %s after its creation, past the limit of %s", at.Sub(j.createdAt), t.Settings.AdmitLimit))
 		}
-		if w.Cluster != t.worker() {
-			return lose(fmt.Sprintf("Dispatch cannot read worker %q, where the manager placed the Job", w.Cluster))
+		if _, known := t.Workers[w.Cluster]; !known {
+			return refuse(w.Cluster)
 		}
 		if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobAdmitted, Job: j.name, Worker: w.Cluster, At: at}); err != nil {
 			return false, err
@@ -760,7 +757,9 @@ func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, 
 		if reason == "" {
 			reason = "the failed targets do not identify a unique responsible member of this unit"
 		}
-		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s)))
+		ended, err := b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s))
+		b.retireBuild(s, ended, err)
+		return stagingCAS(ended, err)
 	}
 	return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 }

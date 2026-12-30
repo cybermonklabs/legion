@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -19,6 +21,8 @@ import (
 
 // Config is the build-service tester's settings file, which the deployment writes and
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. Every name of the build service comes from it.
+// Workers holds each worker cluster where the Job templates place Dispatch's Jobs, by its name
+// as the manager's Workloads give it.
 type Config struct {
 	Namespace             string                        `json:"namespace"`
 	TokenLabel            string                        `json:"token_label"`
@@ -41,7 +45,7 @@ type Config struct {
 	ArmJobFile            string                        `json:"arm_job_file"`
 	KataJobFile           string                        `json:"kata_job_file"`
 	Manager               EndpointFile                  `json:"manager"`
-	Worker                WorkerFile                    `json:"worker"`
+	Workers               map[string]EndpointFile       `json:"workers"`
 	LegacyKataWorker      json.RawMessage               `json:"kata_worker"`
 	GoogleServiceAccount  string                        `json:"google_service_account"`
 	WorkloadAPIVersion    string                        `json:"workload_api_version"`
@@ -51,13 +55,6 @@ type Config struct {
 type EndpointFile struct {
 	Server string `json:"server"`
 	CAFile string `json:"ca_file"`
-}
-
-// WorkerFile is the worker cluster where the Job templates place Dispatch's Jobs: its name, as the
-// manager's Workloads give it, and its API server.
-type WorkerFile struct {
-	Name string `json:"name"`
-	EndpointFile
 }
 
 // Loaded is a settings file with the tester's settings and cluster endpoints.
@@ -136,14 +133,18 @@ func LoadConfig(path string) (Loaded, error) {
 	if out.Manager, err = c.Manager.load("manager"); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if c.Worker.Name == "" {
-		return Loaded{}, fmt.Errorf("%s: no worker", path)
+	if len(c.Workers) == 0 {
+		return Loaded{}, fmt.Errorf("%s: no workers", path)
 	}
-	worker, err := c.Worker.load("worker")
-	if err != nil {
-		return Loaded{}, fmt.Errorf("%s: %w", path, err)
+	out.Workers = make(map[string]Endpoint, len(c.Workers))
+	for _, name := range slices.Sorted(maps.Keys(c.Workers)) {
+		if name == "" {
+			return Loaded{}, fmt.Errorf("%s: a worker name is empty", path)
+		}
+		if out.Workers[name], err = c.Workers[name].load(fmt.Sprintf("worker %q", name)); err != nil {
+			return Loaded{}, fmt.Errorf("%s: %w", path, err)
+		}
 	}
-	out.Workers = map[string]Endpoint{c.Worker.Name: worker}
 	return out, nil
 }
 

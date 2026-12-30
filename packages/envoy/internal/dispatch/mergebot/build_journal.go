@@ -49,7 +49,7 @@ const (
 // BuildEventKinds is every kind the journal stores, which its column's check lists.
 var BuildEventKinds = []string{
 	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
-	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
+	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobRefused, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
 }
 
 // BuildObjectRef is one object of a Job's manifest.
@@ -132,6 +132,7 @@ type BuildJournal interface {
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
+	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
 }
 
 type buildJobState struct {
@@ -230,12 +231,16 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			} else if !pods[index].ended || pod.ended {
 				pods[index] = pod
 			}
-		case BuildJobLost:
+		case BuildJobLost, BuildJobRefused:
 			if j.lost == "" {
 				j.lost = e.Reason
 			}
 			if r.lost == "" {
-				r.lost = fmt.Sprintf("job %s is lost: %s", e.Job, e.Reason)
+				verdict := "lost"
+				if e.Kind == BuildJobRefused {
+					verdict = "refused"
+				}
+				r.lost = fmt.Sprintf("job %s is %s: %s", e.Job, verdict, e.Reason)
 				r.lostAt = e.At
 			}
 		case BuildJobDeleted:

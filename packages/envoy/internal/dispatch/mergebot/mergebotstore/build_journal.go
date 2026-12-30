@@ -52,7 +52,11 @@ func (s *Store) BuildEvents(ctx context.Context, repo string, staging uuid.UUID,
 // UnfinishedBuildIntents lists the Job intents of each run with no result whose staging is in
 // flight or whose main build is recorded, so a new process watches their Jobs from its start.
 func (s *Store) UnfinishedBuildIntents(ctx context.Context) ([]mergebot.BuildEvent, error) {
-	return nil, nil
+	return s.buildEvents(ctx, `i where i.kind='job_intent'
+		and not exists (select 1 from merge_bot_build_journal r where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result')
+		and (exists (select 1 from merge_bot_stagings s where (s.repo,s.id)=(i.repo,i.staging) and s.ended_at is null)
+			or exists (select 1 from merge_bot_build_journal m where (m.repo,m.staging,m.push)=(i.repo,i.staging,i.push) and m.kind='main_intent'))
+		order by i.id`)
 }
 
 const landBuildStaging = `s.tester='build' and s.started_mode='land' and s.ended_mode='land'`

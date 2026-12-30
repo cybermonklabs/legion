@@ -328,7 +328,9 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
-		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s)))
+		ended, endErr := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s))
+		b.retireBuild(s, ended, endErr)
+		return stagingCAS(ended, endErr)
 	}
 	return false, err
 }
@@ -583,7 +585,15 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 	if mode == ModeLand && s.Tester != TesterBuild && (verdict == StagingPassed || verdict == StagingLands) {
 		mode = ModeStage
 	}
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, mode))
+	ended, err := b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, mode)
+	b.retireBuild(s, ended, err)
+	return stagingCAS(ended, err)
+}
+
+func (b *Bot) retireBuild(s Staging, ended bool, err error) {
+	if ended && err == nil && s.Tester == TesterBuild && b.BuildTester != nil {
+		b.BuildTester.retire(s)
+	}
 }
 
 func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {

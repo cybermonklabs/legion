@@ -355,7 +355,7 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 			j.Worker = e.Worker
 		case mergebot.BuildJobUnknown:
 			j.End, j.LostReason = "lost", e.Reason
-		case mergebot.BuildJobLost:
+		case mergebot.BuildJobLost, mergebot.BuildJobRefused:
 			if j.LostReason == "" {
 				j.End, j.LostReason = "lost", e.Reason
 			}
