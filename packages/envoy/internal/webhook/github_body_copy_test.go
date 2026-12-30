@@ -163,7 +163,7 @@ func TestTheBodyCopyIsItsDeliverysLastRecordWithOrWithoutTheCICopies(t *testing.
 		{"CI copies off", nil, []string{prSubject, bodySubject}},
 		{"CI copies on, with a session that follows the CI subject",
 			[]GitHubOption{withFixtureCICopies(), WithCISessionFollowers(alwaysFollowCI)},
-			[]string{prSubject, receiptSubject, copySubject, receiptSubject, referenceSubject, sessionReceiptSubject, bodySubject}},
+			[]string{receiptSubject, copySubject, receiptSubject, prSubject, referenceSubject, sessionReceiptSubject, bodySubject}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -176,7 +176,7 @@ func TestTheBodyCopyIsItsDeliverysLastRecordWithOrWithoutTheCICopies(t *testing.
 			}
 			requireWebhookTopics(t, publisher.published, row.topics)
 			if len(row.options) != 0 {
-				requireFixtureCopyReceipts(t, publisher.published[1:4], contracts.GitHubCIReceipt{
+				requireFixtureCopyReceipts(t, publisher.published[:3], contracts.GitHubCIReceipt{
 					Repository:   contracts.GitHubCIReceiptRepository{FullName: "example-org/example-repo"},
 					HeadSHA:      "2222222222222222222222222222222222222222",
 					Kind:         "pull_request",

@@ -325,7 +325,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		topics              []string
 		result, observation string
 	}{
-		{"readiness_and_copy", ciCopyStatusApp, true, []string{fixtureCreatedCheckReadiness, fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}, "stored", "redelivery"},
+		{"readiness_and_copy", ciCopyStatusApp, true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt, fixtureCreatedCheckReadiness}, "stored", "redelivery"},
 		{"copy_only", "5341240", true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}, "stored", "redelivery"},
 		{"copies_off", ciCopyStatusApp, false, nil, "duplicate", "redelivery"},
 	} {
@@ -354,7 +354,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 			}
 			requireWebhookTopics(t, publisher.published, setting.topics)
 			if setting.copies {
-				requireFixtureCopyReceipts(t, publisher.published[len(publisher.published)-3:], createdCheckReceipt(delivery, fixtureCreatedCheckHead))
+				requireFixtureCopyReceipts(t, publisher.published[:3], createdCheckReceipt(delivery, fixtureCreatedCheckHead))
 			}
 			var got []map[string]any
 			for _, entry := range lines.Entries(t) {
