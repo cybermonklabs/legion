@@ -668,6 +668,14 @@ The three share one module, which pins their dependency versions, and one image;
   the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
+- GitHub lists at most 250 commits of a pull request, and Dispatch reads at most 500 of a comparison, so a pull request that only a commit message credits to an issue can belong to another.
+  Dispatch reads no commit past those lists: a longer read costs calls of the shared rate limit for each such pull request, and a link settles the credit with none.
+  `pull_request_heads.commit_list_read` says instead whether the list was cut, and a check that needs the head or the merge of a pull request credited that way answers `unknown`, with a text that names the pull request and the link.
+  The results read, both decisions of a close and the check states settler give that answer alike.
+  Every other answer takes a cut list as a whole one, so a pull request that a title or a link credits, or that belongs to another issue, answers as before.
+  Null says that no read has answered, as on a row an earlier release wrote: it counts as whole, and the reconcile reads the list of such a merged row once more, at most ten rows a pass.
+  The walk of the stored rows moves a credit with the word of its delivery row (`delivery_pull_requests.attribution_commit_list_cut`), and leaves null where that row has none, since it judges another list than the head's read did.
+
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   A close persists the whole-read requests of its live read and of each pre-run, including a pre-run that fails, in short transactions that take none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Only pending requests are deduplicated: a later attempt asks again after a flush, because another writer may have cleared the stored request.

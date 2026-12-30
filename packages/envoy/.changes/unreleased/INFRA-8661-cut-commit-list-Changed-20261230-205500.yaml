@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A check can no longer pass or fail on a pull request that may belong to another issue.
+  GitHub lists at most 250 commits of a pull request, and Dispatch reads at most 500 of an open one.
+  Where only a commit message in such a cut list says which issue the pull request belongs to, each check that needs its head or its merge now answers `unknown`.
+  The answer names the pull request. Link the pull request on its issue, and the check answers again.
+  All other checks answer as before.
+time: 2026-12-30T20:55:00Z
+custom:
+  Issue: INFRA-8661
