@@ -231,7 +231,7 @@ export function handoffLineOf(page: Page, id: string): Locator {
 }
 
 export function handoffFoldControl(page: Page, id: string): Locator {
-  return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span > button[aria-expanded]`);
+  return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span button[aria-expanded]`);
 }
 
 export function handoffFieldsOf(page: Page, id: string): Locator {
