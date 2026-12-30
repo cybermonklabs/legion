@@ -501,7 +501,7 @@ def built_tests(builds: set) -> dict:
     for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a `//go:build !race`
     file is no test of a race build, a test of a file of another tag is none of an untagged build, and
     a test that a race file and a !race file both declare is one of each. The daemon Go Job
-    (scripts/e2e/lib/daemon-go-job-envoy.py) reads it; no rule here does."""
+    (scripts/e2e/lib/daemon-go-job-envoy.py) reads it, and main does for the model manifest's Go tests."""
     listing = {build: (module_of(Path(build[0])), tuple(sorted({*build[1], *(("race",) if build[2] else ())})))
                for build in builds if Path(build[0]).is_dir()}
     dirs: dict = {}
@@ -923,7 +923,7 @@ def check_model_inner(label, package, data, held, inners, raw):
             and absolute(converter.group(1), package) in data
             and inners[held[0]].package == model_package
             and any(key == model and path == model_package and in_ci
-                    for key, _, path, _, in_ci in model_go_tests())
+                    for key, _, path, _, in_ci, _ in model_go_tests())
         ):
             return
     except (KeyError, TypeError, ValueError):
@@ -961,9 +961,9 @@ def check_model_leg(label, package, attributes, held, inners, rules):
     """A Lean model's leg test runs the binaries that MODELS_DECLARED names, and its data holds those of
     the whole model. So the declaration gives the Go tests that the model's ci legs and planted faults
     need, and each Go fault with its patch and go_test, as the model manifest does; the inner tests in
-    data are exactly these; the binary of a fault is held to that of its go_test (check_fault_build); the
-    converter, which starts each binary, is TEST2JSON; and a leg that runs Go tests runs them under the
-    case cap."""
+    data are exactly these; the binary of a Go test has the build tags that the manifest gives it, and that
+    of a fault is held to that of its go_test (check_fault_build); the converter, which starts each binary,
+    is TEST2JSON; and a leg that runs Go tests runs them under the case cap."""
     env, data = env_of(attributes), strings(attributes, "data")
 
     def labelled(text):
@@ -1050,6 +1050,9 @@ def check_model_leg(label, package, attributes, held, inners, rules):
             problems.append(f"{label}: MODELS_DECLARED runs the go_test {test} of {tests[test][0]} in {output}")
         elif output != binaries[test]:
             check_fault_build(label, output, binaries[test], rules)
+        elif missing := sorted(set(tests[test][2]) - set(build_of(attributes_of(rules[output]))[0])):
+            problems.append(f"{label}: MODELS_DECLARED runs the go_test {test} in {output}, whose gotags do not hold "
+                            f"{', '.join(missing)}, which the model manifest gives that test")
     patterns = "|".join(sorted(tests[test][1] for test in legs[leg]))
     if {run} != ({(binaries[test], patterns) for test in legs[leg]} or {None}):
         problems.append(f"{label}: its go_runs differ from the Go tests the model manifest gives its leg")
@@ -1535,7 +1538,8 @@ def read_args(label: str, args) -> list:
 
 
 def model_go_tests() -> list:
-    """The model manifest's Go test patterns and whether a CI property runs each one."""
+    """The model manifest's Go test patterns, whether a CI property runs each one, and the build tags of
+    each, () where the manifest gives none."""
     manifest = json.loads(Path("tests/models/manifest.json").read_text())
     tests = []
     for model in manifest["models"]:
@@ -1543,15 +1547,16 @@ def model_go_tests() -> list:
                     if prop.get("go_test") and (not prop.get("depths") or "ci" in prop["depths"])}
         for test in model.get("go_tests", []):
             package = (Path(test["module"]) / test["package"]).as_posix()
-            tests.append((model["id"], test["name"], package, test["run"], test["name"] in ci_tests))
+            tests.append((model["id"], test["name"], package, test["run"], test["name"] in ci_tests,
+                          tuple(test.get("tags") or ())))
     return tests
 
 
 def lean_model(model) -> tuple:
     """What the model manifest gives a Lean model, the one kind for which the models command reads
     MODELS_DECLARED: the Go tests of each ci leg, {leg: [go_test]}; the planted faults that a Go test
-    must catch, whose property has a go_test and no theorem, {fault: (patch, go_test)}; and the package
-    and pattern of each Go test, {go_test: (package, run)}."""
+    must catch, whose property has a go_test and no theorem, {fault: (patch, go_test)}; and the package,
+    the pattern and the build tags of each Go test, {go_test: (package, run, tags)}."""
     manifest = json.loads(Path("tests/models/manifest.json").read_text())
     entry = next((entry for entry in manifest["models"] if entry["id"] == model and entry.get("kind") == "lean"), {})
     legs = {leg["name"]: leg.get("go_tests", []) for leg in entry.get("depths", {}).get("ci", {}).get("legs", [])}
@@ -1559,12 +1564,14 @@ def lean_model(model) -> tuple:
               if prop.get("go_test") and not prop.get("theorem")}
     faults = {fault["name"]: (fault["patch"], caught[fault["violates"]])
               for fault in entry.get("faults", []) if fault.get("violates") in caught}
-    tests = {test["name"]: ((Path(test["module"]) / test["package"]).as_posix(), test["run"])
+    tests = {test["name"]: ((Path(test["module"]) / test["package"]).as_posix(), test["run"],
+                            tuple(test.get("tags") or ()))
              for test in entry.get("go_tests", [])}
     texts = [*tests, *faults, *caught.values(), *(test for names in legs.values() for test in names),
-             *(run for _, run in tests.values()), *(patch for patch, _ in faults.values())]
+             *(run for _, run, _ in tests.values()), *(tag for _, _, tags in tests.values() for tag in tags),
+             *(patch for patch, _ in faults.values())]
     if not all(isinstance(text, str) for text in texts):
-        raise TypeError("a name, a run pattern or a patch is no string")
+        raise TypeError("a name, a run pattern, a build tag or a patch is no string")
     return legs, faults, tests
 
 
@@ -1591,7 +1598,7 @@ def main() -> str | None:
                 problems.append(f"{label}: this check cannot read its {flag} {pattern!r} ({reason}), so it checks no "
                                 f"target of {test.package}: write the list with anchored() of bazel/go/defs.bzl")
                 refused.add(test.package)
-    for model, name, package, pattern, _ in model_tests:
+    for model, name, package, pattern, _, _ in model_tests:
         if reason := unread_filter(pattern):
             problems.append(f"tests/models/manifest.json: this check cannot read the run {pattern!r} of {model} "
                             f"go_tests {name} ({reason}), so it checks no target of {package}: write the names as "
@@ -1600,13 +1607,14 @@ def main() -> str | None:
     any_race = any(test.race for test in rules.values())
     rules = {label: test for label, test in rules.items() if test.package not in refused}
     model_tests = [test for test in model_tests if test[2] not in refused]
-    needed = {test[2] for test in model_tests}
-    needed |= {
+    needed = {
         test.package
         for test in rules.values()
         if any(flag_value(test.args, flag) is not None for flag in READ_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
+    # The manifest gives a model's Go tests their tags and no race setting, so each is read in a plain build.
+    model_built = built_tests({(package, tags, False) for _, _, package, _, _, tags in model_tests})
     selections_of: dict = {}
 
     for label, test in sorted(rules.items()):
@@ -1656,12 +1664,14 @@ def main() -> str | None:
             problems.append(f"{PLUGIN_PACK_FILE} declares {name}, which {PLUGIN_PACK_TARGET} does not name: the "
                             "whole file is the plugin-pack part's, so its list names every test of it")
     model_selections: dict = {}
-    for model, name, package, pattern, in_ci in model_tests:
-        for alternative in undeclared(pattern, declared[package]):
+    for model, name, package, pattern, in_ci, tags in model_tests:
+        built = model_built[package, tags, False]
+        build = f"linux/amd64 build with the tags {', '.join(tags)}" if tags else "linux/amd64 build"
+        for alternative in undeclared(pattern, built):
             problems.append(f"tests/models/manifest.json: {model} go_tests {name} names {alternative}, which "
-                            f"no _test.go file of {package} that a linux/amd64 build compiles declares")
+                            f"no _test.go file of {package} that a {build} compiles declares")
         if in_ci:
-            for test, found in selections(pattern, declared[package]).items():
+            for test, found in selections(pattern, built).items():
                 model_selections.setdefault((package, test), []).extend(found)
 
     race = {label for label, test in rules.items() if test.race}
