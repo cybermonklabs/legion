@@ -16,41 +16,48 @@ export function controlRow(within: Locator | Page): Locator {
   return control(within, CONTROL.controlRow);
 }
 
-async function showColumn(panel: Locator, name: string, shown: boolean): Promise<void> {
-  const box = panel.getByRole("checkbox", { exact: true, name });
-  if ((await box.isChecked()) !== shown) await panel.getByText(name, { exact: true }).click();
-  await expect(box).toBeChecked({ checked: shown });
-}
-
 /** Show the actual Key and Status cells without a sticky title covering either one. */
 export async function showStatusColumns(page: Page) {
   const button = control(controlRow(page.getByTestId("main-content")), CONTROL.columnsMenu);
   await button.click();
   const panel = page.getByRole("dialog", { name: "Columns" });
+  const words = (name: string) => panel.getByText(name, { exact: true });
   const hidden: string[] = [];
   for (const box of await panel.getByRole("checkbox").all()) {
-    const name = await box.evaluate(input => input.closest("label")?.textContent?.trim());
+    const name = await box.evaluate((input) => input.closest("label")?.textContent?.trim());
     if (!name || name === "Key" || name === "Status" || !(await box.isChecked())) continue;
-    await showColumn(panel, name, false);
+    await words(name).click();
+    await expect(box).not.toBeChecked();
     hidden.push(name);
   }
   await page.keyboard.press("Escape");
   return async () => {
     await button.click();
-    for (const name of hidden) await showColumn(panel, name, true);
+    for (const name of hidden) {
+      await words(name).click();
+      await expect(panel.getByRole("checkbox", { name, exact: true })).toBeChecked();
+    }
     await page.keyboard.press("Escape");
   };
 }
 
 export async function revealStatusMark(mark: Locator) {
-  await mark.evaluate(node => node.scrollIntoView({ block: "center", inline: "end", behavior: "instant" }));
+  await mark.evaluate((node) =>
+    node.scrollIntoView({ block: "center", inline: "end", behavior: "instant" })
+  );
   await expect(mark).toBeInViewport({ ratio: 1 });
-  await expect.poll(() => mark.evaluate(node => {
-    const box = node.getBoundingClientRect();
-    const cell = node.closest("td");
-    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-    return cell !== null && cell === hit?.closest("td");
-  }), { message: "The issue status is covered by another column" }).toBe(true);
+  await expect
+    .poll(
+      () =>
+        mark.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const cell = node.closest("td");
+          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return cell !== null && cell === hit?.closest("td");
+        }),
+      { message: "The issue status is covered by another column" }
+    )
+    .toBe(true);
 }
 
 export function rowControls(within: Locator | Page): Locator {
