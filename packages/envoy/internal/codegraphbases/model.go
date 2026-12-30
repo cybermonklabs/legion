@@ -229,13 +229,16 @@ func ValidRepo(s string) bool {
 	return ValidateRepo(s) == nil
 }
 
+func isEngineStoreEntryHost(host string) bool {
+	return slices.Contains([]string{"marks-read", "marks-read.lock", "rebuild.lock", "build.lock"}, host)
+}
+
 // ValidateRepo checks a normalized origin before it can identify a repository in the store.
 func ValidateRepo(s string) error {
 	host, _, _ := strings.Cut(s, "/")
 	host = strings.ToLower(host)
-	if ValidEngineHash(host) || slices.Contains([]string{
+	if ValidEngineHash(host) || isEngineStoreEntryHost(host) || slices.Contains([]string{
 		"list", "grant-probe", "gc.lock", "shared.json", "sources.lock", pendingDeletions, engineLocksDirectory,
-		"marks-read", "marks-read.lock", "rebuild.lock", "build.lock",
 	}, host) {
 		return fmt.Errorf("reserved repository host %q", host)
 	}
