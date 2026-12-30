@@ -132,8 +132,8 @@ Dispatch's event log rows: every event of an issue, a document or a project, fro
 The rows hold what the outbox publishes: an unsubscribe request stored as `subscription.remove_requested` without `pending: true` is a `subscription.removed` here; one with `pending: true` has no row.
 A `subscription.removed` with `reported: true`, a session's report that it ended the subscription, never reaches the bus, so no row holds one.
 `legion_reader` reads them through `events.dispatch_events_public`.
-The input accepts both private issue forms only when the wrapper, payload project, issue, type and numeric event ID agree.
-Private dependency wakes use their canonical target subject and the same four-field payload their daemon consumes.
+The input accepts a private issue event only on the subject that names its project and then its issue, and only when the wrapper, payload project, issue, type and numeric event ID agree.
+Private dependency wakes use that subject of their target and the same four-field payload their daemon consumes.
 The private issue family is added to ClickHouse's existing durable in place; `dispatch_events_mv` changes its query without rewriting stored rows.
 The public views continue to require the project to be marked public.
 The table has no version column. Until a merge folds them, it can hold two rows of one event, and the merge keeps the later insert: INFRA-979 row 63's repair of 2026-12-26 wrote a later row for 271 hand-offs (see `events.issue_facts`' `waits_for`). So a statement that copies a row's columns out of this table reads it with `FINAL`; without `FINAL` it can copy the earlier row last.

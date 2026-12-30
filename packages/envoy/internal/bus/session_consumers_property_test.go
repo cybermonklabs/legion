@@ -139,10 +139,7 @@ func followFilters(session string, follows []string) []string {
 	forms := contracts.TopicForms(contracts.LegacyAgentSubject(session))
 	for _, follow := range follows {
 		for _, form := range contracts.TopicForms(follow) {
-			forms = append(forms, form)
-			if private, valid := contracts.PrivateDispatchIssueFilter(form); valid {
-				forms = append(forms, private)
-			}
+			forms = append(append(forms, form), contracts.PrivateDispatchIssueFilters(form)...)
 		}
 	}
 	return ReduceFilterSubjects(forms)
@@ -249,4 +246,80 @@ func TestAConsumersFiltersCoverItsFollowsReductionAndItsOwnSubjectsAlone(t *test
 			requireOwnFormsBesideTheFollows(t, subjects, set)
 		}
 	})
+}
+
+type issueEventSubjects struct {
+	private []string
+	public  [][]string
+}
+
+func propertyIssueEvents() []issueEventSubjects {
+	var events []issueEventSubjects
+	for _, issue := range []struct{ project, key string }{{"INFRA", "INFRA-1"}, {"INFRA", "INFRA-2"}, {"OTHER", "OTHER-1"}} {
+		for _, kind := range tokenSequences([]string{"comment", "created"}, 3) {
+			public := contracts.DispatchIssueSubject(issue.project, issue.key, kind)
+			events = append(events, issueEventSubjects{
+				private: strings.Split(contracts.PrivateSubject(issue.project, public), "."),
+				public:  splitAll([]string{public, contracts.LegacyDispatchIssueSubject(issue.key, kind)}),
+			})
+		}
+	}
+	return events
+}
+
+func tokenSequences(alphabet []string, most int) []string {
+	sequences, longest := slices.Clone(alphabet), alphabet
+	for range most - 1 {
+		var longer []string
+		for _, sequence := range longest {
+			for _, token := range alphabet {
+				longer = append(longer, sequence+"."+token)
+			}
+		}
+		sequences, longest = append(sequences, longer...), longer
+	}
+	return sequences
+}
+
+// TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPublicTwin compares each
+// follow of up to four tokens past the issue family, and each such follow with `>` after it, with
+// every event of three issues on the two subjects it has in a public project.
+func TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPublicTwin(t *testing.T) {
+	t.Parallel()
+	follows := []string{
+		"notifications.>",
+		"notifications.dispatch.>",
+		"notifications.dispatch.issue.>",
+		"*.dispatch.*.INFRA.>",
+		"notifications.*.issue.*.comment.created",
+	}
+	for _, rest := range tokenSequences([]string{"*", "INFRA", "OTHER", "INFRA-1", "comment", "created"}, 4) {
+		follows = append(follows, contracts.DispatchIssueTopicPrefix+rest, contracts.DispatchIssueTopicPrefix+rest+".>")
+	}
+	events := propertyIssueEvents()
+	taken := 0
+	for _, follow := range follows {
+		tokens := strings.Split(follow, ".")
+		filters := contracts.PrivateDispatchIssueFilters(follow)
+		private := splitAll(filters)
+		for _, event := range events {
+			want := slices.ContainsFunc(event.public, func(twin []string) bool { return matchesTokens(tokens, twin) })
+			if got := coveredBy(private, event.private); got != want {
+				t.Fatalf("the private filters %q of %s take %s: %t; the follow takes its public twin: %t", filters, follow, strings.Join(event.private, "."), got, want)
+			}
+			if want {
+				taken++
+			}
+		}
+		for i, a := range filters {
+			for j, b := range filters {
+				if i != j && SubjectContains(a, b) {
+					t.Fatalf("the private filters %q of %s hold %s, which %s contains", filters, follow, b, a)
+				}
+			}
+		}
+	}
+	if taken == 0 {
+		t.Fatal("control: no follow takes any event")
+	}
 }

@@ -28,8 +28,6 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
             AND match(issue_key, '^[A-Z][A-Z0-9]*-[0-9]+$')
             AND type != ''
             AND JSONExtractInt(event, 'id') = event_id
-            AND ((type != 'workflow.task.dependency_changed'
-                    AND subject = concat('private.', project, '.notifications.dispatch.issue.', issue_key, '.', type))
-                OR subject = concat('private.', project, '.notifications.dispatch.issue.', project, '.', issue_key, '.', type))))
+            AND subject = concat('private.', project, '.notifications.dispatch.issue.', project, '.', issue_key, '.', type)))
     AND JSONExtractString(body, 'source') = 'dispatch'
     AND event_id > 0;

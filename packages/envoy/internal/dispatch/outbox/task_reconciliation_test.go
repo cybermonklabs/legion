@@ -597,8 +597,8 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 			}
 			privateRecordDependencyWake(t, message.Subject, item)
 			sourceMessages := readPrivateRecordBarrier(t, sourceReader, sourceBarrier)
-			if len(sourceMessages) != 2 {
-				t.Fatalf("source reader received %d frames, want its ordinary source's two private forms", len(sourceMessages))
+			if len(sourceMessages) != 1 {
+				t.Fatalf("source reader received %d frames, want its ordinary source alone", len(sourceMessages))
 			}
 			for _, message := range sourceMessages {
 				if strings.HasSuffix(message.Subject, "."+report.TaskDependencyChangedEvent) || sourceEventID(t, recordEnvelope(t, message.Data)) != source.ID {

@@ -28,18 +28,18 @@ func TestPrivateIssueMigrationKeepsPublicRowsAndStoresOnlyMatchingPrivateFrames(
 		t.Fatal(err)
 	}
 	insertPrivateIssueRows(t, store,
-		privateIssueRow(t, 99102, "BB", "private.BB.notifications.dispatch.issue.BB-1.issue.updated", "issue.updated", 99102),
 		privateIssueRow(t, 99102, "BB", "private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated", "issue.updated", 99102),
 		privateIssueRow(t, 99103, "BB", "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed", "workflow.task.dependency_changed", 99103),
 		privateIssueRow(t, 99104, "BB", "private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated", "issue.updated", 99104),
 		privateIssueRow(t, 99105, "BB", "private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated", "issue.updated", 99106),
 		privateIssueRow(t, 99106, "BB", "private.BB.notifications.dispatch.issue.BB.BB-2.issue.updated", "issue.updated", 99106),
 		privateIssueRow(t, 99107, "BB", "private.BB.notifications.dispatch.issue.BB-1.workflow.task.dependency_changed", "workflow.task.dependency_changed", 99107),
+		privateIssueRow(t, 99108, "BB", "private.BB.notifications.dispatch.issue.BB-1.issue.updated", "issue.updated", 99108),
 	)
-	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT event_id FROM events.dispatch_events FINAL WHERE event_id BETWEEN 99101 AND 99107 ORDER BY event_id"); got != "99101\n99102\n99103" {
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT event_id FROM events.dispatch_events FINAL WHERE event_id BETWEEN 99101 AND 99108 ORDER BY event_id"); got != "99101\n99102\n99103" {
 		t.Fatalf("stored event identities = %q, want old public, matching private issue and target reconciliation only", got)
 	}
-	if got := store.Query(t, telemetrytest.Reader, "SELECT event_id FROM events.dispatch_events_public WHERE event_id BETWEEN 99101 AND 99107 ORDER BY event_id"); got != "99101" {
+	if got := store.Query(t, telemetrytest.Reader, "SELECT event_id FROM events.dispatch_events_public WHERE event_id BETWEEN 99101 AND 99108 ORDER BY event_id"); got != "99101" {
 		t.Fatalf("public reader received private event identity: %q", got)
 	}
 	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT toUnixTimestamp64Milli(issued_at), actor_kind, actor_id FROM events.dispatch_events FINAL WHERE event_id = 99103"); got != "1700000000000\t\t" {

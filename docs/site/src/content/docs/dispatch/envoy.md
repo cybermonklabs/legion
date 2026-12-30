@@ -372,9 +372,9 @@ notifications.dispatch.document.<PROJECT>.<slug>.<type>  a project document
 notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
 
-Dispatch publishes ordinary issue events, including events for documents owned by an issue, on both issue subjects.
-For a private project, both subjects start with `private.<PROJECT>.`, and neither has a public copy.
+For a public project, Dispatch publishes ordinary issue events, including events for documents owned by an issue, on both issue subjects.
 Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
+For a private project, it publishes each of these events once, on `private.<PROJECT>.notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`, with no public copy.
 The outbox requires stored project visibility before it publishes an issue event.
 It retries an event whose visibility it cannot read.
 

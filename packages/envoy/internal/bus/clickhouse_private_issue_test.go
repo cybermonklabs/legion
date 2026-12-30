@@ -66,7 +66,6 @@ func TestClickHousePrivateIssueMigrationPreservesTheDurableAndItsPendingMessages
 		t.Fatalf("filters = %v, want %v", after.Config.FilterSubjects, want)
 	}
 	for index, subject := range []string{
-		"private.BB.notifications.dispatch.issue.BB-1.comment.created",
 		"private.BB.notifications.dispatch.issue.BB.BB-1.comment.created",
 		"private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed",
 	} {
@@ -75,8 +74,8 @@ func TestClickHousePrivateIssueMigrationPreservesTheDurableAndItsPendingMessages
 			t.Fatal(err)
 		}
 	}
-	messages, err = subscription.Fetch(4, nats.Context(t.Context()))
-	if err != nil || len(messages) != 4 {
+	messages, err = subscription.Fetch(3, nats.Context(t.Context()))
+	if err != nil || len(messages) != 3 {
 		t.Fatalf("durable lost old pending or new private messages: %d, %v", len(messages), err)
 	}
 	for _, message := range messages {

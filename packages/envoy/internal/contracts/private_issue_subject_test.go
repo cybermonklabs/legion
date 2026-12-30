@@ -1,13 +1,19 @@
 package contracts
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestPrivateIssueSubjectsKeepTheirWrapperAndOwner(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ subject, project, issue, kind string }{
-		{"private.BB.notifications.dispatch.issue.BB-1.comment.created", "BB", "BB-1", "comment.created"},
+		{"private.BB.notifications.dispatch.issue.BB.BB-1.comment.created", "BB", "BB-1", "comment.created"},
 		{"private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed", "BB", "BB-1", TaskDependencyChangedEvent},
 		{"private.BB.notifications.dispatch.issue.BB.AA-1.issue.updated", "BB", "AA-1", "issue.updated"},
+		{"private.BB.notifications.dispatch.issue.BB-1.comment.created", "", "", ""},
+		{"private.BB.notifications.dispatch.issue.BB.comment.created", "", "", ""},
+		{"private.BB.notifications.dispatch.issue.BB.BB-1", "", "", ""},
 		{"private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated", "", "", ""},
 		{"private.*.notifications.dispatch.issue.BB.BB-1.issue.updated", "", "", ""},
 		{"private.BB.notifications.dispatch.issue.BB.BB-1.issue..updated", "", "", ""},
@@ -22,44 +28,74 @@ func TestPrivateIssueSubjectsKeepTheirWrapperAndOwner(t *testing.T) {
 	}
 }
 
-func TestPrivateIssueFiltersPreserveTheFollowedFamily(t *testing.T) {
+func TestATopicsPrivateIssueFiltersTakeItsEventsUnderTheirProjectAlone(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ topic, want string }{
-		{"notifications.>", "private.*.notifications.dispatch.issue.>"},
-		{"notifications.dispatch.>", "private.*.notifications.dispatch.issue.>"},
-		{"notifications.dispatch.issue.>", "private.*.notifications.dispatch.issue.>"},
-		{"notifications.dispatch.issue.BB.>", "private.BB.notifications.dispatch.issue.BB.>"},
-		{"notifications.dispatch.issue.BB.BB-1.>", "private.BB.notifications.dispatch.issue.BB.BB-1.>"},
-		{"notifications.dispatch.issue.BB-1.>", "private.*.notifications.dispatch.issue.BB-1.>"},
-		{"notifications.dispatch.issue.*.BB-1.workflow.task.dependency_changed", "private.*.notifications.dispatch.issue.*.BB-1.workflow.task.dependency_changed"},
-		{"notifications.dispatch.issue.BB.BB-1.issue.updated", "private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated"},
-		{"notifications.dispatch.record.>", ""},
-		{"private.BB.notifications.dispatch.issue.BB.>", ""},
-		{"notifications.dispatch.issue.BB.>.issue.updated", ""},
-		{"notifications.dispatch.issue.BB.BB-1.", ""},
-		{"notifications.dispatch.issue.BB.BB-1.issue.*updated", ""},
-	} {
-		got, valid := PrivateDispatchIssueFilter(row.topic)
-		if got != row.want || valid != (row.want != "") {
-			t.Errorf("private filter of %q = %q, %t; want %q", row.topic, got, valid, row.want)
-		}
-		if appended, ok := AppendPrivateDispatchIssueFilter([]byte("before "), row.topic); string(appended) != "before "+got || ok != valid {
-			t.Errorf("AppendPrivateDispatchIssueFilter after %q for %q = %q, %t; want PrivateDispatchIssueFilter's %q, %t", "before ", row.topic, appended, ok, got, valid)
-		}
-	}
-}
+	const every = "private.*.notifications.dispatch.issue.>"
+	for _, row := range []struct {
+		topic string
+		want  []string
+	}{
+		{"notifications.>", []string{every}},
+		{"notifications.dispatch.>", []string{every}},
+		{"notifications.dispatch.issue.>", []string{every}},
+		{"notifications.*.issue.BB.>", []string{"private.BB.notifications.dispatch.issue.BB.>"}},
 
-func TestAppendPrivateDispatchIssueFilterAppendsTheFilterOrNothing(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ topic, appended string }{
-		{"notifications.dispatch.issue.INFRA-12.>", "private.*.notifications.dispatch.issue.INFRA-12.>"},
-		{"notifications.dispatch.issue.INFRA.INFRA-12.>", "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.>"},
-		{"notifications.dispatch.issue.*.INFRA-12.>", "private.*.notifications.dispatch.issue.*.INFRA-12.>"},
-		{"notifications.>", "private.*.notifications.dispatch.issue.>"},
-		{"notifications.dispatch.issue.INFRA-12.", ""},
-		{"notifications.agent.ses_a", ""},
+		{"notifications.dispatch.issue.BB.>", []string{"private.BB.notifications.dispatch.issue.BB.>"}},
+		{"notifications.dispatch.issue.BB.*.>", []string{"private.BB.notifications.dispatch.issue.BB.*.>"}},
+		{"notifications.dispatch.issue.BB.*.comment.*", []string{"private.BB.notifications.dispatch.issue.BB.*.comment.*"}},
+		{"notifications.dispatch.issue.BB.BB-1.>", []string{"private.BB.notifications.dispatch.issue.BB.BB-1.>"}},
+		{"notifications.dispatch.issue.BB.BB-1.issue.updated", []string{"private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated"}},
+		{"notifications.dispatch.issue.BB.BB-1", nil},
+		{"notifications.dispatch.issue.BB.comment.created", nil},
+
+		{"notifications.dispatch.issue.BB-1.>", []string{"private.BB.notifications.dispatch.issue.BB.BB-1.>"}},
+		{"notifications.dispatch.issue.BB-1.issue.updated", []string{"private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated"}},
+		{"notifications.dispatch.issue.BB-1.*.created", []string{"private.BB.notifications.dispatch.issue.BB.BB-1.*.created"}},
+		{"notifications.dispatch.issue.BB-1", nil},
+
+		{"notifications.dispatch.issue.*", nil},
+		{"notifications.dispatch.issue.*.>", []string{"private.*.notifications.dispatch.issue.*.>"}},
+		{"notifications.dispatch.issue.*.*.>", []string{"private.*.notifications.dispatch.issue.*.*.>"}},
+		{"notifications.dispatch.issue.*.*", []string{"private.*.notifications.dispatch.issue.*.*.*"}},
+		{"notifications.dispatch.issue.*.BB-1.>", []string{"private.*.notifications.dispatch.issue.*.BB-1.>"}},
+		{"notifications.dispatch.issue.*.BB-1.workflow.task.dependency_changed", []string{"private.*.notifications.dispatch.issue.*.BB-1.workflow.task.dependency_changed"}},
+		{"notifications.dispatch.issue.*.comment.created", []string{"private.*.notifications.dispatch.issue.*.*.comment.created"}},
+		{"notifications.dispatch.issue.*.comment.>", []string{"private.*.notifications.dispatch.issue.*.*.comment.>"}},
+		{"notifications.dispatch.issue.*.*.comment.created", []string{
+			"private.*.notifications.dispatch.issue.*.*.comment.created",
+			"private.*.notifications.dispatch.issue.*.*.*.comment.created",
+		}},
+		{"notifications.dispatch.issue.*.*.created.>", []string{
+			"private.*.notifications.dispatch.issue.*.*.created.>",
+			"private.*.notifications.dispatch.issue.*.*.*.created.>",
+		}},
+		{"notifications.dispatch.issue.*.*.*", []string{
+			"private.*.notifications.dispatch.issue.*.*.*",
+			"private.*.notifications.dispatch.issue.*.*.*.*",
+		}},
+
+		{"notifications.agent.ses_a", nil},
+		{"notifications.dispatch.issue", nil},
+		{"notifications.dispatch.record.>", nil},
+		{"private.BB.notifications.dispatch.issue.BB.>", nil},
+		{"notifications.dispatch.issue.BB.>.issue.updated", nil},
+		{"notifications.dispatch.issue.BB.BB-1.", nil},
+		{"notifications.dispatch.issue.BB.BB-1.issue.*updated", nil},
 	} {
-		requireAppends(t, "AppendPrivateDispatchIssueFilter", AppendPrivateDispatchIssueFilter, row.topic, row.appended)
+		if got := PrivateDispatchIssueFilters(row.topic); !slices.Equal(got, row.want) {
+			t.Errorf("PrivateDispatchIssueFilters(%q) = %q, want %q", row.topic, got, row.want)
+		}
+		for _, room := range []int{0, 256} {
+			dst, ends := append(make([]byte, 0, len("before ")+room), "before "...), []int{len("before ")}
+			text, after := AppendPrivateDispatchIssueFilters(dst, ends, row.topic)
+			var appended []string
+			for index, end := range after[1:] {
+				appended = append(appended, string(text[after[index]:end]))
+			}
+			if !slices.Equal(appended, row.want) || string(text[:after[0]]) != "before " || len(text) != after[len(after)-1] {
+				t.Errorf("AppendPrivateDispatchIssueFilters after %q for %q with room for %d bytes = %q ending at %v, want %q after it", "before ", row.topic, room, text, after, row.want)
+			}
+		}
 	}
 }
 

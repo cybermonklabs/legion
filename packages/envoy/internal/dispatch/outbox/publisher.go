@@ -1694,10 +1694,10 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 }
 
 // eventDestinations lists item's destinations in the order they are recorded: its owner's
-// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
-// notifies and is not a targeted message - its owner's route, its claimant route, its primary
-// document's sessions and its author routes, then its follower routes, the agents and roles an
-// answer's text names and the previous claimant's notice. For a marked event those recipients are
+// topic (item.item.Topic) and, for an issue of a public project, the project-keyed form, then - for
+// an event that notifies and is not a targeted message - its owner's route, its claimant route, its
+// primary document's sessions and its author routes, then its follower routes, the agents and roles
+// an answer's text names and the previous claimant's notice. For a marked event those recipients are
 // the rows its write recorded, in their places, with no lookup of any of them (addRecipients). A
 // session a mention of the comment is on its way to, or reached, is listed all the same: its copy is
 // decided once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
@@ -2361,12 +2361,8 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 			return nil
 		}
 	}
-	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		canonical := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
-		if strings.HasPrefix(item.Topic, "private.") {
-			canonical = contracts.PrivateSubject(event.Project, canonical)
-		}
-		return []string{item.Topic, canonical}
+	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" && !strings.HasPrefix(item.Topic, contracts.PrivatePrefix) {
+		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
 }

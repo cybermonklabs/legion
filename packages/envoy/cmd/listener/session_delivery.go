@@ -1540,7 +1540,7 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 // a notice stored on the lane while it was away is not delivered to it (the loss of 2026-11-23).
 // A current daemon publishes controller notices to the controller's role topic instead, which
 // reaches the role's live holder as a forward on its agent subject. SessionConsumers filters on
-// every form of each subject the list names, an issue's private forms included, and on the
+// every form of each subject the list names, an issue's private form included, and on the
 // session's own per-session forms beside them (bus.SessionConsumerFilters). It drops a filter that
 // another contains and merges public filters that overlap in part, and keeps private ones apart.
 //

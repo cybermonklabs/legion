@@ -220,8 +220,8 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 		{name: "a Dispatch follow of every family of one project", topics: []string{everyFamily}, want: ownWith(everyFamily, "private.INFRA.notifications.dispatch.issue.INFRA.>")},
 		{name: "another session's literal form and Dispatch's form lane of one project", topics: []string{otherLiteral, formLane}, want: ownWith(formLane)},
 		{name: "disjoint Dispatch follows beside the own form", topics: []string{formLane, otherProject}, want: ownWith(formLane, otherProject, "private.OTHER.notifications.dispatch.issue.OTHER.*.>")},
-		{name: "one issue's every family beside its project's issue comments", topics: []string{oneIssue, issueComments}, want: ownWith(oneIssue, issueComments, "private.*.notifications.dispatch.issue.INFRA-1.*.>", "private.INFRA.notifications.dispatch.issue.INFRA.*.comment.>")},
-		{name: "one issue's every family alone", topics: []string{oneIssue}, want: ownWith(oneIssue, "private.*.notifications.dispatch.issue.INFRA-1.*.>")},
+		{name: "one issue's every family beside its project's issue comments", topics: []string{oneIssue, issueComments}, want: ownWith(oneIssue, issueComments, "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-1.*.>", "private.INFRA.notifications.dispatch.issue.INFRA.*.comment.>")},
+		{name: "one issue's every family alone", topics: []string{oneIssue}, want: ownWith(oneIssue, "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-1.*.>")},
 		{
 			name:   "every family's comments of a project beside two narrower issue comment follows",
 			topics: []string{everyComment, "notifications.dispatch.issue.INFRA.!.comment.>", "notifications.dispatch.issue.INFRA.*.comment.*"},

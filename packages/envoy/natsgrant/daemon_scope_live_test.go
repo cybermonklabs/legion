@@ -247,8 +247,8 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				publish(conn, subject, "")
 				refused(subject)
 			}
-			const privateIssue = "private.ACME.notifications.dispatch.issue.ACME-1.issue.updated"
-			const foreignIssue = "private.PEER.notifications.dispatch.issue.PEER-1.issue.updated"
+			const privateIssue = "private.ACME.notifications.dispatch.issue.ACME.ACME-1.issue.updated"
+			const foreignIssue = "private.PEER.notifications.dispatch.issue.PEER.PEER-1.issue.updated"
 			_, err = js.Publish(ctx, foreignIssue, []byte("foreign issue"))
 			require.NoError(t, err)
 			_, err = js.Publish(ctx, privateIssue, []byte("own issue"))

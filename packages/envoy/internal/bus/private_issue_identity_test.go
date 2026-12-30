@@ -11,7 +11,7 @@ import (
 func TestPrivateIssueMessageIdentityAgreesWithItsPublicFormAndFastBatch(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ topic, identity string }{
-		{"private.BB.notifications.dispatch.issue.BB-1.issue.updated", "notifications.dispatch.issue.BB-1.issue.updated"},
+		{"private.BB.notifications.dispatch.issue.BB-1.issue.updated", "private.BB.notifications.dispatch.issue.BB-1.issue.updated"},
 		{"private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated", "notifications.dispatch.issue.BB.BB-1.issue.updated"},
 		{"private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed", "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
 		{"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded"},

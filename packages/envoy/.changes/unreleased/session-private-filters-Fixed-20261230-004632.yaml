@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  A session that follows a Dispatch issue in a private project now receives that issue's
-  private events in both subject forms, whichever form its follow uses. These events still
+  A session that follows a Dispatch issue in a private project now receives each of that
+  issue's private events once, whichever subject form its follow uses. These events still
   do not wake a stopped session.
 time: 2026-12-30T00:46:32Z
 custom:

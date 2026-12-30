@@ -763,7 +763,7 @@ entries' deny; the protected families deny the barriers where the grant leaves E
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
 It also publishes `private.*.notifications.dispatch.record.>` for Legion records and `private.*.notifications.dispatch.issue.>` for ordinary issue events and dependency wakes.
 NATS cannot require a private wrapper's project token to equal the event subject's project token, so the outbox and readers enforce that equality.
-Both forms of an ordinary private issue event stay inside the private family.
+An ordinary private issue event has one subject, inside the private family.
 A dependency wake uses only its canonical target issue subject and follows the target project's visibility.
 It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
 resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record

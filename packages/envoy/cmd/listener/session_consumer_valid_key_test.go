@@ -20,20 +20,17 @@ func validKeyFilters(sessionID string) []string {
 		"notifications.envoy.notice.*." + sessionID,
 		"notifications.github._._.merge_state." + sessionID + ".>",
 	}
-	for issue := 1; issue <= 800; issue++ {
+	for issue := 1; issue <= 1600; issue++ {
 		project := "AA"
-		if issue > 400 {
+		if issue > 800 {
 			project = "INFRA"
 		}
 		key := fmt.Sprintf("%s-%d", project, issue)
-		for _, tail := range []string{"", ".>"} {
-			filters = append(filters,
-				"notifications.dispatch.issue."+key+tail,
-				"notifications.dispatch.issue."+project+"."+key+tail,
-				"private.*.notifications.dispatch.issue."+key+tail,
-				"private."+project+".notifications.dispatch.issue."+project+"."+key+tail,
-			)
-		}
+		filters = append(filters,
+			"notifications.dispatch.issue."+key+".>",
+			"notifications.dispatch.issue."+project+"."+key+".>",
+			"private."+project+".notifications.dispatch.issue."+project+"."+key+".>",
+		)
 	}
 	slices.Sort(filters)
 	return filters
@@ -46,8 +43,8 @@ func TestTheServerCreatesAConsumerOfTheLargestValidKeyFilterListInTime(t *testin
 	consumers := setupSessionConsumers(t, nil).consumers
 	ctx := testwait.Context(t)
 	want := validKeyFilters(sessionID)
-	if len(want) != 6406 {
-		t.Fatalf("the case built %d filters, want 6406", len(want))
+	if len(want) != 4806 {
+		t.Fatalf("the case built %d filters, want 4806", len(want))
 	}
 
 	started := time.Now()

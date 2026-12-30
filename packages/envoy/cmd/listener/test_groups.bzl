@@ -1253,7 +1253,7 @@ GROUPS = [
         "TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable",
         "TestPlainSendDistinguishesUnavailableConversationReceiver",
         "TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload",
-        "TestPrivateIssueFramesRequireTheirStoredProjectOnBothForms",
+        "TestPrivateIssueFramesRequireTheirStoredProjectOnTheProjectSubject",
         "TestPublishHandlerPreservesAllOptionalMessageFields",
         "TestPublishHandlerRefusesAnUncapturedNotificationTopicByName",
         "TestPublishHandler_DedupeKeySelection",

@@ -146,7 +146,7 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	}
 	publish(t, js, "notifications.dispatch.issue.ACME-1.issue.updated", []byte("the project's own issue"))
 	last := publish(t, js, "notifications.dispatch.issue.PEER-2.issue.updated", []byte("another project's public issue"))
-	publish(t, js, "private.PEER.notifications.dispatch.issue.PEER-3.issue.updated", []byte("another project's private issue"))
+	publish(t, js, "private.PEER.notifications.dispatch.issue.PEER.PEER-3.issue.updated", []byte("another project's private issue"))
 	publish(t, js, "notifications.github.acme.widget.pr.42", []byte("another family's message"))
 	if got, err := reads.lastStored(ctx, js, info); err != nil || got != last.Sequence {
 		t.Fatalf("the filter's last message = %d, %v; want %d: the later messages are on other filters", got, err, last.Sequence)

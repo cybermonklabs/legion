@@ -31,7 +31,6 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 		"notifications.envoy.brokerwake.ses_forms",
 		"notifications.envoy.notice.*.ses_forms",
 		"notifications.github._._.merge_state.ses_forms.>",
-		"private.*.notifications.dispatch.issue.INFRA-12.>",
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.>",
 	}
 	if !slices.Equal(info.Config.FilterSubjects, want) {
@@ -41,7 +40,8 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 	pull := pullSession(t, consumers, session)
 	publishStored(t, owner, contracts.LegacyAgentSubject("ses_other"), "another session's, old form")
 	publishStored(t, owner, contracts.AgentSubject("INFRA", "ses_other"), "another session's, new form")
-	publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA-13.comment.created", "another private issue")
+	publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-13.comment.created", "another private issue")
+	publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA-12.comment.created", "a private issue's event with no project before its key")
 	publishStored(t, owner, "private.INFRA.notifications.dispatch.record.INFRA.INFRA-12.plan.recorded", "a private record outside the followed issue family")
 	var delivered []uint64
 	for _, subject := range []string{
@@ -50,7 +50,6 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 		contracts.AgentSubject(contracts.NoProject, session),
 		"notifications.dispatch.issue.INFRA-12.comment.created",
 		contracts.DispatchIssueSubject("INFRA", "INFRA-12", "comment.created"),
-		"private.INFRA.notifications.dispatch.issue.INFRA-12.comment.created",
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
 	} {
 		delivered = append(delivered, publishStored(t, owner, subject, subject))
@@ -87,7 +86,6 @@ func TestANewFormTopicTakesTheOldFormToo(t *testing.T) {
 		"notifications.envoy.brokerwake.ses_new_form",
 		"notifications.envoy.notice.*.ses_new_form",
 		"notifications.github._._.merge_state.ses_new_form.>",
-		"private.*.notifications.dispatch.issue.INFRA-12.>",
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.>",
 	}
 	if !slices.Equal(info.Config.FilterSubjects, want) {
@@ -100,10 +98,7 @@ func TestANewFormTopicTakesTheOldFormToo(t *testing.T) {
 	if msg := next(t, pull); msg.StreamSeq != private {
 		t.Fatalf("delivered %d on %s, want the private wake %d", msg.StreamSeq, msg.Subject, private)
 	}
-	privateOld := publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA-12.issue.updated", "private old form")
-	if msg := next(t, pull); msg.StreamSeq != privateOld {
-		t.Fatalf("delivered %d on %s, want the private old form's %d", msg.StreamSeq, msg.Subject, privateOld)
-	}
+	publishStored(t, owner, "private.INFRA.notifications.dispatch.issue.INFRA-12.issue.updated", "a private issue's event with no project before its key")
 	old := publishStored(t, owner, "notifications.dispatch.issue.INFRA-12.issue.updated", "old form")
 	if msg := next(t, pull); msg.StreamSeq != old {
 		t.Fatalf("delivered %d on %s, want the old form's %d", msg.StreamSeq, msg.Subject, old)
@@ -113,7 +108,7 @@ func TestANewFormTopicTakesTheOldFormToo(t *testing.T) {
 		t.Fatalf("delivered %d on %s, want the old own subject's %d", msg.StreamSeq, msg.Subject, own)
 	}
 	requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
-	requireDeliveredOnce(t, consumers, session, 5)
+	requireDeliveredOnce(t, consumers, session, 4)
 }
 
 func TestAConsumerStartsAtTheFirstMessageOfItsOwnAgentSubjectInEitherForm(t *testing.T) {
@@ -143,7 +138,6 @@ func TestAWildcardProjectIssueTopicKeepsItsOneFilter(t *testing.T) {
 	want := []string{
 		"notifications.dispatch.issue.INFRA-12.>",
 		"notifications.dispatch.issue.INFRA.INFRA-12.>",
-		"private.*.notifications.dispatch.issue.INFRA-12.>",
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.>",
 	}
 	for _, follows := range [][]string{
@@ -171,7 +165,6 @@ func TestFollowsWhosePrivateFormsOverlapInPartKeepThemApart(t *testing.T) {
 		want := []ReducedSessionFilter{
 			{Subject: "notifications.dispatch.issue.>", Fed: follows},
 			{Subject: "private.*.notifications.dispatch.issue.*.INFRA-12.*.created", Fed: []string{createdOnAnIssueFollow}},
-			{Subject: "private.*.notifications.dispatch.issue.INFRA-12.comment.>", Fed: []string{commentsOfAnIssueFollow}},
 			{Subject: "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.>", Fed: []string{commentsOfAnIssueFollow}},
 		}
 		if got := SessionConsumerReduction(nil, follows); !equalReductions(got, want) {
@@ -209,6 +202,7 @@ func TestAPrivateEventTwoFiltersTakeIsDeliveredOnce(t *testing.T) {
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.issue.updated",
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-13.comment.created",
 		"private.OTHER.notifications.dispatch.issue.OTHER.OTHER-1.issue.created",
+		"private.INFRA.notifications.dispatch.issue.INFRA-12.comment.edited",
 		"private.INFRA.notifications.dispatch.record.INFRA.INFRA-12.plan.recorded",
 		contracts.LegacyAgentSubject("ses_other"),
 	} {
@@ -219,7 +213,6 @@ func TestAPrivateEventTwoFiltersTakeIsDeliveredOnce(t *testing.T) {
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.edited",
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.issue.created",
 		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
-		"private.INFRA.notifications.dispatch.issue.INFRA-12.comment.edited",
 	} {
 		delivered = append(delivered, publishStored(t, owner, subject, subject))
 	}

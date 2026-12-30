@@ -160,7 +160,11 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 				testwait.Receive(t, "publisher service to stop", ended)
 			}()
 			testwait.Receive(t, "publisher to finish its first scan with the lock still held", waiting)
-			if got := readDelivery(unrelated.ID); got.publishedAt == nil || len(got.destinations) != 2 {
+			copies := 2
+			if row.visibility == model.ProjectPrivate {
+				copies = 1
+			}
+			if got := readDelivery(unrelated.ID); got.publishedAt == nil || len(got.destinations) != copies {
 				t.Fatalf("unrelated owner did not publish and record before release: %+v", got)
 			}
 			sourceRow := readDelivery(source.ID)
