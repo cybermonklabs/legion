@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type issueDesignGates struct {
@@ -96,7 +97,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 
 func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]core.IssueDesignGate, error) {
 	return designGatesOf(published, func(field string, values ...string) {
-		core.WarnOfALoneCR(r, field, values...)
+		apiform.WarnLoneCR(r.Context(), field, values...)
 	})
 }
 
