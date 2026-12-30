@@ -117,6 +117,9 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
+An incomplete observation is read again after 1, 2, 4, 8 and then each 15 minutes (`pull_request_window_facts.readiness_retry_at`), since GitHub computes its answer in its own time.
+An event of its pull request ends that wait, and so does a new base for a member of a staging that lands.
+The repair reads at most once a minute, so an event can wait for the next whole minute before its pull request is read.
 
 ### The `merge-window` check run
 

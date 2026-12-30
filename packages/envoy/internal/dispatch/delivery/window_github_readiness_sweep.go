@@ -383,8 +383,11 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 		observations = append(observations, windowReadinessSubject{pull: *p, started: started})
 	}
 	uncovered, err := r.storeReadinessSubjects(ctx, repo, observations, cost)
+	if err != nil {
+		return nil, err
+	}
 	maps.Copy(missing, uncovered)
-	return missing, err
+	return missing, r.recordReadinessWaits(ctx, repo.full, numbers, missing, started)
 }
 
 func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) (map[int]error, error) {

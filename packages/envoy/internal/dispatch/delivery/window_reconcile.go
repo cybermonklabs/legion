@@ -224,12 +224,14 @@ const (
 
 // Run runs the reconcile until ctx ends. The ordinary repair passes and refreshes share one
 // woken loop (duty.RunWoken) and one lease. A nonzero interval, which only a test sets (the
-// server's DISPATCH_TEST_LEASE_INTERVAL), sets both the repair-pass period and the minimum attempt
-// gap on that loop, but no bound of a pass. Zero uses WindowReconcileInterval for the period and
-// windowWakeGap for the gap: attempts on that loop start at least the gap apart. The schedule and
-// retries use the reconcile's clock. The lease is duty.ExclusiveFenced's, and each write of a pass
-// or a refresh is fenced by its generation (duty.BeginFenced), so a holder that lost the lease
-// writes nothing once a later holder has taken it.
+// server's DISPATCH_TEST_LEASE_INTERVAL), sets the repair-pass period, the minimum attempt gap on
+// that loop and the period of the readiness repair, but no bound of a pass. Zero uses
+// WindowReconcileInterval for the period, windowWakeGap for the gap and
+// windowReadinessRepairInterval for the readiness repair: attempts on that loop start at least the
+// gap apart. The schedule and retries use the reconcile's clock. The lease is
+// duty.ExclusiveFenced's, and each write of a pass or a refresh is fenced by its generation
+// (duty.BeginFenced), so a holder that lost the lease writes nothing once a later holder has taken
+// it.
 //
 //   - A Repair at start and every interval after, under duty.ExclusiveFenced with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
@@ -258,23 +260,26 @@ const (
 //     later, even without a wake. A repair pass due sooner takes precedence.
 //   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
 //     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
-//     subjects without waiting for the ordinary census and never advances the coverage clock.
+//     subjects without waiting for the ordinary census and never advances the coverage clock. It
+//     reads at most once a minute, and nothing where nothing is owed. A subject whose read is
+//     incomplete waits 1, 2, 4, 8 and then 15 minutes for the next one. An event of its pull request
+//     ends the wait, as a new base does for a member of a staging that lands.
 //   - With readiness enabled, runGitHubReadinessSweep uses sweepLeases on its own schedule.
 //     Only a complete sweep advances repository coverage.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
 	}
-	gap := interval
+	gap, readinessPeriod := interval, interval
 	if interval == 0 {
-		interval, gap = WindowReconcileInterval, windowWakeGap
+		interval, gap, readinessPeriod = WindowReconcileInterval, windowWakeGap, windowReadinessRepairInterval
 	}
 	if len(r.readiness) != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
 		if r.events != nil && wake != nil {
-			wake = r.splitReadinessWake(ctx, repairLeases, wake)
+			wake = r.splitReadinessWake(ctx, repairLeases, wake, readinessPeriod)
 		}
 		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 	}
@@ -794,6 +799,13 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			complete, queue.started, unknown, queue.private).Scan(&changed)
 		return changed, err
 	})
+	if err != nil || queue.base == prior {
+		return whole, err
+	}
+	stage = "end the readiness waits of the old base"
+	_, err = duty.ExecFenced(ctx, r.pool, `
+		update pull_request_window_facts f set readiness_retries = 0, readiness_retry_at = null
+		from (`+windowReadinessLandingMembers+`) l where f.repo = $1 and f.number = l.number and f.readiness_retries > 0`, full)
 	return whole, err
 }
 

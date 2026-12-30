@@ -432,14 +432,14 @@ func TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
 	release := holdWindowLeaseElsewhere(t, r, windowReadinessRepairLease)
 	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
-		r.splitReadinessWake(ctx, leases, make(chan struct{}))
+		r.splitReadinessWake(ctx, leases, make(chan struct{}), windowReadinessRepairInterval)
 	})
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessRepairLease)
 	if !owed() {
 		t.Fatal("the invalidated observation was read again while the sibling held the repair's lease")
 	}
 	release()
-	retry := windowTestStart.Add(windowWakeGap)
+	retry := windowTestStart.Add(windowReadinessRepairInterval)
 	clock.AwaitArmedAt(t, "the repair's next try", retry)
 	clock.Set(retry)
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessRepairLease)

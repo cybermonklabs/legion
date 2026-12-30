@@ -107,7 +107,7 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+	if err := r.refreshGitHubReadiness(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	require("targeted repair", repositoryID+1, pullID+1)
@@ -1024,7 +1024,7 @@ func TestGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt(t *testing.T) {
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
 		t.Fatalf("late read restored the old review: %v", got)
 	}
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+	if err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "APPROVED" {
@@ -1216,7 +1216,7 @@ func TestGitHubReadinessDoesNotReplaceMergeabilityRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireSameDebt("after readiness invalidation")
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+	if err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
 	got := readGitHubReadinessTest(t, r)
@@ -1246,7 +1246,7 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+	if err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "APPROVED" {
@@ -1446,17 +1446,17 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
 		select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1,$2::integer) n on conflict do nothing`,
-		repo, windowRepairReads+1); err != nil {
+		repo, windowReadinessRepairReads+1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_invalidated_at)
 		select $1, n, 'head-' || n, jsonb_build_object('head','head-' || n,'read_at',now() - interval '1 minute'), now()
 		from generate_series(1,$2::integer) n on conflict (repo, number) do update
 		set github_readiness=excluded.github_readiness, github_readiness_invalidated_at=excluded.github_readiness_invalidated_at`,
-		repo, windowRepairReads+1); err != nil {
+		repo, windowReadinessRepairReads+1); err != nil {
 		t.Fatal(err)
 	}
-	for n := 1; n <= windowRepairReads+1; n++ {
+	for n := 1; n <= windowReadinessRepairReads+1; n++ {
 		fake.direct[n] = pull(n, "base-2")
 	}
 	fake.direct[member] = pull(member, "base-2")
@@ -1466,7 +1466,7 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	if _, err := in.route(ctx, nil, push); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+	if err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var base string

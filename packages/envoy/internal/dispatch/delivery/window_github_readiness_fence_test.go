@@ -239,7 +239,8 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 					got["rules"], got["head_checks"], err)
 			}
 			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-new", "QUEUED", "", 123)
-			if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+			passReadinessTime(t, r, time.Minute)
+			if err := r.refreshGitHubReadiness(ctx); err != nil {
 				t.Fatal(err)
 			}
 			checks, _ := readGitHubReadinessTest(t, r)["head_checks"].(map[string]any)
@@ -683,7 +684,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if !tc.mask {
 				return
 			}
-			if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
+			if err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
 				t.Fatalf("GitHub's old successful run restored readiness after the new run started: %v", err)
 			}
 			join()
@@ -730,7 +731,7 @@ func TestReadinessFenceSkipsCheckTrafficOnNonCandidates(t *testing.T) {
 			repairReads++
 		}
 	}
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+	if err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var invalidated *time.Time
@@ -781,7 +782,7 @@ func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *test
 			t.Error("checks under unread rules scheduled a repair")
 		}
 	}
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+	if err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
 	fake.readinessQueryTime = nil
