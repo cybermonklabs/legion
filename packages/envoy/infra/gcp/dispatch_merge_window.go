@@ -54,8 +54,6 @@ func refuseDispatchVerificationRepos(entries, windowRepos []string) error {
 	return nil
 }
 
-// refuseDispatchVerificationAppIds refuses each verificationAppIds item that Dispatch's startup
-// would refuse, with the same parser (contracts.ParseVerificationAppIDs), naming the item.
 func refuseDispatchVerificationAppIds(ids []string) error {
 	for i, id := range ids {
 		if strings.TrimSpace(id) == "" || strings.Contains(id, ",") {

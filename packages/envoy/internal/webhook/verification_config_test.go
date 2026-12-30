@@ -7,7 +7,7 @@ import (
 )
 
 // The listener reads ENVOY_VERIFICATION_APP_ID into GitHubWebhook.VerificationAppIDs, in order, and
-// refuses a malformed entry naming the setting (INFRA-4843 t-v-record-mark).
+// refuses a malformed entry naming the setting.
 func TestTheConfigReadsTheVerificationApps(t *testing.T) {
 	for _, row := range []struct {
 		name, value string

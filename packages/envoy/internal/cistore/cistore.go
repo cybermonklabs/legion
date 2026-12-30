@@ -2036,10 +2036,6 @@ func (st *State) keepRun(key string, run Check) (bool, Decision) {
 	return true, DecisionTransition
 }
 
-// reconcileAppRuns keeps the record's runs of name by App (State.ChecksByApp). For a check that
-// Dispatch posts itself (ownCheck), no run of an App its rule names and no marked run is kept
-// there, since each is the name's own; for any other name, each App's newest run but the newest
-// run's own App is kept (reconcileLegacyApps).
 func (s *Store) reconcileAppRuns(st *State, name string, before Check) bool {
 	rule, found := s.ownCheckOf(name)
 	if !found {
@@ -2048,8 +2044,6 @@ func (s *Store) reconcileAppRuns(st *State, name string, before Check) bool {
 	return st.reconcileOwnAppRuns(name, before, rule.apps)
 }
 
-// reconcileOwnAppRuns keeps the runs by App of name, a check that Dispatch posts itself: it keeps
-// no run of apps, of the newest run's App or of the newest run's id, and no marked run.
 func (st *State) reconcileOwnAppRuns(name string, before Check, apps []string) bool {
 	ownApp := func(app string) bool { return slices.Contains(apps, app) }
 	primary := st.Checks[name]
