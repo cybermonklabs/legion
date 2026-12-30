@@ -18,9 +18,10 @@ can fail on a test a few seconds before its budget.
 A re-run still builds when the time may have gone to a failure outside the build: ci_bazel_exit keeps
 the status of a command that ended with one of Bazel's codes for such a failure, GitHub says that the
 runner was shutting down, or, before the budget ran out, a line reports a remote service failure,
-Bazel's server dying or a full disk. The step's last line about the budget is timeout's, which
-ci-build-and-test.sh prints after Bazel has exited, or its own budget line; what follows it, such as
-the failed-target recorder's errors, is not Bazel's, and no line that a test prints can come after it.
+Bazel's server dying or a full disk. In a step that exited 124, the last line about the budget is
+timeout's, which ci-build-and-test.sh prints after Bazel has exited, or its own budget line; what
+follows it, such as the failed-target recorder's errors, is not Bazel's, and no line that a test prints
+can come after it. GitHub's timeout comes with no such line, so then every line counts.
 A failed test's own output, which Bazel copies between its "Test output for" line and a line of 80 "=",
 is not Bazel's; when Bazel stopped before it closed that output, the lines after its start count. So a
 test's text can make a re-run build, but it cannot make a step that did not run out of time look
@@ -52,7 +53,8 @@ INFRA_LINE = re.compile(r"^(?:WARNING|ERROR): .*(?:Remote Cache:|remote executio
                         r"|Found transient remote cache error|do not exist remotely|(?<!\S)(?:"
                         r"UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED|UNAUTHENTICATED|PERMISSION_DENIED):(?:\s|$))"
                         r"|^Server terminated abruptly|No space left on device")
-# The lines that ci-build-and-test.sh prints after the budget ended a Bazel command: timeout's, then for a build its own.
+# The lines that ci-build-and-test.sh prints after the budget ended a Bazel command: timeout's, then its own, except
+# after tests that the budget stopped.
 BUDGET_ENDED = re.compile(r"timeout: sending signal \w+ to command .bash.|##\[error\]Bazel build budget expired .*")
 # GitHub's line when the runner stops a step because the runner itself is shutting down.
 SHUTDOWN = re.compile(r"##\[error\]The runner has received a shutdown signal\b.*")
@@ -103,11 +105,19 @@ def ending(log, seconds=None):
     output = bazels(lines[header:])
     if any(SHUTDOWN.fullmatch(line) for line in output):
         return Ending(False, "the runner was shutting down")
-    end = max((index for index, line in enumerate(output) if BUDGET_ENDED.fullmatch(line)), default=len(output))
-    failure = next((line for line in output[:end] if INFRA_LINE.search(line)), None)
+    failure = next((line for line in before_the_stop(output, closing) if INFRA_LINE.search(line)), None)
     if failure:
         return Ending(False, f'its log shows a failure outside the build: "{failure[:200]}"')
     return Ending(True, how)
+
+
+def before_the_stop(output, closing):
+    """Bazel's lines from before the budget stopped it. After exit 124, ci-build-and-test.sh printed its last budget
+    line once Bazel had exited. GitHub's timeout comes with no such line, and a test's output can print one."""
+    if not any(map(CLOSED.fullmatch, closing)):
+        return output
+    ends = [index for index, line in enumerate(output) if BUDGET_ENDED.fullmatch(line)]
+    return output[:ends[-1]] if ends else output
 
 
 def bazels(lines):

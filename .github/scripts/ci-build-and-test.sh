@@ -12,6 +12,7 @@ ci_bazel_prepare() {
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
   ci_bazel_started=$SECONDS
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
+  ci_bazel_expired='' ci_bazel_outside=''
 }
 
 ci_bazel_said() {
@@ -40,14 +41,16 @@ ci_bazel_run() {
     if [[ $status == 124 ]] ||
       { [[ $status == 137 && ${ended[1]} != 0 ]] && (( SECONDS >= ci_bazel_deadline + grace )); }; then
       expired=1
-      : > "$state/$command.expired" || return
+      # The step still exits 124, and record_phase reads a 124 as an expiry, when this marker cannot be written.
+      : > "$state/$command.expired" || :
     fi
   else
     status=124 expired=1
-    # Not "$command.expired", which record_phase reads as a command that ran until the budget ended.
-    : > "$state/budget.expired" || return
   fi
-  if [[ -n $expired && $command != test ]]; then
+  if [[ -n $expired ]]; then ci_bazel_expired=1; fi
+  case $status in 3[2346789] | 45) ci_bazel_outside=1 ;; esac
+  # A command that the budget gave no time also gets this line, so a budget line follows all of Bazel's in every expiry.
+  if [[ -n $expired ]] && { [[ $command != test ]] || (( remaining <= 0 )); }; then
     judged='with no tests judged'
     if [[ -e "$state/test.exit" ]]; then judged='after the tests had ended'; fi
     printf '::error::Bazel build budget expired %s (budget: %s s, elapsed: %s s).\n' \
@@ -59,10 +62,10 @@ ci_bazel_run() {
 
 # ci_bazel_exit ends the step with 124 when the budget ended a Bazel command or left one no time, since
 # ci-rerun-gate.py stops a re-run of a step that exits 124. When a command ended with one of Bazel's codes for a
-# failure outside the build (bazel.build/run/scripts#exit-codes), or the budget did not end, the step keeps the
-# status given, and a re-run builds.
+# failure outside the build (the infrastructure failures of its ExitCode.java), or the budget did not end, the step keeps
+# the status given, and a re-run builds. It reads what ci_bazel_run noted in this shell, not a file that can be lost.
 ci_bazel_exit() {
-  if compgen -G "$state/*.expired" > /dev/null && ! grep -D skip -qsxE '3[346789]|45' "$state"/*.exit; then exit 124; fi
+  if [[ -n $ci_bazel_expired && -z $ci_bazel_outside ]]; then exit 124; fi
   exit "$1"
 }
 
@@ -86,7 +89,7 @@ record_phase() {
   elif phase_started "$phase" || [[ -s "$state/command" && $(<"$state/command") == "$phase" ]]; then
     termination=interrupted
   fi
-  if [[ -e "$state/$phase.expired" ]]; then termination=timed_out; fi
+  if [[ -e "$state/$phase.expired" || $status == 124 ]]; then termination=timed_out; fi
   if [[ $termination != not_started ]]; then args+=(--command "$command" --phase "$phase"); fi
   if [[ $termination == timed_out || $termination == interrupted ]] && [[ -s "$state/$events.size" ]]; then
     args+=(--stopped-at "$(<"$state/$events.size")")

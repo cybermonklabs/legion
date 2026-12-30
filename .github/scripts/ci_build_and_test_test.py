@@ -93,9 +93,11 @@ def cut(path, lines):
 
 
 def unwritten_files_left_empty(before=""):
+    """A write to a link to /dev/full leaves an empty file, as on a full disk. A link into an absent directory stays,
+    as a file that could not be made."""
     return ('bazel() { ci_bazel_run "$@"; }',
             'bazel() { ' + before + 'ci_bazel_run "$@"; local status=$?; for path in "$state"/*; do '
-            'if [[ -L $path ]]; then rm -- "$path"; : > "$path"; fi; done; return "$status"; }')
+            'if [[ -L $path && -e $path ]]; then rm -- "$path"; : > "$path"; fi; done; return "$status"; }')
 
 
 def budget(ran):
@@ -694,6 +696,19 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), {
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_marker_that_cannot_be_made_keeps_the_timeout_and_starts_no_later_command(self):
+        # test.exit holds the stand-in's 124, and test.expired is a link into an absent directory.
+        dangling = 'mkdir -p "$state" && ln -sfn "$RUNNER_TEMP/absent/test.expired" "$state/test.expired"; '
+        for route in ("pull_request", "required", "larger"):
+            with self.subTest(route):
+                given = dict(LEGION_PACKAGE_TESTS=route) if route != "pull_request" else {}
+                runner, ran = self.build_and_test(f"unmade marker, {route}", before=dangling, BAZEL_EXIT_test="124", **given)
+                self.assertEqual(ran.returncode, 124, ran.stderr)
+                self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
+                self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
+                self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
+                self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", 124))
 
     def test_required_workspace_guard_uses_the_ordinary_small_test_report(self):
         for status, records, failures in (

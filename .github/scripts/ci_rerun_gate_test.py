@@ -140,6 +140,10 @@ PRINTED_EVIDENCE_THEN_KILLED = step_log(137, *TEST_OUTPUT, "[12,345 / 40,000] Go
 UNCLOSED_TEST_TERM_AT_BUDGET = step_log(3, PROGRESS, FRAME_START, TERM, "--- FAIL: TestBudget (0.01s)")
 # A test's own line of 80 "=" ends the output early, so its next lines read as Bazel's.
 FULL_SEPARATOR_THEN_BUDGET_LINES = step_log(3, FRAME_START, FRAME_END, TERM, AFTER_TESTS, FRAME_END, ONE_FAILED, SUMMARY)
+# Review round 7: GitHub's timeout after a test's own line of 80 "=" and its TERM line, then Bazel's remote failure.
+# GitHub's timeout comes with no budget line of the step's script, so the test's line cannot hide the failure.
+TIMED_OUT_AFTER_A_PRINTED_TERM = step_log(None, PROGRESS, FRAME_START, FRAME_END, TERM, FRAME_END, REMOTE, closing=[
+    "##[error]The action 'Build and test' has timed out after 60 minutes.", CANCELED])
 
 
 def once(log, seconds):
@@ -161,10 +165,14 @@ CASES = {
     "the runner's exit 124 after a printed exit 3 line": (*once(PRINTED_EXIT_BEFORE_A_REAL_124, 3591), True),
     "an expiry before a stopped re-run": ([job(1, 1, "failure", 3591), job(2, 2, "skipped"), this_job(3)], 3,
                                           {1: TESTS_EXPIRED}, True),
+    "a flake after an expiry": ([job(1, 1, "failure", 3591), job(2, 2, "failure", 1192), this_job(3)], 3,
+                                {1: TESTS_EXPIRED, 2: SHORT_FLAKE}, False),
     "a part that expired": ([job(1, 1, "failure", 3591, name="package-part (layout)"),
                              job(2, 1, "failure", 3581, name="package-part (web)"),
                              this_job(2, name="package-part (layout)")], 2, {1: TESTS_EXPIRED, 2: LONG_TEST_FAILURE}, True),
     "a test's TERM line, then Bazel's remote failure": (*once(TEST_TERM_THEN_REMOTE, 3591), False),
+    "GitHub's step timeout after a test's TERM line, then Bazel's remote failure":
+        (*once(TIMED_OUT_AFTER_A_PRINTED_TERM, 3600), False),
     "exit 137 after timeout sent KILL, before ci_bazel_exit": (*once(KILLED_BEFORE_CI_BAZEL_EXIT, 3595), False),
     "exit 3 when the build ran out of time, before ci_bazel_exit": (*once(BUILD_EXPIRED_BEFORE_CI_BAZEL_EXIT, 3592), False),
     "GitHub's step timeout before the budget ran out": (*once(STEP_TIMED_OUT, 3000), False),
@@ -277,11 +285,18 @@ def infrastructure_before_the_first_budget_line(log, seconds):
     return gate.Ending(True, "no infrastructure line before the first budget line")
 
 
+def up_to_the_last_budget_line(output, closing):
+    """Bazel's lines up to the last budget line, also after GitHub's timeout, as review round 7 found them."""
+    ends = [index for index, line in enumerate(output) if gate.BUDGET_ENDED.fullmatch(line)]
+    return output[:ends[-1]] if ends else output
+
+
 TEST_TERM_AT_BUDGET = {"a failed test that printed the evidence, at the budget",
                        "a test's TERM line in an unclosed output, at the budget",
                        "budget lines after a test's own line of 80 \"=\", at the budget"}
 OLDER_EXPIRIES = {"exit 137 after timeout sent KILL, before ci_bazel_exit",
                   "exit 3 when the build ran out of time, before ci_bazel_exit"}
+PRINTED_TERM_THEN_TIMED_OUT = "GitHub's step timeout after a test's TERM line, then Bazel's remote failure"
 # The rules this gate replaces or could drift to, and the cases each gets wrong.
 CONTROLS = {
     "re-run every failure (the rule before this gate)": (rule(lambda log, seconds: False), STOPS),
@@ -292,7 +307,8 @@ CONTROLS = {
         rule(lambda log, seconds: seconds >= 3500),
         OLDER_EXPIRIES | TEST_TERM_AT_BUDGET | {
             "a test's TERM line, then Bazel's remote failure", "a 3,581 s failure with exit 3", "a part beside an expired part",
-            "another action's timed-out line before exit 3", "a printed exit 124 line before the runner's exit 3"}),
+            "another action's timed-out line before exit 3", "a printed exit 124 line before the runner's exit 3",
+            PRINTED_TERM_THEN_TIMED_OUT}),
     "the step's own exit 124 or 137 is an expiry": (
         rule(lambda log, seconds: exits(log)[-1:] in ([124], [137])),
         {"a test's TERM line, then Bazel's remote failure", "exit 137 after timeout sent KILL, before ci_bazel_exit",
@@ -306,18 +322,22 @@ CONTROLS = {
         rule(budget_lines_at_the_budget),
         OLDER_EXPIRIES | TEST_TERM_AT_BUDGET - {"a failed test that printed the evidence, at the budget"} | {
             "a test's TERM line, then Bazel's remote failure", "exit 124 from an older ci-build-and-test.sh",
-            "GitHub's step timeout", "the runner's exit 124 after a printed exit 3 line"}),
+            "GitHub's step timeout", "the runner's exit 124 after a printed exit 3 line", PRINTED_TERM_THEN_TIMED_OUT}),
     "GitHub's step timeout whatever the step's duration": (
         lambda log, seconds: gate.ending(log, 10 ** 6), {"GitHub's step timeout before the budget ran out"}),
     "a timed-out line just before the end": (
-        last_timed_out, {"another action's timed-out line before exit 3", "GitHub's step timeout before the budget ran out"}),
+        last_timed_out, {"another action's timed-out line before exit 3", "GitHub's step timeout before the budget ran out",
+                         PRINTED_TERM_THEN_TIMED_OUT}),
     "a test's output read as Bazel's": (gate_with(bazels=list), {"a remote failure in a test's own output"}),
     "no line of a test's output, closed or not": (
         gate_with(bazels=lambda lines: list(skip_every_test_output(lines))),
         {"a test's TERM line, then Bazel's remote failure"}),
     "an infrastructure line after the budget ran out": (infrastructure_anywhere, {"a full disk after the budget ran out"}),
     "an infrastructure line only before the first budget line": (
-        infrastructure_before_the_first_budget_line, {"a test's TERM line, then Bazel's remote failure"}),
+        infrastructure_before_the_first_budget_line,
+        {"a test's TERM line, then Bazel's remote failure", PRINTED_TERM_THEN_TIMED_OUT}),
+    "the last budget line bounds the lines read after GitHub's timeout too": (
+        gate_with(before_the_stop=up_to_the_last_budget_line), {PRINTED_TERM_THEN_TIMED_OUT}),
 }
 
 
@@ -509,16 +529,33 @@ class EvidenceTest(harness.LocalBuildStep):
         self.assertTrue(gate.ending(log, seconds).expired, ran.stderr)
 
     def test_an_earlier_failure_outside_the_build_keeps_its_exit_and_lets_the_re_run_build(self):
-        # Bazel's codes for a failure outside the build, and three that are not.
-        codes = {33: True, 34: True, 36: True, 37: True, 38: True, 39: True, 45: True, 1: False, 35: False, 44: False}
-        ran = self.builds((f"the first build exits {code}", 3, dict(BAZEL_EXIT_test_build=str(code), BAZEL_EXIT_test="stops-on-term"))
+        # Bazel's codes for a failure outside the build, and three that are not. The tests then end on the stand-in's
+        # 124, so no case waits for the budget.
+        codes = {32: True, 33: True, 34: True, 36: True, 37: True, 38: True, 39: True, 45: True,
+                 1: False, 35: False, 44: False}
+        ran = self.builds((f"the first build exits {code}", 3590, dict(BAZEL_EXIT_test_build=str(code), BAZEL_EXIT_test="124"))
                           for code in codes)
         for code, outside in codes.items():
             with self.subTest(code=code):
                 step, seconds, log = ran[f"the first build exits {code}"]
-                self.assertIn(TERM, step.stderr)
                 self.assertEqual(step.returncode, code if outside else 124, step.stderr)
                 self.assertEqual(gate.ending(log, seconds).expired, not outside)
+
+    def test_tests_that_the_budget_gave_no_time_print_the_budget_line_after_bazel_s(self):
+        # The first build printed timeout's line as an action's output, then lost its remote cache, and used the budget.
+        printer = self.temp / "remote"
+        printer.mkdir()
+        (printer / "bazel").write_text(
+            "#!/usr/bin/env bash\n"
+            f"if [[ ${{ci_bazel_phase:-$1}} == test-build ]]; then printf '%s\\n' {TERM!r} {REMOTE!r} >&2; fi\n"
+            f'exec {self.temp}/bin/bazel "$@"\n')
+        (printer / "bazel").chmod(0o755)
+        no_time = '[[ ${ci_bazel_phase:-$1} != test ]] || ci_bazel_deadline=$SECONDS; '
+        ran, seconds, log = self.build("no time for the tests", 3590, before=no_time,
+                                       PATH=f"{printer}:{self.environment['PATH']}")
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        self.assertIn("::error::Bazel build budget expired with no tests judged", ran.stderr)
+        self.assertEqual(gate.ending(log, seconds), gate.Ending(False, f'its log shows a failure outside the build: "{REMOTE}"'))
 
     def test_a_kill_or_a_test_failure_inside_the_budget_is_not_an_expiry(self):
         ran = self.builds((("a killed client", 3590, dict(BAZEL_EXIT_test_build="137")),
