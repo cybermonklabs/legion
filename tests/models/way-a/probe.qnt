@@ -14482,4 +14482,16 @@ module probeRuns {
   run q2 = cutTwo.then(back).expect(wayAChecks and rsChecks)
   run q3 = cutHandled.expect(wayAChecks and rsChecks)
   run q4 = cutOne.expect(wayAChecks and rsChecks)
+
+  action readerReady: bool = restored.then(back).then(rsListOpen("r1", "s2", false))
+    .then(rsListWork("r1", "s2"))
+  run p3BeforeUnavailable = restored.then(rsMail("r1", "s2a", 1))
+    .expect(rs.last.answer.status == "unavailable" and rsListUnsure("s1") and rsListUnsure("s2"))
+  run p3AfterUnavailable = restored.then(back).then(rsMail("r1", "s2a", 1))
+    .expect(rs.last.answer.status == "unavailable" and not(rsListUnsure("s1")) and rsListUnsure("s2"))
+  run p3ReaderReady = readerReady.expect(not(rsListUnsure("s1")) and not(rsListUnsure("s2")))
+  run p3ReadsOldMailbox = readerReady.then(rsMail("r1", "s2a", 1))
+    .expect(rs.last.answer.status == "page" and told.exists(x => x._1 == "s1")
+      and rs.last.answer.through.keys().contains("s1") and rsChecks and rsListChecks and wayAChecks)
+  run p3NotFinished = readerReady.then(rsFinish("s1", "s2").fail())
 }
