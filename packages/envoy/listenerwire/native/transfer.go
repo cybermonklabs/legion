@@ -43,8 +43,10 @@ type TransferChange struct {
 	Start      *TransferStart
 }
 
-// TransferStart is where the native path starts to serve the session, and the topics it serves.
-// Reason is empty where the place is known.
+// TransferStart is where the native path starts to serve the session, and the topics it serves. Seq
+// is the last number of the log that the old path settled, so the native path serves from the number
+// after it. Reason is empty where the place is known, and otherwise Seq is the number before the
+// first message that the log still keeps.
 type TransferStart struct {
 	Seq    uint64
 	Source StartSource

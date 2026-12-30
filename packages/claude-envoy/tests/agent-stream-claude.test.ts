@@ -78,6 +78,7 @@ function harness(options: HarnessOptions = {}): Harness {
   const publisher = new AgentStreamPublisher({
     now,
     publish: (_subject, payload) => published.push(JSON.parse(payload) as AgentStreamFrame),
+    transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
     isPane: options.isPane === true,

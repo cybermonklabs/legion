@@ -1,5 +1,6 @@
+import { Actor, type Step } from "./actor";
 import type { NativeClock } from "./clock";
-import type { RoleHost, RoleWord } from "./host";
+import type { HostWord, RoleHost } from "./host";
 import {
   newRole,
   openCalls,
@@ -20,97 +21,56 @@ export interface RoleActorOptions extends RoleInputs {
   readonly send: (request: RoleRequest, answer: (answer: RoleAnswer) => void) => () => void;
   readonly holder: (ask: number, answer: Extract<RoleAct, { kind: "holder" }>["answer"]) => void;
   readonly moved: () => void;
-  readonly line: (line: RoleLine, role: Role) => void;
+  readonly line: (line: RoleLine) => void;
   readonly failed: (what: string, error: unknown) => void;
 }
 
-export class RoleActor {
+export class RoleActor extends Actor<Role, RoleEvent, RoleAct> {
   readonly #options: RoleActorOptions;
-  #role: Role;
-  #ended = false;
-  #busy = false;
-  #at: number | undefined;
-  #cancelTimer: (() => void) | undefined;
-  readonly #acts: RoleAct[] = [];
-  readonly #open = new Map<number, () => void>();
 
   constructor(options: RoleActorOptions) {
+    super(options.clock, newRole(options));
     this.#options = options;
-    this.#role = newRole(options);
   }
 
   get role(): Role {
-    return this.#role;
+    return this.known;
   }
 
-  on(event: RoleEvent): void {
-    if (this.#ended) return;
-    this.#take(event);
-    if (this.#busy) return;
-    this.#busy = true;
-    for (;;) {
-      const act = this.#acts.shift();
-      if (act !== undefined) this.#carryOut(act);
-      else if (this.#isDue()) this.#take({ kind: "time" });
-      else break;
-    }
-    this.#busy = false;
-    if (!this.#ended) this.#setTimer();
+  protected step(before: Role, event: RoleEvent, now: number): Step<Role, RoleAct> {
+    const { role, ...rest } = step(before, event, now);
+    return { ...rest, state: role };
   }
 
-  end(): void {
-    this.#ended = true;
-    this.#acts.length = 0;
-    this.#cancelTimer?.();
-    for (const drop of this.#open.values()) drop();
-    this.#open.clear();
+  protected openCalls(role: Role): ReadonlySet<number> {
+    return openCalls(role);
   }
 
-  #isDue(): boolean {
-    return !this.#ended && this.#at !== undefined && this.#at <= this.#options.clock.now();
-  }
-
-  #take(event: RoleEvent): void {
-    const { role, acts, at } = step(this.#role, event, this.#options.clock.now());
-    this.#role = role;
-    this.#acts.push(...acts);
-    this.#at = at;
-    const open = openCalls(role);
-    for (const [call, drop] of this.#open) {
-      if (open.has(call)) continue;
-      this.#open.delete(call);
-      drop();
-    }
+  protected moved(): void {
     this.#options.moved();
   }
 
-  #setTimer(): void {
-    this.#cancelTimer?.();
-    this.#cancelTimer = undefined;
-    if (this.#at === undefined) return;
-    const { clock } = this.#options;
-    this.#cancelTimer = clock.setTimer(this.#at - clock.now(), () => this.on({ kind: "time" }));
-  }
-
-  #carryOut(act: RoleAct): void {
+  protected carryOut(act: RoleAct): void {
     const { host, name } = this.#options;
     switch (act.kind) {
-      case "call":
-        this.#attempt(act.request.verb, () => {
-          const { call } = act;
-          const drop = this.#options.send(act.request, (answer) =>
-            this.on({ kind: "answer", call, answer })
-          );
-          if (openCalls(this.#role).has(call) && !this.#ended) this.#open.set(call, drop);
-          else drop();
-        });
+      case "call": {
+        const { call, request } = act;
+        this.#attempt(request.verb, () =>
+          this.request(call, () =>
+            this.#options.send(request, (answer) => this.on({ kind: "answer", call, answer }))
+          )
+        );
         break;
+      }
       case "give": {
         const { call, item } = act;
-        const answer = (word: RoleWord) => this.on({ kind: "word", call, word });
+        const answer = (word: HostWord) => this.on({ kind: "word", call, word });
         const failed = (error: unknown) => this.on({ kind: "failure", call, error });
         try {
-          host.give({ role: name, ...item, answer })?.catch(failed);
+          const going = host.give({ role: name, ...item, answer });
+          if (going === undefined) break;
+          going.catch(failed);
+          this.awaitStart();
         } catch (error) {
           failed(error);
         }
@@ -126,7 +86,7 @@ export class RoleActor {
         this.#options.holder(act.ask, act.answer);
         break;
       case "line":
-        this.#options.line(act, this.#role);
+        this.#options.line(act);
         break;
     }
   }

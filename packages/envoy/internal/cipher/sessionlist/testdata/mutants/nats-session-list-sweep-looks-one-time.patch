@@ -1,0 +1,14 @@
+# nats-session-list-sweep-looks-one-time: the sweep deletes a list that a login renewed while the delete waited for its row.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestTheSweepDeletesTheListsThatAreOverAlone
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -133,7 +133,7 @@
+ func (s Store) Sweep(ctx context.Context) error {
+ 	for range 10 {
+ 		tag, err := s.Pool.Exec(ctx, `delete from `+s.table()+` where session in (select session from `+s.table()+`
+-			where ends_at <= clock_timestamp() order by ends_at limit $1) and ends_at <= clock_timestamp()`, sweepBatch)
++			where ends_at <= clock_timestamp() order by ends_at limit $1)`, sweepBatch)
+ 		if err != nil {
+ 			return fmt.Errorf("sessionlist: delete the lists that are over: %w", err)
+ 		}

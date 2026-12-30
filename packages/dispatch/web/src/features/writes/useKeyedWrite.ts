@@ -75,6 +75,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   readonly reread?: (variables: TVariables) => Promise<unknown>;
   readonly rereads?: (variables: TVariables) => QueryKey;
   readonly keyed?: false;
+  readonly stored?: false;
   readonly subject?: (variables: TVariables) => string | undefined;
 } & SubjectWriteOptions<TData> &
   KeyedWriteMade<TData, TVariables> &
@@ -329,6 +330,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   request,
   reread,
   rereads,
+  stored,
   subject,
   target,
   write,
@@ -378,6 +380,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
         rereads: rereads?.(variables),
+        stored,
         subject: subject?.(variables),
         unseen,
       } as const;

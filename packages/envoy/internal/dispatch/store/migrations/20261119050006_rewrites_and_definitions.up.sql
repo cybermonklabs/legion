@@ -1,38 +1,6 @@
 -- replaces: 20261119050006_rewrites_and_definitions.up.sql sha256:3edb9c97e45d97292dde0c1cfc9c29274a1777a46f96f3a02b48435380f05838
--- 20261119050006_rewrites_and_definitions.up.sql — a person's Rewrite of an ask, and a person's
--- Define of words.
---
--- ask_rewrites holds the latest Rewrite a person asked for of each ask (api/ask_rewrite.go). Its
--- row is the one rewrite of the ask that runs at a time: a request while a fresh run is
--- rewriting starts none and is answered that run's state, and a run finishes only its own row
--- (run). state is rewriting while the run works, rewritten once its ask.edited is written, or
--- failed with reason, which the card shows as the failed rewrite's tooltip. asked_by is the
--- person's actor, original the wording the run read ({body, options, multiple}), and
--- question_message the message that holds the side question Dispatch sent the asking session
--- (kept as a message to that session, on its own conversation, and linked to the ask), null where
--- none was sent. calls holds each model call the run made, in the shape a
--- definition's calls have ({purpose, deployment, served, input_tokens, output_tokens,
--- cache_write_tokens, cache_read_tokens, fault}), written once its model call ends; [] for a run
--- that made none. The rewritten wording's own record is the ask.edited event, whose previous
--- wording is the original; a run a stopped process left rewriting reads as failed once its time
--- bound has passed, and the next request starts a new run.
---
--- definitions holds each definition a person asked for (api/definitions.go): the words they
--- selected, where they were (an ask, or a document at a version), the parts of Dispatch's record
--- it read (inputs), the definitions read from the record, and the asking agent's own answer to
--- the side question Dispatch sent it, kept here alone: no message row and no event is written for
--- it, so no other person reads it. failure says why the model gave no definition, "" for none.
--- writer is the asking session the side question went to, null for none; agent_question the
--- question, agent_answer its answer and agent_answered_at when it came.
---
--- Two new tables no earlier release names: nothing existing is read or rewritten, and the release
--- before this one neither reads nor writes them, so this rolls (internal/dispatch/store/README.md,
--- "A migration must leave the release before it able to read and write the schema").
 -- replaces: 20261119050006_rewrites_and_definitions.up.sql sha256:d5ac7c96950d68e7594ecb002b8cbb074b20fb013a656e0542bb34a41643109a
--- Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
--- migrations main took since sort after it, and the runner applies every version
--- schema_migrations does not record, so a database that ran those first applies this one at its
--- next boot (internal/dispatch/store/migrate_out_of_order_test.go).
+-- replaces: 20261119050006_rewrites_and_definitions.up.sql sha256:eac7df5ec9a1df3a54330ab2542c13d737e1431801cfc621428478fb4e7625ee
 create table ask_rewrites (
   ask_id uuid primary key references asks (id) on delete cascade,
   run uuid not null,

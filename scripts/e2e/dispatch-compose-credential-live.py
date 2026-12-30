@@ -504,12 +504,23 @@ class CredentialProof:
         login = server._replace(netloc=server.username + "@" + self.database_address)
         broker_database = "dcc_broker_" + self.run_id
         dispatch_database = "dcc_dispatch_" + self.run_id
+        psql = ["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", login.geturl()]
+        environment = self.environment | {"PGPASSWORD": urllib.parse.unquote(server.password)}
+        template = self.run(
+            "finding the prepared Dispatch template",
+            [*psql, "-At", "-c",
+             "SELECT datname FROM pg_database WHERE NOT datallowconn AND starts_with(datname, 'dispatch_shared_v1_')"],
+            environment=environment,
+        ).stdout.strip()
+        require(
+            re.fullmatch(r"dispatch_shared_v1_[0-9a-f]{16}_[0-9a-f]{12}", template),
+            "PostgreSQL has no unique prepared Dispatch template",
+        )
         self.run(
             "creating run-owned databases",
-            ["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", login.geturl(),
-             "-c", 'CREATE DATABASE "' + broker_database + '"',
-             "-c", 'CREATE DATABASE "' + dispatch_database + '"'],
-            environment=self.environment | {"PGPASSWORD": urllib.parse.unquote(server.password)},
+            [*psql, "-c", 'CREATE DATABASE "' + broker_database + '"',
+             "-c", 'CREATE DATABASE "' + dispatch_database + '" TEMPLATE "' + template + '" STRATEGY FILE_COPY'],
+            environment=environment,
         )
         self.broker_dsn = server._replace(path="/" + broker_database).geturl()
         self.dollar_marker = "credential-proof$DCC_LITERAL"
@@ -797,13 +808,15 @@ class CredentialProof:
 
     def stop_dispatch(self, name):
         container = self.project + "-dispatch-1"
-        (self.evidence / ("dispatch-" + name + ".log")).write_text(self.logs[container].snapshot(), encoding="utf-8")
-        self.logs[container].close()
         identity = self.container_ids[container]
         self.docker("stopping owned Compose Dispatch", "stop", "--time", "1", identity)
-        self.docker("removing owned Compose Dispatch", "rm", "--force", "--volumes", identity)
+        self.docker("removing owned Compose Dispatch", "rm", "--volumes", identity)
         del self.container_ids[container]
+        logs = self.logs[container]
+        logs.close()
+        (self.evidence / ("dispatch-" + name + ".log")).write_text(logs.snapshot(), encoding="utf-8")
         del self.logs[container]
+        self.record("stopped-" + name, {"removed": True})
 
     def cleanup_command(self, what, arguments, *, cap=2, missing_ok=False):
         try:
@@ -850,9 +863,12 @@ class CredentialProof:
             identities.update(self.container_ids)
             remaining = [identity for name, identity in identities.items() if name != self.stage]
             if remaining:
+                # Allow the batch to use spare time before the four bounded volume and staging calls.
+                removal_cap = max(2, self.final_deadline - time.monotonic() - 8)
                 self.cleanup_command(
                     "removing Compose Dispatch and fixture containers",
-                    ["docker", "rm", "--force", "--volumes", *remaining], missing_ok=True,
+                    ["docker", "rm", "--force", "--volumes", *remaining],
+                    cap=removal_cap, missing_ok=True,
                 )
             if self.volumes:
                 try:

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The near-copy gate reads the issues and documents a picked word matches in one probe of the word
+  index for both kinds, and drops other projects' rows on the probed row, before any join. It
+  gives the answers it gave before.
+time: 2026-12-20T06:00:00Z
+custom:
+    Issue: INFRA-7302

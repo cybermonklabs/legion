@@ -3,13 +3,16 @@ import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:f
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import {
+  processReads,
   pruneStaleSessionHandoffs,
   pruneStaleSessionRoles,
   readPersistedRole,
   readSessionHandoff,
   roleStateFile,
+  type ServedBefore,
   sessionHandoffDirectory,
   sessionHandoffFile,
+  takeSessionHandoff,
   writePersistedRole,
   writeSessionHandoff,
 } from "../src/session-identity"
@@ -32,6 +35,61 @@ test("the handoff file round-trips the current session id per Claude process", a
     expect(await readSessionHandoff(file)).toBe("ses_new")
   } finally {
     await rm(stateDirectory, { recursive: true, force: true })
+  }
+})
+
+test.each<[string, (file: string) => Promise<unknown>, ServedBefore]>([
+  ["nothing where there is no handoff", async () => {}, { kind: "nothing" }],
+  [
+    "the session that this process served",
+    (file) => writeSessionHandoff(file, "ses_a"),
+    { id: "ses_a", kind: "session" },
+  ],
+  [
+    "nothing where an earlier process with its id left a handoff",
+    async (file) => {
+      await writeSessionHandoff(file, "ses_a")
+      await utimes(file, new Date(0), new Date(0))
+    },
+    { kind: "nothing" },
+  ],
+  [
+    "that it cannot tell where the handoff names no session",
+    (file) => writeSessionHandoff(file, ""),
+    { kind: "unknown" },
+  ],
+  [
+    "that it cannot tell where nothing says when the process started",
+    async (file) => {
+      await writeSessionHandoff(file, "ses_a")
+      processReads.proc = dirname(file)
+    },
+    { kind: "unknown" },
+  ],
+])("a session that takes a handoff learns %s", async (_answer, leave, before) => {
+  const { proc } = processReads
+  const state = await mkdtemp(join(tmpdir(), "claude-envoy-handoff-"))
+  try {
+    const file = sessionHandoffFile(state, process.pid)
+    await mkdir(dirname(file), { recursive: true })
+    await leave(file)
+    expect(await takeSessionHandoff(file, process.pid, "ses_b")).toEqual(before)
+    expect(await readSessionHandoff(file)).toBe("ses_b")
+  } finally {
+    processReads.proc = proc
+    await rm(state, { recursive: true, force: true })
+  }
+})
+
+test("a handoff that cannot be written leaves no earlier session behind", async () => {
+  const state = await mkdtemp(join(tmpdir(), "claude-envoy-handoff-"))
+  try {
+    const file = join(state, "s".repeat(240))
+    await writeFile(file, "ses_a\n")
+    await expect(takeSessionHandoff(file, process.pid, "ses_b")).rejects.toThrow("ENAMETOOLONG")
+    expect(await readdir(state)).toEqual([])
+  } finally {
+    await rm(state, { recursive: true, force: true })
   }
 })
 

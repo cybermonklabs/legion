@@ -77,6 +77,9 @@ func TestAnAnswerTheIntegrityChecksRefuseIsNoSignature(t *testing.T) {
 			if signature != nil || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), version) {
 				t.Fatalf("SignRS256 = %d bytes, %v; want no signature, and ErrSign naming %s", len(signature), err, version)
 			}
+			if strings.Contains(err.Error(), version+"0") {
+				t.Fatalf("SignRS256 = %v; want no text of Cloud KMS's answer", err)
+			}
 		})
 	}
 }
@@ -117,6 +120,9 @@ func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 			}
 			if signature != nil || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), row.version) || !namesWhy(err) {
 				t.Fatalf("SignRS256 = %d bytes, %v; want no signature, ErrSign naming %s and %s", len(signature), err, row.version, row.code)
+			}
+			if strings.Contains(err.Error(), kmssigntest.RefusalText) {
+				t.Fatalf("SignRS256 = %v; want no text of Cloud KMS's refusal", err)
 			}
 		})
 	}
@@ -160,6 +166,16 @@ func TestASignatureWaitingForItsClientEndsAtItsTimeout(t *testing.T) {
 		if !errors.Is(err, kmssign.ErrSign) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("SignRS256 waiting on its client = %v; want ErrSign at the timeout's deadline", err)
 		}
+	}
+}
+
+// Control: answer the client library's own error, and it names the file that it could not read.
+func TestAClientThatCannotBeMadeGivesItsCodeAlone(t *testing.T) {
+	t.Parallel()
+	const path = "/absent/credentials-canary-3f1e.json"
+	_, err := kmssigntest.UnmakeableClient(path).Signer(version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
+	if !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), version) || !strings.Contains(err.Error(), codes.Unknown.String()) || strings.Contains(err.Error(), path) {
+		t.Fatalf("SignRS256 = %v; want ErrSign naming %s and %s, and not %s", err, version, codes.Unknown, path)
 	}
 }
 

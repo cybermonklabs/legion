@@ -37,6 +37,25 @@ test("a message another agent sends over IRC names that agent and carries its wo
   expect(JSON.stringify(projected?.content ?? null)).toContain(words);
 });
 
+test("a picture in context a plug-in writes keeps its bytes and its own part in the projection", () => {
+  const picture = { data: "aGVsbG8=", mimeType: "image/png", type: "image" };
+  const entry = {
+    id: "ctx-1",
+    message: {
+      content: [{ text: "The screen it saw:", type: "text" }, picture],
+      role: "developer",
+      timestamp: 20,
+    },
+    parentId: null,
+    timestamp: "2026-12-29T04:39:56.158Z",
+    type: "message",
+  };
+
+  const projected = transcriptMessage(entry) as Projected;
+  const parts = projected?.content;
+  expect(Array.isArray(parts) && parts.at(-1)).toBe(picture);
+});
+
 test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or hook", () => {
   const projected = transcriptMessage({
     id: "4eda77eb",
@@ -62,6 +81,7 @@ for (const [customType, origin] of [
   ["model-fallback-notice", "Oh My Pi turn recovery"],
   ["memory-recall", "Oh My Pi memory"],
   ["todo-error-reminder", "Oh My Pi todo error reminder"],
+  ["tool-command-mount-notice", "Oh My Pi tool command mount notice"],
   ["legion-cyber-policy-retry", "Legion cyber policy retry"],
 ] as const) {
   test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
@@ -185,6 +205,7 @@ test("native async results carry recorded jobs and their original words to the s
     journalOrder: true,
     now: () => Date.parse(timestamp) + 3,
     publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.noteViewer();
   const launch = [calls, ...starts];
@@ -265,6 +286,7 @@ test("native async results carry recorded jobs and their original words to the s
       journalOrder: true,
       now: () => at + 3,
       publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
     });
     const recent = retainResult ? [native, noDetails, pasted] : [pasted];
     const whole = keptBranchProjection(() => undefined);
@@ -289,7 +311,9 @@ test("native async results carry recorded jobs and their original words to the s
     if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
     const earlier = await restored.history("s1", replay.earlier);
     if (earlier === undefined) throw new Error("Expected earlier transcript frames");
-    expect(shellDetailReads).toEqual([]);
+    expect(shellDetailReads.splice(0)).toEqual(
+      retainResult ? [...expectedResults].reverse().map(([id]) => id) : []
+    );
     expect(toolResults(earlier.frames)).toEqual(expectedResults);
     if (!retainResult) expect(earlier.frames).toContainEqual(expected[0]);
     const retry = await restored.history("s1", replay.earlier);
@@ -351,7 +375,11 @@ test("cold background facts are read once across a metadata boundary and a histo
     } satisfies AgentStreamEvent;
     const messages = [olderRow, boundaryRow, filler, anchor];
     let requests = 0;
-    const publisher = new AgentStreamPublisher({ now: () => 10, publish: () => undefined });
+    const publisher = new AgentStreamPublisher({
+      now: () => 10,
+      publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
+    });
     publisher.attachHistory(
       "s1",
       {
@@ -470,6 +498,7 @@ test("a user turn the transcript holds with no time reaches the live view a mill
     journalOrder: true,
     now: () => 1_000,
     publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.restore(messages);
   publisher.noteViewer();

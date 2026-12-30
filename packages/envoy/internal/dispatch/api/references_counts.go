@@ -6,8 +6,11 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type issueReferenceCounts struct {
@@ -17,8 +20,8 @@ type issueReferenceCounts struct {
 }
 
 type referenceDisclosureRow struct {
-	Row            referenceLinkRead `json:"row"`
-	AlsoReferences bool              `json:"also_references"`
+	Row            core.ReferenceLinkRead `json:"row"`
+	AlsoReferences bool                   `json:"also_references"`
 }
 
 func referenceDisclosureKey(node model.GraphNode) string {
@@ -28,7 +31,7 @@ func referenceDisclosureKey(node model.GraphNode) string {
 	return node.Kind + " " + node.ID
 }
 
-func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request, who model.Actor, latestOnly bool, shape readShape) bool {
+func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request, who model.Actor, latestOnly bool, shape core.ReadShape) bool {
 	q := r.URL.Query()
 	if !q.Has("counts") && !q.Has("direction") {
 		return false
@@ -37,43 +40,43 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 	limit, offset := 50, 0
 	if counts {
 		if len(q["counts"]) != 1 || q.Get("counts") != "only" || q.Has("direction") || q.Has("limit") || q.Has("offset") {
-			writeError(w, r, apicode.InvalidQuery, "counts must be only and cannot be combined with direction, limit or offset")
+			core.WriteError(w, r, apicode.InvalidQuery, "counts must be only and cannot be combined with direction, limit or offset")
 			return true
 		}
-		shape.members = append(shape.members, readShapeMember{"counts", "only"})
+		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "counts", Value: "only"})
 	} else {
 		if len(q["direction"]) != 1 || (direction != "out" && direction != "in") {
-			writeError(w, r, apicode.InvalidQuery, "direction must be out or in")
+			core.WriteError(w, r, apicode.InvalidQuery, "direction must be out or in")
 			return true
 		}
-		if n, present, valid := parseQueryInt(q, "limit", 1, 200); present {
+		if n, present, valid := apiform.QueryInt(q, "limit", 1, 200); present {
 			if !valid {
-				writeError(w, r, apicode.InvalidQuery, "limit must be an integer from 1 to 200")
+				core.WriteError(w, r, apicode.InvalidQuery, "limit must be an integer from 1 to 200")
 				return true
 			}
 			limit = n
 		}
-		if n, present, valid := parseQueryInt(q, "offset", 0, 1<<31-1); present {
+		if n, present, valid := apiform.QueryInt(q, "offset", 0, 1<<31-1); present {
 			if !valid {
-				writeError(w, r, apicode.InvalidQuery, "offset must be a non-negative 32-bit integer")
+				core.WriteError(w, r, apicode.InvalidQuery, "offset must be a non-negative 32-bit integer")
 				return true
 			}
 			offset = n
 		}
-		shape.members = append(shape.members, readShapeMember{"direction", direction},
-			readShapeMember{"limit", strconv.Itoa(limit)}, readShapeMember{"offset", strconv.Itoa(offset)})
+		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "direction", Value: direction},
+			core.ReadShapeMember{Name: "limit", Value: strconv.Itoa(limit)}, core.ReadShapeMember{Name: "offset", Value: strconv.Itoa(offset)})
 	}
-	noteReadShape(r.Context(), shape)
+	core.NoteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.RequireIssueV2(w, r, key) {
 		return true
 	}
 	read, err := s.issueClosure(r.Context(), who, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	var answer any
 	if counts {
 		_, total := incomingReferenceDisclosure(read, 0, 0)
@@ -83,10 +86,10 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	if !answerNotModified(w, r, s.referencesETag(encoded, latestOnly, trees)) {
+	if !core.AnswerNotModified(w, r, s.referencesETag(encoded, latestOnly, trees)) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(encoded)
 	}
@@ -115,7 +118,7 @@ func incomingReferenceDisclosure(read refs.References, limit, offset int) ([]mod
 	return selected, total
 }
 
-func referenceDisclosurePage(read refs.References, direction string, limit, offset int, trees bool) page[referenceDisclosureRow] {
+func referenceDisclosurePage(read refs.References, direction string, limit, offset int, trees bool) core.Page[referenceDisclosureRow] {
 	var links []model.ReferenceLink
 	var total int
 	var alsoReferences map[string]bool
@@ -136,13 +139,13 @@ func referenceDisclosurePage(read refs.References, direction string, limit, offs
 		}
 	}
 	items := make([]referenceDisclosureRow, len(links))
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index, link := range links {
 			row := &items[index].Row
-			*row = referenceLinkRead{Node: link.Node, Name: link.Name, Kinds: link.Kinds, Via: link.Via}
+			*row = core.ReferenceLinkRead{Node: link.Node, Name: link.Name, Kinds: link.Kinds, Via: link.Via}
 			items[index].AlsoReferences = alsoReferences[referenceDisclosureKey(link.Node)]
-			registerGraphText(reader, link.Node, "", &row.NameTree, link.Name, blockTreeSource{})
+			core.RegisterGraphText(reader, link.Node, "", &row.NameTree, link.Name, core.BlockTreeSource{})
 		}
 	})
-	return page[referenceDisclosureRow]{Items: items, Total: total, Limit: limit, Offset: offset}
+	return core.Page[referenceDisclosureRow]{Items: items, Total: total, Limit: limit, Offset: offset}
 }

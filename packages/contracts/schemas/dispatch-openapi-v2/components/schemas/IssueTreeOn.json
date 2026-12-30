@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "document": {
+      "type": "string"
+    },
+    "quote": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
