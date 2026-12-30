@@ -238,16 +238,20 @@ _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
 
 _stage = {"tmpdir": None, "work": None, "baselines": {}}
 
-# Four disjoint groups whose union is every family.  Each mutation and
-# identity test is split into A/B/C/D targets so that every family is
+# Five disjoint groups whose union is every family.  Each mutation and
+# identity test is split into A/B/C/D/E targets so that every family is
 # checked for every mutation while each target packs at most two
-# baselines and runs at most two decisions -- well under 60 s.
+# baselines and runs at most two decisions.  Groups A-C pair two
+# families that together fit within the small-test 60 s limit; D and E
+# hold one family each because pi_legion and codex_envoy each take
+# 25-30 s to stage and pack.
 _ALL_FAMILY_NAMES = frozenset(f[0] for f in FAMILIES)
 _GROUPS = {
     "A": frozenset({"pi_envoy", "pi_cipher"}),
     "B": frozenset({"pi_dispatch", "claude_code_cipher"}),
     "C": frozenset({"claude_envoy", "codex_cipher"}),
-    "D": frozenset({"pi_legion", "codex_envoy"}),
+    "D": frozenset({"pi_legion"}),
+    "E": frozenset({"codex_envoy"}),
 }
 assert frozenset().union(*_GROUPS.values()) == _ALL_FAMILY_NAMES, (
     f"groups do not cover all families: "
@@ -742,7 +746,7 @@ class _MutationTestBase:
 # ---- Generated identity and mutation test classes ----
 # Each (group x identity/mutation) combination becomes its own class so
 # Bazel can run them as independent small-test targets.  The matrix
-# preserves the existing A/B naming and extends with C/D.
+# preserves the existing A/B naming and extends with C/D/E.
 
 _MUTATION_NAMES = ["Dispatch", "Card", "Phase", "TestFile", "Skill"]
 
