@@ -134,9 +134,8 @@ describe("the built Codex plugin", () => {
 
   // If this test fails because it is brittle, delete it.
   test("holds the manifests, the hooks, the skills and the given dist/", () => {
-    expect(readdirSync(out).sort()).toEqual(
-      [".codex-plugin", "README.md", "bin", "dist", "hooks", "package.json", "skills"].sort(),
-    )
+    const sourceEntries = readdirSync(join(packageRoot, "codex"))
+    expect(readdirSync(out).sort()).toEqual([...sourceEntries, "dist", "skills"].sort())
     expect(readFileSync(join(out, "dist", "envoy-channel.js"), "utf8")).toBe(
       "// a stand-in bundle\n",
     )

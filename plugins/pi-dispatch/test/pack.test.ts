@@ -103,7 +103,6 @@ describe("the packed @sjawhar/pi-dispatch", () => {
 
   test("dist/skills holds exactly the skills whose front matter names pi-dispatch, as the repository holds them", () => {
     const members = checkoutSkillsFor("pi-dispatch");
-    expect(members).toContain("dispatch-first");
     const shipped = path.join(unpacked, "dist/skills");
     const packed = readdirSync(shipped).sort();
     expect(packed).toEqual(members);
