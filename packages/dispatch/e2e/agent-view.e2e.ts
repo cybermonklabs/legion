@@ -498,6 +498,103 @@ test("the conversation view replays what the session held, streams its next turn
   }
 });
 
+// SLOW(>=2s): two signed-in contexts each open and replay the same live transcript
+test("agent UTC timestamps in prose display in the reader's time zone", async ({ browser }) => {
+  const opensAt = "2026-03-08T06:30:00Z";
+  const closesAt = "2026-03-08T07:30:00Z";
+  const humanWords = `Keep the schedule at ${opensAt}.`;
+  const writtenSchedule = `The window opens at ${opensAt} and closes at ${closesAt}.`;
+  const withoutZone = "The date is 2026-03-08, or 2026-03-08T06:30:00 without a time zone.";
+  const url = `https://example.com/log/${opensAt}`;
+  const body = [
+    writtenSchedule,
+    withoutZone,
+    `Inline log: \`${opensAt}\`.`,
+    `\`\`\`\n${closesAt}\n\`\`\``,
+    `See [${opensAt}](${url}) and [Operator handoff](dispatch-time:${opensAt}).`,
+  ].join("\n\n");
+  await publishAgentStreamFrame(
+    planner.session_id,
+    {
+      ...replay,
+      frames: [
+        {
+          kind: "message",
+          message: {
+            at: 1_000,
+            id: "u1000",
+            parts: [{ text: humanWords, type: "text" }],
+            role: "user",
+            streaming: false,
+          },
+          seq: 1,
+          v: 1,
+        },
+        assistantFrame(2, body, false),
+      ],
+    },
+    "replay"
+  );
+
+  const readers = [
+    { local: ["3/8/2026, 1:30:00 AM", "3/8/2026, 3:30:00 AM"], timezoneId: "America/New_York" },
+    {
+      local: ["3/7/2026, 10:30:00 PM", "3/7/2026, 11:30:00 PM"],
+      timezoneId: "America/Los_Angeles",
+    },
+  ] as const;
+  for (const { local, timezoneId } of readers) {
+    const context = await asUser(browser, "alice", { locale: "en-US", timezoneId });
+    try {
+      const page = await context.newPage();
+      await page.goto(`/agents/${planner.session_id}/live`);
+      const human = page.getByTestId("agent-message-user").locator(".dispatch-markdown");
+      const assistant = page.getByTestId("agent-message-assistant").locator(".dispatch-markdown");
+      const prose = assistant.locator("p").filter({ hasText: "The window opens at" });
+      await expect(prose).toBeVisible();
+      await expect(human).toHaveText(humanWords);
+      await expect(human.locator("time")).toHaveCount(0);
+      await expect(assistant.getByText(withoutZone, { exact: true })).toBeVisible();
+      await expect(assistant.locator("p code")).toHaveText(opensAt);
+      await expect(assistant.locator("pre code")).toHaveText(closesAt);
+      await expect(assistant.getByRole("link", { exact: true, name: opensAt })).toHaveAttribute(
+        "href",
+        url
+      );
+      const labelled = assistant.locator("time").filter({ hasText: /^Operator handoff$/u });
+      await expect(labelled).toHaveAttribute("datetime", opensAt);
+      await expect(labelled).toHaveAttribute("title", local[0]);
+
+      const instants = prose.locator("time");
+      await expect(instants, `localized agent UTC timestamps in ${timezoneId}`).toHaveText([
+        ...local,
+      ]);
+      await expect(instants.nth(0)).toHaveAttribute("datetime", opensAt);
+      await expect(instants.nth(1)).toHaveAttribute("datetime", closesAt);
+      await expect(assistant.locator("time")).toHaveCount(3);
+      const localSchedule = `The window opens at ${local[0]} and closes at ${local[1]}.`;
+      await expect(prose).toHaveText(localSchedule, { useInnerText: true });
+
+      const copied = await prose.evaluate((paragraph) => {
+        const selection = document.getSelection();
+        if (selection === null) throw new Error("The transcript has no selection.");
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const clipboardData = new DataTransfer();
+        paragraph.dispatchEvent(
+          new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
+        );
+        return { selected: selection.toString(), text: clipboardData.getData("text/plain") };
+      });
+      expect(copied).toEqual({ selected: localSchedule, text: writtenSchedule });
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 test("a turn that only writes prose is marked while it streams, and the mark goes when it ends", async ({
   browser,
 }) => {

@@ -381,7 +381,7 @@ export function RefPickerList({
         {sessionLine(one)}
       </span>
       {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
-      <span className="sr-only"> {words.kinds[one.kind]}</span>
+      {one.kind === "date" ? null : <span className="sr-only"> {words.kinds[one.kind]}</span>}
     </div>
   );
   return (

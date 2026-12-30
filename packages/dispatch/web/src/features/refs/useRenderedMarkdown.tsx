@@ -20,6 +20,7 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawAgentTimestamps } from "./agent-timestamps";
 import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
@@ -200,6 +201,7 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
   decorate?: DecorateMarkdown;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   transformReferences?: TransformReferenceAnchors;
   onRendered?: (current: boolean) => void;
   onPaintFailed?: () => void;
@@ -475,6 +477,7 @@ export function useRenderedMarkdown(
     pictures = "block",
     decorate,
     keepsPlace = true,
+    localizeAgentTimestamps = false,
     onRendered,
     onPaintFailed,
     paintInSlices,
@@ -655,7 +658,14 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
-      const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
+      const beforeAttach = localizeAgentTimestamps
+        ? (body: ParentNode) => {
+            drawAgentTimestamps(body);
+            if (references === undefined) prepareDraftMarkdown(body);
+          }
+        : references === undefined
+          ? prepareDraftMarkdown
+          : undefined;
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
@@ -850,6 +860,7 @@ export function useRenderedMarkdown(
     buildInSlices,
     decorate,
     host,
+    localizeAgentTimestamps,
     markdown,
     paint,
     paintInSlices,
@@ -873,11 +884,11 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    if (element === null || referenceAnchors.length === 0) {
+    if (element === null || (referenceAnchors.length === 0 && !localizeAgentTimestamps)) {
       return;
     }
-    return registerBodyReferences(element, referenceAnchors);
-  }, [referenceAnchors, root]);
+    return registerBodyReferences(element, referenceAnchors, localizeAgentTimestamps);
+  }, [localizeAgentTimestamps, referenceAnchors, root]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 

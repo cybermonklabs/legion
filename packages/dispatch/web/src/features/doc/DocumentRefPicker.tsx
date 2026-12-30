@@ -9,6 +9,8 @@ import type {
 } from "@legion/proof-editor";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
+import { dateInsertion, savedDateMention } from "../refs/date-mention";
+import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -43,12 +45,26 @@ export function DocumentRefPicker({
   writing?: DispatchWritingBoxRow;
 }): ReactNode {
   const [caret, setCaret] = useState<ReferencePickerCaret | undefined>(undefined);
+  const [dateRequest, setDateRequest] = useState<OpenDateMention>();
+  const dateIsOpen = useRef(false);
+  dateIsOpen.current = dateRequest !== undefined;
   const picker = useRefPicker({
     caret: caret?.text.length ?? 0,
     delivers: writing.delivers,
     enabled: caret !== undefined,
     issueKey,
     links: "marks",
+    onDatePick: (range) => {
+      if (caret === undefined || editor === undefined) return false;
+      const bounds = new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
+      const focused = document.activeElement;
+      setDateRequest({
+        anchor: { getBoundingClientRect: () => bounds },
+        focus: focused instanceof HTMLElement ? focused : null,
+        onPick: (date) => editor.insertReference(documentInsertion(dateInsertion(date, range))),
+      });
+      return true;
+    },
     project,
     text: caret?.text ?? "",
   });
@@ -61,9 +77,23 @@ export function DocumentRefPicker({
   const bridge = useMemo<EditorReferencePicker>(
     () => ({
       onCaret: (reported) => {
+        if (dateIsOpen.current && reported === undefined) return;
         if (!opensDoor(drawn.current) && !opensDoor(reported)) return;
         drawn.current = reported;
         setCaret(reported);
+      },
+      onLinkHover: (link) => {
+        if (dateIsOpen.current) return;
+        const saved = savedDateMention(link.href, link.words);
+        if (saved === undefined) return;
+        dateIsOpen.current = true;
+        const focused = document.activeElement;
+        setDateRequest({
+          anchor: link.anchor,
+          focus: focused instanceof HTMLElement ? focused : null,
+          saved,
+          onPick: (date) => link.replace(date.href, date.words),
+        });
       },
       pressKey: (key) => {
         const result = pickerNow.current.pressKey(key);
@@ -84,19 +114,27 @@ export function DocumentRefPicker({
       editor?.setReferencePicker(null);
       drawn.current = undefined;
       setCaret(undefined);
+      setDateRequest(undefined);
     };
   }, [bridge, editor, enabled]);
 
-  if (!enabled || caret === undefined || !picker.open) return null;
+  if (!enabled) return null;
   return (
-    <div
-      className="fixed z-50 w-80"
-      style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
-    >
-      <RefPickerList
-        onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
-        picker={picker}
-      />
-    </div>
+    <>
+      {caret === undefined || !picker.open ? null : (
+        <div
+          className="fixed z-50 w-80"
+          style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
+        >
+          <RefPickerList
+            onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
+            picker={picker}
+          />
+        </div>
+      )}
+      {dateRequest === undefined ? null : (
+        <DateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+      )}
+    </>
   );
 }

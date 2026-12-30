@@ -22,10 +22,13 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
+  refusesTyping,
   replaceInTextarea,
   replaceInTextareaOrNote,
   type TextareaEditor,
 } from "../conversation/textarea-edit";
+import { dateInsertion } from "../refs/date-mention";
+import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
@@ -127,7 +130,9 @@ function RefRow({
           <RefRowDetail className="self-stretch" row={row} />
         </span>
         <RefPartsControl picker={picker} row={row} />
-        <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
+        {row.kind === "date" ? null : (
+          <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
+        )}
       </div>
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
@@ -205,6 +210,7 @@ export function ReferenceTriggers({
   input: RefObject<HTMLTextAreaElement | null>;
   keys: RefObject<ReferenceKeys | null>;
 }): ReactNode {
+  const [dateRequest, setDateRequest] = useState<OpenDateMention>();
   const [opened, setOpened] = useState<{ door: RefPickerDoor; query: string } | undefined>(
     undefined
   );
@@ -220,6 +226,26 @@ export function ReferenceTriggers({
     caret: text.length,
     delivers: WRITING.delivers,
     enabled: opened !== undefined,
+    onDatePick: () => {
+      const box = input.current;
+      if (box === null) return false;
+      const before = box.value;
+      const end = box.selectionStart;
+      const found = readTrigger(before, end);
+      if (found?.door !== "parties" || found.inAddress) return false;
+      const range = { end, start: found.start, trigger: before.slice(found.start, end) };
+      doors.current.dismissed = { chars: found.chars, start: found.start };
+      setDateRequest({
+        anchor: box,
+        focus: box,
+        onPick: (date) => {
+          if (!box.isConnected || box.value !== before || refusesTyping(box)) return false;
+          const { start, text } = dateInsertion(date, range);
+          return writeTriggerPick(box, start, end, text, before.startsWith(" ", end), replaceInTextarea);
+        },
+      });
+      return true;
+    },
     text,
   });
 
@@ -277,6 +303,10 @@ export function ReferenceTriggers({
       const { selectionStart: caret, value } = box;
       const found = readTrigger(value, caret);
       if (found?.door !== door) return false;
+      if (rows.get(item.id)?.kind === "date") {
+        pickerNow.current.take(item.id);
+        return true;
+      }
       return writeTriggerPick(
         box,
         found.start,
@@ -286,7 +316,7 @@ export function ReferenceTriggers({
         replaceInTextarea
       );
     },
-    [formatters, input]
+    [formatters, input, rows]
   );
 
   const highlighted = useRef<string | undefined>(undefined);
@@ -363,6 +393,9 @@ export function ReferenceTriggers({
           />
         </ComposerPrimitive.Unstable_TriggerPopover>
       ))}
+      {dateRequest === undefined ? null : (
+        <DateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+      )}
     </>
   );
 }

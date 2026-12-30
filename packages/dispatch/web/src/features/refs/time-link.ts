@@ -7,6 +7,10 @@ export const TIME_LINK_ATTRIBUTE = "data-dispatch-time";
 
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
+export function timeAddress(value: string): string {
+  return `${DISPATCH_TIME}${value}`;
+}
+
 export function isTimeAddress(href: unknown): href is string {
   return typeof href === "string" && href.trim().toLowerCase().startsWith(DISPATCH_TIME);
 }

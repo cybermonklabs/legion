@@ -20,6 +20,14 @@ export interface ReferencePickerCaret {
 export interface EditorReferencePicker {
   onCaret(caret: ReferencePickerCaret | undefined): void;
   pressKey(key: string): boolean;
+  onLinkHover?(link: ReferencePickerLink): void;
+}
+
+interface ReferencePickerLink {
+  readonly anchor: HTMLAnchorElement;
+  readonly href: string;
+  readonly words: string;
+  replace(href: string, words: string): boolean;
 }
 
 export interface ReferenceInsertion {
@@ -120,6 +128,53 @@ function readCaret(view: EditorView): ReferencePickerCaret | undefined {
   return { bottom, left, text: caret.text, top };
 }
 
+function linkRange(view: EditorView, anchor: HTMLAnchorElement) {
+  if (view.isDestroyed || !view.editable || !view.dom.contains(anchor)) return undefined;
+  try {
+    const from = view.posAtDOM(anchor, 0);
+    const to = view.posAtDOM(anchor, anchor.childNodes.length);
+    const { doc, schema } = view.state;
+    const link = schema.marks.link;
+    if (link === undefined || from >= to) return undefined;
+    const href: unknown = doc.nodeAt(from)?.marks.find((mark) => mark.type === link)?.attrs.href;
+    const words = doc.textBetween(from, to);
+    if (typeof href !== "string" || words !== anchor.textContent) return undefined;
+    return { from, href, link, to, words };
+  } catch {
+    return undefined;
+  }
+}
+
+function reportHoveredLink(view: EditorView, event: MouseEvent): boolean {
+  const picker = pickerKey.getState(view.state)?.picker;
+  if (picker?.onLinkHover === undefined || !(event.target instanceof Element)) return false;
+  const anchor = event.target.closest<HTMLAnchorElement>("a");
+  if (anchor === null || (event.relatedTarget instanceof Node && anchor.contains(event.relatedTarget))) {
+    return false;
+  }
+  const initial = linkRange(view, anchor);
+  if (initial === undefined) return false;
+  picker.onLinkHover({
+    anchor,
+    href: initial.href,
+    words: initial.words,
+    replace(href, words) {
+      const current = linkRange(view, anchor);
+      if (current === undefined || current.href !== initial.href || current.words !== initial.words) {
+        return false;
+      }
+      const { from, link, to } = current;
+      const end = from + words.length;
+      const change = view.state.tr.insertText(words, from, to)
+        .removeMark(from, end, link)
+        .addMark(from, end, link.create({ href }));
+      view.dispatch(change);
+      return true;
+    },
+  });
+  return false;
+}
+
 export const referencePickerPlugin = $prose(
   () =>
     new Plugin<ReferencePickerState>({
@@ -156,6 +211,7 @@ export const referencePickerPlugin = $prose(
           return pickerKey.getState(view.state)?.picker?.pressKey(event.key) === true;
         },
         handleDOMEvents: {
+          mouseover: reportHoveredLink,
           focus(view) {
             dispatchPickerChange(view, { focused: true, kind: "focus" });
             return false;

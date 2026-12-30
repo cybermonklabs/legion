@@ -233,12 +233,18 @@ const ToolCall = ({
 
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
+  const localizeAgentTimestamps = useAuiState(({ message }) => {
+    if (message.role === "assistant") return true;
+    const { author, heldSendRowKey } = readDispatchMarks(message.metadata.custom);
+    return heldSendRowKey === undefined && author?.actor.kind === "session";
+  });
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
   return (
     <MarkdownBody
       taskComments={WHOLE_TEXT}
       elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
+      localizeAgentTimestamps={localizeAgentTimestamps}
       markdown={markdown}
       preservePaintedNodes
       resolveReferences={!running}

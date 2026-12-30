@@ -64,6 +64,7 @@ export interface RefPickerOptions {
   readonly project?: string;
   readonly enabled?: boolean;
   readonly links?: RefPickerLinks;
+  readonly onDatePick?: (range: Pick<RefPickerInsertion, "start" | "end" | "trigger">) => boolean;
   readonly words?: RefPickerWords;
 }
 
@@ -83,6 +84,14 @@ export interface RefPicker {
   readonly highlight: (id: string) => void;
   readonly openParts: (id: string) => void;
 }
+
+const DATE_OPTION: RefPickerRow = {
+  detail: "",
+  id: "ref-picker-date",
+  kind: "date",
+  label: "Date",
+  reference: "",
+};
 
 function oneLine(text: string): string {
   return headRefs(text.replace(/\s+/gu, " ").trim(), REF_PICKER_TEXT_MAX, "…");
@@ -213,7 +222,7 @@ function documentRows(artifacts: readonly ArtifactWithTrees[]): RefPickerRow[] {
   });
 }
 
-function blockKindOf(kind: RefPickerKind): RefPickerKind {
+function blockKindOf(kind: RefPickerRow["kind"]): RefPickerKind {
   if (kind === "ask") return "ask-part";
   if (kind === "comment") return "comment-block";
   if (kind === "message") return "message-block";
@@ -277,6 +286,7 @@ export function useRefPicker({
   enabled = true,
   issueKey,
   links = "markdown",
+  onDatePick,
   project,
   text,
   words = REF_PICKER_DEFAULT_WORDS,
@@ -305,6 +315,11 @@ export function useRefPicker({
   if (stretch.standing !== standing) setStretch({ count: stretch.count + 1, standing });
 
   const door = trigger?.door;
+  const offersDate =
+    onDatePick !== undefined &&
+    door === "parties" &&
+    trigger?.inAddress === false &&
+    "date".startsWith(query.toLowerCase());
   const componentProject =
     project ?? (issueKey === undefined ? undefined : issueKey.slice(0, issueKey.lastIndexOf("-")));
   const wordsToFind = query.trim();
@@ -435,23 +450,22 @@ export function useRefPicker({
         ];
       });
     }
-    return rankPickerRows(
-      [
-        ...(searching
-          ? searchRows(search.data?.results ?? []).map((row) =>
-              holdingSearchRows ? { ...row, held: true } : row
-            )
-          : []),
-        ...listed.filter((row) => matchesQuery(row, query)),
-      ].filter((row) => matchesPickerDoor(row.kind, door)),
-      query,
-      componentProject
-    );
+    const matching = [
+      ...(searching
+        ? searchRows(search.data?.results ?? []).map((row) =>
+            holdingSearchRows ? { ...row, held: true } : row
+          )
+        : []),
+      ...listed.filter((row) => matchesQuery(row, query)),
+    ].filter((row) => matchesPickerDoor(row.kind, door));
+    if (offersDate) matching.push(DATE_OPTION);
+    return rankPickerRows(matching, query, componentProject);
   }, [
     componentProject,
     door,
     holdingSearchRows,
     listed,
+    offersDate,
     open,
     query,
     search.data,
@@ -543,8 +557,14 @@ export function useRefPicker({
   const visible = open && !closeEmptyQuery;
   const selectionPending = holdingSearchRows && ordered.length === 0;
 
-  const insertion = (row: RefPickerRow | undefined): RefPickerInsertion | undefined =>
-    row === undefined || trigger === undefined ? undefined : insertionFor(row, trigger, caret);
+  const pick = (row: RefPickerRow | undefined): RefPickerKeyResult => {
+    if (row === undefined || trigger === undefined) return { action: "ignored" };
+    if (row.kind !== "date") return { action: "took", insertion: insertionFor(row, trigger, caret) };
+    const range = { end: caret, start: trigger.start, trigger: text.slice(trigger.start, caret) };
+    if (onDatePick?.(range) !== true) return { action: "ignored" };
+    setDismissed(trigger);
+    return { action: "opened-date" };
+  };
 
   const pressKey = (key: string): RefPickerKeyResult => {
     if (!visible || trigger === undefined) return { action: "ignored" };
@@ -568,10 +588,7 @@ export function useRefPicker({
       setOpenedId(undefined);
       return { action: "opened-parts" };
     }
-    if (key === "Enter" || key === "Tab") {
-      const taken = insertion(active);
-      return taken === undefined ? { action: "ignored" } : { action: "took", insertion: taken };
-    }
+    if (key === "Enter" || key === "Tab") return pick(active);
     return { action: "ignored" };
   };
 
@@ -595,6 +612,9 @@ export function useRefPicker({
     partsNote,
     pressKey,
     state,
-    take: (id: string) => insertion(ordered.find((row) => row.id === id)),
+    take: (id: string) => {
+      const result = pick(ordered.find((row) => row.id === id));
+      return result.action === "took" ? result.insertion : undefined;
+    },
   };
 }

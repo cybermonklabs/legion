@@ -1,5 +1,6 @@
 import type { ReferenceReading } from "@legion/contracts";
 
+import { AGENT_TIMESTAMP_ATTRIBUTE, AGENT_TIMESTAMP_SELECTOR } from "./agent-timestamps";
 import { markdownClassName } from "./markdown-engine";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
@@ -10,11 +11,18 @@ export interface CopiedReference {
   readonly reads: ReferenceReading;
 }
 
-const registered = new Map<HTMLElement, () => readonly CopiedReference[]>();
+interface CopiedTimestamp {
+  readonly element: Element;
+  readonly utc: string;
+}
+
+type CopiedWord = CopiedReference | CopiedTimestamp;
+
+const registered = new Map<HTMLElement, () => readonly CopiedWord[]>();
 
 export function registerCopiedReferences(
   root: HTMLElement,
-  read: () => readonly CopiedReference[]
+  read: () => readonly CopiedWord[]
 ): () => void {
   if (registered.size === 0) {
     document.addEventListener("copy", copyReferences);
@@ -30,15 +38,23 @@ export function registerCopiedReferences(
 
 export function registerBodyReferences(
   root: HTMLElement,
-  references: readonly ReferenceAnchor[]
+  references: readonly ReferenceAnchor[],
+  agentTimestamps: boolean
 ): () => void {
-  return registerCopiedReferences(root, () =>
-    references.map(({ anchor, reads, route }) => ({
+  return registerCopiedReferences(root, () => {
+    const copied: CopiedWord[] = references.map(({ anchor, reads, route }) => ({
       address: buildDispatchReference(route),
       element: anchor,
       reads,
-    }))
-  );
+    }));
+    if (agentTimestamps) {
+      for (const element of root.querySelectorAll(AGENT_TIMESTAMP_SELECTOR)) {
+        const utc = element.getAttribute(AGENT_TIMESTAMP_ATTRIBUTE);
+        if (utc !== null) copied.push({ element, utc });
+      }
+    }
+    return copied;
+  });
 }
 
 function copyReferences(event: ClipboardEvent): void {
@@ -55,21 +71,25 @@ function copyReferences(event: ClipboardEvent): void {
     return;
   }
   const range = selection.getRangeAt(0);
-  const copied = new Map<Element, CopiedReference>();
+  const copied = new Map<Element, CopiedWord>();
   const whole = range.cloneRange();
   for (const [root, read] of registered) {
     if (!range.intersectsNode(root)) {
       continue;
     }
-    for (const reference of read()) {
-      const { element } = reference;
-      if (!element.isConnected || element.hasAttribute("data-dispatch-missing")) {
+    for (const word of read()) {
+      const { element } = word;
+      if (
+        !element.isConnected ||
+        element.hasAttribute("data-dispatch-missing") ||
+        !range.intersectsNode(element)
+      ) {
         continue;
       }
       if (!holdsSelectedWords(range, element)) {
         continue;
       }
-      copied.set(element, reference);
+      copied.set(element, word);
       if (element.contains(range.startContainer)) {
         whole.setStartBefore(element);
       }
@@ -83,10 +103,15 @@ function copyReferences(event: ClipboardEvent): void {
   }
   data.setData(
     "text/plain",
-    renderedText(cloneSelected(whole, (element) => plainReference(copied.get(element))))
+    renderedText(cloneSelected(whole, (element) => plainWord(copied.get(element))))
   );
   const markup = document.createElement("div");
   markup.append(whole.cloneContents());
+  for (const time of markup.querySelectorAll(AGENT_TIMESTAMP_SELECTOR)) {
+    const utc = time.getAttribute(AGENT_TIMESTAMP_ATTRIBUTE);
+    if (utc !== null && time.textContent !== "") time.textContent = utc;
+    time.removeAttribute(AGENT_TIMESTAMP_ATTRIBUTE);
+  }
   data.setData("text/html", absoluteAddresses(markup).innerHTML);
   event.preventDefault();
 }
@@ -103,11 +128,12 @@ function holdsSelectedWords(range: Range, element: Element): boolean {
   return !words.collapsed && words.toString() !== "";
 }
 
-function plainReference(reference: CopiedReference | undefined): Node | undefined {
-  if (reference === undefined) {
+function plainWord(word: CopiedWord | undefined): Node | undefined {
+  if (word === undefined) {
     return undefined;
   }
-  const { address, element, reads } = reference;
+  if ("utc" in word) return document.createTextNode(word.utc);
+  const { address, element, reads } = word;
   if (reads === "name") {
     return document.createTextNode(address);
   }

@@ -246,6 +246,7 @@ type MarkdownBodyProps = {
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   markdown: string;
   namesScrollers?: boolean;
   onRendered?: () => void;
@@ -282,6 +283,7 @@ function PaintedBody({
   knownIssueKeys,
   elementTiming,
   keepsPlace,
+  localizeAgentTimestamps = false,
   markdown,
   namesScrollers = true,
   onRendered,
@@ -365,6 +367,7 @@ function PaintedBody({
     {
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
+      localizeAgentTimestamps: !asEditor && localizeAgentTimestamps,
       pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,

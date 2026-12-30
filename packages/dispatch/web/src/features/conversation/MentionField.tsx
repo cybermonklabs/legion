@@ -33,6 +33,8 @@ import {
   pageMutedText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { dateInsertion } from "../refs/date-mention";
+import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {
@@ -45,7 +47,7 @@ import {
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { replaceInTextareaOrNote } from "./textarea-edit";
+import { refusesTyping, replaceInTextareaOrNote } from "./textarea-edit";
 import { useTextareaHistory } from "./textarea-history";
 import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
@@ -268,6 +270,7 @@ export function MentionField({
   const element = useRef<HTMLTextAreaElement | null>(null);
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
+  const [dateRequest, setDateRequest] = useState<OpenDateMention>();
   const [inlineHeight, setInlineHeight] = useState(0);
   const inlineFit = useRef({ minimum: 0, text: "", width: 0 });
   const fitInline = useCallback((node: HTMLTextAreaElement) => {
@@ -289,8 +292,23 @@ export function MentionField({
     caret,
     delivers: delivered,
     doors,
-    enabled: !readOnly && !held && focused,
+    enabled: !readOnly && !held && (focused || dateRequest !== undefined),
     issueKey,
+    onDatePick: (range) => {
+      const field = element.current;
+      if (field === null) return false;
+      const before = field.value;
+      setDateRequest({
+        anchor: field,
+        focus: field,
+        onPick: (date) => {
+          if (!field.isConnected || field.value !== before || refusesTyping(field)) return false;
+          takePick(dateInsertion(date, range));
+          return true;
+        },
+      });
+      return true;
+    },
     project,
     text: body,
     words,
@@ -497,6 +515,9 @@ export function MentionField({
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={words} />
         </div>
       ) : null}
+      {dateRequest === undefined ? null : (
+        <DateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+      )}
     </>
   );
 }

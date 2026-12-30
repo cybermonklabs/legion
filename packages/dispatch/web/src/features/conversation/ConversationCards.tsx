@@ -229,6 +229,7 @@ function ConversationReply({
           <PostBody
             taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
+            localizeAgentTimestamps={reply.author.kind === "session"}
             markdown={reply.body}
             source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
             surface="conversation-reply"
@@ -397,27 +398,16 @@ function MessageTurnText({
           : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
       }
     >
-      {item.kind === "message" ? (
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-message"
-          tree={item.root.body_tree}
-          wholeText
-        />
-      ) : (
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-targeted-message"
-          tree={item.root.body_tree}
-          wholeText
-        />
-      )}
+      <PostBody
+        taskComments={WHOLE_TEXT}
+        deleted={deleted}
+        localizeAgentTimestamps={item.root.author.kind === "session"}
+        markdown={item.root.body}
+        source={source}
+        surface={item.kind === "message" ? "conversation-message" : "conversation-targeted-message"}
+        tree={item.root.body_tree}
+        wholeText
+      />
     </QuotableText>
   );
 }
