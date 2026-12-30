@@ -56,7 +56,7 @@ export function SegmentedControl<Value extends string>({
           <button
             aria-label={name}
             aria-pressed={chosen}
-            className={`${TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
+            className={`${TARGET} inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
             data-design-focus=""
             key={part.value}
             onClick={() => onChange(part.value)}
