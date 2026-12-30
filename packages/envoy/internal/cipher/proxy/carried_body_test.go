@@ -843,8 +843,9 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			refusedUnsent(t, c.r, got, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: requests.GitHubSlot("beta")}))
 		}},
 		{"a GitHub GraphQL call that names its account, whose held body an operation row refuses, after its grant withdrew that account's installation", func(t *testing.T) {
-			body := graphQL(`mutation{addComment(input:{subjectId:"I_1",body:"done"}){clientMutationId}}`, `{"owner":"acme","repo":"a"}`)
+			body := graphQL(`mutation{addComment(input:{subjectId:"I_1",body:"done"}){clientMutationId}}`, `{}`)
 			c := gitHubWith(t, false, operationQuery, githubGraphQLPath, body, http.StatusOK, 1, "acme", "acme")
+			c.request.Header.Set(proxyrules.CipherRepositoryHeader, "acme/a")
 			delete(c.refreshed[routedApp].Slots, requests.GitHubSlot("acme"))
 			got := c.send(t, c.refreshed, tenMinutes)
 			refusedUnsent(t, c.r, got, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: requests.GitHubSlot("acme")}))
