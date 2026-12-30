@@ -9,11 +9,22 @@
 -- notices, its held streaks and the read fields of its replacement records at boot
 -- (store.RetireObsoleteWorkAtBoot), before its outbox starts.
 --
+-- Take a database snapshot before the upgrade if retired outbox rows or hold history must stay
+-- recoverable: the way back does not bring them back.
+--
 -- The release before cannot decode an end_session row that names its pod (podUid), which this
--- release queues, so the way back refuses to run while one is queued. Run it with every daemon of
--- the database stopped, after the steps of docs/rollbacks/20261228153520_round_and_close_read_nothing.md.
+-- release queues, so the way back refuses to run while one is queued. Before the way back, let this
+-- release finish every pending pod-fenced end_session row, and do not strip podUid from one: it
+-- keeps the stop from affecting a different pod. This read lists the rows still pending:
+--   select id, issue from outbox
+--   where kind = 'supervise' and payload->>'op' = 'end_session' and payload ? 'podUid';
+-- Then stop every daemon that writes to the database, and run the way back with
+-- psql -X -v ON_ERROR_STOP=1 before the earlier daemon starts. Where more than one migration rolls
+-- back, run their ways back newest first.
 -- It puts back the earlier predicate of outbox_project_kind_due and deletes this migration's version
--- row; the retired rows, hold streaks and record fields do not come back.
+-- row. It keeps the queued stops and suspensions the earlier daemon can read. The retired checks
+-- and notices, the removed replacement-record fields and the ended hold streaks do not come back.
+-- The earlier daemon reads workspaces again after it starts.
 --
 -- begin;
 -- do $check$
