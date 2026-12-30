@@ -610,7 +610,7 @@ function CommentDeliveryList({
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
             {!canRetry || !safeRetry ? null : (
-              <div className="flex min-h-8 xl:any-pointer-coarse:min-h-11">
+              <div className="flex min-h-8 any-pointer-coarse:min-h-11">
                 <Button
                   onClick={(event) => {
                     armHeldClick(event);
@@ -618,6 +618,7 @@ function CommentDeliveryList({
                   }}
                   pending={retrying}
                   variant="link"
+                  wrap
                 >
                   {retrying ? "Retrying…" : "Retry"}
                 </Button>
@@ -829,16 +830,19 @@ export function CommentTurn({
           {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
-      <div className="flex justify-end gap-1 any-pointer-coarse:min-h-11">
+      <div className="flex flex-wrap justify-end gap-1 any-pointer-coarse:min-h-11">
         {forceExpanded ? null : (
-          <Button
-            aria-expanded={currentExpanded}
-            onClick={toggleThread}
-            pending={currentExpanded && replySending}
-            variant="link"
-          >
-            {currentExpanded ? "Collapse thread" : "Expand thread"}
-          </Button>
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button
+              aria-expanded={currentExpanded}
+              onClick={toggleThread}
+              pending={currentExpanded && replySending}
+              variant="link"
+              wrap
+            >
+              {currentExpanded ? "Collapse thread" : "Expand thread"}
+            </Button>
+          </div>
         )}
         <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
         {postDeletion(item.root) === null ? (
