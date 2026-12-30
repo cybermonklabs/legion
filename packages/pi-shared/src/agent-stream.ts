@@ -38,7 +38,10 @@ import {
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
 import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
-import type { AgentStreamToolChild } from "@legion/contracts/agent-stream-tools";
+import {
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamToolChild,
+} from "@legion/contracts/agent-stream-tools";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
@@ -962,7 +965,10 @@ export class AgentStreamPublisher {
   #subagentsJson: string | undefined;
   readonly #toolStarts = new Map<string, number>();
   readonly #toolEnds = new Set<string>();
-  readonly #children = new Map<string, Map<string, AgentStreamToolChild>>();
+  readonly #children = new Map<
+    string,
+    { readonly listed: Map<string, AgentStreamToolChild>; omitted: number }
+  >();
   readonly #childrenDue = new Set<string>();
   readonly #tools: AgentStreamToolFrames;
   readonly #startsDue = new Map<string, string>();
@@ -1323,15 +1329,16 @@ export class AgentStreamPublisher {
   }
 
   noteSubagents(subagents: readonly AgentStreamSubagent[]): void {
+    const extra = new Map<string, number>();
     for (const subagent of subagents) {
       const { toolCallId } = subagent;
       if (toolCallId === undefined || toolCallId === "") continue;
       const child = toolChild(subagent);
       let children = this.#children.get(toolCallId);
-      const known = children?.get(child.id);
+      const known = children?.listed.get(child.id);
       if (known !== undefined && JSON.stringify(known) === JSON.stringify(child)) continue;
       if (children === undefined) {
-        children = new Map();
+        children = { listed: new Map(), omitted: 0 };
         this.#children.set(toolCallId, children);
         if (this.#children.size > TOOL_STARTS_KEPT) {
           const oldest = this.#children.keys().next().value ?? toolCallId;
@@ -1339,7 +1346,17 @@ export class AgentStreamPublisher {
           this.#childrenDue.delete(oldest);
         }
       }
-      children.set(child.id, child);
+      if (known === undefined && children.listed.size >= AGENT_STREAM_TOOL_LIMITS.tasks) {
+        extra.set(toolCallId, (extra.get(toolCallId) ?? 0) + 1);
+        continue;
+      }
+      children.listed.set(child.id, child);
+      this.#childrenDue.add(toolCallId);
+    }
+    for (const [toolCallId, count] of extra) {
+      const children = this.#children.get(toolCallId);
+      if (children === undefined || count <= children.omitted) continue;
+      children.omitted = count;
       this.#childrenDue.add(toolCallId);
     }
   }

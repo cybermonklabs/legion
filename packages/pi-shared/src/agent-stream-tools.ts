@@ -5,6 +5,7 @@ import {
   capAgentStreamText,
 } from "@legion/contracts/agent-stream";
 import {
+  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamPlan,
   type AgentStreamPlanChange,
   type AgentStreamToolChild,
@@ -58,13 +59,18 @@ interface DescribedCall {
   readonly described: AgentStreamToolCallDescription;
 }
 
+export interface AgentStreamCallChildren {
+  readonly listed: ReadonlyMap<string, AgentStreamToolChild>;
+  readonly omitted: number;
+}
+
 export interface AgentStreamToolFrames {
   readonly describer: AgentStreamToolDescriber | undefined;
   readonly started: ReadonlyMap<string, number>;
   readonly ended: ReadonlySet<string>;
   readonly calls: WeakMap<object, DescribedCall>;
   readonly results: WeakMap<object, AgentStreamToolResultFields>;
-  readonly children?: ReadonlyMap<string, ReadonlyMap<string, AgentStreamToolChild>>;
+  readonly children?: ReadonlyMap<string, AgentStreamCallChildren>;
 }
 
 export const TOOL_STARTS_KEPT = 1_024;
@@ -74,8 +80,14 @@ export function resultChildren(
   toolCallId: string
 ): Extract<AgentStreamToolResultView, { kind: "subagent" }> | undefined {
   const children = tools?.children?.get(toolCallId);
-  if (children === undefined || children.size === 0) return undefined;
-  const view = fitAgentStreamToolResultView({ children: [...children.values()], kind: "subagent" });
+  if (children === undefined || children.listed.size === 0) return undefined;
+  const capped = capAgentStreamList([...children.listed.values()], AGENT_STREAM_TOOL_LIMITS.tasks);
+  const omitted = children.omitted + (capped.omitted ?? 0);
+  const view = fitAgentStreamToolResultView({
+    children: capped.items,
+    kind: "subagent",
+    ...(omitted > 0 && { omitted }),
+  });
   return view?.kind === "subagent" ? view : undefined;
 }
 
