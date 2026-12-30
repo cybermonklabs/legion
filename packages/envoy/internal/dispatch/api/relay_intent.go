@@ -580,8 +580,7 @@ type stampedTry struct {
 }
 
 var stampTrySQL = `
-		update delivery_intents
-		set first_tried_at = coalesce(first_tried_at, now()),
+		update delivery_intents set first_tried_at = coalesce(first_tried_at, now()),
 		    last_error = case when $3 then null else last_error end
 		where id = $1 and state = 'pending' and first_tried_at is not distinct from $2::timestamptz
 		  and not ` + model.LaterReleaseIntentSQL("delivery_intents") + `
