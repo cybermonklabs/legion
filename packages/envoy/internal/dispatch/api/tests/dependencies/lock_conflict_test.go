@@ -162,6 +162,14 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 	})
 }
 
+func (roles dependencyRoles) bindsMissing(role, key string) {
+	roles.t.Helper()
+	roles.selects(role, delegated(roles))
+	apitest.SeedExec(roles.t, roles.rig.Database, "a plan that binds "+key, `
+		update workflow_nodes set attributes = replace(attributes::text, $2, $3)::jsonb
+		where kind = 'plan' and attributes->>'issue' = $1`, roles.key(role), roles.key("child"), key)
+}
+
 func appears(t *testing.T, database *store.Store, key, parent string) {
 	t.Helper()
 	apitest.SeedExec(t, database, "the issue "+key+", created late", `
@@ -225,10 +233,10 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 		name, parent, tree, route string
 		request                   func(dependencyRoles) *http.Request
 	}{
-		{"a need for an issue in a tree of its own", "", "late", "PATCH /api/v2/issues/{key}", requesting(http.MethodPatch, "v2", "issue", "", func(roles dependencyRoles) map[string]any {
-			return map[string]any{"needs_add": []string{roles.key("late")}}
+		{"a need of a new issue, in a tree of its own", "", "late", "POST /api/v2/issues", creating("v2", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"needs": []string{roles.key("late")}, "priority": 2}
 		})},
-		{"a blocker in the held tree, under an issue that waits on another tree", "waiting", "top", "PATCH /api/v1/issues/{key}", requesting(http.MethodPatch, "v1", "issue", "", func(roles dependencyRoles) map[string]any {
+		{"a blocker of a new issue in the held tree, under an issue that waits on another tree", "waiting", "top", "POST /api/v1/issues", creating("v1", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"blocked_by": []string{roles.key("peer"), roles.key("late")}}
 		})},
 		{"the parent of a new issue with no blockers", "issue root", "issue root", "POST /api/v2/issues", creating("v2", func(roles dependencyRoles) map[string]any {
@@ -237,6 +245,12 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 		{"the parent of a new issue, in the tree held shared for its blocker", "sibling", "issue root", "POST /api/v2/issues", creating("v2", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"parent": roles.key("late"), "needs": []string{roles.key("issue")}, "priority": 2}
 		})},
+		{"the child that the plan of a named blocker binds", "waiting", "top", "PATCH /api/v2/issues/{key}", func(roles dependencyRoles) *http.Request {
+			roles.plant("binder", "")
+			roles.plant("child", "binder")
+			roles.bindsMissing("binder", roles.key("late"))
+			return patching("v2", "issue", map[string]any{"needs_add": []string{roles.key("binder")}})(roles)
+		}},
 		{"the issue whose repo the write sets", "issue root", "issue root", "PATCH /api/v1/issues/{key}", patching("v1", "late", map[string]any{"repo": "acme/widgets"})},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -258,6 +272,15 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a need that a change adds stays missing, as the change first read it", func(t *testing.T) {
+		add := requesting(http.MethodPatch, "v2", "issue", "", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"needs_add": []string{roles.key("late")}}
+		})
+		roles, _, answer := parked(t, "LATERADD", "", add)
+		apitest.RequireRefusedNaming(t, "the change", answer, http.StatusBadRequest, "BLOCKED_BY_INPUT", roles.key("late"))
+		requireBlockers(t, rig.Database, roles.key("issue"))
+		apitest.WantStatus(t, "the change under a new key", rig.Serve(add(roles)), http.StatusOK)
+	})
 	t.Run("a need of a plan is missing, as one that never exists", func(t *testing.T) {
 		plan := func(roles dependencyRoles) *http.Request {
 			return roles.planRequest("issue", 1, apitest.GraphTask("work", issueNeed(roles, "late")))
@@ -289,11 +312,8 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 		t.Run("a new issue "+create.name+" that takes the key which its blocker's plan binds closes a ring", func(t *testing.T) {
 			roles := planting("issue").then(func(roles dependencyRoles) {
 				roles.plant("child", "issue")
-				roles.selects("issue", delegated(roles))
+				roles.bindsMissing("issue", roles.comingKey())
 			})(t, rig, fmt.Sprintf("BOUND%d", i))
-			apitest.SeedExec(t, rig.Database, "a plan that binds the coming key", `
-				update workflow_nodes set attributes = replace(attributes::text, $2, $3)::jsonb
-				where kind = 'plan' and attributes->>'issue' = $1`, roles.key("issue"), roles.key("child"), roles.comingKey())
 			apitest.WantCode(t, rig.Serve(creating(create.version, create.body)(roles)), create.refusal)
 		})
 	}
