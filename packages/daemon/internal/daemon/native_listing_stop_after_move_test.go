@@ -724,7 +724,7 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 	}
 }
 
-func TestAStopNoticeToADoneIssueRaisesAKnownHoldThatCommitsBeforeItDecides(t *testing.T) {
+func TestAStopNoticeToADoneIssueRaisesAHoldThatCommitsBeforeItDecides(t *testing.T) {
 	parent := writeRoot
 	done := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
 		Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B", LastDispatchSeq: 3,
@@ -732,9 +732,11 @@ func TestAStopNoticeToADoneIssueRaisesAKnownHoldThatCommitsBeforeItDecides(t *te
 	for _, tc := range []struct {
 		name   string
 		holder string
+		at     int64
 	}{
-		{name: "its own park at 2", holder: writeChild},
-		{name: "the stop of CAPTURE-850 at 2", holder: "CAPTURE-850"},
+		{name: "its own park at 2", holder: writeChild, at: 2},
+		{name: "the stop of CAPTURE-850 at 2", holder: "CAPTURE-850", at: 2},
+		{name: "the walk's mark of the notice's own stop, its event not known", holder: listedProofSource},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newListedProofRig(t, []json.RawMessage{
@@ -745,14 +747,14 @@ func TestAStopNoticeToADoneIssueRaisesAKnownHoldThatCommitsBeforeItDecides(t *te
 				listedProofMove(7, listedProofPerson, "todo", false, "title"),
 			}, done)
 			hold := sync.OnceFunc(func() {
-				if err := store.TransactScoped(t.Context(), r.w.pool, "hold "+writeChild+" at 2", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.TransactScoped(t.Context(), r.w.pool, "hold "+writeChild, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 					if err := store.LockAdmission(ctx, tx); err != nil {
 						return err
 					}
-					_, err := tx.Exec(ctx, `update issues set stopped_by = $2, stop_seq = 2 where key = $1`, writeChild, tc.holder)
+					_, err := tx.Exec(ctx, `update issues set stopped_by = $2, stop_seq = $3 where key = $1`, writeChild, tc.holder, tc.at)
 					return err
 				}); err != nil {
-					t.Errorf("hold %s by %s at 2: %v", writeChild, tc.holder, err)
+					t.Errorf("hold %s by %s at %d: %v", writeChild, tc.holder, tc.at, err)
 				}
 			})
 			var transacted atomic.Bool
@@ -767,9 +769,9 @@ func TestAStopNoticeToADoneIssueRaisesAKnownHoldThatCommitsBeforeItDecides(t *te
 			hold()
 			r.listing(5, false)
 			if got := r.child(); got.StoppedBy != tc.holder || got.StopSeq != 6 || got.Generation != done.Generation || !r.taken(6) || r.starts() != 0 {
-				t.Fatalf("%s after a hold by %s at 2 that committed after its notice at 6 read its history (before the notice's apply transaction: %t), then the todo at 5 = stopped by %q at %d, generation %d, notice at 6 taken %t, %d start rows; "+
+				t.Fatalf("%s after a hold by %s at %d that committed after its notice at 6 read its history (before the notice's apply transaction: %t), then the todo at 5 = stopped by %q at %d, generation %d, notice at 6 taken %t, %d start rows; "+
 					"want the hold raised to the notice at 6, so the todo at 5 leaves it at generation %d, with no start",
-					writeChild, tc.holder, transacted.Load(), got.StoppedBy, got.StopSeq, got.Generation, r.taken(6), r.starts(), done.Generation)
+					writeChild, tc.holder, tc.at, transacted.Load(), got.StoppedBy, got.StopSeq, got.Generation, r.taken(6), r.starts(), done.Generation)
 			}
 		})
 	}
