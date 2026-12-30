@@ -65,7 +65,10 @@ GRANT_RENDERS = {
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
 }
-RELATED_TESTS = {f'//scripts:{GUIDE_TEST}', f'//{FENCE}:{FENCE_TEST}', f'//{CENSUS}:{CENSUS_TEST}',
+PIN = 'packages/daemon'
+PIN_TEST = 'worker_omp_pin_test'
+PIN_INPUTS = {'', 'bazel/tools'}
+RELATED_TESTS = {f'//scripts:{GUIDE_TEST}', f'//{FENCE}:{FENCE_TEST}', f'//{CENSUS}:{CENSUS_TEST}', f'//{PIN}:{PIN_TEST}',
                  *(f'//{package}:{name}' for package, names in GRANT_RENDERS.items() for name in names)}
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
@@ -177,6 +180,8 @@ def related_targets(changed, definitions, script_tests, census):
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {FENCE_TEST}
+    if changed & PIN_INPUTS:
+        targets[PIN] = {PIN_TEST}
     if GRANT in changed:
         targets.update(GRANT_RENDERS)
     if census:
