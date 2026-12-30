@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
+	"strings"
 )
 
 // MaxNumberedUses bounds each page of either immutable log and each exact-identity list.
@@ -38,7 +40,10 @@ const (
 
 // OwnSessionUse is a row that Dispatch recorded on its own, under Dispatch's number: a use, the
 // sessions that a session's transcript comes from, or a session closed after a restore. A closed
-// session is named by Session or by SessionSHA256, never by both, and has the projects it may know.
+// session is named by Session or by SessionSHA256, never by both, and has the projects it may know. A
+// session can be closed by several rows of either side, and the projects of all of them count.
+//
+// A decoder refuses a row that has a member of another kind, since nothing would read it.
 type OwnSessionUse struct {
 	// Number is Dispatch's number for the row.
 	Number int64 `json:"number"`
@@ -54,11 +59,12 @@ type OwnSessionUse struct {
 	// Projects are the projects of a use, or those that a closed session may know. An empty list is none,
 	// and null says that nobody knows them.
 	Projects *[]string `json:"projects"`
-	// Unresolved says that Dispatch could not settle what the use was, so the row adds nothing to what the
-	// session is known to hold.
+	// Unresolved says that Dispatch could not settle what the use was. The row still seals its session, and
+	// adds nothing to what the session is known to hold.
 	Unresolved bool `json:"unresolved"`
 	// TranscriptSources is the object that names the sessions whose transcripts the session began with. Its
-	// kind is none, sessions or incomplete. Null in a row of another kind.
+	// kind is none, sessions or incomplete, and its sessions are the names, left out where there is none.
+	// Null in a row of another kind.
 	TranscriptSources json.RawMessage `json:"transcript_sources"`
 	// Registration is the registration of the session that reported TranscriptSources. Null where none is
 	// known.
@@ -71,8 +77,12 @@ type OwnSessionUse struct {
 }
 
 // NumberedUse is a row of the broker's record. Rows become readable in the order of their numbers.
-// UseNumber is the use that an issuance answers, and CoveredBy the earlier issued rows that already
-// gave the session everything the use names.
+// UseNumber is the use that an issuance answers, and CoveredBy the earlier rows that already gave the
+// session everything the use names. A decoder refuses a row that has a member of another kind.
+//
+// Uses that differ in ProjectScope or FirstTokenAt alone have one identity. A use whose first token is
+// older than the recorded one gets a row and a number of its own, and an issuance of one use holds for
+// each use of its identity.
 //
 // Projects are the projects that a use was held to. An empty list is a use held to no project, as one
 // for each project of its person is, and null is a use of which nobody knows. So a use for each project
@@ -90,7 +100,7 @@ type NumberedUse struct {
 	// digest.
 	Session string `json:"session"`
 	// Principal is the account that the credential was issued to. Null where nobody knows it, and in each
-	// row that is no use or issuance.
+	// row that is no use and no issued_without_yes. The other issuances have it in the row of their use.
 	Principal *string `json:"principal"`
 	TokenUse
 	// Principals are the accounts that held the session before the record began. The list is empty in a row
@@ -101,8 +111,9 @@ type NumberedUse struct {
 	UseNumber *int64 `json:"use_number"`
 	// Own is Dispatch's own row, in a dispatch_own row. Null in every other.
 	Own *OwnSessionUse `json:"own"`
-	// CoveredBy are the numbers of the earlier issued rows that already gave the session everything that the
-	// use names. The list is empty in a row that is not issued_with_coverage.
+	// CoveredBy are the numbers of the earlier rows that already gave the session everything that the use
+	// names: uses that were issued, issued_without_yes rows, and dispatch_own rows of a use that Dispatch
+	// has settled. The list is empty in a row that is not issued_with_coverage.
 	CoveredBy []int64 `json:"covered_by"`
 }
 
@@ -145,10 +156,14 @@ type NumberedUses struct {
 	// confirmed as stored.
 	HeldOwn []int64 `json:"held_own"`
 	// NotHeldOwn are the numbers of Dispatch's own rows that Dispatch asked for and the broker does not have.
+	// The list stays empty until the broker has exchanged everything else, so a number that is neither here
+	// nor in OwnUses can still be one that the broker lacks.
 	NotHeldOwn []int64 `json:"not_held_own"`
 	// OwnUses are the rows of Dispatch's own that Dispatch asked for and the broker has.
 	OwnUses []OwnSessionUse `json:"own_uses"`
-	// HistoricalAccounts has one entry for each account that a before_records row of Uses names.
+	// HistoricalAccounts is a page of the accounts that the before_records rows of the whole record name. The
+	// broker sends every page after its process has started, every five minutes from then on, and again
+	// after a Reset. So the accounts of the rows in Uses can come in a later message.
 	HistoricalAccounts []HistoricalAccount `json:"historical_accounts"`
 }
 
@@ -222,7 +237,7 @@ type SessionUseRestore struct {
 func (s *SessionUseRestore) UnmarshalJSON(raw []byte) error {
 	type restore SessionUseRestore
 	var input restore
-	if _, err := wholeObject(raw, &input, []string{"restore", "id", "sessions", "projects", "rules_were_off", "all", "row_rules_since", "broker_newest"}, nil); err != nil {
+	if _, err := decodeObject(raw, &input, objectForm{names: []string{"restore", "id", "sessions", "projects", "rules_were_off", "all", "row_rules_since", "broker_newest"}}); err != nil {
 		return err
 	}
 	if input.BrokerNewest < 0 {
@@ -232,30 +247,40 @@ func (s *SessionUseRestore) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-var brokerFields = []string{"number", "kind", "session", "principal", "person", "service", "held_for", "project_scope", "projects", "first_token_at", "principals", "use_number", "own", "covered_by"}
-var brokerNullable = []string{"principal", "person", "service", "held_for", "project_scope", "projects", "first_token_at", "use_number", "own"}
-var ownFields = []string{"number", "kind", "session", "session_sha256", "person", "projects", "unresolved", "transcript_sources", "registration", "registered_at", "transcript_sources_at"}
-
-func wholeObject(raw []byte, into any, required, nullable []string) (map[string]json.RawMessage, error) {
-	return objectWith(raw, into, required, nullable, false)
+type objectForm struct {
+	names, nullable, optional []string
+	open                      bool
 }
 
-func objectWith(raw []byte, into any, required, nullable []string, additions bool) (map[string]json.RawMessage, error) {
+var brokerForm = objectForm{
+	names:    []string{"number", "kind", "session", "principal", "person", "service", "held_for", "project_scope", "projects", "first_token_at", "principals", "use_number", "own", "covered_by"},
+	nullable: []string{"principal", "person", "service", "held_for", "project_scope", "projects", "first_token_at", "use_number", "own"},
+}
+
+var ownForm = objectForm{
+	names:    []string{"number", "kind", "session", "session_sha256", "person", "projects", "unresolved", "transcript_sources", "registration", "registered_at", "transcript_sources_at"},
+	nullable: []string{"session_sha256", "person", "projects", "transcript_sources", "registration", "registered_at", "transcript_sources_at"},
+}
+
+func decodeObject(raw []byte, into any, form objectForm) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
 		return nil, errors.New("session uses: expected one JSON object")
 	}
-	members := make(map[string]json.RawMessage, len(required))
+	members := make(map[string]json.RawMessage, len(form.names))
 	for decoder.More() {
 		token, err = decoder.Token()
 		if err != nil {
 			return nil, err
 		}
 		name, ok := token.(string)
-		known := ok && slices.Contains(required, name)
-		if !known && !(ok && additions) {
+		known := ok && slices.Contains(form.names, name)
+		if !known && !(ok && form.open) {
 			return nil, fmt.Errorf("session uses: unknown member %q", name)
+		}
+		if !known && slices.ContainsFunc(form.names, func(other string) bool { return strings.EqualFold(other, name) }) {
+			return nil, fmt.Errorf("session uses: member %q differs from a known one in its letter case alone", name)
 		}
 		if _, exists := members[name]; exists {
 			return nil, fmt.Errorf("session uses: repeated member %q", name)
@@ -264,7 +289,7 @@ func objectWith(raw []byte, into any, required, nullable []string, additions boo
 		if err := decoder.Decode(&value); err != nil {
 			return nil, err
 		}
-		if known && bytes.Equal(value, []byte("null")) && !slices.Contains(nullable, name) {
+		if known && bytes.Equal(value, []byte("null")) && !slices.Contains(form.nullable, name) {
 			return nil, fmt.Errorf("session uses: %s cannot be null", name)
 		}
 		members[name] = value
@@ -275,8 +300,8 @@ func objectWith(raw []byte, into any, required, nullable []string, additions boo
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, errors.New("session uses: trailing JSON")
 	}
-	for _, field := range required {
-		if _, ok := members[field]; !ok {
+	for _, field := range form.names {
+		if _, ok := members[field]; !ok && !slices.Contains(form.optional, field) {
 			return nil, fmt.Errorf("session uses: required member %s is missing", field)
 		}
 	}
@@ -286,66 +311,78 @@ func objectWith(raw []byte, into any, required, nullable []string, additions boo
 	return members, nil
 }
 
+func checkTranscriptSources(raw []byte) error {
+	var source struct {
+		Kind     string   `json:"kind"`
+		Sessions []string `json:"sessions"`
+	}
+	if _, err := decodeObject(raw, &source, objectForm{names: []string{"kind", "sessions"}, optional: []string{"sessions"}, open: true}); err != nil {
+		return err
+	}
+	named := len(source.Sessions) != 0
+	if source.Kind != "incomplete" && !(source.Kind == "none" && !named) && !(source.Kind == "sessions" && named) || slices.Contains(source.Sessions, "") {
+		return errors.New("session uses: invalid transcript sources")
+	}
+	return nil
+}
+
+func namesProjects(projects *[]string) bool {
+	return projects == nil || !slices.Contains(*projects, "")
+}
+
 func decodeOwn(raw []byte) (OwnSessionUse, error) {
 	var own OwnSessionUse
-	if _, err := wholeObject(raw, &own, ownFields, []string{"person", "projects", "transcript_sources", "registration", "registered_at", "transcript_sources_at", "session_sha256"}); err != nil {
+	if _, err := decodeObject(raw, &own, ownForm); err != nil {
 		return own, err
 	}
-	if own.Number <= 0 || own.Kind != OwnRestoreClosed && (own.Session == "" || own.SessionSHA256 != nil) {
-		return own, errors.New("session uses: own row needs a positive number and a valid identity")
+	if own.Number <= 0 || (own.Session == "") == (own.SessionSHA256 == nil) || !namesProjects(own.Projects) {
+		return own, errors.New("session uses: own row needs a positive number, one valid identity and no empty project")
 	}
-	origin := !bytes.Equal(own.TranscriptSources, []byte("null")) || own.Registration != nil || own.RegisteredAt != nil || own.TranscriptSourcesAt != nil
+	carried := OwnSessionUse{Number: own.Number, Kind: own.Kind, Session: own.Session, TranscriptSources: json.RawMessage("null")}
 	switch own.Kind {
 	case OwnUseRecord:
-		if origin {
-			return own, errors.New("session uses: credential use cannot carry origin evidence")
-		}
-	case OwnRestoreClosed:
-		if origin || own.Person != nil || own.Unresolved || own.Projects == nil || (own.Session == "") == (own.SessionSHA256 == nil) || own.SessionSHA256 != nil && !validSessionSHA256(*own.SessionSHA256) {
-			return own, errors.New("session uses: closure requires projects and no person or origin evidence")
-		}
+		carried.Person, carried.Projects, carried.Unresolved = own.Person, own.Projects, own.Unresolved
 	case OwnTranscriptSources:
-		var source struct {
-			Kind     string   `json:"kind"`
-			Sessions []string `json:"sessions"`
+		if err := checkTranscriptSources(own.TranscriptSources); err != nil {
+			return own, err
 		}
-		if json.Unmarshal(own.TranscriptSources, &source) != nil || source.Kind != "none" && source.Kind != "sessions" && source.Kind != "incomplete" || source.Kind == "none" && len(source.Sessions) != 0 || source.Kind == "sessions" && len(source.Sessions) == 0 {
-			return own, errors.New("session uses: invalid transcript sources")
+		carried.TranscriptSources, carried.TranscriptSourcesAt = own.TranscriptSources, own.TranscriptSourcesAt
+		carried.Registration, carried.RegisteredAt = own.Registration, own.RegisteredAt
+	case OwnRestoreClosed:
+		if own.Projects == nil || own.SessionSHA256 != nil && !validSessionSHA256(*own.SessionSHA256) {
+			return own, errors.New("session uses: closure requires projects and a valid digest")
 		}
+		carried.SessionSHA256, carried.Projects = own.SessionSHA256, own.Projects
 	default:
 		return own, errors.New("session uses: unknown own row kind")
+	}
+	if !reflect.DeepEqual(own, carried) {
+		return own, fmt.Errorf("session uses: own %s row has a member of another kind", own.Kind)
 	}
 	return own, nil
 }
 
 func decodeBroker(raw []byte) (NumberedUse, error) {
 	var use NumberedUse
-	members, err := wholeObject(raw, &use, brokerFields, brokerNullable)
+	members, err := decodeObject(raw, &use, brokerForm)
 	if err != nil {
 		return use, err
 	}
-	if use.Number <= 0 || use.Session == "" && (use.Kind != DispatchOwnRecord || use.Own == nil || use.Own.SessionSHA256 == nil) {
-		return use, errors.New("session uses: broker row needs a positive number and a valid identity")
+	if use.Number <= 0 || use.Session == "" && use.Kind != DispatchOwnRecord || !namesProjects(use.Projects) {
+		return use, errors.New("session uses: broker row needs a positive number, a valid identity and no empty project")
 	}
-	if use.Own != nil {
-		own, err := decodeOwn(members["own"])
-		if err != nil {
-			return use, err
-		}
-		use.Own = &own
-	}
-	if use.Kind != IssuedWithCoverage && len(use.CoveredBy) != 0 {
-		return use, errors.New("session uses: unexpected coverage references")
-	}
+	carried := NumberedUse{Number: use.Number, Kind: use.Kind, Session: use.Session, Principals: []string{}, CoveredBy: []int64{}}
 	switch use.Kind {
-	case UseRecord, BeforeRecords, SealedRecord, IssuedWithoutYes, RestoreClosedRecord:
-		if use.UseNumber != nil || use.Own != nil {
-			return use, errors.New("session uses: unexpected evidence reference")
-		}
+	case UseRecord, IssuedWithoutYes:
+		carried.Principal, carried.TokenUse = use.Principal, use.TokenUse
+	case BeforeRecords:
+		carried.Principals = use.Principals
+	case SealedRecord:
 	case IssuedWithYes, IssuedWithCoverage:
-		if use.UseNumber == nil || *use.UseNumber <= 0 || *use.UseNumber >= use.Number || use.Own != nil {
+		if use.UseNumber == nil || *use.UseNumber <= 0 || *use.UseNumber >= use.Number {
 			return use, errors.New("session uses: invalid issuance attestation")
 		}
+		carried.UseNumber = use.UseNumber
 		if use.Kind == IssuedWithCoverage {
 			if len(use.CoveredBy) == 0 || numberList(use.CoveredBy) != nil {
 				return use, errors.New("session uses: coverage needs ordered earlier references")
@@ -355,13 +392,30 @@ func decodeBroker(raw []byte) (NumberedUse, error) {
 					return use, errors.New("session uses: coverage reference is future or circular")
 				}
 			}
+			carried.CoveredBy = use.CoveredBy
 		}
+	case RestoreClosedRecord:
+		if use.Projects == nil {
+			return use, errors.New("session uses: closure requires projects")
+		}
+		carried.Projects = use.Projects
 	case DispatchOwnRecord:
-		if use.Own == nil || use.Own.Session != use.Session || use.UseNumber != nil {
+		if use.Own == nil {
 			return use, errors.New("session uses: invalid own replay record")
 		}
+		own, err := decodeOwn(members["own"])
+		if err != nil {
+			return use, err
+		}
+		if own.Session != use.Session {
+			return use, errors.New("session uses: own replay record names another session")
+		}
+		use.Own, carried.Own = &own, &own
 	default:
 		return use, errors.New("session uses: unknown broker row kind")
+	}
+	if !reflect.DeepEqual(use, carried) {
+		return use, fmt.Errorf("session uses: broker %s row has a member of another kind", use.Kind)
 	}
 	return use, nil
 }
@@ -419,7 +473,11 @@ func ownPage(raw json.RawMessage) ([]OwnSessionUse, error) {
 // with such a member is refused, since the row would not be stored as it was written.
 func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 	var batch NumberedUses
-	members, err := objectWith(raw, &batch, []string{"after", "uses", "broker_newest", "own_newest", "knew_row_rules_since", "knew_effective_on", "seal_cursor", "held_own", "not_held_own", "own_uses", "historical_accounts"}, []string{"knew_row_rules_since", "knew_effective_on"}, true)
+	members, err := decodeObject(raw, &batch, objectForm{
+		names:    []string{"after", "uses", "broker_newest", "own_newest", "knew_row_rules_since", "knew_effective_on", "seal_cursor", "held_own", "not_held_own", "own_uses", "historical_accounts"},
+		nullable: []string{"knew_row_rules_since", "knew_effective_on"},
+		open:     true,
+	})
 	if err != nil {
 		return batch, err
 	}
@@ -441,7 +499,7 @@ func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 	batch.HistoricalAccounts = make([]HistoricalAccount, 0, len(accounts))
 	for _, raw := range accounts {
 		var account HistoricalAccount
-		if _, err := wholeObject(raw, &account, []string{"principal", "projects"}, []string{"projects"}); err != nil {
+		if _, err := decodeObject(raw, &account, objectForm{names: []string{"principal", "projects"}, nullable: []string{"projects"}}); err != nil {
 			return batch, err
 		}
 		if account.Principal == "" {
@@ -471,7 +529,11 @@ func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 // and passes over a member that it does not know, as DecodeNumberedUses does.
 func DecodeUseConfirmation(raw []byte) (UseConfirmation, error) {
 	var answer UseConfirmation
-	members, err := objectWith(raw, &answer, []string{"confirmed", "reset", "effective_on", "row_rules_since", "own_uses", "own_newest", "broker_uses", "broker_newest", "sessions_to_seal", "seal_cursor", "broker_complete", "own_complete", "seals_complete", "confirmed_own", "missing_own"}, []string{"effective_on", "row_rules_since"}, true)
+	members, err := decodeObject(raw, &answer, objectForm{
+		names:    []string{"confirmed", "reset", "effective_on", "row_rules_since", "own_uses", "own_newest", "broker_uses", "broker_newest", "sessions_to_seal", "seal_cursor", "broker_complete", "own_complete", "seals_complete", "confirmed_own", "missing_own"},
+		nullable: []string{"effective_on", "row_rules_since"},
+		open:     true,
+	})
 	if err != nil {
 		return answer, err
 	}

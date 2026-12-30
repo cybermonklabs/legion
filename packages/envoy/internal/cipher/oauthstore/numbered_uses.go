@@ -37,6 +37,7 @@ type UseBatch struct {
 
 // UseAdmission is what the record says of one use of a session. Person, Service and Project say what
 // the use brings that Dispatch has not confirmed for the session, and Known that it brings nothing.
+// Added says that GuardUse wrote how the use was issued, which it does once for each identity.
 type UseAdmission struct {
 	Number      int64
 	Known       bool
@@ -45,6 +46,7 @@ type UseAdmission struct {
 	Person      bool
 	Service     bool
 	Project     bool
+	Added       bool
 
 	confirmed bool
 	coveredBy []int64
@@ -145,7 +147,7 @@ func (s *Store) UseConfirmed(ctx context.Context, number int64) (bool, error) {
 }
 
 // UseBatch reads the next message in one snapshot and ends its transaction before the caller sends
-// it: at most 500 uses that Dispatch has not confirmed, and the rows of Dispatch's own that it asked
+// it: at most oauthwire.MaxNumberedUses uses that Dispatch has not confirmed, and the rows of Dispatch's own that it asked
 // for. While a restored record is still being filled, the message ends below the uses recorded since
 // and names no row rules, or Dispatch could take the record for complete. For the same reason it
 // says that the broker lacks a row only once everything else has been exchanged.
@@ -157,8 +159,8 @@ func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 		if err := tx.QueryRow(ctx, `select generation,effective_on,row_rules_since,seal_cursor,peer_missing_own,replay_pending,confirmed,own_newest,
  broker_complete and own_complete and not replay_pending,
  case when replay_pending then replay_through else (select coalesce(max(number),0) from oauth_token_facts) end,
- array(select number from oauth_dispatch_own_uses where receipt_pending order by number limit 500)
- from oauth_token_facts_delivery where singleton`).Scan(&batch.Generation, &batch.Request.KnewEffectiveOn, &batch.Request.KnewRowRulesSince, &batch.Request.SealCursor, &requested, &batch.ReplayPending, &batch.Request.After, &batch.Request.OwnNewest, &complete, &batch.Request.BrokerNewest, &batch.Request.HeldOwn); err != nil {
+ array(select number from oauth_dispatch_own_uses where receipt_pending order by number limit $1)
+ from oauth_token_facts_delivery where singleton`, oauthwire.MaxNumberedUses).Scan(&batch.Generation, &batch.Request.KnewEffectiveOn, &batch.Request.KnewRowRulesSince, &batch.Request.SealCursor, &requested, &batch.ReplayPending, &batch.Request.After, &batch.Request.OwnNewest, &complete, &batch.Request.BrokerNewest, &batch.Request.HeldOwn); err != nil {
 			return err
 		}
 		if batch.ReplayPending {
@@ -166,8 +168,8 @@ func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 		}
 		rows, err := tx.Query(ctx, `select payload from (
  select number,payload,row_number() over (order by number) place,sum(octet_length(payload::text)) over (order by number) bytes
- from (select number,payload from oauth_token_facts where number>$1 and number<=$2 order by number limit 500) next) page
- where place=1 or bytes<=$3 order by number`, batch.Request.After, batch.Request.BrokerNewest, oauthwire.MaxUseBytes)
+ from (select number,payload from oauth_token_facts where number>$1 and number<=$2 order by number limit $4) next) page
+ where place=1 or bytes<=$3 order by number`, batch.Request.After, batch.Request.BrokerNewest, oauthwire.MaxUseBytes, oauthwire.MaxNumberedUses)
 		if err != nil {
 			return err
 		}
@@ -204,10 +206,8 @@ func insertOriginalUses(ctx context.Context, tx pgx.Tx, uses []oauthwire.Numbere
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into oauth_token_facts(number,facts_sha256,kind,session,principal,person,service,held_for,project_scope,projects,first_token_at,principals,use_number,own,payload)
- select (p->>'number')::bigint,sha256(convert_to((p-'number'-'project_scope'-'first_token_at')::text,'UTF8')),p->>'kind',p->>'session',p->>'principal',p->>'person',p->>'service',p->>'held_for',p->>'project_scope',
- case when p->'projects'<>'null'::jsonb then array(select jsonb_array_elements_text(p->'projects')) end,oauth_token_requested_at(p->>'first_token_at'),array(select jsonb_array_elements_text(p->'principals')),(p->>'use_number')::bigint,nullif(p->'own','null'::jsonb),p
- from unnest($1::text[]::jsonb[]) with ordinality as uses(p,place) order by place on conflict(number) do nothing`, texts); err != nil {
+	if _, err := tx.Exec(ctx, `insert into oauth_token_facts select fact.*
+from unnest($1::text[]::jsonb[]) with ordinality as uses(p,place), lateral oauth_use_row(p) fact order by place on conflict(number) do nothing`, texts); err != nil {
 		return err
 	}
 	var changed bool
@@ -239,12 +239,30 @@ func insertOriginalOwn(ctx context.Context, tx pgx.Tx, own []oauthwire.OwnSessio
 	if changed {
 		return errors.New("oauthstore: an original own number has another immutable payload")
 	}
-	_, err = tx.Exec(ctx, `insert into oauth_restore_closures(session_sha256,session,projects)
- select hash,max(session),array_agg(distinct project) filter(where project is not null) from (
-  select coalesce(decode(p->>'session_sha256','hex'),sha256(convert_to(p->>'session','UTF8'))) hash,p->>'session' session,p->'projects' projects
-  from unnest($1::text[]::jsonb[]) p where p->>'kind'=$2) closed
- left join lateral jsonb_array_elements_text(closed.projects) project on true group by hash
- on conflict(session_sha256) do update set projects=array(select distinct p from unnest(oauth_restore_closures.projects||excluded.projects)p order by p)`, texts, oauthwire.OwnRestoreClosed)
+	var closed []oauthwire.OwnSessionUse
+	for _, row := range own {
+		if row.Kind == oauthwire.OwnRestoreClosed {
+			closed = append(closed, row)
+		}
+	}
+	return closeSessions(ctx, tx, closed)
+}
+
+func closeSessions(ctx context.Context, tx pgx.Tx, closed []oauthwire.OwnSessionUse) error {
+	if len(closed) == 0 {
+		return nil
+	}
+	texts, err := jsonRows(closed)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `insert into oauth_restore_closures as kept (session_sha256,session,projects)
+select coalesce(decode(p->>'session_sha256','hex'),sha256(convert_to(p->>'session','UTF8'))) digest,max(p->>'session'),
+ coalesce(array_agg(distinct project) filter(where project is not null),'{}')
+from unnest($1::text[]::jsonb[]) p left join lateral jsonb_array_elements_text(p->'projects') project on true group by digest
+on conflict(session_sha256) do update set session=coalesce(nullif(kept.session,''),excluded.session),
+ projects=array(select distinct project from unnest(kept.projects||excluded.projects) project order by project),
+ broker_number=case when kept.projects @> excluded.projects then kept.broker_number end`, texts)
 	return err
 }
 
@@ -278,18 +296,25 @@ func (s *Store) restoreBrokerUses(ctx context.Context, tx pgx.Tx, uses []oauthwi
 	if err := insertOriginalUses(ctx, tx, uses); err != nil {
 		return err
 	}
-	var own []oauthwire.OwnSessionUse
+	var own, closed []oauthwire.OwnSessionUse
 	var ownNumbers, brokerNumbers []int64
+	var sessions []string
 	for _, use := range uses {
 		switch use.Kind {
 		case oauthwire.DispatchOwnRecord:
 			own = append(own, *use.Own)
 			ownNumbers, brokerNumbers = append(ownNumbers, use.Own.Number), append(brokerNumbers, use.Number)
+			sessions = append(sessions, use.Session)
+		case oauthwire.RestoreClosedRecord:
+			closed = append(closed, oauthwire.OwnSessionUse{Session: use.Session, Projects: use.Projects})
 		case oauthwire.IssuedWithCoverage:
 			if err := s.ValidateUseCoverage(WithTx(ctx, tx), use); err != nil {
 				return err
 			}
 		}
+	}
+	if err := closeSessions(ctx, tx, closed); err != nil {
+		return err
 	}
 	if err := insertOriginalOwn(ctx, tx, own); err != nil {
 		return err
@@ -299,12 +324,15 @@ func (s *Store) restoreBrokerUses(ctx context.Context, tx pgx.Tx, uses []oauthwi
  from unnest($1::bigint[],$2::bigint[]) n(number,broker_number) where o.number=n.number and o.broker_number is null`, ownNumbers, brokerNumbers); err != nil {
 			return err
 		}
+		if err := queueSeals(ctx, tx, sessions); err != nil {
+			return err
+		}
 	}
 	return confirmUses(ctx, tx, uses)
 }
 
 func numberOwnUses(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `select payload from oauth_dispatch_own_uses where broker_number is null order by number limit 500`)
+	rows, err := tx.Query(ctx, `select payload from oauth_dispatch_own_uses where broker_number is null order by number limit $1`, oauthwire.MaxNumberedUses)
 	if err != nil {
 		return err
 	}
@@ -334,7 +362,7 @@ func numberOwnUses(ctx context.Context, tx pgx.Tx) error {
 }
 
 func numberSeals(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `select session from oauth_pending_seals order by session collate "C" limit 500`)
+	rows, err := tx.Query(ctx, `select session from oauth_pending_seals order by session collate "C" limit $1`, oauthwire.MaxNumberedUses)
 	if err != nil {
 		return err
 	}
@@ -354,7 +382,7 @@ func numberSeals(ctx context.Context, tx pgx.Tx) error {
 }
 
 func numberClosures(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `select session,projects from oauth_restore_closures where broker_number is null and session<>'' order by session collate "C" limit 500`)
+	rows, err := tx.Query(ctx, `select session,projects from oauth_restore_closures where broker_number is null and session<>'' order by session collate "C" limit $1`, oauthwire.MaxNumberedUses)
 	if err != nil {
 		return err
 	}
@@ -484,10 +512,7 @@ func (s *Store) guardUse(ctx context.Context, session string, number int64, star
 	}
 	var original oauthwire.NumberedUse
 	var issued bool
-	if err := tx.QueryRow(ctx, `select payload,exists(select 1 from oauth_token_facts i where i.session=$2 and (
- i.kind in ('issued_with_yes','issued_with_coverage') and i.use_number=u.number
- or i.kind='issued_without_yes' and (i.payload-'number'-'kind'-'project_scope'-'first_token_at')=(u.payload-'number'-'kind'-'project_scope'-'first_token_at')))
- from oauth_token_facts u where u.number=$1 and u.session=$2 and u.kind='use'`, number, session).Scan(&original, &issued); err != nil {
+	if err := tx.QueryRow(ctx, `select payload,oauth_use_issued(number) from oauth_token_facts where number=$1 and session=$2 and kind='use'`, number, session).Scan(&original, &issued); err != nil {
 		return a, err
 	}
 	if issued {
@@ -504,5 +529,6 @@ func (s *Store) guardUse(ctx context.Context, session string, number int64, star
 		row.Number, row.Kind = 0, oauthwire.IssuedWithoutYes
 	}
 	_, err = appendUses(ctx, tx, row)
+	a.Added = err == nil
 	return a, err
 }

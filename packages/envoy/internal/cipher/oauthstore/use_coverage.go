@@ -26,7 +26,7 @@ const coveringSQL = `select f.number,f.payload from oauth_token_facts f where f.
   or f.kind='issued_without_yes' and ($4::bigint[] is not null or exists(select 1 from oauth_token_facts u join oauth_confirmed_uses c on c.number=u.number
    where u.kind='use' and u.session=f.session and u.principal is not distinct from f.principal and u.person is not distinct from f.person
     and u.service is not distinct from f.service and u.held_for is not distinct from f.held_for and u.projects is not distinct from f.projects))
-  or f.kind='dispatch_own' and f.own->>'kind'='use') order by f.number`
+  or f.kind='dispatch_own' and f.own->>'kind'='use' and not (f.own->>'unresolved')::boolean) order by f.number`
 
 // coverage reads which rows cover the use number of session: those that Dispatch has confirmed, or,
 // for an attestation with the number before, the rows that it names.

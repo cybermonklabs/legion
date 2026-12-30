@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -257,6 +259,14 @@ func TestARefusedTradeLeavesNoUseOnTheSessionItAskedFor(t *testing.T) {
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Uses = h.settings(t) })
 	const session = "victim-session"
 	f.registers(t, account, "victim-pod", session)
+	f.registers(t, account, "malformed-pod", "malformed-session")
+	malformed := func(name, value string) func() (int, map[string]any) {
+		return func() (int, map[string]any) {
+			form := exchangeForm(f.podToken(t, "malformed-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "malformed-session")
+			form.Set(name, value)
+			return f.exchange(t, form, newKey(t))
+		}
+	}
 	if status, body := f.podAsks(t, account, "victim-pod", session); status != http.StatusOK {
 		t.Fatalf("the session's own pod = %d %v", status, body)
 	}
@@ -269,16 +279,18 @@ func TestARefusedTradeLeavesNoUseOnTheSessionItAskedFor(t *testing.T) {
 	}
 	before := rows()
 	for _, c := range []struct {
-		name string
-		asks func() (int, map[string]any)
+		name, refusal string
+		asks          func() (int, map[string]any)
 	}{
-		{"a pod that no registration names", func() (int, map[string]any) { return f.podAsks(t, otherAccount, "stranger-pod", session) }},
-		{"a workflow run, whose account does not hold the name", func() (int, map[string]any) {
+		{"a pod that no registration names", "invalid_grant", func() (int, map[string]any) { return f.podAsks(t, otherAccount, "stranger-pod", session) }},
+		{"a workflow run, whose account does not hold the name", "invalid_grant", func() (int, map[string]any) {
 			return f.exchange(t, exchangeForm(f.workflowToken(t, "7", nil), oauthwire.SubjectTokenTypeGitHub, session), newKey(t))
 		}},
+		{"a pod that asks for its launcher credential in another word", "invalid_request", malformed(oauthwire.FormLauncherCredential, "perhaps")},
+		{"a pod that asks for the proxy placeholder", "invalid_request", malformed("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)},
 	} {
-		if status, body := c.asks(); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
-			t.Fatalf("%s = %d %v, want 400 invalid_grant", c.name, status, body)
+		if status, body := c.asks(); status != http.StatusBadRequest || body["error"] != c.refusal {
+			t.Fatalf("%s = %d %v, want 400 %s", c.name, status, body, c.refusal)
 		}
 		if after := rows(); after != before {
 			t.Errorf("%s left %d rows of the record, want %d", c.name, after, before)
@@ -300,27 +312,41 @@ func TestARefusedTradeLeavesNoUseOnTheSessionItAskedFor(t *testing.T) {
 
 func TestAnotherSessionGetsItsCredentialAfterAHolderOfTheRecordsLockStops(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
-	stopped, err := f.pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stopped.Rollback(context.Background())
-	if _, err := stopped.Exec(t.Context(), `select append_oauth_use('{"kind":"sealed","session":"stopped"}')`); err != nil {
-		t.Fatal(err)
-	}
-	f.registers(t, account, "waiting-pod", "waiting-session")
-	impatient := newFixtureOn(t, withParameter(t, f.dsn, "lock_timeout", "100"), func(c *oauth.Config) { c.Exchange = f.config })
-	form := exchangeForm(f.podToken(t, "waiting-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "waiting-session")
-	status, _, body := impatient.post(t, "/token", form, newKey(t))
-	if says, _ := body["error_description"].(string); status != http.StatusServiceUnavailable || !strings.Contains(says, "record of session uses did not answer in time") {
-		t.Fatalf("a request whose own limit is shorter than the stop = %d %v, want 503 that names the record", status, body)
-	}
-	if status, body := f.podAsks(t, account, "waiting-pod", "waiting-session"); status != http.StatusOK {
-		t.Fatalf("another session beside a transaction that holds the lock and stopped = %d %v", status, body)
-	}
-	if err := stopped.Commit(t.Context()); err == nil {
-		t.Fatal("the stopped transaction committed after another took its lock")
+	for _, serversOwn := range []string{"0", "1d"} {
+		t.Run("the server ends an idle transaction after "+serversOwn, func(t *testing.T) {
+			t.Parallel()
+			f := newExchangeFixture(t, func(*oauth.Config) {})
+			var database string
+			if err := f.pool.QueryRow(t.Context(), `select current_database()`).Scan(&database); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.pool.Exec(t.Context(), `alter database `+pgx.Identifier{database}.Sanitize()+` set idle_in_transaction_session_timeout='`+serversOwn+`'`); err != nil {
+				t.Fatal(err)
+			}
+			broker := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = f.config })
+			stopped, err := broker.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stopped.Rollback(context.Background())
+			if _, err := stopped.Exec(t.Context(), `select append_oauth_use('{"kind":"sealed","session":"stopped"}')`); err != nil {
+				t.Fatal(err)
+			}
+			f.registers(t, account, "waiting-pod", "waiting-session")
+			impatient := newFixtureOn(t, withParameter(t, f.dsn, "lock_timeout", "100"), func(c *oauth.Config) { c.Exchange = f.config })
+			form := exchangeForm(f.podToken(t, "waiting-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "waiting-session")
+			status, _, body := impatient.post(t, "/token", form, newKey(t))
+			if says, _ := body["error_description"].(string); status != http.StatusServiceUnavailable || !strings.Contains(says, "record of session uses did not answer in time") {
+				t.Fatalf("a request whose own limit is shorter than the stop = %d %v, want 503 that names the record", status, body)
+			}
+			form = exchangeForm(f.podToken(t, "waiting-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "waiting-session")
+			if status, _, body := broker.post(t, "/token", form, newKey(t)); status != http.StatusOK {
+				t.Fatalf("another session beside a transaction that holds the lock and stopped = %d %v", status, body)
+			}
+			if err := stopped.Commit(t.Context()); err == nil {
+				t.Fatal("the stopped transaction committed after another took its lock")
+			}
+		})
 	}
 }
 
@@ -334,6 +360,57 @@ func withParameter(t *testing.T, dsn, name, value string) string {
 	query.Set(name, value)
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
+}
+
+func TestACredentialThatAddsNoRowWakesNoSender(t *testing.T) {
+	t.Parallel()
+	h := newUsesHTTP(t)
+	f := usesFixture(t, h)
+	f.registers(t, account, "renewing-pod", "renewing-session")
+	if status, body := f.podAsks(t, account, "renewing-pod", "renewing-session"); status != http.StatusOK {
+		t.Fatalf("the first credential = %d %v", status, body)
+	}
+	f.sendsUses(t)
+	clk := clocktest.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	broker := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
+		c.Exchange, c.Uses = f.config, h.settings(t)
+		c.Uses.Clock = clk
+	})
+	asks := func(uid, session string) {
+		t.Helper()
+		form := exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, session)
+		if status, _, body := broker.post(t, "/token", form, newKey(t)); status != http.StatusOK {
+			t.Fatalf("a credential of %s = %d %v", session, status, body)
+		}
+	}
+	for range 3 {
+		asks("renewing-pod", "renewing-session")
+	}
+	before := len(h.messages())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan struct{})
+	go func() { defer close(ended); broker.provider.RunSessionUses(ctx) }()
+	clk.AwaitArmedAt(t, "the sender's next interval", clk.Now().Add(5*time.Second))
+	f.registers(t, account, "new-pod", "new-session")
+	asks("new-pod", "new-session")
+	empty := 0
+	testwait.Until(t, "the message with the new use", func() (sent int, told bool) {
+		messages := h.messages()[before:]
+		empty = 0
+		for _, message := range messages {
+			if len(message.Uses) == 0 {
+				empty++
+			}
+			told = told || slices.ContainsFunc(message.Uses, func(use oauthwire.NumberedUse) bool { return use.Session == "new-session" })
+		}
+		return len(messages), told
+	})
+	cancel()
+	testwait.Receive(t, "the sender's end", ended)
+	if empty != 1 {
+		t.Errorf("the sender sent %d messages without a row, want the one of its start alone: a renewal has nothing to tell", empty)
+	}
 }
 
 func TestAWaitingUseThatAnotherMessageConfirmedSendsNone(t *testing.T) {

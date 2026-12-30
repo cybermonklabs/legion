@@ -398,14 +398,28 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
-	issuedClaims := decided
-	if placeholderTrade && !resultTrade(decided) {
-		issuedClaims.Projects = nil
+	asked, err := launcherCredentialAsked(request.GetRequestForm(), read)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
 	}
+	launcher := p.launcher(subjectTokenType)
+	if launcher == identity.LauncherSignIn && !asked && !read {
+		p.writeError(ctx, w, request, personDeclinesNothing())
+		return
+	}
+	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	pane := subjectTokenType == oauthwire.SubjectTokenTypePaneSession
+	issuedClaims := decided
 	var useNumber int64
 	if held == nil {
+		if placeholderTrade && !resultTrade(decided) {
+			if !p.approvesFor(subjectTokenType) {
+				p.writeError(ctx, w, request, approveTradeRefusal())
+				return
+			}
+			issuedClaims = approveClaims(decided)
+		}
 		if err := p.beforeSessionUse(ctx, func(tx context.Context) error {
 			if subjectTokenType == tokenTypeAccessToken {
 				if err := p.liveCredential(tx, subjectClaims.CredentialID); err != nil {
@@ -449,15 +463,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			return
 		}
 	}
-	asked, err := launcherCredentialAsked(request.GetRequestForm(), read)
-	if err != nil {
-		p.writeError(ctx, w, request, err)
-		return
-	}
 	var credential MachineCredential
 	var credentialID string
 	var signIn SignInState
-	launcher := p.launcher(subjectTokenType)
 	if asked && launcher == identity.LauncherMachine && binding.ID == "" {
 		credentialID, credential, err = p.machineCredential(txCtx, r, subjectTokenType, session, &decided)
 		if err != nil {
@@ -466,10 +474,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 	}
 	if launcher == identity.LauncherSignIn {
-		if !asked && !read {
-			p.writeError(ctx, w, request, personDeclinesNothing())
-			return
-		}
 		signIn, err = p.personSignIn(txCtx, subjectTokenType, session, &decided, approve)
 		if err != nil {
 			p.writeError(ctx, w, request, err)

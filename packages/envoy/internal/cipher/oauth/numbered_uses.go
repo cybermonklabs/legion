@@ -289,7 +289,9 @@ func (s *useSender) issued(ctx context.Context, admission oauthstore.UseAdmissio
 			return s.store.IssueUseCost(ctx, admission.Number, s.clock.Now())
 		})
 	}
-	s.notify()
+	if admission.Added {
+		s.notify()
+	}
 }
 
 func (s *useSender) ask(ctx context.Context, request oauthwire.NumberedUses, raw []byte) (oauthwire.UseConfirmation, error) {
@@ -454,7 +456,7 @@ func (p *Provider) beforeSessionUse(ctx context.Context, checks func(context.Con
 func (s *useSender) measure(ctx context.Context) error {
 	ctx, cancel := s.clock.WithTimeout(ctx, useInterval)
 	defer cancel()
-	costs, err := s.store.MeasureUseCosts(ctx, s.clock.Now())
+	costs, err := s.store.MeasureUseCosts(ctx, s.clock.Now(), useWait)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -31,8 +32,8 @@ func (s *Store) SessionUsesEffectiveOn(ctx context.Context) (bool, error) {
 	return on, err
 }
 
-// ReadSessionUseRestoreState reads the page of at most 500 session names after the given one, for
-// the operator's step after a restore. The step joins them with the names that Dispatch and Envoy
+// ReadSessionUseRestoreState reads the page of at most oauthwire.MaxNumberedUses session names
+// after the given one, for the operator's step after a restore. The step joins them with the names that Dispatch and Envoy
 // know, since a restored database can lack a session.
 func (s *Store) ReadSessionUseRestoreState(ctx context.Context, after string) (SessionUseRestoreState, error) {
 	state := SessionUseRestoreState{Sessions: []string{}}
@@ -41,8 +42,9 @@ func (s *Store) ReadSessionUseRestoreState(ctx context.Context, after string) (S
 	}
 	rows, err := s.db(ctx).Query(ctx, `select session from (
  select session from oauth_token_facts where session<>'' union select session from sessions_before_token_facts
+ union select payload->>'session' from oauth_dispatch_own_uses where payload->>'session'<>'' union select session from oauth_pending_seals
  union select session from oauth_restore_closures where session<>'') names
- where session collate "C">$1 collate "C" order by session collate "C" limit 501`, after)
+ where session collate "C">$1 collate "C" order by session collate "C" limit $2`, after, oauthwire.MaxNumberedUses+1)
 	if err != nil {
 		return state, err
 	}
@@ -75,12 +77,12 @@ func restoreNames(names []string) ([]string, error) {
 // while every broker is stopped, and returns the sessions that it closed. It closes each named
 // session that neither Dispatch (dispatchSealed) nor the restored record calls sealed, and with All
 // or RulesWereOff, or where the database does not say that the row rules are on, each named one. A
-// page is at most 500 names under an ID of its own: the same page again changes nothing. What the
+// page is at most oauthwire.MaxNumberedUses names under an ID of its own: the same page again changes nothing. What the
 // database itself says is read once, with the first page of a restore, since that page turns the row
 // rules on.
 func (s *Store) PrepareSessionUseRestore(ctx context.Context, input oauthwire.SessionUseRestore, dispatchSealed []string) ([]string, error) {
 	if input.Restore == "" || input.ID == "" || input.RowRulesSince == "" || input.BrokerNewest < 0 || len(input.Sessions) > oauthwire.MaxNumberedUses || len(dispatchSealed) > oauthwire.MaxNumberedUses {
-		return nil, errors.New("oauthstore: restore page needs the name of its restore, an ID, on-state activation, nonnegative broker bound and at most 500 names")
+		return nil, errors.New("oauthstore: restore page needs the name of its restore, an ID, on-state activation, nonnegative broker bound and at most " + strconv.Itoa(oauthwire.MaxNumberedUses) + " names")
 	}
 	var err error
 	input.Sessions, err = restoreNames(input.Sessions)
@@ -141,9 +143,11 @@ select database_said_on from first union all select database_said_on from oauth_
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into oauth_restore_closures(session_sha256,session,projects)
- select sha256(convert_to(name,'UTF8')),name,$2 from unnest($1::text[]) name on conflict(session_sha256) do update
- set projects=array(select distinct p from unnest(oauth_restore_closures.projects||excluded.projects)p order by p)`, closed, input.Projects); err != nil {
+		closures := make([]oauthwire.OwnSessionUse, len(closed))
+		for i, session := range closed {
+			closures[i] = oauthwire.OwnSessionUse{Session: session, Projects: &input.Projects}
+		}
+		if err := closeSessions(ctx, tx, closures); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into oauth_use_restore_steps(id,input,closed) values($1,$2,$3)`, input.ID, payload, closed); err != nil {

@@ -115,29 +115,64 @@ $$;
 create function lock_oauth_token_facts() returns void
   language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
-  if current_setting('lock_timeout') = '0' then
-    perform set_config('lock_timeout', '15s', true);
+  if current_setting('lock_timeout')::interval not between '1 millisecond' and '7 seconds' then
+    perform set_config('lock_timeout', '7s', true);
   end if;
-  if current_setting('idle_in_transaction_session_timeout') = '0' then
+  if current_setting('idle_in_transaction_session_timeout')::interval not between '1 millisecond' and '5 seconds' then
     perform set_config('idle_in_transaction_session_timeout', '5s', true);
   end if;
   perform pg_advisory_xact_lock(hashtextextended('oauth token facts', 0::bigint));
 end
 $$;
-comment on function lock_oauth_token_facts() is 'Every credential of a session takes this one lock, so a holder that stops ends after 5 seconds, and a waiter gives its connection back after 15. A setting of the connection itself wins over both.';
+comment on function lock_oauth_token_facts() is 'Every credential of a session takes this one lock, so a holder that stops ends after 5 seconds, and a waiter gives its connection back after 7. A shorter limit of the connection itself stays, and a longer one does not.';
 
 do $define$
 begin
   execute format($create$
+create function %1$I.oauth_use_digest(p jsonb) returns bytea
+  language plpgsql stable set search_path = pg_catalog, pg_temp as $body$
+begin
+  return sha256(convert_to((p - 'number' - 'project_scope' - 'first_token_at')::text, 'UTF8'));
+end
+$body$
+$create$, current_schema());
+  execute format($create$
+create function %1$I.oauth_use_row(p jsonb) returns %1$I.oauth_token_facts
+  language plpgsql stable set search_path = pg_catalog, pg_temp as $body$
+declare
+  fact %1$I.oauth_token_facts;
+begin
+  fact := jsonb_populate_record(null::%1$I.oauth_token_facts, p - 'first_token_at');
+  fact.first_token_at := %1$I.oauth_token_requested_at(p ->> 'first_token_at');
+  fact.facts_sha256 := %1$I.oauth_use_digest(p);
+  fact.payload := p;
+  return fact;
+end
+$body$
+$create$, current_schema());
+  execute format($create$
+create function %1$I.oauth_use_issued(recorded bigint) returns boolean
+  language plpgsql stable security definer set search_path = pg_catalog, pg_temp set enable_seqscan = off as $body$
+declare
+  used %1$I.oauth_token_facts;
+begin
+  select * into strict used from %1$I.oauth_token_facts where number = recorded;
+  return exists(select from %1$I.oauth_token_facts issued
+      where issued.facts_sha256 = %1$I.oauth_use_digest(used.payload || '{"kind":"issued_without_yes"}'))
+    or exists(select from %1$I.oauth_token_facts same join %1$I.oauth_token_facts issued on issued.use_number = same.number
+      where same.facts_sha256 = used.facts_sha256 and issued.kind in ('issued_with_yes','issued_with_coverage'));
+end
+$body$
+$create$, current_schema());
+  execute format($create$
 create function %1$I.append_oauth_use(p jsonb, keep_earlier boolean default true) returns bigint
   language plpgsql security definer set search_path = pg_catalog, pg_temp set enable_seqscan = off as $body$
 declare
-  digest bytea;
+  fresh %1$I.oauth_token_facts;
+  existing record;
   next_number bigint;
-  issued timestamptz;
   named text[];
   accounts text[];
-  existing record;
 begin
   if coalesce(p ->> 'session', '') = '' and not (p ->> 'kind' = 'dispatch_own'
       and p #>> '{own,kind}' = 'restore_closed' and p #>> '{own,session_sha256}' ~ '^[0-9a-f]{64}$') then
@@ -150,22 +185,19 @@ begin
   accounts := array(select distinct value collate "C" from jsonb_array_elements_text(coalesce(p -> 'principals', '[]')) value where value is not null order by 1);
   p := p || jsonb_build_object('number',0,'projects',named,'principals',accounts,
     'covered_by',coalesce(p -> 'covered_by','[]'::jsonb));
-  issued := %1$I.oauth_token_requested_at(p ->> 'first_token_at');
-  digest := sha256(convert_to((p - 'number' - 'project_scope' - 'first_token_at')::text, 'UTF8'));
-  select * into existing from %1$I.oauth_token_facts
-    where facts_sha256 = digest order by first_token_at, number desc limit 1;
-  if found and (existing.first_token_at <= issued or not keep_earlier
+  fresh := %1$I.oauth_use_row(p);
+  select number, first_token_at into existing from %1$I.oauth_token_facts
+    where facts_sha256 = fresh.facts_sha256 order by first_token_at, number desc limit 1;
+  if found and (existing.first_token_at <= fresh.first_token_at or not keep_earlier
       or (select replay_pending from %1$I.oauth_token_facts_delivery where singleton)) then
     return existing.number;
   end if;
   select greatest(coalesce(max(number),0) + 1, floor(extract(epoch from clock_timestamp()) * 1000000)::bigint,
       (select broker_head + 1 from %1$I.oauth_token_facts_delivery where singleton))
     into next_number from %1$I.oauth_token_facts;
-  p := p || jsonb_build_object('number',next_number);
-  insert into %1$I.oauth_token_facts
-    (number,facts_sha256,kind,session,principal,person,service,held_for,project_scope,projects,first_token_at,principals,use_number,own,payload)
-    values (next_number,digest,p ->> 'kind',p ->> 'session',p ->> 'principal',p ->> 'person',p ->> 'service',p ->> 'held_for',
-      p ->> 'project_scope',named,issued,accounts,(p ->> 'use_number')::bigint,nullif(p -> 'own','null'::jsonb),p);
+  fresh.number := next_number;
+  fresh.payload := p || jsonb_build_object('number',next_number);
+  insert into %1$I.oauth_token_facts values (fresh.*);
   return next_number;
 end
 $body$
@@ -208,31 +240,17 @@ create function %1$I.keep_issued_oauth_use(p_session text,p_principal text,p_per
     p_scope text,p_projects text[],p_issued timestamptz,keep_earlier boolean default true)
   returns bigint language plpgsql security definer set search_path = pg_catalog, pg_temp set enable_seqscan = off as $body$
 declare
-  recorded_number bigint;
-  evidence jsonb;
+  recorded bigint;
 begin
-  perform %1$I.lock_oauth_token_facts();
-  keep_earlier := keep_earlier or not exists (
-    select 1 from %1$I.oauth_token_facts u
-    where u.kind='use' and u.session=p_session and u.principal is not distinct from p_principal
-      and u.person is not distinct from p_person and u.service is not distinct from p_service
-      and u.held_for is not distinct from p_held_for and u.projects is not distinct from p_projects
-      and exists(select 1 from %1$I.oauth_token_facts i
-        where i.use_number=u.number and i.kind in ('issued_with_yes','issued_with_coverage')));
-  recorded_number := %1$I.record_oauth_use(p_session,p_principal,p_person,p_service,p_held_for,p_scope,p_projects,p_issued,'use','{}',keep_earlier);
-  if recorded_number = 0 then return 0; end if;
-  if not exists (
-    select 1 from %1$I.oauth_token_facts issued join %1$I.oauth_token_facts original on original.number=recorded_number
-    where issued.session=p_session and (
-      issued.kind in ('issued_with_yes','issued_with_coverage') and issued.use_number in (
-        select u.number from %1$I.oauth_token_facts u where u.kind='use' and u.facts_sha256=original.facts_sha256)
-      or issued.kind='issued_without_yes' and
-        (issued.payload-'number'-'kind'-'project_scope'-'first_token_at')=
-        (original.payload-'number'-'kind'-'project_scope'-'first_token_at'))) then
-    select payload into evidence from %1$I.oauth_token_facts where number=recorded_number;
-    perform %1$I.append_oauth_use(evidence || jsonb_build_object('number',0,'kind','issued_without_yes'));
+  recorded := %1$I.record_oauth_use(p_session,p_principal,p_person,p_service,p_held_for,p_scope,p_projects,p_issued,'use','{}',keep_earlier);
+  if recorded = 0 or %1$I.oauth_use_issued(recorded) then
+    return recorded;
   end if;
-  return recorded_number;
+  if not keep_earlier then
+    recorded := %1$I.record_oauth_use(p_session,p_principal,p_person,p_service,p_held_for,p_scope,p_projects,p_issued);
+  end if;
+  perform %1$I.append_oauth_use(payload || '{"kind":"issued_without_yes"}') from %1$I.oauth_token_facts where number = recorded;
+  return recorded;
 end
 $body$
 $create$, current_schema());
@@ -277,11 +295,15 @@ $create$, current_schema());
 end
 $define$;
 revoke execute on function lock_oauth_token_facts() from public;
+revoke execute on function oauth_use_digest(jsonb) from public;
+revoke execute on function oauth_use_row(jsonb) from public;
+revoke execute on function oauth_use_issued(bigint) from public;
 revoke execute on function append_oauth_use(jsonb,boolean) from public;
 revoke execute on function record_oauth_use(text,text,text,text,text,text,text[],timestamptz,text,text[],boolean) from public;
 revoke execute on function keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) from public;
+comment on function oauth_use_issued(bigint) is 'Whether a credential was issued for the identity of the use, under any of its numbers.';
 comment on function append_oauth_use(jsonb,boolean) is 'A connection keeps the plans that it made, so without sequential scans a plan from a short record stays right when the record has grown.';
-comment on function keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) is 'It scans no table in sequence, for the reason that append_oauth_use gives.';
+comment on function keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) is 'It scans no table in sequence, for the reason that append_oauth_use gives. An insertion of a token whose use has an issuance adds no row, even where the token is the older one: its deletion adds the earlier time.';
 revoke execute on function retain_oauth_historical_principals() from public;
 create trigger oauth_token_facts_historical_principals before insert on oauth_token_facts
   for each row execute function retain_oauth_historical_principals();

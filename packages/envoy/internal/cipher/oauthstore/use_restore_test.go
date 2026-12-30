@@ -120,10 +120,20 @@ func TestTheRestoreCensusPagesEveryKnownSessionBesideTheLastAnswer(t *testing.T)
 	t.Parallel()
 	s, pool := newStore(t)
 	markOld(t, pool, "marked")
+	batch, err := s.UseBatch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	partly := useAnswer(batch, nil)
+	partly.OwnUses, partly.OwnNewest = []oauthwire.OwnSessionUse{{Number: 5, Kind: oauthwire.OwnUseRecord, Session: "only-dispatch-knew"}}, 5
+	partly.SessionsToSeal, partly.BrokerNewest, partly.BrokerComplete = []string{"named-to-seal"}, 10, false
+	if err := s.ConfirmUses(t.Context(), batch, partly); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{Restore: "the-restore", ID: "earlier-page", Sessions: []string{"closed"}, Projects: []string{}, RowRulesSince: "last-on"}, []string{}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"closed", "marked"}
+	want := []string{"closed", "marked", "named-to-seal", "only-dispatch-knew"}
 	for i := range oauthwire.MaxNumberedUses {
 		session := "used-" + strconv.Itoa(1000+i)
 		if _, err := s.RecordUse(t.Context(), numberedUse(session, factsIssued)); err != nil {

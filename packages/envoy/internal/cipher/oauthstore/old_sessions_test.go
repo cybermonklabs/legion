@@ -25,6 +25,9 @@ func beforeTokenFacts(t testing.TB, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(t.Context(), `drop function if exists keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) cascade;
 		drop function if exists record_oauth_use(text,text,text,text,text,text,text[],timestamptz,text,text[],boolean) cascade;
 		drop function if exists append_oauth_use(jsonb,boolean) cascade;
+		drop function if exists oauth_use_issued(bigint);
+		drop function if exists oauth_use_row(jsonb);
+		drop function if exists oauth_use_digest(jsonb);
 		drop function if exists lock_oauth_token_facts();
 		drop function if exists retain_oauth_historical_principals() cascade;
 		drop function if exists refuse_oauth_use_change() cascade;

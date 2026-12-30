@@ -206,18 +206,18 @@ func TestUseCostCountsOffDeadlineAndLatencyForSameUseOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before, err := s.MeasureUseCosts(t.Context(), at.Add(time.Second))
+	before, err := s.MeasureUseCosts(t.Context(), at.Add(time.Second), 2*time.Second)
 	if err != nil || len(before) != 0 {
 		t.Fatalf("early metric=%+v %v", before, err)
 	}
-	due, err := s.MeasureUseCosts(t.Context(), at.Add(2*time.Second))
+	due, err := s.MeasureUseCosts(t.Context(), at.Add(2*time.Second), 2*time.Second)
 	if err != nil || len(due) != 2 || !due[0].Count || due[0].Refused {
 		t.Fatalf("off count=%+v %v", due, err)
 	}
 	if err := s.ConfirmUseCosts(t.Context(), []int64{2}, at.Add(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	confirmed, err := s.MeasureUseCosts(t.Context(), at.Add(10*time.Second))
+	confirmed, err := s.MeasureUseCosts(t.Context(), at.Add(10*time.Second), 2*time.Second)
 	if err != nil || len(confirmed) != 1 || confirmed[0].Latency == nil || *confirmed[0].Latency != 3*time.Second {
 		t.Fatalf("same-use latency=%+v %v", confirmed, err)
 	}

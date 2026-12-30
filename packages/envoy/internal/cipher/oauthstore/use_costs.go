@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // UseCost is a claimed metric observation. The claim commits before emission, so two processes
@@ -39,32 +41,34 @@ func (s *Store) IssueUseCost(ctx context.Context, number int64, at time.Time) er
 	return err
 }
 
-// ConfirmUseCosts keeps at as the time when Dispatch's answer confirmed the uses numbers.
+// ConfirmUseCosts keeps at as the time when Dispatch's answer confirmed the uses numbers. It passes over a
+// cost that another transaction holds, which MeasureUseCosts then confirms.
 func (s *Store) ConfirmUseCosts(ctx context.Context, numbers []int64, at time.Time) error {
 	_, err := s.db(ctx).Exec(ctx, `update oauth_use_costs set confirmed_at=coalesce(confirmed_at,$2)
- where number in (select number from oauth_use_costs where number=any($1::bigint[]) order by number for update)`, numbers, at)
+ where number in (select number from oauth_use_costs where number=any($1::bigint[]) for update skip locked)`, numbers, at)
 	return err
 }
 
-// MeasureUseCosts claims bounded due counters and same-use latency. Completed state is deleted;
-// an outstanding measurement has no age limit and survives a broker process restart. A confirmed use
-// whose ConfirmUseCosts was lost counts as confirmed at at.
-func (s *Store) MeasureUseCosts(ctx context.Context, at time.Time) ([]UseCost, error) {
+// MeasureUseCosts claims bounded due counters and same-use latency. A new use of a sealed session counts
+// once wait has passed without its confirmation. Completed state is deleted; an outstanding measurement
+// has no age limit and survives a broker process restart. A confirmed use whose ConfirmUseCosts was lost
+// counts as confirmed at at.
+func (s *Store) MeasureUseCosts(ctx context.Context, at time.Time, wait time.Duration) ([]UseCost, error) {
 	result := []UseCost{}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update oauth_use_costs set confirmed_at=$1 where number in (
  select c.number from oauth_use_costs c join oauth_confirmed_uses u on u.number=c.number
- where c.confirmed_at is null order by c.number limit 500 for update of c skip locked)`, at); err != nil {
+ where c.confirmed_at is null order by c.number limit $2 for update of c skip locked)`, at, oauthwire.MaxNumberedUses); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `select number,person,service,project,refused,
- sealed and not counted and (refused or first_at+interval '2 seconds'<=$1 and (confirmed_at is null or confirmed_at>first_at+interval '2 seconds')),
+ sealed and not counted and (refused or first_at+$2::interval<=$1 and (confirmed_at is null or confirmed_at>first_at+$2::interval)),
  case when not measured and confirmed_at is not null and (issued_at is not null or refused)
  then extract(epoch from greatest(confirmed_at-coalesce(issued_at,first_at),interval '0'))::double precision end
  from oauth_use_costs where
- (sealed and not counted and (refused or first_at+interval '2 seconds'<=$1 and (confirmed_at is null or confirmed_at>first_at+interval '2 seconds')))
+ (sealed and not counted and (refused or first_at+$2::interval<=$1 and (confirmed_at is null or confirmed_at>first_at+$2::interval)))
  or (not measured and confirmed_at is not null and (issued_at is not null or refused))
- order by number limit 500 for update skip locked`, at)
+ order by number limit $3 for update skip locked`, at, wait, oauthwire.MaxNumberedUses)
 		if err != nil {
 			return err
 		}
@@ -93,8 +97,8 @@ func (s *Store) MeasureUseCosts(ctx context.Context, at time.Time) ([]UseCost, e
 		}
 		_, err = tx.Exec(ctx, `delete from oauth_use_costs where number in (
  select number from oauth_use_costs where confirmed_at is not null
- and (not sealed or counted or confirmed_at<=first_at+interval '2 seconds')
- and (measured or issued_at is null and not refused) order by number limit 500 for update skip locked)`)
+ and (not sealed or counted or confirmed_at<=first_at+$1::interval)
+ and (measured or issued_at is null and not refused) order by number limit $2 for update skip locked)`, wait, oauthwire.MaxNumberedUses)
 		return err
 	})
 	return result, err

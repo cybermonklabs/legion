@@ -162,3 +162,67 @@ func TestCoverageAndHashClosureWireRejectForgedReferences(t *testing.T) {
 		t.Fatal("accepted closure with both plaintext and hash identities")
 	}
 }
+
+func ownRowAnswer(sources string) string {
+	row := `{"number":1,"kind":"transcript_sources","session":"s","session_sha256":null,"person":null,"projects":null,"unresolved":false,"transcript_sources":` + sources + `,"registration":null,"registered_at":null,"transcript_sources_at":null}`
+	return strings.Replace(wholeUseAnswer, `"own_uses":[]`, `"own_uses":[`+row+`]`, 1)
+}
+
+func TestAMemberThatDiffersFromAKnownOneInItsLetterCaseIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, raw string
+		accepted  bool
+	}{
+		{"a member of the answer", strings.Replace(wholeUseAnswer, `"effective_on":null`, `"effective_on":true,"EFFECTIVE_ON":false`, 1), false},
+		{"a member that folds from beyond ASCII", strings.Replace(wholeUseAnswer, `"broker_uses":[]`, `"broker_uses":[],"bro\u212Aer_uses":[]`, 1), false},
+		{"an unknown member", strings.Replace(wholeUseAnswer, `"effective_on":null`, `"effective_on":true,"effective_off":false`, 1), true},
+		{"the kind of a transcript's sources", ownRowAnswer(`{"kind":"none","Kind":"sessions"}`), false},
+		{"the sessions of a transcript's sources", ownRowAnswer(`{"kind":"none","SESSIONS":["parent"]}`), false},
+		{"an unknown member of a transcript's sources", ownRowAnswer(`{"kind":"none","reason":"new"}`), true},
+	} {
+		if _, err := oauthwire.DecodeUseConfirmation([]byte(c.raw)); (err == nil) != c.accepted {
+			t.Errorf("%s: %v, want accepted %t", c.name, err, c.accepted)
+		}
+	}
+	if _, err := oauthwire.DecodeNumberedUses([]byte(strings.Replace(wholeUseRequest, `"after":0`, `"after":0,"After":7`, 1))); err == nil {
+		t.Error("a message with a member and its capitalised name was accepted")
+	}
+}
+
+func TestTheSourcesOfATranscriptNameSessionsOnlyWhereTheirKindDoes(t *testing.T) {
+	t.Parallel()
+	for sources, accepted := range map[string]bool{
+		`{"kind":"none"}`:                             true,
+		`{"kind":"none","sessions":[]}`:               true,
+		`{"kind":"none","sessions":["parent"]}`:       false,
+		`{"kind":"none","sessions":null}`:             false,
+		`{"kind":"sessions","sessions":["parent"]}`:   true,
+		`{"kind":"sessions","sessions":[]}`:           false,
+		`{"kind":"sessions"}`:                         false,
+		`{"kind":"sessions","sessions":[""]}`:         false,
+		`{"kind":"sessions","sessions":[null]}`:       false,
+		`{"kind":"incomplete"}`:                       true,
+		`{"kind":"incomplete","sessions":["parent"]}`: true,
+		`{"kind":"other"}`:                            false,
+		`{"kind":"none","kind":"incomplete"}`:         false,
+		`{"sessions":["parent"]}`:                     false,
+		`"none"`:                                      false,
+	} {
+		if _, err := oauthwire.DecodeUseConfirmation([]byte(ownRowAnswer(sources))); (err == nil) != accepted {
+			t.Errorf("%s: %v, want accepted %t", sources, err, accepted)
+		}
+	}
+}
+
+func TestARowThatNamesAnEmptyProjectIsRefused(t *testing.T) {
+	t.Parallel()
+	for member, row := range map[string]string{
+		"own_uses":    `{"number":1,"kind":"use","session":"s","session_sha256":null,"person":null,"projects":["ACME",""],"unresolved":false,"transcript_sources":null,"registration":null,"registered_at":null,"transcript_sources_at":null}`,
+		"broker_uses": `{"number":1,"kind":"use","session":"s","principal":null,"person":null,"service":null,"held_for":null,"project_scope":null,"projects":["ACME",null],"first_token_at":null,"principals":[],"use_number":null,"own":null,"covered_by":[]}`,
+	} {
+		if _, err := oauthwire.DecodeUseConfirmation([]byte(strings.Replace(wholeUseAnswer, `"`+member+`":[]`, `"`+member+`":[`+row+`]`, 1))); err == nil {
+			t.Errorf("%s: a row that names an empty project was accepted", member)
+		}
+	}
+}
