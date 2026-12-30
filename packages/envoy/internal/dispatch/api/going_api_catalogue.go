@@ -141,6 +141,7 @@ func goingAPIOperations(
 		QueryDefaults: route.Going.QueryDefaults,
 		Own:           goingAPIOwn(route),
 		Auto:          route.Going.Auto,
+		Kept:          route.Going.Kept,
 		Undo:          goingAPIUndo(route.Going.Undo),
 		Since:         goingAPISince(route.Going.Since),
 		Edit:          route.Going.Edit,

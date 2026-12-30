@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -16,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"live session, an unresponsive one last seen 20 minutes ago or less (or never dated), or a person, whose " +
 			"claim has no session to end; force true takes it anyway, which needs a credential holding the person scope " +
 			"(403 OAUTH_SCOPE_REQUIRED otherwise). 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Kept: goingapi.KeptClaim},
 		Handler:  s.claimIssueV2,
 		Resource: "claim", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: claimIssueInput{}},

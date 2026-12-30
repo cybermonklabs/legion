@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -102,6 +103,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+issueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+		Going:    goingapi.Declared{Kept: goingapi.KeptFields, Edit: []string{"title", "status", "priority", "labels", "labels_add", "assignee", "parent", "due_date", "route", "repo", "components", "needs_add", "needs_remove"}},
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},

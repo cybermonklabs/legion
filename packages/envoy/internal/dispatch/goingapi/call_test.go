@@ -165,3 +165,22 @@ func TestAWriteWaitsForThePersonUnlessItsRouteSaysOtherwise(t *testing.T) {
 		t.Error("a catalogue took an act of the person's own that the bar does not know")
 	}
 }
+
+func TestAKeptIssueChangeNamesNoUndoOrSinceReadOfItsOwn(t *testing.T) {
+	t.Parallel()
+	write := Operation{Name: "PATCH /api/v2/issues/{key}", Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}", Kept: KeptFields}
+	if _, err := New([]Operation{write}, nil, nil); err != nil {
+		t.Fatalf("a catalogue refused a kept issue change: %v", err)
+	}
+	for name, edit := range map[string]func(*Operation){
+		"an Undo":         func(o *Operation) { o.Undo = Undo{Method: http.MethodPatch, Pattern: o.Pattern} },
+		"a Since read":    func(o *Operation) { o.Since = Since{Read: "GET /api/v2/issues/{key}"} },
+		"an unknown kept": func(o *Operation) { o.Kept = "rumour" },
+	} {
+		operation := write
+		edit(&operation)
+		if _, err := New([]Operation{operation}, nil, nil); err == nil {
+			t.Errorf("a catalogue took a kept issue change with %s", name)
+		}
+	}
+}

@@ -38,7 +38,7 @@ func SameBefore(a, b Observation) bool {
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
 // own earlier rows wrote is no change to it.
 func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
-	if IsCall(row.Tool) {
+	if IsCall(row.Tool) && !row.Kept() {
 		return sameCallSinceShown(row, now, plan, landings)
 	}
 	shown := row.Observation

@@ -2,6 +2,7 @@
 package goingplan
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,16 +28,17 @@ type Holder struct {
 // Observation is the person-visible result of inspecting a proposed change.
 // Before may include inherited priority for display; it is not a value to write back.
 type Observation struct {
-	Item     string          `json:"item"`
-	Issue    string          `json:"issue,omitempty"`
-	Fields   []string        `json:"fields,omitempty"`
-	Before   json.RawMessage `json:"before"`
-	After    json.RawMessage `json:"after"`
-	Claim    *Holder         `json:"claim,omitempty"`
-	Undoable bool            `json:"undoable"`
-	Editable []string        `json:"editable,omitempty"`
-	Source   *Source         `json:"source,omitempty"`
-	Deleted  bool            `json:"-"`
+	Item     string                `json:"item"`
+	Issue    string                `json:"issue,omitempty"`
+	Fields   []string              `json:"fields,omitempty"`
+	Before   json.RawMessage       `json:"before"`
+	After    json.RawMessage       `json:"after"`
+	Claim    *Holder               `json:"claim,omitempty"`
+	Undoable bool                  `json:"undoable"`
+	Editable []string              `json:"editable,omitempty"`
+	Source   *Source               `json:"source,omitempty"`
+	Deleted  bool                  `json:"-"`
+	Keeps    goingtools.WriteClass `json:"-"`
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
@@ -154,7 +156,7 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 		}
 		class := registeredWrites[change.Tool].Class
 		if IsCall(change.Tool) {
-			class = goingtools.Call
+			class = cmp.Or(shown.Keeps, goingtools.Call)
 		}
 		plan.Rows = append(plan.Rows, Row{
 			Number: index, Tool: change.Tool, Class: class, State: agentwire.StateWaiting,

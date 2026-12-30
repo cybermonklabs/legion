@@ -19,6 +19,7 @@ type Declared struct {
 	LeftOut       string
 	Own           Own
 	Auto          bool
+	Kept          Kept
 	Undo          Undo
 	Since         Since
 	Edit          []string
@@ -59,6 +60,18 @@ var ownWords = map[Own]string{
 	OwnAccess:    "a change of who may see or do what",
 	OwnBroadcast: "a broadcast",
 }
+
+// Kept is a change to an issue whose route keeps, in the transaction that makes it, the issue's
+// values before and after it. The bar shows those values on the row, asks the person again when
+// the issue moved since the row was shown, and its Undo writes back each value that still holds
+// what the row wrote, keeping what anyone changed after it.
+type Kept string
+
+const (
+	KeptFields Kept = "field"
+	KeptClaim  Kept = "claim"
+	KeptMade   Kept = "create_plain"
+)
 
 // Undo is the call that takes a change of this route back. Earlier names the body members whose
 // value, as the row read it before the change, the call writes back.
@@ -113,6 +126,7 @@ type Operation struct {
 	Needs         []string
 	Own           Own
 	Auto          bool
+	Kept          Kept
 	Undo          Undo
 	Since         Since
 	Edit          []string
@@ -174,6 +188,10 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		case operation.Own != "" && operation.Auto:
 			return Catalogue{}, fmt.Errorf("%s says it may run in Auto-review, and it is %s, which waits for the person",
 				operation.Name, ownWords[operation.Own])
+		case operation.Kept != "" && !slices.Contains([]Kept{KeptFields, KeptClaim, KeptMade}, operation.Kept):
+			return Catalogue{}, fmt.Errorf("%s names %q, which is no kept issue change", operation.Name, operation.Kept)
+		case operation.Kept != "" && (operation.Undo.Made() || operation.Since.Kept()):
+			return Catalogue{}, fmt.Errorf("%s keeps its own issue change and also names an Undo or a Since read", operation.Name)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,

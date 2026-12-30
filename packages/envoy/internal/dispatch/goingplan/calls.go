@@ -107,6 +107,9 @@ func callOperation(lookups Lookups, call goingapi.Call) (goingapi.Operation, map
 }
 
 func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
+	if call, operation, values, kept := keptCall(lookups, row); kept {
+		return observeKept(ctx, lookups, call, operation, values)
+	}
 	if lookups.Sights != nil {
 		sight, err := lookups.Sights.of(row)
 		if err != nil {
@@ -249,6 +252,9 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 }
 
 func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
+	if call, operation, values, kept := keptCall(lookups, row); kept {
+		return keptVisible(ctx, lookups, row, call, operation, values)
+	}
 	if lookups.Sights != nil {
 		sight, err := lookups.Sights.of(row)
 		if err != nil {
@@ -501,7 +507,7 @@ type Sights map[string]Sight
 func (s Sights) See(ctx context.Context, lookups Lookups, rows ...Row) {
 	lookups.Sights = nil
 	for _, row := range rows {
-		if !IsCall(row.Tool) {
+		if _, _, _, kept := keptCall(lookups, row); kept || !IsCall(row.Tool) {
 			continue
 		}
 		key := sightKey(row.Arguments)

@@ -64,11 +64,9 @@ func e4Lease(t *testing.T, served *server, id string) (agentwire.Client, agentwi
 
 func e4Rename(t *testing.T, issue, title string, needs ...int) agentwire.PlanChange {
 	t.Helper()
-	args, err := json.Marshal(map[string]string{"issue": issue, "title": title})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: args, Needs: needs}
+	change := commandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"title": title})
+	change.Needs = needs
+	return change
 }
 
 func e4IssueTitle(t *testing.T, mux http.Handler, issue, login, want string) {
@@ -183,7 +181,7 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 		t.Errorf("owner plan GET has no version: %s", res.Body)
 	}
 	for _, row := range view.Rows {
-		if row.Tool != "dispatch_issue_update" || row.State != "waiting" {
+		if row.Tool != agentwire.ToolDispatch || row.State != "waiting" {
 			t.Errorf("owner plan GET returned wrong tool or non-pending row: %s", res.Body)
 		}
 	}

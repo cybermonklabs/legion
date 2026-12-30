@@ -237,7 +237,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if len(calls) != 1 {
 		return denied("the approved row no longer translates to one route")
 	}
-	if goingplan.IsCall(row.Tool) {
+	if goingplan.IsCall(row.Tool) && !row.Kept() {
 		resolved.Observation = before
 		if !goingplan.SameValue(resolved.Arguments, row.Arguments) {
 			if resolved.Observation, err = backend.Observe(ctx, resolved.Change()); err != nil {

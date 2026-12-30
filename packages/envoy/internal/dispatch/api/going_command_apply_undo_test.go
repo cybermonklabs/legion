@@ -138,6 +138,13 @@ func (w commandWitness) newChild(t *testing.T, title, parent string) string {
 	return decodeBody[struct{ Key string }](t, res).Key
 }
 
+func commandCall(t *testing.T, method, path string, body map[string]any) agentwire.PlanChange {
+	t.Helper()
+	return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: commandJSON(t, map[string]any{
+		"method": method, "path": path, "body": body,
+	})}
+}
+
 func commandJSON(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	body, err := json.Marshal(value)
@@ -262,14 +269,14 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		omitted := w.newChild(t, "Maintenance schedule", parent)
 		before := w.issues(t)
 		create := func(title string) agentwire.PlanChange {
-			return agentwire.PlanChange{Tool: "dispatch_issue", Arguments: commandJSON(t, map[string]string{
+			return commandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
 				"project": commandWitnessProject, "parent": parent, "title": title,
-			})}
+			})
 		}
 		move := func(issue string, slot int) agentwire.PlanChange {
-			return agentwire.PlanChange{Tool: "dispatch_issue_update", Needs: []int{slot}, Arguments: commandJSON(t, map[string]string{
-				"issue": issue, "parent": fmt.Sprintf("$%d", slot),
-			})}
+			change := commandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"parent": fmt.Sprintf("$%d", slot)})
+			change.Needs = []int{slot}
+			return change
 		}
 		path, client := w.propose(t, "Split the ferry work and update the schedule title",
 			create("Dock work"), move(first, 0), create("Crew work"), move(second, 2),
@@ -289,11 +296,11 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		requireCommandStatus(t, "approve selected rows via PUT /api/v2/going-runs/{id}/plan-review", res, http.StatusOK)
 		applyCommandRows(t, client, plan.Run, []int{0, 1, 2, 3, 6},
 			agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: 4},
-				Tool: "dispatch_issue", Arguments: create("Maintenance work").Arguments},
+				Tool: agentwire.ToolDispatch, Arguments: create("Maintenance work").Arguments},
 			agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: 5},
-				Tool: "dispatch_issue_update", Arguments: move(omitted, 4).Arguments},
+				Tool: agentwire.ToolDispatch, Arguments: move(omitted, 4).Arguments},
 			agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: 6},
-				Tool: "dispatch_issue_update", Arguments: e4Rename(t, first, "Unapproved replacement title").Arguments})
+				Tool: agentwire.ToolDispatch, Arguments: e4Rename(t, first, "Unapproved replacement title").Arguments})
 
 		applied := w.issues(t)
 		if len(applied) != len(before)+2 {
@@ -407,13 +414,11 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		child := w.newChild(t, "Put the fare chart at the gangway", parent)
 		destination := w.newChild(t, "Passenger communications", parent)
 		const title = "Test the emergency navigation beacon"
-		add := map[string]string{"project": commandWitnessProject, "parent": parent, "title": title}
+		add := map[string]any{"project": commandWitnessProject, "parent": parent, "title": title}
+		moved := commandCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"parent": destination})
+		moved.Needs = []int{0}
 		path, client := w.propose(t, "Create a beacon test, then move the fare chart",
-			agentwire.PlanChange{Tool: "dispatch_issue", Arguments: commandJSON(t, add)},
-			agentwire.PlanChange{
-				Tool: "dispatch_issue_update", Needs: []int{0},
-				Arguments: commandJSON(t, map[string]string{"issue": child, "parent": destination}),
-			})
+			commandCall(t, http.MethodPost, "/api/v2/issues", add), moved)
 		plan := w.readPlan(t, path)
 		review := w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true})
 		requireCommandStatus(t, "approve the create and its dependent move via PUT /api/v2/going-runs/{id}/plan-review", review, http.StatusOK)

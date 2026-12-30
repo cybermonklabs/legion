@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -13,6 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"names its session in actor. An issue nobody " +
 			"holds answers the issue and writes nothing. " + issueClaimText + " 409 ISSUE_CLAIMED names the holder this " +
 			"caller may not release; 404 ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Kept: goingapi.KeptClaim},
 		Handler:  s.releaseIssueClaimV2,
 		Resource: "claim", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

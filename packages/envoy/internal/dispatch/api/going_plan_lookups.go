@@ -220,7 +220,7 @@ func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 		return b.observeDocument(ctx, change)
 	}
 	shown, err := goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
-	if err != nil || goingplan.IsCall(change.Tool) {
+	if err != nil || goingplan.IsCall(change.Tool) && shown.Keeps == "" {
 		return shown, err
 	}
 	if err := shown.FilterRelationships(ctx, b.visibleIssues); err != nil {
