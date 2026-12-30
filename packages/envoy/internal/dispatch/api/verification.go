@@ -68,10 +68,6 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.Deps.Verification {
-		core.WriteError(w, r, apicode.FeatureOff, "DISPATCH_VERIFICATION is off: this Dispatch decides no pull request")
-		return
-	}
 	query := core.V2Query[verificationQuery](r)
 	owner, name, err := core.ParseSourceRepo(query.Repo)
 	if err != nil {
@@ -80,6 +76,10 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	if query.Number < 1 {
 		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("number must be a positive pull request number (got %d)", query.Number))
+		return
+	}
+	if !s.Deps.Verification {
+		core.WriteError(w, r, apicode.FeatureOff, "DISPATCH_VERIFICATION is off: this Dispatch decides no pull request")
 		return
 	}
 	pool, err := s.ReadyPool()

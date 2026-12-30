@@ -20,8 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"A record at another commit than the head counts nothing. " +
 			"To a caller who cannot see the issue's project, issue is null, and each counted or missing item gives its kind alone, and a counted item its commit. " +
-			"While DISPATCH_VERIFICATION is off, the route returns 404 FEATURE_OFF and reads nothing. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a number below 1 returns 400 INVALID_QUERY. " +
+			"Then, while DISPATCH_VERIFICATION is off, the route returns 404 FEATURE_OFF and reads nothing. " +
 			"A pull request with no open or merged stored head, or that no issue owns, returns 404 NOT_FOUND. " +
 			"This route reads Dispatch's stored records and makes no GitHub request.",
 		Handler:  (&server{Server: s}).getVerification,
