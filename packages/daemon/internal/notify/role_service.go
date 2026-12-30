@@ -150,7 +150,7 @@ func (c *RoleServiceClient) RoleHolder(ctx context.Context, role string) (Holder
 	case native.LeaseResultNotAllowed:
 		return Holder{}, failed(&SetupError{Fault: FaultCaller, Role: role, Fix: callerFix})
 	case native.LeaseResultUnavailable:
-		return Holder{}, undecided(string(lease.Result), lease.RetryAfterMs, errors.New("it answered unavailable"))
+		return holder, nil
 	case native.LeaseResultLease:
 		if held := lease.Holder; held != nil {
 			holder.Session, holder.State = held.Session, string(held.HolderState)
