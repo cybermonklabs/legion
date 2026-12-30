@@ -466,7 +466,9 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 // one the read does not count are no result, and a result at another pull request's head decides
 // nothing here: a failure there does not hold this pull request, and a newer pass there does not
 // clear this pull request's failure. In each row the check stays in Failing; only the waiver
-// changes. It fails where the gate waives every check with no result at the head.
+// changes. Of two such checks, only the one whose newest result failed loses the waiver, and the
+// proposed list is left as it was. It fails where the gate waives every check with no result at
+// the head.
 func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
@@ -518,6 +520,17 @@ func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
 		if got := slices.Contains(waived, "m1"); got != row.waived {
 			t.Errorf("%s: waived=%t, want %t", row.name, got, row.waived)
 		}
+	}
+	noResult := displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
+	two := []displaymodel.CheckBlock{
+		{BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{result("f", "fail", former, 1)}, PassStands: noResult},
+		{BlockID: "m2", When: docs.CheckWhenBeforeMerge, PassStands: noResult},
+	}
+	results, _ := api.GateResultsOfForTest(two, []string{"m1", "m2"}, true, nil)
+	waived := api.WithoutNewestFailuresForTest(two, results.NoBranchNoResult, pullHeads)
+	if !slices.Equal(results.Failing, []string{"m1", "m2"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1", "m2"}) || !slices.Equal(waived, []string{"m2"}) {
+		t.Errorf("m1 failed at a former head and m2 holds no result: failing = %v, proposed = %v, waived = %v; want [m1 m2], [m1 m2] and [m2]",
+			results.Failing, results.NoBranchNoResult, waived)
 	}
 }
 
