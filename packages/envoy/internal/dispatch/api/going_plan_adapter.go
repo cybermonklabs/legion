@@ -227,7 +227,7 @@ func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
 
 var goingPlanNames = []string{
 	"issue", "project", "parent", "blocked_by", "advances", "ask", "artifact", "comment", "message", "id",
-	"status", "assignee", "kind", "route", "rank", "priority_from", "method", "path",
+	"status", "assignee", "kind", "route", "rank", "priority_from", "path",
 }
 
 func withoutWords(written json.RawMessage) json.RawMessage {
