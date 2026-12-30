@@ -1333,23 +1333,31 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 	}
 }
 
-func TestAMessageComesOnceForAllTriesOfItsTurn(t *testing.T) {
+func TestAMessageComesOnceForAllItsTries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
 		c, _ := r.join("watch")
-		try := func(end acp.StopReason, want ...string) {
+		goesIn := func(message string) {
+			r.hub.Message(message, "", []acp.ContentBlock{acp.TextBlock("Do it.")})
+		}
+		comes := func(message string) {
 			t.Helper()
-			r.hub.Message("m-1", "", []acp.ContentBlock{acp.TextBlock("Do it.")})
-			r.hub.TurnEnded("t-1", "m-1", end)
-			for _, kind := range want {
-				if got := c.line().Update.Kind; got != kind {
-					t.Fatalf("got the line %q, want %q", got, kind)
-				}
+			if got := c.line().Update; got.Kind != "user_message_chunk" || got.Message != message {
+				t.Fatalf("got %+v, want the message %q", got, message)
 			}
 		}
-		try(legionacp.StopReasonFailed, "user_message_chunk", legionacp.UpdateTurnComplete)
-		try(acp.StopReasonEndTurn, legionacp.UpdateTurnComplete)
-		try(acp.StopReasonEndTurn, "user_message_chunk", legionacp.UpdateTurnComplete)
+		goesIn("m-1")
+		comes("m-1")
+		for i := range 999 {
+			goesIn(fmt.Sprint("other-", i))
+			comes(fmt.Sprint("other-", i))
+		}
+		goesIn("m-1")
+		c.silent()
+		goesIn("the last one")
+		comes("the last one")
+		goesIn("m-1")
+		comes("m-1")
 	})
 }
 
