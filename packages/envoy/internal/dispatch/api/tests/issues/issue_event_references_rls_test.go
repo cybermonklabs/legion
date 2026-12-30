@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -48,8 +49,10 @@ func TestANewTitleShowsNoSignOfItsOnlyHiddenReference(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestTheEventsOfAPlanLeaveOutAHiddenIssueThatItNeeds(t *testing.T) {
-	t.Parallel()
+	restore := pmdoc.CreateStagedForTest()
+	t.Cleanup(restore)
 	database := storetest.Open(t)
 	apitest.SeedIssueWriteProjects(t, database)
 	apitest.SeedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
@@ -58,6 +61,7 @@ func TestTheEventsOfAPlanLeaveOutAHiddenIssueThatItNeeds(t *testing.T) {
 	testserver.CreateIssueDocument(t, mounted.Handler, "PRIV-1", "plan.md", ":::plan_task{#first}\nBuild the parser.\n:::\n")
 	testserver.CreateIssueDocument(t, mounted.Handler, "PUB-1", "plan.md",
 		":::plan_task{#second needs=\"dispatch://PRIV-1/artifact/plan-md#b-first\"}\nUse the parser.\n:::\n")
+	restore()
 	apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
 	for _, path := range []string{"/api/v1/issues/PUB-1/events", "/api/v2/issues/PUB-1/events", "/api/v2/events"} {
 		for person, sees := range map[string]bool{"alice": true, "bob": false} {
