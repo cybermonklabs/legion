@@ -135,10 +135,8 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 	if len(missing) > 0 {
 		return copySource{}, fmt.Errorf("the target's server offers no extension %s, which the seed's dump creates", strings.Join(missing, ", "))
 	}
-	if toc.policies {
-		if err := makeRequestRoles(ctx, conn); err != nil {
-			return copySource{}, err
-		}
+	if err := makeRequestRoles(ctx, conn); err != nil {
+		return copySource{}, err
 	}
 	if len(extensions) > 0 {
 		if err := target.run(ctx, logger, "pg_restore", "--use-list="+toc.extensionList, "--no-owner", "--no-privileges",

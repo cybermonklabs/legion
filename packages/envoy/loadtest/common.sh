@@ -98,13 +98,13 @@ pg_tool() {
   printf '%s\n' "$bin/$tool"
 }
 
-# make_request_roles WRITER... makes the roles that a Dispatch dump's row policies name
-# (request-roles.sql) in the server that WRITER, a command that takes one SQL text as its last
-# argument, writes to. Without them pg_restore fails at the first policy.
+# make_request_roles WRITER... makes the roles of Dispatch's migrations (request-roles.sql) in the
+# server that WRITER, a command that takes one SQL text as its last argument, writes to. Without them
+# pg_restore fails at the dump's first row policy, and a later migration at its first grant.
 make_request_roles() {
   local text
   text=$(cat -- "$(dirname -- "${BASH_SOURCE[0]}")/request-roles.sql") || die "reading request-roles.sql failed"
-  "$@" "$text" >/dev/null || die "making the roles that the dump's policies name failed"
+  "$@" "$text" >/dev/null || die "making the roles of Dispatch's migrations failed"
 }
 
 sql_dispatch() {
