@@ -28,7 +28,7 @@ metadata:
     dispatch-loadtest/tier: __PG_TIER__
 spec:
   serviceName: postgres
-  replicas: 1
+  replicas: __PG_REPLICAS__
   persistentVolumeClaimRetentionPolicy:
     whenDeleted: Delete
     whenScaled: Retain
@@ -92,7 +92,10 @@ spec:
             - sh
             - -c
             - |
-              (umask 077; : >>/private-log/startup.log)
+              if ! { (umask 077; : >>/private-log/startup.log); } 2>/dev/null; then
+                echo "postgres: private capture could not be opened" >&2
+                exit 1
+              fi
               env --default-signal=INT,QUIT docker-entrypoint.sh "$@" >>/private-log/startup.log 2>&1 &
               child=$! signal=""
               trap 'signal=1; kill -INT "$child" 2>/dev/null' INT

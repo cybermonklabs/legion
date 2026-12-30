@@ -97,7 +97,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,held.sh,render-nats.sh,nats-values.yaml} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,held.sh,raw.sh,render-nats.sh,nats-values.yaml} "$cluster/"
   cp --no-preserve=mode -- "$here"/nats-*.tgz "$cluster/"
   chart=("$cluster"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
@@ -507,6 +507,13 @@ case $verb in
         trap 'exit 0' TERM
         while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
         ;;
+      *" get deployments,services,pods -o json")
+        if [ -e "$FAKE_DIR/rank-resources" ]; then
+          jq -n --arg k "$(cat "$FAKE_DIR/rank-resources")" '{items: [{kind: $k, metadata: {name: "dispatch-rank"}, spec: {selector: {"dispatch-loadtest/role": "dispatch-rank"}}}]}'
+        else
+          echo '{"items":[]}'
+        fi
+        ;;
       # The API's PodList of a label selector (get --raw), with the list's resourceVersion where the
       # fake's pods.json holds one, as the API gives it and kubectl get -o json does not.
       *" get --raw /api/v1/namespaces/"*"/pods?labelSelector="*)
@@ -617,6 +624,10 @@ case $verb in
       *"get pod test-worker-0 --ignore-not-found -o json")
         jq -n --arg u "$(jq -r '.data."holder-uid"' "$FAKE_DIR/lock.json")" --arg p "${FAKE_HOLDER_PHASE:-Failed}" \
           '{metadata: {name: "test-worker-0", uid: $u}, status: {phase: $p}}'
+        ;;
+      *"get pod test-worker-0 -o json")
+        jq -n --arg u "$POD_UID" --arg i "${FAKE_RIG_IMAGE:-example.io/rig@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" \
+          '{metadata: {name: "test-worker-0", uid: $u}, spec: {containers: [{name: "cluster", image: $i}]}, status: {phase: "Running"}}'
         ;;
       *"get volumesnapshots.snapshot.storage.k8s.io "*)
         for a in "$@"; do [ ! -f "$FAKE_DIR/snapshot.$a.json" ] || cat "$FAKE_DIR/snapshot.$a.json"; done
@@ -835,6 +846,7 @@ case $verb in
       fi
     fi
     [[ " $objects " != *" StatefulSet/postgres "* ]] || rm -f -- "$FAKE_DIR/pg-old-log"
+    [[ " $objects " != *" Deployment/dispatch-rank "* ]] || echo Deployment >"$FAKE_DIR/rank-resources"
     printf '%s\n' "$objects" >>"$FAKE_DIR/applies-ok.log"
     ;;
   patch)
@@ -846,6 +858,10 @@ case $verb in
     ;;
   auth) echo "${FAKE_SNAPSHOT_RIGHT:-yes}" ;;
   delete)
+    if [[ " $* " == *" delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof "* ]]; then
+      [ -n "${FAKE_RANK_DELETE_STAYS:-}" ] || rm -f -- "$FAKE_DIR/rank-resources"
+      exit 0
+    fi
     if [[ " $* " == *" delete volumesnapshots.snapshot.storage.k8s.io "* ]]; then
       rm -f -- "$FAKE_DIR/snapshot.${*: -1}.json"
       exit 0
@@ -1333,6 +1349,15 @@ case $verb in
         if [ "${cmd[4]}" = restore-finish ] && [ "${FAKE_RC_FAIL_JOB:-}" != restore-finish ]; then
           mv -- "$FAKE_DIR/restore-loaded" "$FAKE_DIR/restore-source"
         fi
+        [ "${cmd[4]}" != copy-rank-make ] || : >"$FAKE_DIR/rank-database"
+        if [ "${cmd[4]}" = copy-rank-drop ]; then
+          echo drop >>"$FAKE_DIR/rank-drop-attempts"
+          if [ -z "${FAKE_RANK_DROP_FAIL_ONCE:-}" ] || [ -e "$FAKE_DIR/rank-drop-failed" ]; then
+            rm -f -- "$FAKE_DIR/rank-database"
+          else
+            : >"$FAKE_DIR/rank-drop-failed"
+          fi
+        fi
         if [[ $c == *"/work/loadgen mix-credentials "* ]]; then
           printf '%s\n' "$c" >>"$FAKE_DIR/mix-credentials-runs"
         fi
@@ -1407,6 +1432,7 @@ case $verb in
         fi
         echo 'level=ERROR msg="dispatch: rank" title="a private title of dispatch-rank"'
         ;;
+      "cat /work/raw/rank-ledger.json") cat "$FAKE_DIR/runner/work/raw/rank-ledger.json" ;;
       # The copy's records, packed in the runner and kept beside the database (FAKE_DIR/pgdisk, the
       # claim's disk, which outlives a run), and the password a snapshot's database is given.
       *" snapshot-records")
@@ -1538,6 +1564,24 @@ case $verb in
         esac
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
+      *"/work/loadgen raw-source-record "*"-mode rank-absent"*)
+        [ ! -e "$FAKE_DIR/rank-database" ]
+        exit $?
+        ;;
+      *"/work/loadgen raw-source-record "*)
+        mode=${c##*-mode }
+        mode=${mode%% *}
+        printf '%s\n' "$mode" >>"$FAKE_DIR/raw-modes"
+        if [ "$mode" = "${FAKE_RAW_FAIL_MODE:-}" ]; then
+          printf '%s\n' 'PRIVATE-raw source detail' >&2
+          printf 'loadgen raw-source-record: raw-%s-mismatch\n' "$mode" >&2
+          exit 1
+        fi
+        if [ "$mode" = ledger-save ]; then
+          mkdir -p "$FAKE_DIR/runner/work/raw"
+          printf '%s\n' '[{"version":"20261217112819","checksum":"aa","applied_checksum":"bb"}]' >"$FAKE_DIR/runner/work/raw/rank-ledger.json"
+        fi
+        ;;
       *"from pull_request_heads where state in ('open', 'merged')"*) echo "${FAKE_CI_LANE_OWNERS-acme cybermonklabs}" ;;
       *"interval '10 minutes'"*) echo 30 ;;
       # A restored seed with no older id map to move.
@@ -1705,6 +1749,10 @@ case $verb in
         [[ $serving_name != "${FAKE_STAND_IN_DOWN:-}" && $serving_name != "${FAKE_STAND_IN_DOWN:-}"-* ]] || exit 1
         ;;
       "cat /work/logs/"*.rc)
+        if [ "$c" = "cat /work/logs/copy-rank-drop.rc" ] && [ -e "$FAKE_DIR/rank-database" ]; then
+          echo 1
+          exit 0
+        fi
         # FAKE_RC_UNTIL_STOP: the job has no exit status until something stops it (the disk
         # watcher), as a job that still runs has none. At most 200 reads, so a watcher that never
         # fires fails the test instead of hanging it.
@@ -2195,6 +2243,9 @@ case $1 in
     if [ -n "${FAKE_SAMPLE_FILTER_REFUSE:-}" ]; then cat "$sample"; cat "$sample" >&2; exit 1; fi
     jq '.lines |= map(if type == "object" then {time,message,duration} else sub(" caller=private"; "") | sub(" address=private"; "") | sub(" peer=private"; "") | sub(" user_agent=private"; "") end)' "$sample"
     ;;
+  raw-source-record)
+    [ -z "${FAKE_RAW_INVALID:-}" ] || { echo 'PRIVATE-raw invalid record' >&2; exit 1; }
+    ;;
   replay-creator-sql)
     [ "$2" = -seed-dump-sha256 ] && [ -n "$3" ] || exit 2
     printf '%s\n' "-- replay fixture preparation $3"
@@ -2649,6 +2700,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_SESSIONS FAKE_EXEC_RAW
+unset FAKE_RAW_FAIL_MODE FAKE_RAW_INVALID FAKE_RIG_IMAGE FAKE_RANK_DROP_FAIL_ONCE FAKE_RANK_DELETE_STAYS
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -2766,6 +2818,8 @@ reset_fake() {
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
     "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/copy-vectors-runs" "$fake/quits" "$fake/migrated" "$fake/hub-removed" "$fake/probe-visibility" "$fake/log-parameters-off"
+  rm -f -- "$fake/rank-resources" "$fake/rank-database" "$fake/rank-drop-attempts" "$fake/rank-drop-failed"
+  rm -f -- "$fake/raw-modes"
   rm -rf -- "$fake"/job.migrate-* "$fake/private-log" "$fake/pg-unclean" "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake/rank-chart"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -3667,7 +3721,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest" "NATS_IMAGE=registry.example.com/hub/nats@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | del(.max_wal_size) | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_REPLICAS=1 PG_VOLUME=100Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)" 
     "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
@@ -5094,8 +5148,13 @@ FAKE_SERVER_IMAGE=$(jq -r .images.dispatch "$run_dir/state.json")
 export FAKE_COPY_FULL_FAIL_ONCE=1 FAKE_SERVER_IMAGE
 rm -f "$fake/migrated"
 mark=$(wc -l <"$fake/kubectl.log")
-FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch-rank run_cluster copy --namespace "$ns" "${copy_args[@]}" --migrate-image "$migrate_image"
+FAKE_RANK_DROP_FAIL_ONCE=1 FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch-rank run_cluster copy --namespace "$ns" "${copy_args[@]}" --migrate-image "$migrate_image"
+{ ((RC != 0)) && [ -f "$fake/rank-clone-done" ] && [ -f "$fake/rank-database" ] && ! grep -q '^copy-multiply ' "$fake/runner-starts"; } ||
+  fail "failed drop after rank-clone.done did not keep the database and stop before scrub: $(cat "$tmp/out")"
+FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch-rank run_cluster copy --namespace "$ns" "${copy_args[@]}" --migrate-image "$migrate_image" --resume
 { ((RC == 1)) && grep -q '^copy-multiply ' "$fake/runner-starts"; } || fail "copy whose multiply failed exited $RC, not 1, or did not reach the multiply: $(cat "$tmp/out")"
+{ [ "$(wc -l <"$fake/rank-drop-attempts")" = 2 ] && [ ! -e "$fake/rank-database" ] && [ ! -e "$fake/rank-resources" ]; } ||
+  fail "resume skipped owed ranking cleanup after rank-clone.done"
 problems=$(fallback_problems dispatch-rank "$mark" "$migrate_image")
 [ -z "$problems" ] || fail "copy --migrate-image whose source's ranking met the object read's limit: $problems"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "the first copy did not rank the source once"
@@ -8225,21 +8284,20 @@ local -a wrong=(
   '.spec.template.spec.volumes += [{name: "more", secret: {secretName: "production-token"}}]' "it reads the Secret production-token, which is not one of the run's"
   '.spec.template.spec.automountServiceAccountToken = true' 'it holds a Kubernetes service account token')
 
-# rank_output_private WHERE: the command of the dispatch-rank applied last, run with a stand-in for
-# envoy-dispatch, gives its own process to it and its output to the private file alone.
 rank_output_private() {
-  local dir=$tmp/rank-output script pid rc=0
+  local dir=$tmp/rank-output script pid rc=0 document
   mkdir -p "$dir"
   rm -f -- "$dir/dispatch-rank.log"
   # shellcheck disable=SC2016 # the stand-in's own process id
   printf '#!/bin/sh\necho "PRIVATE-7d41 out $$"\necho "PRIVATE-7d41 err" >&2\nexit 3\n' >"$dir/envoy-dispatch"
   chmod +x "$dir/envoy-dispatch"
-  script=$(doc_of Deployment dispatch-rank | awk '/^        - name: / { ours = $3 == "envoy-dispatch" }
+  document=$(doc_of Deployment dispatch-rank)
+  script=$(awk '/^        - name: / { ours = $3 == "envoy-dispatch" }
     !ours { next }
     /^          args: \["/ { sub(/^          args: \["/, ""); sub(/"\]$/, ""); print; exit }
     /^            - \|$/ { on = 1; next }
     on && !/^              / { exit }
-    on { print substr($0, 15) }')
+    on { print substr($0, 15) }' <<<"$document")
   script=${script//\/usr\/local\/bin\/envoy-dispatch/$dir/envoy-dispatch}
   sh -ec "${script//\/home\/envoy/$dir}" >"$dir/out" 2>&1 &
   pid=$!
@@ -8429,8 +8487,7 @@ run_cluster down --namespace "$ns"
 pass "what psql and a pod's commands say from the restore's start to the scrub's end goes to the run's private log alone, on a failure, a refused start, a lost step and a deadline alike, with the class, exit status, stage and time in the output and the values of a command that passed given to its caller; after the scrub a failure is printed as before"
 }
 
-# container_script: the script that the first container with one holds, of the document on stdin.
-container_script() { awk '/^            - \|$/ { on = 1; next } on && !/^              / { exit } on { print substr($0, 15) }'; }
+container_script() { awk '!done && /^            - \|$/ { on = 1; next } on && !/^              / { on = 0; done = 1 } on { print substr($0, 15) }'; }
 
 part_native_logs() {
 
@@ -9671,6 +9728,8 @@ source "$here/test-cilane.sh"
 source "$here/test-held.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-fleet.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-raw.sh disable=SC1091
+source "$here/test-raw.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

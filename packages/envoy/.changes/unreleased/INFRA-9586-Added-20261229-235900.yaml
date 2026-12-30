@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The load test's `cluster.sh tenfold` starts from a snapshot of a restored, unscrubbed database with
+  `--from-raw-snapshot`, `--raw-snapshot-uid`, `--raw-source-record` and `--multiple 1`. It refuses a
+  snapshot, restore record, binary or image other than the ones the source record names, and it
+  finishes an interrupted clean-up of the ranking server and its database before each scrub and
+  snapshot.
+time: 2026-12-29T23:59:00Z
+custom:
+  Issue: INFRA-9586

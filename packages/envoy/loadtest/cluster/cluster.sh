@@ -1024,7 +1024,7 @@
 #       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
 #       --mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
-#       --file-store-sample), --github-fake-graphql-costs,
+#       --file-store-sample), --github-fake-graphql-costs, --raw-source-record (its exact bytes),
 #       --webhook-rates, --background-base or --production-peak, one ConfigMap holding them,
 #       mounted read-only; files
 #       over 1 MiB, alone or together, are refused, since Kubernetes holds one ConfigMap's data to
@@ -1577,6 +1577,8 @@ source "$here/prewindow.sh"
 source "$here/cilane.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/held.sh disable=SC1091 # followed under shellcheck -x
 source "$here/held.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/raw.sh disable=SC1091
+source "$here/raw.sh"
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-} in
@@ -2217,6 +2219,7 @@ declare -A PLACEHOLDER_KIND=(
   [NAMESPACE]=namespace [RUN_ID]=run [STORAGE_CLASS]=storage_class [OIDC_ISSUER]=issuer
   [ENVOY_IMAGE]=image [LISTENER_IMAGE]=image [PG_IMAGE]=image [PG_EXTENSIONS_IMAGE]=image [SOCAT_IMAGE]=image [RUNNER_IMAGE]=image [NATS_IMAGE]=image
   [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [PG_DATA_SNAPSHOT]=pod [NATS_CLAIM]=volume
+  [PG_REPLICAS]=replicas
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [PUSH_VAPID_KEY]=vapid_key [ACCOUNT_JWT]=jwt
@@ -2375,7 +2378,8 @@ manifest_values() {
     "PG_IMAGE=\(.images.postgres)", "PG_EXTENSIONS_IMAGE=\(.images.postgres_extensions // $pg_extensions)",
     "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)", "RUNNER_CPU=\(.runner_cpu // $runner_cpu)", "RUNNER_MEMORY=\(.runner_memory // $runner_memory)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
-    "PG_VOLUME=\(.postgres.volume)", "PG_DATA_SNAPSHOT=\(.from_snapshot // "")", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
+    "PG_VOLUME=\(.postgres.volume)", "PG_DATA_SNAPSHOT=\(.from_snapshot // .raw_snapshot.name // "")", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
+    "PG_REPLICAS=\(if .raw_snapshot != null and .steps.load.ended_at == null then 0 else 1 end)",
     "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi", "RUNNER_DEADLINE=\(.runner_deadline_seconds // $runner_deadline)",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
@@ -2545,6 +2549,7 @@ use_run() {
   set_run "$run"
   [ -f "$STATE" ] || die "no $STATE: run $run was not started from this pod (LOADTEST_CLUSTER_ROOT $CLUSTER_ROOT)"
   [ "$(jq -r .namespace "$STATE")" = "$NS" ] || die "run $run is in namespace $(jq -r .namespace "$STATE"), not $NS"
+  raw_server_changes_refuse
   pid_ns_check
   register_command
   [ -n "${OPT[migrate-deadline]:-}" ] || return 0
@@ -4579,6 +4584,7 @@ copy_run() {
     if [ "$(state '.migrate_step // false')" = true ] && [ "$(state '.migrate_job != false')" = true ]; then
       migrate_job_run dispatch-rank "${RANK_VALUES[@]:1}" || die "copy: $MIGRATE_ERROR"
     fi
+    raw_ledger_save
     RANK_DISPATCH_UP=1
     apply_dispatch_rank
     dispatch_rank_check
@@ -4589,9 +4595,9 @@ copy_run() {
       die "copy: ranking the source failed (exit $rc, $(failure_facts "$RUN_DIR/logs/copy-rank-clone.log")); its private logs are $RUN_DIR/logs/copy-rank-clone.log and, of dispatch-rank, $RUN_DIR/logs/dispatch-rank.log"
     scale_to dispatch-rank 0
     RANK_DISPATCH_UP=""
-    delete_dispatch_rank
-    copy_detached copy-rank-drop 3600 "loadgen copy -drop-rank-copy" "$(copy_script copy-rank-drop dispatch -drop-rank-copy "")"
   fi
+  raw_ledger_put
+  copy_rank_cleanup
 
   [ "$private" = none ] || for key in ${private//,/ }; do private_count=$((private_count + 1)); done
   note "copy: multiplying the copy ($(copy_multiple_flags), private projects: $private_count)"
@@ -4619,6 +4625,7 @@ copy_run() {
   SOURCE_DATA=""
   pg_as_production
 
+  raw_ledger_compare
   github_fake_start
   dispatch_start
   check_stream_replicas
@@ -6948,6 +6955,9 @@ up_run() {
     pg_volume=$(snapshot_volume "${OPT[from-snapshot]}") || exit 1
     valid volume "$pg_volume" || die "up: the size '$pg_volume' of VolumeSnapshot ${OPT[from-snapshot]} is not a whole number of Gi"
   fi
+  if [ -n "${OPT[from-raw-snapshot]:-}" ]; then
+    pg_volume=$(raw_snapshot_volume) || exit 1
+  fi
   nats_image_check up
   hub_claim_given up "$HUB_CLAIM_FLOOR_GI" "the hub's own state, its KV buckets and its Raft logs take that much before a run's writes"
   valid cpu "$pg_cpu" || die "up: --pg-cpu '$pg_cpu' is not a whole number of CPUs from 1 to 99 (default $PG_CPU_DEFAULT): the Postgres pod's tier"
@@ -7059,6 +7069,7 @@ up_run() {
     note "building loadgen (static), the run's"
     (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$CHECKER_TMP/loadgen" ./loadtest) || die "up: go build of loadgen failed"
   fi
+  [ -z "${OPT[from-raw-snapshot]:-}" ] || raw_source_prepare "$CHECKER_TMP/loadgen" "$CHECKER_TMP" "$commit" "$dispatch_image" "$listener_image"
   loadgen_mints "$CHECKER_TMP/loadgen"
   local chat_answers broker_answer merge_window_answer="" identity_answer
   chat_answers=$(stand_in_describe up "$CHECKER_TMP/loadgen" chat '.chat, .model_gateway' chat-sample=-sample chat-no-record=-no-record \
@@ -7201,6 +7212,7 @@ up_run() {
   # shellcheck disable=SC2016 # $n is jq's variable
   [ -z "${OPT[from-snapshot]:-}" ] || state_set '.from_snapshot = $n' --arg n "${OPT[from-snapshot]}"
   note "installing the copy in $NS"
+  [ -z "${OPT[from-raw-snapshot]:-}" ] || raw_state_admit "$pg_volume"
   apply_manifest secrets.yaml.tmpl
   migrate_probe_start "$dispatch_image"
   [ "$DATABASE" = cloudsql ] || apply_manifest postgres.yaml
@@ -7209,6 +7221,7 @@ up_run() {
   migrate_probe_result "$dispatch_image"
   # shellcheck disable=SC2016 # $s, $f and $t are jq's variables
   state_set '.migrate_step = $s | .final_metrics_log = ($f != "") | .settings_table = $t' --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --argjson t "$PROBE_SETTINGS"
+  [ -z "${OPT[from-raw-snapshot]:-}" ] || [ "$MIGRATE_CARRIES" = true ] || die "tenfold: raw-input-requires-migration-command"
   [ "$LAYOUT" != split ] || layout_settings_check "$dispatch_image"
   sign_in_issuer_place
   apply_dispatch
@@ -7233,6 +7246,8 @@ up_run() {
     copy_guard "up --database cloudsql" ", so Dispatch was not started (it is still at 0 replicas); its message is above"
     start_daemon sampler
     note "the copy is up: run $RUN, the database is outside the pod at $CS_HOST:$CS_PORT (instance $CS_INSTANCE, login Secret $CS_LOGIN_SECRET); Dispatch stays at 0 replicas until cluster.sh copy scales it up after its own guard"
+  elif [ -n "${OPT[from-raw-snapshot]:-}" ]; then
+    start_daemon sampler
   else
     pg_as_production
     if [ -n "${OPT[from-snapshot]:-}" ]; then
@@ -7614,6 +7629,7 @@ copy_check_opts() {
 }
 
 copy_migrate_image() {
+  raw_build_state_check
   [ -n "${OPT[migrate-image]:-}" ] || return 0
   # shellcheck disable=SC2016 # $i is jq's variable
   state_set '.migrate_image = $i' --arg i "${OPT[migrate-image]}"
@@ -7723,6 +7739,7 @@ cmd_restore() {
       die "restore: --finish loads nothing, so it takes no --dump-bucket, --dump-claim, --dump-prefix, --restore-service-account, --jobs, --dump-stage-gib or --accept-dump"
     use_run
     require_own_issuer
+    raw_manual_refuse restore
     restore_finish
     return
   fi
@@ -7737,6 +7754,7 @@ cmd_restore() {
   accept_dump_check restore
   use_run
   require_own_issuer
+  raw_manual_refuse restore
   [ "$(state '.database // "incluster"')" = incluster ] ||
     die "restore: run $RUN's database is outside the pod (--database cloudsql); restore loads the copy's Postgres pod only"
   claims_fit restore "$(state .storage_class)" "" "the restore Job's stage $stage"
@@ -7759,6 +7777,7 @@ cmd_copy() {
   fi
   use_run
   require_own_issuer
+  raw_manual_refuse copy
   copy_migrate_image
   snapshot=$(copy_snapshot copy)
   build_start=$(copy_build_start copy)
@@ -7777,6 +7796,7 @@ cmd_replay_mix() {
   replay_mix_validate_arms
   use_run
   require_own_issuer
+  raw_ready
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
   trap 'replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel' EXIT
   exit_on_signal
@@ -8953,6 +8973,8 @@ replay_tree_fill_wait() {
 
 replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
+  raw_ready
+  raw_server_changes_refuse
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
   local schedule=${OPT[schedule]:-} schedule_path="" visibility=public
   [ -z "$probe" ] || visibility=private
@@ -9482,7 +9504,7 @@ cmd_run_job() {
   fi
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
-      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --ci-backfill-check)
+      --raw-source-record | --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -9581,10 +9603,10 @@ cmd_run_job() {
   if ((has_files)); then
     local cm_data='{}' cm_binary='{}' idx cm
     for idx in "${!found_flags[@]}"; do
-      if [ "${found_flags[idx]}" = github-fake-graphql-costs ]; then
+      if [ "${found_flags[idx]}" = github-fake-graphql-costs ] || [ "${found_flags[idx]}" = raw-source-record ]; then
         cm_binary=$(base64 -w0 <"${found_files[idx]}" |
-          jq -Rs --arg k "${found_flags[idx]}" '{($k): .}') ||
-          die "run-job: could not encode GraphQL costs for the Job's ConfigMap"
+          jq -Rs --arg k "${found_flags[idx]}" --argjson old "$cm_binary" '$old + {($k): .}') ||
+          die "run-job: could not encode the carried input for the Job's ConfigMap"
       else
         cm_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '. + {($k): $v}' <<<"$cm_data") ||
           die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"

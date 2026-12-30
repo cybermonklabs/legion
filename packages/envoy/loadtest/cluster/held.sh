@@ -2,7 +2,7 @@
 
 HOLD_IDLE_SECONDS=3600 HOLD_END_SLACK_SECONDS=1200 HOLD_POLL_SECONDS=5
 RUN_STATE_SECRET=loadtest-run-state
-HELD_ARGS=() HELD_CHILD="" HELD_KEEP="" HELD_NEXT="" HELD_FAILED=0
+HELD_ARGS=() HELD_CHILD="" HELD_KEEP="" HELD_NEXT="" HELD_FAILED=0 HELD_FAILED_STEP=""
 
 SNAPSHOT_KIND=volumesnapshots.snapshot.storage.k8s.io SNAPSHOT_COPY_LABEL=dispatch-loadtest/copy
 SNAPSHOT_TAKE_SECONDS=1800 SNAPSHOT_READY_SECONDS=21600 SNAPSHOT_LOOK_SECONDS=60
@@ -78,7 +78,7 @@ exec tar -cf run-records.tar "$@"'
 
 snapshot_records_put() {
   local file=$RUN_DIR/tmp/run-records.tar json=$RUN_DIR/tmp/run-records.json sum
-  state '{restore, copy, copy_stages, dispatch_commit, run} | del(.copy.migrate_jobs[]?.error)' >"$json" || die "snapshot: reading the run's records from state.json failed"
+  state '{restore, copy, copy_stages, dispatch_commit, run} + (if .raw_snapshot == null then {} else {raw_snapshot} end) | del(.copy.migrate_jobs[]?.error)' >"$json" || die "snapshot: reading the run's records from state.json failed"
   runner_exec mkdir -p "$STAGE_LOG_DIR" || die "snapshot: mkdir $STAGE_LOG_DIR in the runner failed"
   runner_put "$json" "$STAGE_LOG_DIR/run-records.json"
   runner_exec sh -c "$SNAPSHOT_RECORDS_SCRIPT" snapshot-records || die "snapshot: packing the copy's records in the runner failed"
@@ -103,6 +103,7 @@ snapshot_take() {
     snapshot_records_put
     note "snapshot: stopping the copy's Dispatch, listeners and Postgres"
     stop_copy
+    copy_rank_absent
     psql_maintenance dispatch checkpoint >/dev/null || die "snapshot: the checkpoint before the snapshot failed"
     postgres_down
     jq -n --arg n "$name" --arg c "$class" --arg r "$RUN" --arg l "$SNAPSHOT_COPY_LABEL" --arg s "$(state '.restore.snapshot // ""')" --arg d "$(state .dispatch_commit)" --arg e "${OPT[snapshot-ends]:-}" \
@@ -152,11 +153,15 @@ snapshot_wait_ready() {
   done
 }
 
+snapshot_password_reset() {
+  printf "alter role dispatch password '%s';\n" "$(state .secrets.pg_password)" |
+    postgres_exec -i "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 -q -f - >/dev/null || die "up: setting this run's password on the snapshot's database failed"
+}
+
 snapshot_adopt() {
   local file=$RUN_DIR/tmp/run-records.tar json sum
   note "up: the copy's disk comes from the VolumeSnapshot $(state .from_snapshot); giving its database this run's password and reading the copy's records"
-  printf "alter role dispatch password '%s';\n" "$(state .secrets.pg_password)" |
-    postgres_exec -i "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 -q -f - >/dev/null || die "up: setting this run's password on the snapshot's database failed"
+  snapshot_password_reset
   sum=$(kube_read exec postgres-0 -c postgres -- sha256sum "$SNAPSHOT_RECORDS" | cut -d' ' -f1)
   kube_read exec postgres-0 -c postgres -- cat "$SNAPSHOT_RECORDS" >"$file" && [ "$(sha256_of "$file")" = "$sum" ] ||
     die "up: the copy's records on the snapshot's disk came back incomplete"
@@ -187,6 +192,7 @@ cmd_snapshot() {
   valid pod "${OPT[snapshot-class]}" || die "snapshot: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
   use_run
   require_own_issuer
+  raw_ready
   name=${name:-copy-$RUN}
   valid pod "$name" || die "snapshot: --name '$name' is no name of a Kubernetes object"
   snapshot_take "${OPT[snapshot-class]}" "$name"
@@ -258,12 +264,12 @@ held_step() {
     rc=0
     LOADTEST_TENFOLD_STEP=$step held_child tenfold "${HELD_ARGS[@]}" || rc=$?
     if ((rc == 0)); then
-      HELD_FAILED=0
+      HELD_FAILED=0 HELD_FAILED_STEP=""
       held_step_end "$step" '{}'
       return 0
     fi
-    HELD_FAILED=$rc
-    [ "$step" != load ] || die "tenfold: the dump was not loaded (above), so there is no copy to hold"
+    HELD_FAILED=$rc HELD_FAILED_STEP=$step
+    [ "$step" != load ] || raw_is_run || die "tenfold: the dump was not loaded (above), so there is no copy to hold"
     held_wait "step $step failed with status $rc, its reason above" repeat
     if [ "$HELD_NEXT" = go-on ]; then
       HELD_FAILED=0
@@ -314,6 +320,10 @@ held_wait() {
       die "tenfold: no command came in $HOLD_IDLE_SECONDS s, and the copy has a snapshot, so the hold ends and run $RUN goes down"
     fi
     if [ -n "$end" ] && ((EPOCHSECONDS >= end)); then
+      if raw_is_run && [ "$(state '.snapshot.ready // false')" != true ]; then
+        HELD_KEEP=1
+        die "tenfold: raw run retained at the Job deadline for takeover"
+      fi
       [ -z "$(state '.snapshot.name // empty')" ] || snapshot_ready ||
         die "tenfold: this Job's deadline is $HOLD_END_SLACK_SECONDS s away and the snapshot $(state .snapshot.name) is not ready to use, so run $RUN stays for the next Job"
       HELD_KEEP=""
@@ -331,7 +341,13 @@ held_command() {
     repeat)
       if [ -n "$repeat" ]; then HELD_NEXT=repeat; else note "HOLD: no step failed, so there is none to repeat"; fi
       ;;
-    go-on) HELD_NEXT=go-on ;;
+    go-on)
+      if raw_is_run && [[ " load finish copy " == *" $HELD_FAILED_STEP "* ]] && [ -n "$HELD_FAILED_STEP" ]; then
+        note "HOLD: raw failed $HELD_FAILED_STEP cannot be passed over"
+      else
+        HELD_NEXT=go-on
+      fi
+      ;;
     release)
       note "tenfold: this Job ends and leaves run $RUN to the next one"
       exit 0
@@ -390,9 +406,14 @@ held_step_run() {
   exit_on_signal
   tries=$(state ".steps[\"$LOADTEST_TENFOLD_STEP\"].tries // 1")
   case $LOADTEST_TENFOLD_STEP in
-    load) restore_load "$bucket" "$prefix" "$sa" "$jobs" "${OPT[dump-stage-gib]}" "${OPT[dump-claim]:-}" ;;
-    finish) restore_finish ;;
+    load)
+      if raw_is_run; then raw_load; else restore_load "$bucket" "$prefix" "$sa" "$jobs" "${OPT[dump-stage-gib]}" "${OPT[dump-claim]:-}"; fi
+      ;;
+    finish)
+      if raw_is_run; then raw_finish; else restore_finish; fi
+      ;;
     copy)
+      raw_build_state_check
       snapshot=$(copy_snapshot tenfold)
       build_start=$(copy_build_start tenfold)
       copy_migrate_image
@@ -401,13 +422,18 @@ held_step_run() {
       held_priorities_vacuum
       state_set '.copy_up = true'
       ;;
-    snapshot) snapshot_take "${OPT[snapshot-class]}" "copy-$RUN" ;;
+    snapshot)
+      raw_ready
+      snapshot_take "${OPT[snapshot-class]}" "copy-$RUN"
+      ;;
     bus) held_bus_up ;;
     start)
+      raw_ready
       held_copy_up
-      [ -z "$(state '.from_snapshot // empty')$(held_step_at bus)" ] || check_dispatch_identity
+      [ -z "$(state '.from_snapshot // .raw_snapshot.name // empty')$(held_step_at bus)" ] || check_dispatch_identity
       ;;
     window)
+      raw_ready
       held_replicas
       held_copy_up
       snapshot_wait_ready
@@ -438,6 +464,7 @@ held_bus_differs() {
 
 held_bus_up() {
   local claims=() pod held words="the run's NATS stays"
+  raw_build_state_check
   held_bus_wants
   if "$BUS_NEW"; then
     HUB_CLAIM_GI=$BUS_GI
@@ -552,6 +579,7 @@ held_run() {
   else
     [ -z "${OPT[snapshot-class]:-}" ] || snapshot_right_check
     up_run
+    ! raw_is_run || HELD_KEEP=1
     replay_mix_hooks_check
     run_state_keep
   fi
@@ -594,6 +622,8 @@ held_exit() {
 held_postgres_private() {
   # shellcheck disable=SC2034 # cluster.sh's source_private reads it
   local sessions SOURCE_DATA=1
+  if raw_is_run && [ -z "$(held_step_at load)" ]; then return 0; fi
+  raw_build_state_check
   if [ -z "$(state '.postgres_log.stopped_at // empty')" ]; then
     postgres_up
     ! pg_logs_privately || return 0
@@ -640,6 +670,7 @@ held_take_over() {
   # shellcheck disable=SC2016 # $l is jq's variable
   [ "$(jq -r --arg l "$RUN_LABEL" '.metadata.labels[$l] // ""' <<<"${kept:-null}")" = "$run" ] ||
     die "tenfold: --take-over $run: the Secret $RUN_STATE_SECRET holds no state of it, so only cluster.sh down --run $run can act on it; nothing was changed"
+  raw_take_over_check "$kept" "$loadgen_src" || exit 1
   set_run "$run"
   (umask 077 && mkdir -p -- "$RUN_DIR/logs" "$RUN_DIR/tmp" "$RUN_DIR/steps" "$RUN_DIR/stage-logs" &&
     jq -r '.data["state.json"] | @base64d' <<<"$kept" >"$STATE") || die "tenfold: --take-over $run: writing $STATE failed; nothing was changed"
@@ -700,6 +731,12 @@ cmd_next() {
     *) die "next: '${inner[0]:-}' is no command of a held tenfold: give repeat, go-on, window, restore, copy, snapshot, start, replay-mix, release or down after --" ;;
   esac
   use_run
+  if raw_is_run; then
+    case ${inner[0]} in
+      restore | copy) die "next: raw-manual-${inner[0]}-forbidden" ;;
+      snapshot | start | replay-mix | window) raw_ready ;;
+    esac
+  fi
   [ -f "$RUN_DIR/held" ] || die "next: tenfold holds run $RUN only where its log says HOLD, and it does not now; nothing was given to it"
   tmp=$(mktemp "$RUN_DIR/.next.XXXXXX") || die "next: making a temporary file in $RUN_DIR failed"
   jq -nc '$ARGS.positional' --args -- "${inner[@]}" >"$tmp" || die "next: writing the command failed"

@@ -304,6 +304,7 @@ go_library(
         "prodlatency.go",
         "production_peak.go",
         "proxy.go",
+        "raw_snapshot.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
@@ -669,6 +670,7 @@ go_test(
         "cluster/cluster.sh",  # keep
         "cluster/held.sh",  # keep
         "cluster/prewindow.sh",  # keep
+        "cluster/raw.sh",  # keep
         "cluster/standins.sh",  # keep
         "common.sh",  # keep
         "job/issue-list-job.yaml",  # keep
@@ -1101,6 +1103,7 @@ go_test(
 # gazelle:exclude dump_write_test.go
 # gazelle:exclude restore_finish_test.go
 # gazelle:exclude restore_test.go
+# gazelle:exclude raw_snapshot_test.go
 # keep
 go_test(
     name = "loadtest_copy_restore_test",
@@ -1114,6 +1117,7 @@ go_test(
         "copy_test_target_test.go",
         "copy_tree_fill_test.go",
         "dump_write_test.go",
+        "raw_snapshot_test.go",
         "restore_finish_test.go",
         "restore_test.go",
         "testmain_test.go",
@@ -1732,6 +1736,7 @@ go_test(
         "cluster/cluster.sh",
         "cluster/held.sh",
         "cluster/prewindow.sh",
+        "cluster/raw.sh",
         "cluster/standins.sh",
         "common.sh",
         "//packages/envoy:go_tree",
@@ -2093,10 +2098,10 @@ filegroup(
 [
     tool_harness_test(
         name = "cluster_%s_test" % part.replace("-", "_"),
-        size = "medium",
+        size = "small" if part.startswith("raw-") else "medium",
         src = "cluster/cluster.test.sh",
         data = [":cluster_harness_data"],
-        deadline = 300,
+        deadline = 60 if part.startswith("raw-") else 300,
         deadline_variable = "LEGION_PROOF_DEADLINE_MS",
         parts = "--parts=" + part,
         tags = ["x86_64"],
@@ -2172,6 +2177,7 @@ exports_files(
         "cluster/cluster.sh",
         "cluster/held.sh",
         "cluster/prewindow.sh",
+        "cluster/raw.sh",
         "cluster/standins.sh",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],

@@ -354,6 +354,14 @@ The three share one module, which pins their dependency versions, and one image;
 - The load-test runner uses `docker/loadtest.Dockerfile`, independently of the Envoy server image: a listener candidate tag implies no runner tag.
   `loadtest/cluster/cluster.sh run-job` requires the runner image by digest.
 
+- Load-test raw snapshots and finished-copy snapshots have separate admission paths.
+  Raw admission preserves the original restore metadata, physical snapshot identity and build evidence before PostgreSQL starts.
+  Its retained load and finish checkpoints establish prerequisites, not scrub or copy completion.
+  The rank server and clone must be absent before scrub and snapshot creation, including after an interrupted cleanup.
+  The copied database must match the saved target-image migration ledger before ordinary Dispatch starts.
+  A failed raw stage keeps its disk and private diagnostics for the same run, and cannot be skipped into success.
+  The original build binding survives takeover and refuses unexplained substitutions.
+
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
