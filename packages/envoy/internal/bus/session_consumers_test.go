@@ -484,7 +484,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 		t.Fatalf("restart at floor: %v", err)
 	}
 	want := SessionConsumerStart{Name: fixedName(t, session), StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last, FirstSeq: oldest, LastSeq: last,
-		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer, CreatedAt: info.Created}
+		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer, CreatedAt: info.Created, readFloor: last}
 	if differ(withoutPosition(start), want) {
 		t.Fatalf("RestartAtFloor of a consumer that delivered nothing = %+v, want %+v, it kept at %d with no gap", start, want, last+1)
 	}
@@ -651,7 +651,7 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 		t.Fatalf("restart at floor: %v", err)
 	}
 	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, FirstSeq: written, LastSeq: written,
-		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
+		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created, readFloor: written}
 	if differ(withoutPosition(start), kept) {
 		t.Fatalf("RestartAtFloor with nothing awaiting an ack = %+v, want %+v, the consumer kept at %d", start, kept, written+1)
 	}
@@ -920,8 +920,8 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 				if !errors.Is(err, want) || differ(start, SessionConsumerStart{}) {
 					t.Fatalf("the restart = %+v, %v; want no start and %v", start, err, want)
 				}
-				if created := new(UnconfirmedCreateError); row != unnamed && (!errors.As(err, &created) || !created.Start.Created || !created.Start.Redeliver || created.Start.PriorSent != 1) {
-					t.Errorf("the restart's error is %#v, want the start of the consumer it created again, with what the one before had sent", err)
+				if created := new(UnconfirmedCreateError); row != unnamed && (!errors.As(err, &created) || !created.Start.Created || !created.Start.Redeliver || created.Start.PriorSent != uint64(acked)+1) {
+					t.Errorf("the restart's error is %#v, want the start of the consumer it created again, after one that had sent %d messages", err, acked+1)
 				}
 				if row == unnamed {
 					if start, err = r.restarts(testwait.Context(t), session, filters, nil); !errors.Is(err, ErrStreamUnconfirmed) || differ(start, SessionConsumerStart{}) {
@@ -1590,7 +1590,7 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 	wg.Wait()
 	for i := range ids {
 		want := SessionConsumerStart{Name: fixedName(t, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1, FirstSeq: seqs[gone], LastSeq: seqs[sessions-1],
-			PriorDelivered: before[i].Delivered.Stream, PriorCreated: before[i].Created, PriorSent: before[i].Delivered.Consumer, CreatedAt: before[i].Created}
+			PriorDelivered: before[i].Delivered.Stream, PriorCreated: before[i].Created, PriorSent: before[i].Delivered.Consumer, CreatedAt: before[i].Created, readFloor: seqs[i] - 1}
 		if errs[i] != nil || differ(withoutPosition(starts[i]), want) {
 			t.Errorf("RestartAtFloor of %s = %+v, %v; want %+v", ids[i], starts[i], errs[i], want)
 		}
