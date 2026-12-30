@@ -1,11 +1,10 @@
 import type { NewsEntry, SessionNews, TopicChange } from "../../src/native/session-news";
-import { T, TOPICS } from "./list-order-service";
+import { OWN, T, TOPICS } from "./list-order-service";
 
 export const ELSEWHERE = "changed_elsewhere";
 
 type SavedList = NonNullable<SessionNews["list"]>;
 
-/** What a program finds when it starts. */
 export interface Disk {
   readonly changes: readonly TopicChange[];
   readonly isNew: boolean;
@@ -17,8 +16,6 @@ export function takenOffByService({ takenOff }: SessionNews): readonly string[] 
   return takenOff.filter(({ reason }) => reason !== ELSEWHERE).map(({ topic }) => topic);
 }
 
-/** The host knows its disk alone, never what the library still holds for it. Its saves and the question for its whole
- * list go through one queue, in the order in which the library asked. */
 export class ListHost {
   #disk: Disk = {
     changes: [],
@@ -29,6 +26,7 @@ export class ListHost {
   #follows = new Set<string>([T]);
   #queue: (NewsEntry | "whole")[] = [];
   #ids = 0;
+  #whole?: readonly TopicChange[] | "not-known";
 
   get disk(): Disk {
     return this.#disk;
@@ -43,6 +41,7 @@ export class ListHost {
   starts(disk: Disk): void {
     this.#disk = disk;
     this.#queue = [];
+    this.#whole = undefined;
   }
 
   startsNew(): void {
@@ -50,7 +49,8 @@ export class ListHost {
     this.starts({ changes: [], isNew: true, listWasAsked: false });
   }
 
-  wants(topic: string, kind: TopicChange["kind"]): TopicChange {
+  wants(topic: string, kind: TopicChange["kind"]): TopicChange | undefined {
+    if (this.#whole !== undefined) return undefined;
     const word = this.#word(topic, kind);
     this.#disk = { ...this.#disk, changes: [...this.#disk.changes, word] };
     return word;
@@ -62,12 +62,21 @@ export class ListHost {
 
   gives(isKnown: boolean): readonly TopicChange[] | "not-known" | undefined {
     if (this.#queue[0] !== "whole") return undefined;
+    if (this.#whole === undefined) this.preparesWhole(isKnown);
+    const words = this.#whole;
+    this.#whole = undefined;
     this.#queue.shift();
+    return words;
+  }
+
+  preparesWhole(isKnown: boolean): boolean {
+    if (this.#queue[0] !== "whole" || this.#whole !== undefined) return false;
     if (!isKnown) {
       this.#follows = new Set(this.#disk.savedList?.topics);
-      return "not-known";
+      this.#whole = "not-known";
+      return true;
     }
-    const words = TOPICS.flatMap((topic) => {
+    const words = [...TOPICS, OWN].flatMap((topic) => {
       const waiting = this.#waiting(topic);
       if (waiting !== undefined) return waiting.kind === "follow" ? [waiting] : [];
       return this.#follows.has(topic) ? [this.#word(topic, "follow")] : [];
@@ -75,12 +84,13 @@ export class ListHost {
     const { changes } = this.#disk;
     const made = words.filter((word) => !changes.includes(word));
     this.#disk = { ...this.#disk, changes: [...made, ...changes] };
-    return words;
+    this.#whole = words;
+    return true;
   }
 
-  /** It cannot answer now, and the question comes again behind all that waits. */
   putsOff(): boolean {
-    if (this.#queue.length < 2 || this.#queue[0] !== "whole") return false;
+    if (this.#whole !== undefined || this.#queue.length < 2 || this.#queue[0] !== "whole")
+      return false;
     this.#queue.shift();
     this.isAsked();
     return true;
@@ -155,7 +165,6 @@ function without(list: SavedList, off: readonly string[]): SavedList {
   };
 }
 
-/** The change without the word that its topic was followed before, where that loss has been told. */
 export function unmarked(
   { wasFollowed, ...wish }: TopicChange,
   told: readonly string[]

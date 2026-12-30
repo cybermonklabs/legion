@@ -10,6 +10,7 @@ import {
   retryList,
   signIn,
   startList,
+  underLog,
 } from "../../src/native/follows";
 import { takeAnswer, wholeList } from "../../src/native/list-answer";
 import { askEndFailed, endAsk, pastGaps, saveNews } from "../../src/native/list-save";
@@ -17,47 +18,45 @@ import { isNext, newMailbox } from "../../src/native/mailbox";
 import type { NewsEntry, TopicChange } from "../../src/native/session-news";
 import type { Disk } from "./list-order-host";
 import type { Answer, KnownMail } from "./list-order-service";
-
-const AFTER_ANY_WAIT = 100_000_000;
-
-/** The library as its callers use it: nothing else of a search looks into it. */
 export class ListLibrary {
   #state: Follows;
+  #jitter = 0.999;
 
   constructor(disk: Disk) {
-    this.#state = newFollows(disk);
+    this.#state = newFollows("s", disk);
   }
 
   get saves(): readonly NewsEntry[] {
     return this.#state.news;
   }
   get answers(): number {
-    return this.#state.listAnswers;
+    return this.#state.answeredCall;
   }
   get moment(): ListMoment {
-    const { listAnswers, savedNews } = this.#state;
-    return { listAnswers, savedNews };
+    const { answeredCall, savedNews } = this.#state;
+    return { answeredCall, savedNews };
   }
   get isHostAsked(): boolean {
     return isHostAsked(this.#state);
   }
 
-  offers(isAgain: boolean): ListCall | undefined {
-    return this.#next(isAgain)?.call;
+  offers(isAgain: boolean, now: number): ListCall | undefined {
+    return this.#next(isAgain, now)?.call;
   }
 
-  sends(isAgain: boolean): ListCall | undefined {
-    const next = this.#next(isAgain);
+  sends(isAgain: boolean, now: number): ListCall | undefined {
+    const next = this.#next(isAgain, now);
     this.#state = next?.state ?? this.#state;
     return next?.call;
   }
 
-  #next(isAgain: boolean) {
-    return startList(isAgain ? retryList(this.#state) : this.#state, AFTER_ANY_WAIT);
+  #next(isAgain: boolean, now: number) {
+    return startList(isAgain ? retryList(this.#state) : this.#state, now);
   }
 
-  answer(call: ListCall, answer: Answer, saving: number | undefined): void {
-    this.#state = takeAnswer(this.#state, call, answer, 0, () => 0, saving);
+  answer(call: ListCall, answer: Answer, saving: number | undefined, now: number): void {
+    this.#jitter = 0.999 - this.#jitter;
+    this.#state = takeAnswer(this.#state, call, answer, now, () => this.#jitter, saving);
   }
   whole(words: readonly TopicChange[] | "not-known"): void {
     this.#state = wholeList(this.#state, words);
@@ -68,8 +67,11 @@ export class ListLibrary {
   saved(id: number): void {
     this.#state = saveNews(this.#state, id);
   }
-  saveFailed(id: number): void {
-    this.#state = askEndFailed(this.#state, id);
+  saveFailed(): void {
+    this.#state = askEndFailed(this.#state);
+  }
+  hearsLog(log: string): void {
+    this.#state = underLog(this.#state, log);
   }
   signIn(why: "rights" | "log"): void {
     this.#state = signIn(this.#state, why);
@@ -112,6 +114,7 @@ export class ListLibrary {
       },
       {
         firstList: this.#state.firstList,
+        now: 0,
         isOwn: true,
         isFree: true,
         isKnown: false,

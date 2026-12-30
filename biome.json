@@ -158,6 +158,7 @@
         "packages/envoy-client/src/native/removals.ts",
         "packages/envoy-client/src/native/role.ts",
         "packages/envoy-client/src/native/row.ts",
+        "packages/envoy-client/src/native/session-names.ts",
         "packages/envoy-client/src/native/session-news.ts",
         "packages/envoy-client/src/native/standstill.ts",
         "packages/envoy-client/src/native/wait.ts"
@@ -208,6 +209,7 @@
                       "!./read-copy",
                       "!./read-session-copy",
                       "!./removals",
+                      "!./session-names",
                       "!./session-news",
                       "!./wait",
                       "!./row",
