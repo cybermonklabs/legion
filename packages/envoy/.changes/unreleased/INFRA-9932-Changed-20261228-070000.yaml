@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Each case of the event store's one-record tests names the tables that its messages reach, and fails when they reach
+  another one or miss one of them. A Bazel target's time limit, server or case limits that name no test target of the
+  telemetry package fail the package's build.
+time: 2026-12-28T07:00:00Z
+custom:
+  Issue: INFRA-9932

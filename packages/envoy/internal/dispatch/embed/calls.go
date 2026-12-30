@@ -37,7 +37,7 @@ const CallHeaderMax = 40
 // bounds beside its cold-drop sample and filtered-pass steps, stays within its 9,000 bytes.
 const (
 	CallOtherHeadersMax  = 16
-	CallOtherHeaderBytes = 192
+	CallOtherHeaderBytes = 160
 )
 
 // CallDeploymentMax is how many bytes of the deployment's name a Call keeps (Call.Deployment).

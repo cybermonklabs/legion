@@ -123,12 +123,13 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"issueCreateOutageProjects", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{"LEGION"} }},
-		{"nativeRemovalStep", func(a *gcp.DispatchArgs) { a.NativeRemovalStep = true }},
-		{"databaseGauge", func(a *gcp.DispatchArgs) { a.DatabaseGauge = pulumi.BoolRef(true) }},
-		{"indexUpkeepTables", func(a *gcp.DispatchArgs) { a.IndexUpkeepTables = []string{"public.meaning_vectors_p_*"} }},
 		{"meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef("52GB") }},
 		{"meaningGraphBuildCpus", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildCpus = pulumi.IntRef(4) }},
 		{"meaningGraphBuildWorkers", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildWorkers = pulumi.IntRef(0) }},
+		{"meaningVectorArms", func(a *gcp.DispatchArgs) { a.MeaningVectorArms = pulumi.BoolRef(false) }},
+		{"meaningSlots", func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(4) }},
+		{"meaningPrewarmScope", func(a *gcp.DispatchArgs) { a.MeaningPrewarmScope = pulumi.StringRef("rerank") }},
+		{"meaningPrewarmSessions", func(a *gcp.DispatchArgs) { a.MeaningPrewarmSessions = pulumi.IntRef(2) }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},
@@ -150,6 +151,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"
 		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
+		{"ownReplyInbox", func(a *gcp.DispatchArgs) { a.OwnReplyInbox = true }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},
@@ -159,6 +161,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://example-broker.internal.example" }},
 		{"brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://example-broker.internal.example:3128" }},
 		{"brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = "example-airlock-ca-cert" }},
+		{"brokerServiceAccount", func(a *gcp.DispatchArgs) { a.BrokerServiceAccount = pulumi.StringRef(dispatchBrokerAccount) }},
 		{"oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = dispatchOidcAudience }},
 		{"oidcIssuer", func(a *gcp.DispatchArgs) { a.OidcIssuer = dispatchOidcIssuer }},
 		{"sessionMoveConsumers", func(a *gcp.DispatchArgs) {
@@ -186,6 +189,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"existingDatabaseInstance", func(a *gcp.DispatchArgs) { a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName) }},
 		{"existingNetwork", func(a *gcp.DispatchArgs) { a.ExistingNetwork = pulumi.StringRef(exampleExistingNetwork) }},
 		{"replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) }},
+		{"roles", func(a *gcp.DispatchArgs) {
+			a.Roles = []gcp.DispatchRoleArgs{{Name: a.Hostname, Roles: []string{"all"}, Replicas: pulumi.IntRef(2)}}
+		}},
 		{"frontDoorReplicas", func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(2) }},
 		{"listenerReplicas", func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(1) }},
 		{"preStopSeconds", func(a *gcp.DispatchArgs) { a.PreStopSeconds = pulumi.IntRef(5) }},

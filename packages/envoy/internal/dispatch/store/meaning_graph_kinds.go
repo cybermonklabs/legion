@@ -6,37 +6,19 @@ package store
 // document and comment graphs index a bits column that is null on every other kind and on a row
 // marked text_repeat, so they need no predicate and their hours-long builds stay safe.
 type MeaningGraphKind struct {
-	Key string
-	// VectorKind is meaning_vectors.kind of the rows the graph holds.
-	VectorKind string
-	// NodeKinds are the node kinds of the refs registry whose rows the graph holds, the blocks a
-	// window covers among them, since a page names those through the registry.
-	NodeKinds []string
-	Column    string
-	OpClass   string
-	// Predicate is the build's where clause, "" for a graph with none.
-	Predicate string
-	// ExactBound is the slice size in copies up to which a slice is read exactly.
-	ExactBound int
-	// BytesPerRow is the build memory a row takes, measured at m 16 and ef_construction 64.
-	BytesPerRow int
-	// L is how many rows each walk hands up, and D how many the merge of every walk keeps, in a
-	// search of more than one project.
-	L, D int
-	// OneProjectDepth is L, D and hnsw.ef_search in a search of one project.
-	OneProjectDepth int
-	// LeavesOut lists the graphstore visibilities whose rows the graph never holds. A visibility
-	// that splits a project's readers and that the store admits for one of NodeKinds must be here,
-	// with the column that marks it in meaning_vectors, or a reader could reach rows it may not read
-	// through the graph.
-	LeavesOut []string
-	// FilteredExactWindows is T: the most windows a code read of a filtered slice of the kind
-	// ranks, where the slice's complete count is at most T. Zero on a kind with no filtered slice.
+	Key                  string
+	VectorKind           string
+	NodeKinds            []string
+	Column               string
+	OpClass              string
+	Predicate            string
+	ExactBound           int
+	BytesPerRow          int
+	L, D                 int
+	OneProjectDepth      int
 	FilteredExactWindows int64
-	// FilteredPassRows is R: the most live rows the kind's filtered count pass reads.
-	FilteredPassRows int64
-	// FilteredScanTuples is hnsw.max_scan_tuples in a filtered walk of the kind's graph.
-	FilteredScanTuples int
+	FilteredPassRows     int64
+	FilteredScanTuples   int
 }
 
 // MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, message,

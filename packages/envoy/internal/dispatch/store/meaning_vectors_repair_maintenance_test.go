@@ -16,11 +16,6 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	comment, _ := commentWithAWindow(t, db, "1")
-	// repair_gate_wait reads repair_gate_lock, so an index build that evaluates it waits while
-	// another login holds that table. Each row of repair_gate_parallel fills a page of its own, so
-	// a parallel worker of a build of it scans pages the leader has not taken. Autovacuum is off on
-	// the two tables the fixture fills, so no ANALYZE of them holds a snapshot in this database that
-	// would keep the VACUUM case's horizon before its rows (that case's settled).
 	execFixture(t, ctx, db, "make the commands' tables", `
 		create table public.repair_gate_lock (id integer);
 		create function public.repair_gate_wait(id integer) returns integer
@@ -38,6 +33,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 		create table public.repair_gate_plain (id integer);
 		insert into public.repair_gate_plain values (1);
 		create index repair_gate_plain_kept on public.repair_gate_plain (public.repair_gate_wait(id))`)
+	execFixture(t, ctx, db, "make the concurrent drop's index", `create index repair_gate_drop on public.repair_gate_build (id)`)
 	other := testdb.OtherLogin(t, db.Pool.Config().ConnConfig)
 	execFixture(t, ctx, db, "let the other login read, write and lock the commands' tables", `grant all on all tables in schema public to `+other.Config().User)
 	command, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig.Copy())
@@ -67,6 +63,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, hold, run, waits string
+		application            string
 		settled                string
 		holds                  bool
 	}{
@@ -76,8 +73,6 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			run:  `vacuum (freeze, index_cleanup off) public.repair_gate_vacuum`,
 			waits: `exists (select from pg_stat_progress_vacuum where pid = $1)
 				and exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'BufferPin')`,
-			// The cursor's horizon must pass the rows' xmin or VACUUM has nothing to freeze and
-			// never reaches the buffer-pin wait. Transactions in other databases count too.
 			settled: `pg_snapshot_xmin(pg_current_snapshot()) > (select xid from public.repair_gate_vacuum_xid)`,
 		},
 		{
@@ -102,6 +97,20 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				and exists (select from pg_stat_activity where leader_pid = $1 and ` + lockwaittest.Waiting + `)`,
 		},
 		{
+			name:        "a named concurrent index drop waiting for a reader",
+			application: MaintenanceIndexBuildApplication,
+			hold:        `select * from public.repair_gate_build`,
+			run:         `drop index concurrently public.repair_gate_drop`,
+			waits:       `exists (select from pg_stat_activity where pid = $1 and ` + lockwaittest.Waiting + `)`,
+		},
+		{
+			name:        "a named ANALYZE sampling an expression index",
+			application: MaintenanceIndexBuildApplication,
+			hold:        `lock table public.repair_gate_lock in access exclusive mode`,
+			run:         `begin; analyze public.repair_gate_plain`,
+			waits:       `exists (select from pg_stat_activity where pid = $1 and ` + lockwaittest.Waiting + `)`,
+		},
+		{
 			name: "control: a CREATE INDEX in a transaction that wrote a row",
 			hold: `lock table public.repair_gate_lock in access exclusive mode`,
 			run: `begin; insert into public.repair_gate_written values (1);
@@ -122,6 +131,9 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			execFixture(t, ctx, db, "start with no repair queued", `delete from meaning_vectors_owner_repairs`)
+			if _, err := command.Exec(ctx, `select set_config('application_name', $1, false)`, c.application); err != nil {
+				t.Fatal(err)
+			}
 			if c.settled != "" {
 				testwait.Until(t, "no transaction older than the command's rows to run", func() (string, bool) {
 					var settled bool
@@ -138,8 +150,6 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			}
 			var ran error
 			finished := make(chan struct{})
-			// The other login lets go first, so the command ends, before the dispatch login's
-			// connection is used again; rollback ends the plain commands' transactions.
 			defer func() {
 				_ = hold.Rollback(ctx)
 				<-finished
@@ -161,8 +171,6 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				}
 				return w
 			}
-			// A parallel build that found no free worker slot runs in its leader alone, which is
-			// why waits names the leader and its workers.
 			testwait.Until(t, "the command to wait on the other login", func() (string, bool) {
 				select {
 				case <-finished:
@@ -180,6 +188,11 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				return "its backend and workers: " + seen, false
 			})
 			pass(t, "queue a repair while the command waits")
+			var hasXID bool
+			if err := db.Pool.QueryRow(ctx, `select backend_xid is not null from pg_stat_activity where pid = $1`, pid).Scan(&hasXID); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("maintenance command has assigned xid: %t", hasXID)
 			if !waiting() {
 				t.Fatal("the command no longer waits after the pass, so the pass did not run beside it")
 			}
@@ -249,4 +262,56 @@ func commentWithAWindow(t *testing.T, db *Store, first string) (comment, window 
 	}
 	execFixture(t, ctx, db, "forget the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
 	return comment, window
+}
+
+func TestMeaningVectorRepairWaitsForWritersButNotMaintenanceIdentities(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "make the named writer's table", `create table repair_named_writes (id integer)`)
+	for _, application := range []string{MaintenanceIndexBuildApplication, MeaningVectorPassApplicationName, MaintenanceApplicationPrefix + "other", "dispatch-writer"} {
+		t.Run(application, func(t *testing.T) {
+			t.Run("writing", func(t *testing.T) {
+				open, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = open.Rollback(context.Background()) }()
+				if _, err := open.Exec(ctx, `select set_config('application_name', $1, true)`, application); err != nil {
+					t.Fatal(err)
+				}
+				readerSQL(t, open, `insert into repair_named_writes values (1)`)
+				execFixture(t, ctx, db, "queue after a named transaction wrote", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('issue', 'missing')`)
+				repairRun(t, db, MeaningVectorOwnerRepairBatch, 0)
+				if err := open.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				finishRepairs(t, ctx, db)
+			})
+			open, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = open.Rollback(context.Background()) }()
+			if _, err := open.Exec(ctx, `select set_config('application_name', $1, true)`, application); err != nil {
+				t.Fatal(err)
+			}
+			execFixture(t, ctx, db, "queue after the transaction began", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('issue', 'missing')`)
+			repaired, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch)
+			want := 1
+			if application == "dispatch-writer" {
+				want = 0
+			}
+			if err != nil || repaired != want {
+				t.Errorf("with %q open: repaired %d, error %v; want %d", application, repaired, err, want)
+			}
+			if left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); left != 1-want {
+				t.Errorf("with %q open: %d repairs remain, want %d", application, left, 1-want)
+			}
+			if err := open.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			finishRepairs(t, ctx, db)
+		})
+	}
 }

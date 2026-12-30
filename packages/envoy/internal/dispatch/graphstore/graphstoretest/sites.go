@@ -172,11 +172,12 @@ func StoreWriteCallSites() map[string]string {
 		// QueueCaused; a route that appends its event at once queues the cause in the event's own
 		// batch, appendCausingEvent), and api's TestEveryObjectNodeWriterTakesTheStoreLockOrder drives
 		// each of them through it.
-		"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/broadcasts.go#writeBroadcast":                       "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/message_delivery.go#insertSessionReply":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/messages.go#createStoredMessage":                    "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/reviews.go#openApprovalAsk":                         "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"docs/ask_blocks.go#createAskBlock":                      "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/task_dependent_notices.go#appendTaskNoticeMessages": "api#TestTaskNoticeMessagesTakeTheStoreLockOrder",
 		// The removal of an untouched document, under the issue's owner lock it holds from the start:
 		// Write of the node the document's create would have written, for a document an earlier build
 		// made with none, then the document's node stated gone in a node write it holds for its cause
@@ -300,10 +301,8 @@ func StoreWriteCallSites() map[string]string {
 		"docs/ask_blocks.go#planRemovalRetractions":          "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"graphcensus/backfill_asks.go#writeAskBatch":         "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
 		"graphcensus/backfill_asks.go#writeAskFollowerBatch": "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
-		// The publisher's record of a batch, which splices the store's arms into its statement, and
-		// its record of a fallback pass, which splices in what each published copy delivered.
-		"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",
-		"outbox/publisher.go#recordBatch":         "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
+		// The publisher's record of a batch, which splices the store's arms into its statement.
+		"outbox/publisher.go#recordBatch": "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
 		// The block index: its nodes inside the revision fence, queued on the write phase of the
 		// writer that runs it (BlockIndexing.Queue), with the typed-node pass's own nodes and their
 		// authors' (refs.PlanBlocks' typed facts), whose tuples and cause wait for the event that

@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Before listing issues, the daemon checks that its Dispatch credential can read its project.
-  If Dispatch reports the project missing or hidden, the boot error names the project and the
-  person in the daemon's broker exchange entry.
-time: 2026-12-23T12:03:32Z
-custom:
-    Issue: boot-project-access

@@ -2,9 +2,6 @@ package store
 
 import "testing"
 
-// The hiding trigger migrations: 20261222230001 creates the functions and alters the owner repair
-// queue alone, and 20261222230002 to 20261222230007 create the hiding triggers of issues,
-// artifacts, comments, messages, asks and artifact_deletions, one table each.
 const (
 	hidingTriggersFirstVersion = 20261222230001
 	hidingTriggersLastVersion  = 20261222230007

@@ -338,11 +338,7 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) b
 		!keptAskState(onNode, copied)(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
 		// kept for one release: catch-up
-		!keptAskState(ask, copied)(attributesOf(node)) ||
-		// kept for one release: roll-window-attributes
-		!rollWindowAskAttributesWithheld(ask, copied)(attributesOf(node)) ||
-		// kept for one release: roll-window-attributes
-		!rollWindowAskAttributes(true, ask, copied)(attributesOf(node))
+		!keptAskState(ask, copied)(attributesOf(node))
 }
 
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {
@@ -417,8 +413,10 @@ func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
 	return named == nil || named.Version == version
 }
 
+func holdsNewerContent(err error) bool { return errors.Is(err, pmdoc.ErrUnknownElement) }
+
 func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, err error) error {
-	if errors.Is(err, pmdoc.ErrUnknownElement) {
+	if holdsNewerContent(err) {
 		newer := newerContent(fmt.Errorf("version %d: %w", number, err))
 		newer.Version = number
 		return newer
@@ -491,7 +489,7 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 	if err != nil {
 		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
 	}
-	recordPendingApproval(ctx, tx, artifactID, &answered)
+	unsentAsks(ctx, tx).KeepApproval(artifactID, &answered)
 	return write(ctx, tx, func(b *store.WriteBatch) error {
 		if err := settled.Queue(b); err != nil {
 			return fmt.Errorf("answer approval ask: %w", err)

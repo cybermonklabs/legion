@@ -6,6 +6,7 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { api } from "../../api/client";
 import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
@@ -54,7 +55,7 @@ function spyTitleReads(): () => void {
   const spies: { mockRestore: () => void }[] = [
     spyOn(api, "getAgentArtifact").mockImplementation(stillOut),
     spyOn(api, "listAgentStates").mockImplementation(stillOut),
-    spyOn(api, "getKnownSessions").mockImplementation(stillOut),
+    stubKnownSessions(stillOut),
     spyOn(api, "listUsers").mockImplementation(stillOut),
     spyOn(api, "getAsk").mockImplementation(stillOut),
     spyOn(api, "getComment").mockImplementation(stillOut),

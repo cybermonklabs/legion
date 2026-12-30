@@ -12,8 +12,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
@@ -37,10 +39,26 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 	if err == nil {
 		cfg, err = claudebridge.Configure(argv, os.Environ())
 	}
+	if err == nil {
+		var settings claudelaunch.ModelRouteSettings
+		settings, cfg.Env, err = claudelaunch.PrepareModelRoute(ctx, cfg.Env)
+		arg := settings.Inline
+		if settings.File != "" {
+			defer os.Remove(settings.File)
+			arg = settings.File
+		}
+		if arg != "" {
+			cfg.Argv = append(cfg.Argv, "--settings", arg)
+		}
+	}
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		fmt.Fprintln(stderr, claudeBridgeUsage)
 		return 2
+	}
+	const descriptionLimit = "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH"
+	if shimwire.EnvValue(cfg.Env, descriptionLimit) == "" {
+		cfg.Env = append(cfg.Env, descriptionLimit+"=65536")
 	}
 	frames, release, err := ownDescriptor(stdout)
 	if err != nil {

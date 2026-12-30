@@ -28,7 +28,7 @@ spec:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __SCRATCH_SQL_RUN__
         dispatch-loadtest/role: scratch-sql
-        theorem.dev/omp-session: __OMP_SESSION__
+        loadtest-billing-label: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:

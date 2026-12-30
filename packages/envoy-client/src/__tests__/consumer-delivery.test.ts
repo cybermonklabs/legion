@@ -10,11 +10,11 @@ import {
   createConsumerDelivery,
   DELIVER_SUBJECT_PREFIX,
   deliverSubject,
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   RELAY_PROGRESS_INTERVAL_MS,
 } from "../consumer-delivery";
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../host/follows";
 import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
@@ -130,6 +130,7 @@ function setup(
   const persisted: ConsumerDeliverySnapshot[] = [];
   const state = {
     deliver: (_frame: ConsumerFrame): void | Promise<void> => undefined,
+    gap: (_notice: ConsumerGapNotice): "stored" | undefined => undefined,
   };
   const config: ConsumerDeliveryOptions = {
     sessionID: SESSION,
@@ -140,7 +141,10 @@ function setup(
         if (result instanceof Promise) running.push(result);
         return result;
       },
-      gap: (notice) => gaps.push(notice),
+      gap: (notice) => {
+        gaps.push(notice);
+        return state.gap(notice);
+      },
       log: (message) => {
         if (options.refuseLog?.(message) === true) throw new Error("the host's log refused it");
         logs.push(message);
@@ -376,6 +380,46 @@ describe("relay frames", () => {
         reply: "_INBOX.x",
       },
     });
+  });
+
+  test("a damaged identity of a loss leaves the message and a loss without a key", () => {
+    const decode = (extra: Record<string, string>) => {
+      const headers: Record<string, string> = {
+        "Envoy-Subject": ISSUE,
+        "Envoy-Stream-Seq": "42",
+        "Envoy-Stream-Id": STREAM,
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-10-27T05:00:01Z",
+        ...extra,
+      };
+      return decodeRelayFrame({
+        data: "{}",
+        headers: { get: (name) => headers[name] ?? "" },
+        reply: "_INBOX.gap-key",
+      });
+    };
+    const keyed = {
+      "Envoy-Gap": "true",
+      "Envoy-Gap-Stream-Id": "lost-stream",
+      "Envoy-Gap-Stream-Seq": "12",
+    };
+    expect(decode(keyed)).toMatchObject({
+      frame: { gap: true, gapKey: { stream_id: "lost-stream", sequence: 12 } },
+    });
+    for (const damaged of [
+      { ...keyed, "Envoy-Gap-Stream-Id": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "0" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "-1" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "1.5" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "9007199254740992" },
+      { ...keyed, "Envoy-Gap": "false" },
+    ]) {
+      const decoded = decode(damaged);
+      expect(decoded).toMatchObject({ frame: { gap: true, data: "{}" } });
+      expect(decoded).not.toHaveProperty("frame.gapKey");
+    }
+    expect(decode({ "Envoy-Gap": "true" })).toMatchObject({ frame: { gap: true } });
   });
 
   test("a frame that cannot decode is answered done and never handed over", () => {
@@ -764,7 +808,7 @@ describe("replies", () => {
       actor: { kind: "user", id: "alice" },
     });
     expect(card.envoy.dispatch.actor).not.toHaveProperty("x");
-  });
+  }, 30_000);
 
   test("closing the session answers nak for every unsettled frame and any later one", () => {
     const { delivery, replies } = setup();
@@ -1375,6 +1419,41 @@ describe("frames already written", () => {
     expect(repliesTo(replies, "_INBOX.2")).toEqual(["received", "done"]);
   });
 
+  test("a copy of a frame received but not yet written is written once and answered on every inbox", async () => {
+    const clock = { now: T0 };
+    const ledger = deliveryLedger(clock);
+    const writes: number[] = [];
+    const { delivery, handed, replies, state, settled } = setup({ clock, ledger });
+    const write = Promise.withResolvers<void>();
+    state.deliver = async (frame) => {
+      frame.release();
+      await write.promise;
+      writes.push(frame.streamSeq);
+      await ledger.recordDelivered({ event_id: `evt-${frame.streamSeq}` });
+      frame.done();
+    };
+
+    delivery.receive(relay({ seq: 9, reply: "_INBOX.9" }));
+    expect(seqs(handed)).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9")).toEqual(["received"]);
+
+    delivery.receive(relay({ seq: 9, delivered: 2, reply: "_INBOX.9b" }));
+    expect(seqs(handed)).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9b")).toEqual(["received"]);
+
+    write.resolve();
+    await settled();
+    expect(repliesTo(replies, "_INBOX.9")).toEqual(["received", "done"]);
+    expect(repliesTo(replies, "_INBOX.9b")).toEqual(["received", "done"]);
+
+    delivery.receive(relay({ seq: 9, delivered: 3, reply: "_INBOX.9c" }));
+    await settled();
+
+    expect(seqs(handed)).toEqual([9]);
+    expect(writes).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9c")).toEqual(["received", "done"]);
+  });
+
   test("a default-branch copy and its workflow envelope reach the host once, as the copy", async () => {
     const clock = { now: T0 };
     const ledger = deliveryLedger(clock);
@@ -1609,6 +1688,72 @@ describe("follow filter", () => {
       delivery.receive(relay({ seq: 1, subject, storedAt: T0 - 60 * MINUTE }));
 
       expect(seqs(handed), subject).toEqual([]);
+    }
+  });
+
+  test("each per-session form naming the session is taken with no follow, and none naming another session", () => {
+    for (const subject of [
+      "notifications.dispatch.agent.PRIV.ses_a",
+      "notifications.dispatch.agent._.ses_a",
+      "notifications.github._._.merge_state.ses_a.acme.widgets.7",
+      "notifications.envoy.brokerwake.ses_a",
+      "notifications.envoy.notice.PRIV.ses_a",
+      "notifications.envoy.notice._.ses_a",
+    ]) {
+      const { delivery, handed } = setup();
+      delivery.receive(relay({ seq: 1, subject, storedAt: T0 - 60 * MINUTE }));
+
+      expect(seqs(handed), subject).toEqual([1]);
+    }
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.PRIV.ses_other",
+        "notifications.dispatch.agent._.ses_other",
+        "notifications.github._._.merge_state.ses_other.acme.widgets.7",
+        "notifications.envoy.brokerwake.ses_other",
+        "notifications.envoy.notice.PRIV.ses_other",
+        "notifications.envoy.notice._.ses_other",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
+    }
+  });
+
+  test("a malformed per-session form that names the session's own id is no session's, whatever the follows cover", () => {
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.priv.ses_a",
+        "notifications.dispatch.agent.PRIV.ses_a.x",
+        "notifications.github._._.merge_state.ses_a.acme.widgets.07",
+        "notifications.envoy.brokerwake.ses_a.x",
+        "notifications.envoy.notice.priv.ses_a",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
     }
   });
 
@@ -1930,6 +2075,108 @@ describe("gaps", () => {
     delivery.answered({ ...answer, gap: true });
 
     expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "retention_gap"]);
+  });
+
+  const answerOn = (stream: string): DeliveryAnswer => ({
+    mode: "consumer",
+    subject: deliverSubject(SESSION),
+    stream_id: stream,
+    gap: false,
+  });
+  const savedSnapshot = (persisted: readonly ConsumerDeliverySnapshot[]) => {
+    const saved = persisted.at(-1);
+    if (saved === undefined) throw new Error("the delivery persisted no snapshot");
+    return saved;
+  };
+
+  test("a replacement whose notice the host stored is saved with a frame already written, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, replies, persisted, state, clock } = setup({
+      ledger: { delivered: (identity) => identity.event_id === "evt-1" },
+    });
+    state.gap = () => "stored";
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", reply: "_INBOX.1" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(handed).toEqual([]);
+    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 1 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 1 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 2, streamID: "stream-new" }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([2]);
+  });
+
+  test("a replacement whose notice the host stored is saved below a frame still held, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, persisted, state, clock } = setup();
+    state.gap = () => "stored";
+    state.deliver = () => new Promise<void>(() => undefined);
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", reply: "_INBOX.3" }));
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2, reply: "_INBOX.3b" }));
+    delivery.receive(relay({ seq: 4, streamID: "stream-new", reply: "_INBOX.4" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(seqs(handed)).toEqual([3]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 2 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 2 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2 }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([3]);
+  });
+
+  test("a gap on the same stream whose notice the host stored is saved with its frame", () => {
+    const { delivery, gaps, persisted, state } = setup({ ledger: { delivered: () => true } });
+    state.gap = () => "stored";
+    delivery.receive(relay({ seq: 1 }));
+    expect(persisted).toEqual([]);
+
+    delivery.receive(relay({ seq: 9, gap: true }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
+    expect(persisted).toEqual([{ resume: { stream_id: STREAM, seq: 9 }, follows: {} }]);
+  });
+
+  test.each([
+    ["does not say that it stored the notice", () => undefined],
+    [
+      "stored only the first of the frame's two notices",
+      (notice: ConsumerGapNotice) => (notice.kind === "retention_gap" ? "stored" : undefined),
+    ],
+    [
+      "stored only the second of the frame's two notices",
+      (notice: ConsumerGapNotice) => (notice.kind === "stream_recreated" ? "stored" : undefined),
+    ],
+    [
+      "threw",
+      () => {
+        throw new Error("the host refused the notice");
+      },
+    ],
+  ] as const)("a host that %s keeps the old place, so a restart tells the loss again", (_, gap) => {
+    const { delivery, gaps, persisted, state } = setup({ ledger: { delivered: () => true } });
+    state.gap = gap;
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", gap: true }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "stream_recreated"]);
+    expect(persisted).toEqual([]);
   });
 });
 

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -5,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,16 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func metricsScrape(t *testing.T, handler http.Handler) string {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("GET /metrics answered %d: %s", recorder.Code, recorder.Body.String())
-	}
-	return recorder.Body.String()
-}
 
 var productionCounterNames = map[string]string{
 	"InterestReaperStopped":       "envoy_interest_reaper_stopped_total",
@@ -130,7 +121,7 @@ func (r *productionCounterRig) registrationDeps(t *testing.T) *listenerDeps {
 
 func productionCounterSamples(t *testing.T, met *metrics.Registry, atStart bool) map[string]int64 {
 	t.Helper()
-	text := metricsScrape(t, met.Handler())
+	text := registryBody(t, met)
 	values := make(map[string]int64, len(productionCounterNames))
 	for field, name := range productionCounterNames {
 		if !strings.Contains(text, "# TYPE "+name+" counter\n") {

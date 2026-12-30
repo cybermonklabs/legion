@@ -8,25 +8,24 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -51,22 +50,36 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals     context.Context
-	stopSignals context.CancelFunc
-	ctx         context.Context
-	cancel      context.CancelFunc
+	signals      context.Context
+	stopSignals  context.CancelFunc
+	lines        eventline.StopWindow
+	grace        time.Duration
+	marks        []eventline.Option
+	holdLines    bool
+	serveFailure bool
+	holdStop     bool
+	ctx          context.Context
+	cancel       context.CancelFunc
 
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
 	gate         *readinessGate
 	observer     *accesslog.Observer
+	accessLines  *accesslog.Lines
 	registration *processes.Registration
 
-	natsClient     *bus.Client
-	presence       *streamPresence
-	agentStream    agentstream.Source
-	agentPublisher api.AgentPublisher
+	runner          jobRunner
+	leaseCallers    *store.LeaseCallers
+	leases          bootLeases
+	declaredCallers []string
+
+	natsClient       *bus.Client
+	replyPath        *bus.ReplyPath
+	outboxLaneWindow int
+	presence         *streamPresence
+	agentStream      agentstream.Source
+	agentPublisher   core.AgentPublisher
 
 	database                  *store.Store
 	mergeWindow               []string
@@ -79,10 +92,6 @@ type startupState struct {
 	releaseEnv                releasePassEnv
 	fileStore                 files.Store
 	searchIndexesInBackground bool
-	// giveWays hears each maintenance backend the store's lock watch cancels so a migration or one
-	// of the server's own index builds or drops goes first (indexupkeep.GiveWays): openStore opens
-	// the store with its Gave, and openDatabase binds it to that store once the migrations have run.
-	giveWays indexupkeep.GiveWays
 
 	signIn                 *oidc.CodeFlow
 	people                 *peoplestore.PgPeopleStore
@@ -92,11 +101,13 @@ type startupState struct {
 	identityCache          *identity.Cache
 	broker                 *events.Broker
 	documentService        *docs.Service
-	specForm               api.SpecForm
+	specForm               core.SpecForm
 	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
+	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient
+	meaningVectorResidency *core.MeaningVectorResidency
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	answersLatency         *sessionanswers.Latency
@@ -106,16 +117,17 @@ type startupState struct {
 	stopCommitStamps       func()
 	shares                 *accesslog.Shares
 
-	leaseCallers *store.LeaseCallers
-	leases       startupLeases
-	appCtx       *routes.AppContext
+	gitHubConditional *githubapp.ConditionalReads
+
+	appCtx *routes.AppContext
 
 	outboxPublisher *outbox.Outbox
-	outboxStopped   chan struct{}
+	outboxStopped   <-chan struct{}
 
-	listenerHub *pglisten.Hub
-	wakes       startupWakes
-	registered  atomic.Pointer[processes.Registration]
+	listenerHub             *pglisten.Hub
+	wakes                   startupWakes
+	privateProjectsCompared <-chan error
+	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
@@ -136,6 +148,7 @@ type startupState struct {
 	waitShares       func()
 	waitKeepWarm     func()
 	waitCancel       func()
+	waitMergeReads   func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
@@ -143,42 +156,6 @@ type startupState struct {
 	routesHandler    http.Handler
 	serving          chan struct{}
 	exitDeadline     time.Time
-}
-
-type startupLeases struct {
-	settlementResumption    duty.Leases
-	searchTermStats         duty.Leases
-	referenceExcerpt        duty.Leases
-	documentCompaction      duty.Leases
-	hnswFreeze              duty.Leases
-	indexUpkeep             duty.Leases
-	editNotices             duty.Leases
-	blockIndex              duty.Leases
-	refsForms               duty.Leases
-	issueAskRepair          duty.Leases
-	redeliver               duty.Leases
-	ciReconcile             duty.Leases
-	windowReconcile         duty.Leases
-	windowReadinessRepair   duty.Leases
-	windowReadinessSweep    duty.Leases
-	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
-	architectureImport      duty.Leases
-	deliveryReconcile       duty.Leases
-	maintenanceSweep        duty.Leases
-	registryPrune           duty.Leases
-	embeddingProjectKeyFill duty.Leases
-	meaningVectorsFill      duty.Leases
-	searchItemsFill         duty.Leases
-	textTreeFill            duty.Leases
-	checkStates             duty.Leases
-	bootRepairs             duty.Leases
-	legionFacts             duty.Leases
-	intake                  delivery.IntakeLeases
-	legionIntake            delivery.DurableLeases
-	ciIntake                delivery.DurableLeases
-	textVersions            *pgxpool.Pool
-	pushSender              *pgxpool.Pool
 }
 
 type startupWakes struct {

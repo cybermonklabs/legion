@@ -2,8 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -91,12 +96,21 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	for _, kind := range MeaningGraphKinds {
 		name := MeaningGraphName("meaning_vectors_p_labl", kind.Key)
 		var valid bool
-		if err := db.Pool.QueryRow(ctx, `select i.indisvalid and i.indisready and i.indislive
-			from pg_index i where i.indexrelid = $1::regclass`, name).Scan(&valid); err != nil {
+		var predicate, expressions *string
+		if err := db.Pool.QueryRow(ctx, `select i.indisvalid and i.indisready and i.indislive, pg_get_expr(i.indpred, i.indrelid), pg_get_expr(i.indexprs, i.indrelid)
+			from pg_index i where i.indexrelid = $1::regclass`, name).Scan(&valid, &predicate, &expressions); err != nil {
 			t.Fatal(err)
 		}
 		if !valid {
 			t.Errorf("%s is invalid", name)
+		}
+		if kind.Key != "document" && kind.Key != "comment" {
+			continue
+		}
+		for what, found := range map[string]*string{"predicate": predicate, "expression": expressions} {
+			if found != nil {
+				t.Errorf("%s has the %s %s, want none: every other concurrent build of the database, a release's migration among them, waits for the build of an index that has one", name, what, *found)
+			}
 		}
 	}
 	exec(`insert into projects (key, name, default_assignee) values ('LATE', 'Later', 'alice@d.example')`)
@@ -110,6 +124,70 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	slices.Sort(built)
 	if err != nil || !slices.Equal(built, partitionGraphs("meaning_vectors_p_late")) {
 		t.Fatalf("new project's next pass built %v, error %v", built, err)
+	}
+}
+
+// TestAPartitionsFirstGraphBuildRefreshesItsStatistics holds the pass to analyzing a partition with
+// a slice past its kind's exact-read bound before the partition's first graph build. MVANL was
+// analyzed when it held documents alone, and the fill then copied more issues than an exact read's
+// bound: too few of them for an autovacuum to analyze it again. By the statistics of then a search
+// reads the issue slice exactly; after the pass its reach counts the issues. Control: a pass that
+// cannot lock the partition to analyze it goes on to its builds and leaves the statistics as they were.
+func TestAPartitionsFirstGraphBuildRefreshesItsStatistics(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	partition := residencyPartition(t, db, "MVANL", map[string]int{"document_block": 20})
+	readyMeaningFill(t, ctx, db)
+	execFixture(t, ctx, db, "keep autovacuum off the partition", `alter table `+partition+` set (autovacuum_enabled = false)`)
+	execFixture(t, ctx, db, "analyze the partition before its issues", `analyze `+partition)
+	issue, _ := MeaningGraphKindOf("issue")
+	execFixture(t, ctx, db, "copy the issues", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		select 'MVANL', 'issue', 'MVANL-' || g, 'MVANL-' || g, 'user', 'test', v.embedding
+		  from generate_series(1, $1::int) g cross join (select array_fill(0.01::real, array[1536])::halfvec(1536) as embedding) v`, issue.ExactBound+100)
+	reach := func() MeaningReach {
+		t.Helper()
+		read, err := ReadMeaningReach(ctx, db.Pool, []string{"MVANL"}, []MeaningGraphKind{issue})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return read[issue.Key]["MVANL"]
+	}
+	prepare := func(on *Store) {
+		t.Helper()
+		var awaited []MeaningGraphBuild
+		if _, err := on.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, func(ctx context.Context, conn *pgx.Conn) ([]MeaningGraphBuild, error) {
+			var err error
+			awaited, err = prepareAwaitedMeaningGraphs(ctx, conn)
+			return nil, err
+		}); err != nil {
+			t.Fatalf("prepare the pass: %v", err)
+		}
+		if !slices.ContainsFunc(awaited, func(b MeaningGraphBuild) bool { return b.Partition == partition && b.Kind.Key == issue.Key }) {
+			t.Fatalf("the pass goes on to %d builds, MVANL's issue graph not among them", len(awaited))
+		}
+	}
+	if got := reach(); got.State != MeaningReachExact {
+		t.Fatalf("control: by its old statistics the issue slice's reach is %+v, want Exact", got)
+	}
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `lock table `+partition+` in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	prepare(db.onBounds(db.clk(), shortLockTimeout, time.Minute))
+	if got := reach(); got.State != MeaningReachExact {
+		t.Fatalf("control: beside a holder of the partition's lock the pass left the issue slice's reach %+v, want it unchanged, Exact", got)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	prepare(db)
+	if got := reach(); got.State != MeaningReachMissing || got.Copies < int64(issue.ExactBound) {
+		t.Errorf("after the pass the issue slice's reach is %+v, want its more than %d copies counted, and Missing until its graph is built", got, issue.ExactBound)
 	}
 }
 
@@ -147,5 +225,41 @@ func TestAPartitionsFirstGraphBuildFindsItsRepeatsMarked(t *testing.T) {
 	}
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_repeat_queue where project_key = 'LABL'`).Scan(&queued); err != nil || queued == 0 {
 		t.Fatalf("the new repeat's queue row is gone (%v), want it left for the repeat pass", err)
+	}
+}
+
+// TestAGraphPassReadsNoPartitionWhileAnotherHoldsItsKey: another process's pass holds
+// meaningVectorsIndexLockKey, and LABL's partition, which awaits its graphs and holds repeated
+// windows, is locked against every read. A pass answers ErrMeaningVectorIndexBuildHeld at once,
+// with no window marked. Once the key is free, the next pass marks them.
+func TestAGraphPassReadsNoPartitionWhileAnotherHoldsItsKey(t *testing.T) {
+	t.Parallel()
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "finish the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	release := holdKey(t, ctx, db, fmt.Sprintf(`select pg_advisory_lock(%d)`, meaningVectorsIndexLockKey), false)
+	unreadable, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unreadable.Rollback(context.Background())
+	if _, err := unreadable.Exec(ctx, `lock table meaning_vectors_p_labl in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) || len(built) != 0 {
+		t.Fatalf("a pass beside another's built %q (%v), want nothing and ErrMeaningVectorIndexBuildHeld", built, err)
+	}
+	if err := unreadable.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if marked := repeats(t, ctx, db); len(marked) != 0 {
+		t.Fatalf("a pass beside another's marked %q, want no window", marked)
+	}
+	release()
+	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || len(built) != len(MeaningGraphKinds) {
+		t.Fatalf("the pass once the key is free built %q (%v), want LABL's graphs", built, err)
+	}
+	if marked := repeats(t, ctx, db); len(marked) != 3 {
+		t.Fatalf("the pass once the key is free marked %q, want the fixture's 3 repeats", marked)
 	}
 }

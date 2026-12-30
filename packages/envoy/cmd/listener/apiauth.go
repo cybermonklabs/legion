@@ -390,7 +390,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				r = r.WithContext(withProofSpend(r.Context(), spend))
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
-			caller, err := auth.brokers.verify(r)
+			verified, err := auth.brokers.verify(r)
 			if err != nil {
 				if reason := brokerTokenReason(err); viaTrustedProxy && brokerTokenRefused(reason) {
 					auth.recordProxyRefusal(r, routeOf(r), reason)
@@ -398,6 +398,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, auth.refusals, err)
 				return
 			}
+			caller := verified.Caller
 			if caller.Held {
 				refuseHeldBrokerToken(w, auth.logger, r, auth.refusals, caller)
 				return
@@ -410,7 +411,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				auth.refusals.writeJSON(w, r, refusedDelegationOnly, http.StatusForbidden, delegationOnlyRefusal())
 				return
 			}
-			ctx := withBrokerCaller(r.Context(), caller)
+			ctx := withBrokerTokenExpires(withBrokerCaller(r.Context(), caller), verified.Expires())
 			if len(auth.edgeProjects) > 0 {
 				if err := EdgeAdmits(auth.edgeProjects, caller); err != nil {
 					auth.logger.Warn("listener: edge listener refused a broker token",
@@ -557,7 +558,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	switch {
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
-		refusals.writeError(w, r, refusedTokensOpening, http.StatusServiceUnavailable, "service starting")
+		refusals.writeError(w, r, refusedTokensOpening, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
 	case errors.Is(err, ciphertoken.ErrStandingLapsed):
 		refuseLapsedBrokerToken(w, r, refusals)
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
@@ -654,8 +655,18 @@ func isStopRequest(r *http.Request) bool {
 }
 
 func stopOutlivesItsCaller(r *http.Request, clk clock.Timeouts) (*http.Request, context.CancelFunc) {
-	ctx, release := clock.WithShownTimeout(clk, context.WithoutCancel(r.Context()), stopRequestBound())
+	caller := r.Context()
+	ctx, release := clock.WithShownTimeout(clk, context.WithValue(context.WithoutCancel(caller), stopCallerKey{}, caller), stopRequestBound())
 	return r.WithContext(ctx), release
+}
+
+type stopCallerKey struct{}
+
+func callerContext(r *http.Request) context.Context {
+	if caller, ok := r.Context().Value(stopCallerKey{}).(context.Context); ok {
+		return caller
+	}
+	return r.Context()
 }
 
 func stopRequestBound() time.Duration {

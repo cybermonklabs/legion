@@ -60,36 +60,21 @@ type MeaningReach struct {
 	Copies int64
 }
 
-// meaningVectorResidentSQL is true of the partition c and its graph x where a prewarm pass recorded
-// the graph, by its and the partition's current files, in the epoch of the server's current start
-// (RecordMeaningVectorResidency). Crash recovery truncates both unlogged tables, and a clean
-// restart leaves an epoch whose start no longer matches, so after either no graph is resident.
 const meaningVectorResidentSQL = `exists (select from public.meaning_vectors_residency r
          join public.meaning_vectors_residency_epochs e on e.epoch = r.epoch and e.server_started = pg_postmaster_start_time()
         where r.partition_oid = c.oid and r.partition_filenode = pg_relation_filenode(c.oid)
           and r.graph_oid = x.oid and r.graph_filenode = pg_relation_filenode(x.oid))`
 
-// meaningGraphNameSQL is MeaningGraphName in SQL: the text expression naming the graph of the kind
-// whose key the text expression key gives on the partition whose name partition gives, built from
-// MeaningGraphName itself so the two cannot name different graphs.
 func meaningGraphNameSQL(partition, key string) string {
 	return "'" + MeaningGraphName("' || "+partition+" || '", "' || "+key+" || '") + "'"
 }
 
-// meaningGraphOf is true of graph, a pg_class row, where it is the graph of the kind whose key the
-// text expression key gives on partition, the pg_class row of a meaning_vectors partition.
 func meaningGraphOf(partition, graph, key string) string {
 	return graph + ".relnamespace = " + partition + ".relnamespace and " + graph + ".relname = " + meaningGraphNameSQL(partition+".relname", key)
 }
 
-// meaningVectorGraphIndexSQL joins the pg_index row i of the graph x of the partition c, which
-// searchIndexReadable reads; the pass's read and the search's reach read join it.
 const meaningVectorGraphIndexSQL = `join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid`
 
-// meaningVectorIndexesSQL lists each graph of the kinds at $2, in their order, of each named
-// partition of a project that exists, that is valid, ready and live, with its files, its size in
-// blocks and whether a pass recorded it, smallest first. $1 null lists every project; a list names
-// the projects to read.
 var meaningVectorIndexesSQL = `select p.key, k.key, c.relname::text, x.relname::text,
        c.oid::bigint, pg_relation_filenode(c.oid)::bigint, x.oid::bigint, pg_relation_filenode(x.oid)::bigint,
        pg_relation_size(x.oid) / 8192, ` + meaningVectorResidentSQL + `
@@ -130,65 +115,6 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 	return indexes, nil
 }
 
-// MeaningVectorRebuildCopies is the count of removed copies of one partition, summed over the
-// removals a finished rebuild has not covered (meaning_vectors_hidden_since_rebuild), at which the
-// removing transaction asks the index upkeep (INFRA-8789) to rebuild that partition's graph
-// (meaning_vectors_count_removal, called by meaning_vectors_delete_copies and
-// meaning_vectors_embedding_delete_stmt, migration 20261222230001). It is the count at which a walk
-// near the removed copies' content was measured to collapse, not a safety margin: on the
-// production-shaped seeded corpus's INFRA windows (149,457, graph m 48, ef_construction 400, the
-// arm's walk), 100 and 110 dead copies of one owner nearer the queries than every readable window
-// left recall@100 at 1.000 and 0.994, and 150 left the walk one document row and no comment; two
-// hides of 50 left it whole and four hides of 50 trapped it as one of 200 did (2026-12-19, store
-// README "Dead graph entries and recall"). So the count is a sum over removals, not one removal's.
-const MeaningVectorRebuildCopies = 100
-
-// MeaningVectorRemovalMinimumCopies is the fewest copies one removal - one owner's copies that one
-// transaction removed from one partition - must hold to count toward MeaningVectorRebuildCopies
-// (meaning_vectors_hidden_since_rebuild). It filters the scattered churn of one- and two-window
-// posts, which leaves dead entries spread over the graph rather than packed near one topic, while
-// the sum still catches several medium removals near one topic. Production's read (INFRA's
-// controller, 2026-12-19): comment deletes 58 and message deletes 23 a week (events of the seven days
-// to 2026-12-19T02:19Z), and 17 artifact rows deleted in the 52 days since 2026-10-28
-// (pg_stat_user_tables); with the owner sizes of the same read, about 2.9 owner removals a week
-// across every project hold 10 copies or more, against 83 at 1, and a median document (12 windows)
-// still counts.
-const MeaningVectorRemovalMinimumCopies = 10
-
-// MeaningVectorShrinkObservedCopies is the net windows a statement must remove from an owner that
-// is still of its partition for the statement-level delete to write one meaning_vectors_shrink_seen
-// row (migration 20261222230010): an observation, not a count. A surviving owner's large shrink
-// leaves its old entries dead with no live near-duplicate beside them, the shape that traps a walk
-// (store README "Dead graph entries and recall"), but how often it happens could not be read from
-// production within its read bound on 2026-12-19, so the write path records it instead. Which
-// design follows depends on what the table records in production (INFRA-8556's dated plan names
-// when it is read):
-//   - rare: wire meaning_vectors_net_removed into meaning_vectors_count_removal, so a surviving
-//     owner's shrink feeds the rebuild want too, with a per-partition cooldown;
-//   - frequent: a rebuild-rate design instead of a count.
-//
-// The read: rows a day by partition, and the size distribution (removed 10-49, 50-99, 100+).
-const MeaningVectorShrinkObservedCopies = 10
-
-// MeaningVectorShrinkRetentionDays is how long a meaning_vectors_shrink_seen row is kept: the
-// maintenance pass deletes rows older than this (SweepMeaningVectorShrinkSeen).
-const MeaningVectorShrinkRetentionDays = 30
-
-// meaningReachSQL answers, for each project at $1 (every project where $1 is null) and each graph
-// kind of the keys at $2, the meaning_vectors kinds at $3 and the bounds at $4, how many copies of
-// the kind the project's partition holds, whether the kind's graph of the partition is valid, ready
-// and live, and whether a pass recorded it (meaningVectorResidentSQL). The count is the partition's
-// statistics where it has them (pg_class.reltuples times the kind's share in pg_stats), which reads
-// no row and is not capped, so a caller can cost an exact read of a large slice; for a partition
-// never analyzed, and for a project whose copies sit in the default partition, it counts the copies
-// through the primary key's (project_key, kind) prefix, at most the bound and one more, which is
-// enough to tell an exact slice from one past it. Hidden rows are in no partition, so neither count
-// holds one.
-//
-// The count names the projects at $1 as constants (project_key = any($1)), so a search's custom
-// plan prunes meaning_vectors to their partitions as it plans and locks no other: a lock on another
-// project's partition, or on the default one, would make a rebuild of a graph the search does not
-// walk wait for it.
 var meaningReachSQL = `select p.key, k.key,
        coalesce(
          (select round(c.reltuples * f.frequency)::bigint
@@ -257,9 +183,6 @@ func ReadMeaningReach(ctx context.Context, q Queryer, projects []string, kinds [
 	return reach, nil
 }
 
-// meaningSliceExact is whether a slice of copies of kind is read exactly. A prefix kind's bound is
-// its crossover, below which an exact read is the faster; a bit kind's is the most copies an exact
-// read stays within its budget at.
 func meaningSliceExact(kind MeaningGraphKind, copies int64) bool {
 	if kind.Predicate != "" {
 		return copies < int64(kind.ExactBound)
@@ -289,7 +212,7 @@ func (s *Store) MeaningVectorResidencyEpoch(ctx context.Context) (string, error)
 	return epoch, nil
 }
 
-// RecordMeaningVectorResidency records index's graph as read into shared buffers under epoch, by
+// RecordMeaningVectorResidency records, on q, index's graph as read into shared buffers under epoch, by
 // the files the pass read, and answers whether it recorded it. It records nothing where epoch is no
 // longer the server's (a crash since the pass began truncated it, or the server restarted), or
 // where the partition's or the graph's file is no longer the one index names (a rebuild since the
@@ -297,9 +220,9 @@ func (s *Store) MeaningVectorResidencyEpoch(ctx context.Context) (string, error)
 // it removes each row of the partition whose graph is no longer one of its valid, ready and live
 // indexes, as REINDEX INDEX CONCURRENTLY leaves the graph it replaced, so no row names a graph
 // that is gone.
-func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningVectorIndex, epoch string) (bool, error) {
+func RecordMeaningVectorResidency(ctx context.Context, q Queryer, index MeaningVectorIndex, epoch string) (recorded bool, err error) {
 	graph := index.Graph
-	tag, err := s.Pool.Exec(ctx, `with gone as (
+	err = q.QueryRow(ctx, `with gone as (
 		  delete from public.meaning_vectors_residency r
 		   where r.partition_oid = $1::oid and r.graph_oid <> $3::oid
 		     and not exists (select from pg_index i
@@ -312,12 +235,13 @@ func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningV
 		                where e.epoch = $5::uuid and e.server_started = pg_postmaster_start_time())
 		   and pg_relation_filenode($1::oid::regclass) = $2::oid and pg_relation_filenode($3::oid::regclass) = $4::oid
 		on conflict (graph_oid) do update set graph_filenode = excluded.graph_filenode, partition_oid = excluded.partition_oid,
-		   partition_filenode = excluded.partition_filenode, epoch = excluded.epoch, read_at = excluded.read_at`,
-		int64(graph.PartitionOID), int64(graph.PartitionFilenode), int64(graph.OID), int64(graph.Filenode), epoch)
-	if err != nil {
+		   partition_filenode = excluded.partition_filenode, epoch = excluded.epoch, read_at = excluded.read_at
+		returning true`,
+		int64(graph.PartitionOID), int64(graph.PartitionFilenode), int64(graph.OID), int64(graph.Filenode), epoch).Scan(&recorded)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("record meaning vector graph %s as read: %w", index.Index, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return recorded, nil
 }
 
 // SetMeaningVectorPassApplicationName names the transaction tx as one of the prewarm pass's own
@@ -370,10 +294,6 @@ type MeaningVectorPrewarmSet struct {
 	Partitions []MeaningPrewarmPartition
 }
 
-// meaningPrewarmOwnerTables are the tables whose primary key a walk probes for each row it visits:
-// the window's source row, its owner and the owner's issue, project and document, the document's
-// deletion mark, the owner's node and each covered block's, and the owner item's search row. The
-// artifacts' text key, which the page's reads probe, is read beside them.
 var meaningPrewarmOwnerTables = []string{
 	"public.embeddings", "public.artifacts", "public.issues", "public.projects", "public.document_search",
 	"public.artifact_deletions", "public.comments", "public.messages", "public.asks", "public.graph_nodes", "public.search_items",

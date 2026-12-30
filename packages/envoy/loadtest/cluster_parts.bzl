@@ -113,4 +113,6 @@ CLUSTER_TEST_PARTS = [
     "scrub-identity-replay-mix",
     "scrub-identity-replay-mix-window",
     "scrub-identity-run-job",
+    "module-archives",
+    "stored-order-overlays",
 ]

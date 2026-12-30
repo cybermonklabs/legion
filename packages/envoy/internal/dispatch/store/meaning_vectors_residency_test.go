@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// residencyPartition makes project's partition of meaning_vectors on db and fills it with copies
-// of each vector kind, copies[kind] of each, and answers the partition's name.
 func residencyPartition(t *testing.T, db *Store, project string, copies map[string]int) string {
 	t.Helper()
 	ctx := context.Background()
@@ -29,8 +27,6 @@ func residencyPartition(t *testing.T, db *Store, project string, copies map[stri
 	return partition
 }
 
-// residencyCopies writes n copies of kind into project's partition (or the default one where
-// project has none), each with a vector of its own.
 func residencyCopies(t *testing.T, db *Store, project, kind string, n int) {
 	t.Helper()
 	if _, err := db.Pool.Exec(context.Background(), `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
@@ -41,8 +37,6 @@ func residencyCopies(t *testing.T, db *Store, project, kind string, n int) {
 	}
 }
 
-// buildResidencyGraph builds kind's graph of partition as the graph build defines it
-// (MeaningGraphKinds), named by MeaningGraphName.
 func buildResidencyGraph(t *testing.T, db *Store, partition string, kind MeaningGraphKind) {
 	t.Helper()
 	statement := `create index ` + MeaningGraphName(partition, kind.Key) + ` on ` + partition +
@@ -55,8 +49,6 @@ func buildResidencyGraph(t *testing.T, db *Store, partition string, kind Meaning
 	}
 }
 
-// residencyRows is every row of meaning_vectors_residency of partition: its graph's OID by the
-// graph kind its name gives.
 func residencyRows(t *testing.T, db *Store, partition string) map[string][]uint32 {
 	t.Helper()
 	rows, err := db.Pool.Query(context.Background(), `select coalesce(x.relname::text, '(gone)'), r.graph_oid::bigint
@@ -83,8 +75,6 @@ func residencyRows(t *testing.T, db *Store, partition string) map[string][]uint3
 	return byKind
 }
 
-// residencyGraphs is each graph of project the prewarm reads (ReadMeaningVectorIndexes), by its
-// graph kind.
 func residencyGraphs(t *testing.T, db *Store, project string) map[string]MeaningVectorIndex {
 	t.Helper()
 	indexes, err := ReadMeaningVectorIndexes(context.Background(), db.Pool, []string{project})
@@ -123,7 +113,7 @@ func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 		t.Fatalf("the prewarm reads the graphs %v of MVREB, want one of each of the %d kinds", slices.Sorted(maps.Keys(graphs)), len(MeaningGraphKinds))
 	}
 	for _, kind := range MeaningGraphKinds {
-		if recorded, err := db.RecordMeaningVectorResidency(ctx, graphs[kind.Key], epoch); err != nil || !recorded {
+		if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, graphs[kind.Key], epoch); err != nil || !recorded {
 			t.Fatalf("record the %s graph: recorded %t, error %v", kind.Key, recorded, err)
 		}
 	}
@@ -138,7 +128,7 @@ func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 	if rebuilt.Graph.OID == old {
 		t.Fatalf("the rebuilt document graph kept its OID %d, so the record would update its row in place", old)
 	}
-	if recorded, err := db.RecordMeaningVectorResidency(ctx, rebuilt, epoch); err != nil || !recorded {
+	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, rebuilt, epoch); err != nil || !recorded {
 		t.Fatalf("record the rebuilt document graph: recorded %t, error %v", recorded, err)
 	}
 	rows := residencyRows(t, db, partition)
@@ -157,7 +147,6 @@ func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 	}
 }
 
-// reachKinds is MeaningGraphKinds with each kind's exact-read bound set to bound[kind.Key].
 func reachKinds(bound map[string]int) []MeaningGraphKind {
 	kinds := slices.Clone(MeaningGraphKinds)
 	for i := range kinds {
@@ -201,7 +190,7 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	graphs := residencyGraphs(t, db, "MVRCH")
-	if recorded, err := db.RecordMeaningVectorResidency(ctx, graphs["issue"], epoch); err != nil || !recorded {
+	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, graphs["issue"], epoch); err != nil || !recorded {
 		t.Fatalf("record MVRCH's issue graph: recorded %t, error %v", recorded, err)
 	}
 	kinds := reachKinds(map[string]int{"issue": 30, "ask": 10, "message": 10, "document": 30, "comment": 31})
@@ -233,7 +222,7 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 			t.Errorf("the reach of the %s slices names %d projects, want each of the 3 asked", kind.Key, len(reach[kind.Key]))
 		}
 	}
-	if recorded, err := db.RecordMeaningVectorResidency(ctx, graphs["ask"], epoch); err != nil || !recorded {
+	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, graphs["ask"], epoch); err != nil || !recorded {
 		t.Fatalf("record MVRCH's ask graph: recorded %t, error %v", recorded, err)
 	}
 	reach, err = ReadMeaningReach(ctx, db.Pool, []string{"MVRCH"}, kinds)
@@ -273,7 +262,7 @@ func TestARecordedGraphGoesColdWhenItsFilesOrTheServersStartChange(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if recorded, err := db.RecordMeaningVectorResidency(ctx, residencyGraphs(t, db, "MVCLD")["document"], epoch); err != nil || !recorded {
+		if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, residencyGraphs(t, db, "MVCLD")["document"], epoch); err != nil || !recorded {
 			t.Fatalf("%s: record the graph: recorded %t, error %v", why, recorded, err)
 		}
 		if got := state(); got != MeaningReachWalked {

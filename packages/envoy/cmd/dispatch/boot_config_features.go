@@ -6,15 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,12 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -123,7 +118,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeWindowCIGateWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
-	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
+	boot.MergeBotBroker = mergeBotBroker(env, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
@@ -140,23 +135,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			boot.ClosePullRequests = true
 		}
 	}
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
-		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
-		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
-		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
-		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
-		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
-	} {
-		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
-	}
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {
 		case "off":
@@ -166,19 +144,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
-	if path := strings.TrimSpace(env.get("DISPATCH_TEST_EMBEDDER_FILE")); path != "" {
-		switch {
-		case !boot.TestHooksEnabled:
-			problems.invalid("DISPATCH_TEST_EMBEDDER_FILE", errors.New("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_EMBEDDER_FILE"))
-		// Each of the two decides the server's embedder, so a test that set both would get one it
-		// did not ask for.
-		case boot.EmbedderOff:
-			problems.group("conflict", errors.New("DISPATCH_TEST_EMBEDDER_FILE set beside DISPATCH_TEST_EMBEDDER_OFF=1: the file answers meaning search and the switch turns it off; unset one"),
-				"DISPATCH_TEST_EMBEDDER_FILE", "DISPATCH_TEST_EMBEDDER_OFF")
-		default:
-			boot.EmbedderFile = path
-		}
-	}
+	warnOfDeferredMigrationInSmallPool(boot, problems)
 	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
@@ -278,6 +244,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
+	boot.RequireOutsideTaskSession, err = strictOnOffSetting(env, "DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION")
+	problems.invalid("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
 	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
@@ -305,8 +273,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	if problems.stop() {
 		return boot
 	}
-	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, problems)
-	signInHasNoReader(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
+	boot.Writing = resolveWritingSettings(env, problems)
+	signInHasNoReader(env, boot.Embedder.Place, problems)
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.
 	if !devSignIn && boot.Embedder.Place == embed.PlaceDev && !problems.has("DISPATCH_DEV_SIGNIN") {
@@ -333,32 +301,32 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
-	boot.IndexUpkeep = indexUpkeepSettings(env, boot.IndexUpkeep, problems)
-	// The freezing guard judges by the freeze's own threshold, its test override included.
-	boot.IndexUpkeep.FreezeThreshold = boot.HNSWFreezeThreshold
-	boot.DatabaseGauge, boot.DatabaseGaugeConfig = databaseGaugeChoice(env, boot.DatabaseGaugeFile, problems)
-	boot.ClickHouse = clickHouseConfig(env, problems)
+	boot.ClickHouse = clickHouseConfig(env, boot.Roles, problems)
 	boot.PodView = podViewConfig(env, problems)
 	return boot
 }
 
 var podViewSettings = map[string]string{
-	"Project":    podViewProjectSetting,
-	"Locations":  podViewLocationsSetting,
-	"Evictions":  podViewEvictionsSetting,
-	"OOMKills":   podViewOOMKillsSetting,
-	"DiskVolume": podViewDiskVolumeSetting,
-	"SpendTable": podViewSpendTableSetting,
-	"CallsTable": podViewCallsTableSetting,
+	"Project":        podViewProjectSetting,
+	"Locations":      podViewLocationsSetting,
+	"Evictions":      podViewEvictionsSetting,
+	"OOMKills":       podViewOOMKillsSetting,
+	"DiskVolume":     podViewDiskVolumeSetting,
+	"GuestDiskUsed":  podViewGuestDiskUsedSetting,
+	"GuestDiskTotal": podViewGuestDiskTotalSetting,
+	"SpendTable":     podViewSpendTableSetting,
+	"CallsTable":     podViewCallsTableSetting,
 }
 
 func podViewConfig(env settingValues, problems *settingProblems) podview.Config {
 	config := podview.Config{
-		Project:    strings.TrimSpace(env.get(podViewProjectSetting)),
-		OOMKills:   strings.TrimSpace(env.get(podViewOOMKillsSetting)),
-		DiskVolume: strings.TrimSpace(env.get(podViewDiskVolumeSetting)),
-		SpendTable: strings.TrimSpace(env.get(podViewSpendTableSetting)),
-		CallsTable: strings.TrimSpace(env.get(podViewCallsTableSetting)),
+		Project:        strings.TrimSpace(env.get(podViewProjectSetting)),
+		OOMKills:       strings.TrimSpace(env.get(podViewOOMKillsSetting)),
+		DiskVolume:     strings.TrimSpace(env.get(podViewDiskVolumeSetting)),
+		GuestDiskUsed:  strings.TrimSpace(env.get(podViewGuestDiskUsedSetting)),
+		GuestDiskTotal: strings.TrimSpace(env.get(podViewGuestDiskTotalSetting)),
+		SpendTable:     strings.TrimSpace(env.get(podViewSpendTableSetting)),
+		CallsTable:     strings.TrimSpace(env.get(podViewCallsTableSetting)),
 	}
 	for name := range strings.SplitSeq(env.get(podViewEvictionsSetting), ",") {
 		if name = strings.TrimSpace(name); name != "" {
@@ -382,46 +350,34 @@ func podViewConfig(env settingValues, problems *settingProblems) podview.Config 
 	return config
 }
 
-// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
-// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
-// user beside it. Each setting that is missing or malformed is a problem of its own. The read
-// user, beside the URL alone, is the login Dispatch's reads of the store's views run as; a URL
-// with no read user runs the migrations and reads nothing (telemetry.Config.Reads). The passwords
-// and the read user are read once, here (fileSetting). A refusal names settings, never their
-// values.
-func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
+func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *settingProblems) telemetry.Config {
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
-	reader, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
-	if readerErr != nil {
-		problems.file(readerErr)
-	}
 	if raw == "" {
 		if user != "" {
 			problems.invalid("DISPATCH_CLICKHOUSE_SCHEMA_USER", errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
 		}
-		if reader != "" {
+		if strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER_FILE")) != "" || strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER")) != "" {
 			problems.invalid("DISPATCH_CLICKHOUSE_READ_USER", errors.New("DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
 		}
 		return telemetry.Config{}
 	}
+	reader, _, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
+	problems.file(readerErr)
 	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
 	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
 	var userErr error
-	if user == "" {
-		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
+	if user == "" && roles.Has(dispatchroles.Worker) {
+		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL when DISPATCH_ROLES includes worker: the event store's migrations run as that user")
 		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
 	}
-	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
-	if passwordErr != nil {
-		problems.file(passwordErr)
-	}
+	password, _, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
+	problems.file(passwordErr)
 	var readPassword string
-	var readPasswordErr *settingFileError
+	var readPasswordErr error
 	if reader != "" {
-		if readPassword, readPasswordErr = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD"); readPasswordErr != nil {
-			problems.file(readPasswordErr)
-		}
+		readPassword, _, readPasswordErr = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
+		problems.file(readPasswordErr)
 	}
 	if urlErr != nil || userErr != nil || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
 		return telemetry.Config{}
@@ -444,97 +400,6 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 	}
 }
 
-// indexUpkeepSettings is config, which holds the test hooks collectBootTestSettings read, with the
-// index upkeep's production settings: the named tables (namedtables.Parse), the load guard's bar,
-// the build's workers and memory (indexupkeep.ParseMemory, held under the shared-memory ceiling by
-// indexupkeep.ValidateBuildMemory at those workers), the disk factor, the restart window, the cycle
-// deadline and the gauge's failing age, each its default where unset. A value any of them refuses
-// is a problem of its setting. Beside refused workers the memory is held to what no worker count
-// refuses, since a fix of the workers can be none.
-func indexUpkeepSettings(env settingValues, config indexupkeep.Config, problems *settingProblems) indexupkeep.Config {
-	var err error
-	if config.Tables, err = namedtables.Parse(strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_TABLES"))); err != nil {
-		problems.invalid("DISPATCH_INDEX_UPKEEP_TABLES", fmt.Errorf("DISPATCH_INDEX_UPKEEP_TABLES: %w", err))
-	}
-	config.CPUBar = indexupkeep.DefaultCPUBar
-	if raw := strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_CPU_BAR")); raw != "" {
-		if bar, err := strconv.ParseFloat(raw, 64); err != nil || !(bar > 0 && bar <= 1) {
-			problems.invalid("DISPATCH_INDEX_UPKEEP_CPU_BAR", fmt.Errorf("DISPATCH_INDEX_UPKEEP_CPU_BAR=%q (expected a fraction above 0 and at most 1, such as %g)", raw, indexupkeep.DefaultCPUBar))
-		} else {
-			config.CPUBar = bar
-		}
-	}
-	config.BuildWorkers = indexupkeep.DefaultBuildWorkers
-	checkedWorkers := config.BuildWorkers
-	if raw := strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_BUILD_WORKERS")); raw != "" {
-		if workers, err := strconv.Atoi(raw); err != nil || (workers != 0 && (workers < 2 || workers > 4)) {
-			problems.invalid("DISPATCH_INDEX_UPKEEP_BUILD_WORKERS", fmt.Errorf("DISPATCH_INDEX_UPKEEP_BUILD_WORKERS=%q (expected 0, 2, 3 or 4)", raw))
-			checkedWorkers = 0
-		} else {
-			config.BuildWorkers, checkedWorkers = workers, workers
-		}
-	}
-	config.BuildMemory = indexupkeep.DefaultBuildMemory
-	if raw := strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_BUILD_MEMORY")); raw != "" {
-		config.BuildMemory = raw
-	}
-	if config.BuildMemoryBytes, err = indexupkeep.ParseMemory(config.BuildMemory); err != nil {
-		problems.invalid("DISPATCH_INDEX_UPKEEP_BUILD_MEMORY", fmt.Errorf("DISPATCH_INDEX_UPKEEP_BUILD_MEMORY: %w", err))
-	} else if err := indexupkeep.ValidateBuildMemory(config.BuildMemoryBytes, checkedWorkers); err != nil {
-		problems.invalid("DISPATCH_INDEX_UPKEEP_BUILD_MEMORY", fmt.Errorf("DISPATCH_INDEX_UPKEEP_BUILD_MEMORY=%q: %w", config.BuildMemory, err))
-	}
-	config.DiskFactor = indexupkeep.DefaultDiskFactor
-	if raw := strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_DISK_FACTOR")); raw != "" {
-		if factor, err := strconv.ParseFloat(raw, 64); err != nil || !(factor > 1) || math.IsInf(factor, 1) {
-			problems.invalid("DISPATCH_INDEX_UPKEEP_DISK_FACTOR", fmt.Errorf("DISPATCH_INDEX_UPKEEP_DISK_FACTOR=%q (expected a number above 1, such as %g)", raw, indexupkeep.DefaultDiskFactor))
-		} else {
-			config.DiskFactor = factor
-		}
-	}
-	for _, setting := range []struct {
-		name   string
-		target *time.Duration
-		unset  time.Duration
-	}{
-		{"DISPATCH_INDEX_UPKEEP_RESTART_WINDOW", &config.RestartWindow, indexupkeep.DefaultRestartWindow},
-		{"DISPATCH_INDEX_UPKEEP_CYCLE_DEADLINE", &config.CycleDeadline, indexupkeep.DefaultCycleDeadline},
-		{"DISPATCH_DATABASE_GAUGE_FAILING_AGE", &config.FailingAge, indexupkeep.DefaultFailingAge},
-	} {
-		*setting.target = setting.unset
-		raw := strings.TrimSpace(env.get(setting.name))
-		if raw == "" {
-			continue
-		}
-		if value, err := time.ParseDuration(raw); err != nil || value <= 0 {
-			problems.invalid(setting.name, fmt.Errorf("%s=%q (expected a positive Go duration, such as %s)", setting.name, raw, setting.unset))
-		} else {
-			*setting.target = value
-		}
-	}
-	return config
-}
-
-// databaseGaugeChoice is the gauge the index upkeep's rebuild guards read and its name as the
-// upkeep's record keeps it: the Cloud SQL gauge DISPATCH_DATABASE_GAUGE names
-// (databaseGaugeSetting), or the fixed gauge of file, DISPATCH_TEST_DATABASE_GAUGE_FILE under the
-// test hooks, or none. A fixed gauge stands in for Cloud SQL's, so both at once are a conflict of
-// both settings rather than one silently winning.
-func databaseGaugeChoice(env settingValues, file string, problems *settingProblems) (dbgauge.Gauge, string) {
-	cloud, ok, err := databaseGaugeSetting(env)
-	switch {
-	case err != nil:
-		problems.invalid("DISPATCH_DATABASE_GAUGE", err)
-	case ok && file != "":
-		problems.group("conflict", errors.New("DISPATCH_TEST_DATABASE_GAUGE_FILE stands in for the Cloud SQL gauge DISPATCH_DATABASE_GAUGE names; set one of them, not both"),
-			"DISPATCH_DATABASE_GAUGE", "DISPATCH_TEST_DATABASE_GAUGE_FILE")
-	case ok:
-		return cloud, "cloudsql:" + cloud.ConnectionName()
-	case file != "":
-		return dbgauge.Fixed{Path: file}, "fixed:" + file
-	}
-	return nil, ""
-}
-
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
 var rumIntakeHosts = map[string]string{
 	"datadoghq.com":     "browser-intake-datadoghq.com",
@@ -549,22 +414,16 @@ var rumIntakeHosts = map[string]string{
 }
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
-// Neither a refusal nor a warning includes setting values.
+// Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
 	var config routes.RUMConfig
-	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	if override := env.get(overrideSetting); override != "" {
-		if !localFixture {
-			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
-		}
-		origin, err := url.Parse(strings.TrimSpace(override))
-		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
-			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
-			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
-			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
-		}
-		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
 	}
+	config.IntakeOrigin = override
 	const siteSetting = "DISPATCH_RUM_SITE"
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {
@@ -864,4 +723,21 @@ func devSignInCancelAppFence(boot bootConfig) error {
 		return nil
 	}
 	return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
+}
+
+const deferredMigrationSmallPoolLine = "dispatch: the shared pool can be too small for a deferred index migration beside the meaning graph builds"
+
+func warnOfDeferredMigrationInSmallPool(boot bootConfig, problems *settingProblems) {
+	const step, pool, cpus = "DISPATCH_MIGRATE_STEP", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_MEANING_GRAPH_BUILD_CPUS"
+	if boot.MigrateStep || !boot.Roles.Has(dispatchroles.Worker) || problems.has(step, pool, cpus) {
+		return
+	}
+	size := defaultSharedPoolSize
+	if boot.PoolSizes.Shared != nil {
+		size = *boot.PoolSizes.Shared
+	}
+	if needed := store.DeferredMigrationSharedPool(boot.MeaningGraphBuild.CPUs); size < needed {
+		problems.logger.Warn(deferredMigrationSmallPoolLine, "shared_pool", size, "needed", needed,
+			"remedy", fmt.Sprintf("set %s to at least %d, or run envoy-dispatch migrate before the start and set %s=on", pool, needed, step))
+	}
 }

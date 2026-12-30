@@ -1579,8 +1579,9 @@ func scaled(st stat, d float64) stat {
 
 func reconnectsTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
-	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (max(id) - %d, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches the dashboard's routes once.\n", staleBacklog)
+	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (the event %d rows below the newest, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches the dashboard's routes once.\n", staleBacklog)
 	table.header(md)
+
 	for _, s := range steps {
 		r := s.sum.LiveReconnects
 		if r == nil {

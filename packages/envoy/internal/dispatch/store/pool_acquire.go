@@ -13,7 +13,7 @@ import (
 )
 
 // PoolAcquireMetric is the histogram of every wait for a connection of a Dispatch pool, by the
-// pool's name: the shared pool's (SharedPoolName) and each separate pool's, as openPoolLocked
+// pool's name: the shared pool's (SharedPoolName) and each separate pool's, as separateConfig
 // names it.
 const PoolAcquireMetric = "envoy_dispatch_db_pool_acquire_seconds"
 

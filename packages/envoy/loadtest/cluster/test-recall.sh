@@ -122,7 +122,7 @@ EOF
   printf '%s\n' "$main" >"$stage/recall-main.txt"
   printf '%s  -\n' "$version" >"$stage/recall-version.txt"
   printf '{"name":"prepared-instance","address":"192.0.2.1","secret":"prepared-login"}\n' >"$instance_file"
-  export RECALL_FAKE_CLAIM=$claim FAKE_FAST_SLEEP=5 DISPATCH_SESSION_ID=$session_id
+  export RECALL_FAKE_CLAIM=$claim FAKE_FAST_SLEEP=5 DISPATCH_SESSION_ID=$session_id LOADTEST_BILLING_LABEL_KEY=$billing_label_key
   export PATH="$tools:$PATH" LOADTEST_CLUSTER_LOADGEN=$tools/loadgen LOADTEST_RUN_NAME=$run
   args=(recall --namespace "$ns" --name "$run" --image "$image" --deadline 60s --dry-run
     --instance prepared-instance --instance-file "$instance_file" --command-file "$source_dir/meaning-recall-check.sh"
@@ -168,7 +168,7 @@ EOF
     run_cluster "${args[@]}" ${limit_args[@]+"${limit_args[@]}"}
     jq -e '.spec.template.spec.terminationGracePeriodSeconds >= 90' "$RECALL_FAKE_ROOT/writer.json" >/dev/null ||
       fail "the prepared writer's pod gives the check $(jq -r '.spec.template.spec.terminationGracePeriodSeconds' "$RECALL_FAKE_ROOT/writer.json") s after its SIGTERM, under the 90 s it needs before SIGKILL"
-    jq -e --arg s "$session_id" '.spec.template.metadata.labels["theorem.dev/omp-session"] == $s' "$RECALL_FAKE_ROOT/writer.json" >/dev/null ||
+    jq -e --arg k "$billing_label_key" --arg s "$session_id" '.spec.template.metadata.labels[$k] == $s' "$RECALL_FAKE_ROOT/writer.json" >/dev/null ||
       fail "the prepared writer's pod does not carry the caller's session: $(jq -c .spec.template.metadata.labels "$RECALL_FAKE_ROOT/writer.json")"
     if [[ $scenario == limit* ]]; then
       jq -e '.data["recall.limit"] == "14400 60\n"' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||

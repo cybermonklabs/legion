@@ -44,8 +44,6 @@ func OtherLogin(t testing.TB, config *pgx.ConnConfig) *pgx.Conn {
 	return conn
 }
 
-// asLogin runs statements, each in a statement of its own, on a connection of config's login that
-// it opens for them and closes, and answers the first error.
 func asLogin(ctx context.Context, config *pgx.ConnConfig, statements ...string) error {
 	conn, err := pgx.ConnectConfig(ctx, config.Copy())
 	if err != nil {

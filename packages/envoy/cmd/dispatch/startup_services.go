@@ -13,12 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -40,10 +42,10 @@ func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 }
 
 func (startup *startupState) prepareServices() {
-	boot, dataDir := startup.boot, startup.dataDir
+	boot, dataDir, runner := startup.boot, startup.dataDir, &startup.runner
 	database, serverURL := startup.database, startup.serverURL
 	signIn := signInFlow(boot)
-	if signIn != nil {
+	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
 	}
 
@@ -64,12 +66,15 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
+	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Metrics:     startup.met,
 	})
+	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
@@ -99,10 +104,16 @@ func (startup *startupState) configureRuntime() {
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
-	embedder, err := selectEmbedder(ctx, boot)
-	if err != nil {
-		slog.Error("dispatch: build the embedder", "error", err)
-		startup.exitBoot()
+	var embedder embed.Embedder
+	if boot.EmbedderOff {
+		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
+	} else {
+		client, err := newEmbedder(ctx, boot.Embedder)
+		if err != nil {
+			slog.Error("dispatch: build the embedder", "error", err)
+			startup.exitBoot()
+		}
+		embedder = client
 	}
 	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
@@ -117,17 +128,13 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		startup.exitBoot()
 	}
-	testModels, err := newTestModels(boot.Writing, pacer)
-	if err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		startup.exitBoot()
-	}
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
-	go receipts.Run(ctx)
+	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
+	gitHubConditional := githubapp.NewConditionalReads()
 
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
@@ -155,14 +162,18 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
-	built.MeaningVectors = api.NewMeaningVectorResidency()
-	api.RegisterMeaningGraphMisses(met, built.MeaningVectors)
+	startup.meaningVectorResidency = core.NewMeaningVectorResidency()
+	core.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
 	if keepWarm != nil {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
+	}
+	built.GitHubConditional = gitHubConditional
+	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
+		slog.Error("dispatch: build the test models", "error", err)
+		startup.exitBoot()
 	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
@@ -180,7 +191,7 @@ func (startup *startupState) configureRuntime() {
 		client, err := google.DefaultClient(ctx, podview.Scope)
 		if err != nil {
 			slog.Error("dispatch: find the Google credential the pod view reads with", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		boot.PodView.PersonDomain = boot.SignInDomain
 		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
@@ -229,29 +240,13 @@ func (startup *startupState) configureRuntime() {
 	startup.keepWarm = keepWarm
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
+	startup.gitHubConditional = gitHubConditional
 	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.liveDelivery = liveDelivery
 	startup.stopCommitStamps = stopCommitStamps
 	startup.shares = shares
-}
-
-func selectEmbedder(ctx context.Context, boot bootConfig) (embed.Embedder, error) {
-	if boot.EmbedderOff {
-		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
-		return nil, nil
-	}
-	if boot.EmbedderFile != "" {
-		client, err := embed.NewFile(boot.EmbedderFile)
-		if err != nil {
-			return nil, err
-		}
-		slog.Warn("dispatch: meaning search embeds from DISPATCH_TEST_EMBEDDER_FILE, which calls no model service; its vectors rank nothing a model embedded",
-			"place", embed.PlaceDev, "identity", client.Identity(), "file", boot.EmbedderFile)
-		return client, nil
-	}
-	return newEmbedder(ctx, boot.Embedder)
 }
 
 func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {
@@ -265,11 +260,11 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline
+	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
-	built.TestHooks = boot.TestHooksEnabled
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	documentTestHooks(boot, &built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -308,21 +303,19 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
-	if !boot.MeaningVectorArms {
-		built.MeaningVectors = nil
-	}
+	built.MeaningVectorArms = boot.MeaningVectorArms
+	built.MeaningSlots = boot.MeaningSlots
+	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
-	built.TestHooksEnabled = boot.TestHooksEnabled
-	built.TestRouteHooks = boot.TestRouteHooks
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
-	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow

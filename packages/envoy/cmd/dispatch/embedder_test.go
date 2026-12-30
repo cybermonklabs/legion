@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +45,9 @@ var azureFederated = map[string]string{
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "/var/run/secrets/azure-federation/token",
 }
 
-var azureKeyless = withOverrides(azureFederated, map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""})
+func azureKeylessEnvironment(overrides map[string]string) map[string]string {
+	return withOverrides(withOverrides(mapWithout(azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_KEY"), azureFederated), overrides)
+}
 
 func withOverrides(base, overrides map[string]string) map[string]string {
 	values := map[string]string{}
@@ -59,8 +63,17 @@ func withOverrides(base, overrides map[string]string) map[string]string {
 func capturedLog(t *testing.T) *markedLog {
 	t.Helper()
 	var logged markedLog
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	logtest.SetDefault(t, slog.NewTextHandler(withoutBusLines{&logged}, nil))
 	return &logged
+}
+
+type withoutBusLines struct{ to io.Writer }
+
+func (w withoutBusLines) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("envoy nats ")) {
+		return len(line), nil
+	}
+	return w.to.Write(line)
 }
 
 func azureEmbedderFor(t *testing.T, overrides map[string]string) embed.Embedder {
@@ -114,19 +127,20 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 			[]string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_EMBEDDER is azure"}},
 		{"a zero quota", quota("0"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="0" ` + quotaShape}},
 		{"a negative quota", quota("-300000"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="-300000" ` + quotaShape}},
+		{"a quota with a leading plus", quota("+300000"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="+300000" ` + quotaShape}},
 		{"a fractional quota", quota("1.5"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="1.5" ` + quotaShape}},
 		{"a quota that is not a number", quota("300k"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="300k" ` + quotaShape}},
-		{"both credential forms", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey})),
+		{"both credential forms", azureKeylessEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey}),
 			[]string{"DISPATCH_EMBEDDER=azure takes one credential, and both are set", "DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE set"}},
 		{"the key and part of the keyless sign-in", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client-id"}),
 			[]string{"DISPATCH_EMBEDDER=azure takes one credential, and both are set", "DISPATCH_AZURE_CLIENT_ID set"}},
-		{"neither credential form", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""}),
+		{"neither credential form", azureEmbedWithoutKey(nil),
 			[]string{"DISPATCH_EMBEDDER=azure needs a credential: the key (DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY), or the keyless sign-in (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE)"}},
-		{"a tenant alone", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})),
+		{"a tenant alone", mapWithout(azureKeylessEnvironment(nil), "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"),
 			[]string{"the keyless Azure sign-in needs DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE: DISPATCH_AZURE_TENANT_ID set, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing"}},
-		{"the keyless sign-in without its token file", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})),
+		{"the keyless sign-in without its token file", mapWithout(azureKeylessEnvironment(nil), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"),
 			[]string{"DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID set, DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing"}},
-		{"an unreadable key file", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": "", "DISPATCH_AZURE_EMBED_KEY_FILE": missing}),
+		{"an unreadable key file", azureEmbedWithoutKey(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": missing}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE names a file that cannot be read (it does not exist), and DISPATCH_AZURE_EMBED_KEY is not read in its place"}},
 		{"a blank key file beside a bare key", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": blank}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE names a file that is empty, and DISPATCH_AZURE_EMBED_KEY is not read in its place"}},
@@ -214,7 +228,7 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 	for credential, env := range map[string]map[string]string{
 		"key":     azureEmbedEnvironment(nil),
-		"keyless": azureEmbedEnvironment(azureKeyless),
+		"keyless": azureKeylessEnvironment(nil),
 	} {
 		t.Run(credential, func(t *testing.T) {
 			logged := capturedLog(t)
@@ -293,12 +307,12 @@ func TestTheHedgeDeploymentTakesAQuerysSecondCall(t *testing.T) {
 	}
 }
 
-// The keep-warm runs from the command (startKeepWarm), on the clock it is given, only while
-// DISPATCH_EMBED_KEEP_WARM_INTERVAL is on, and calls the one deployment
+// The command has a client to keep warm (newKeepWarmTarget) only while
+// DISPATCH_EMBED_KEEP_WARM_INTERVAL is on, and the keep-warm calls the one deployment
 // DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT names, once each interval the endpoint's host goes with no
 // call: in warm-same the primary's, and in warm-other the hedge deployment's, the other deployment
-// of the two never called. Off, the default, it arms nothing, the stand-in has no call however far
-// the clock moves, and its wait returns at once; on, its wait returns once its context ends. It is
+// of the two never called. Off, the default, there is no client, and the command starts nothing
+// (TestServerKeepWarmLifecycle). It returns once its context ends. It is
 // handed the client alone, nothing of the API, so its calls are in no search record and hold no
 // meaning slot. That a failed call holds the next off for a full interval, and that any other call
 // to the host restarts the interval, embed.KeepWarm's own tests show.
@@ -339,17 +353,18 @@ func TestTheKeepWarmCallsItsOneNamedDeploymentOnlyWhileItIsOn(t *testing.T) {
 			fake := clocktest.New(start)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			wait := startKeepWarm(ctx, fake, cfg.KeepWarmInterval, newKeepWarmTarget(cfg, primary))
+			target := newKeepWarmTarget(cfg, primary)
 			if tc.want == "" {
-				testwait.Returns(t, "the wait of a keep-warm that is off to return at once", wait)
-				for range 20 {
-					fake.Advance(interval)
-				}
-				if armed := fake.Armed(); len(armed) != 0 || len(called) != 0 {
-					t.Fatalf("with the keep-warm off, the clock holds the waits %v and the stand-in had %d calls, want none of either", armed, len(called))
+				if target != nil {
+					t.Fatal("with the keep-warm off, the command has a client to keep warm, want none")
 				}
 				return
 			}
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				embed.KeepWarm(ctx, fake, cfg.KeepWarmInterval, target, slog.Default())
+			}()
 			for round := 1; round <= 2; round++ {
 				due := start.Add(time.Duration(round) * interval)
 				fake.AwaitArmedAt(t, "the keep-warm's wait for an idle interval", due)
@@ -363,7 +378,7 @@ func TestTheKeepWarmCallsItsOneNamedDeploymentOnlyWhileItIsOn(t *testing.T) {
 				t.Errorf("over two idle intervals the stand-in had %d calls beside one keep-warm call each, want none", len(called))
 			}
 			cancel()
-			testwait.Returns(t, "the keep-warm to return once its context ended", wait)
+			testwait.Receive(t, "the keep-warm to return once its context ended", stopped)
 		})
 	}
 }

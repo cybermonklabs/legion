@@ -335,7 +335,7 @@ func raiseCheckStates(ctx context.Context, tx pgx.Tx, extra int64) (int64, strin
 }
 
 func raiseUnreadHeads(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
-	tag, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, delivery.HeadsAwaitingRepositoryID+`
 		update pull_request_heads h set checked_at = null
 		from (select repo, number from pull_request_heads where `+deliveryHeadsRead+` order by repo, number limit $1) pick
 		where h.repo = pick.repo and h.number = pick.number`, extra)
@@ -347,7 +347,7 @@ func raiseUnreadHeads(ctx context.Context, tx pgx.Tx, extra int64) (int64, strin
 }
 
 func raiseHeadsBelowTheRule(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
-	tag, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, delivery.HeadsAwaitingRepositoryID+`
 		update pull_request_heads h set attribution_rule = $2
 		from (select repo, number from pull_request_heads where `+deliveryHeadsRead+` order by repo, number limit $1) pick
 		where h.repo = pick.repo and h.number = pick.number`, extra, delivery.AttributionRuleVersion-1)
@@ -359,7 +359,7 @@ func raiseHeadsBelowTheRule(ctx context.Context, tx pgx.Tx, extra int64) (int64,
 }
 
 func raiseDueParentHeads(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
-	tag, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, delivery.HeadsAwaitingRepositoryID+`
 		update pull_request_heads h set checked_at = null
 		from (select repo, number from pull_request_heads where `+deliveryParentHeadsRead+` order by repo, number limit $1) pick
 		where h.repo = pick.repo and h.number = pick.number`, extra)

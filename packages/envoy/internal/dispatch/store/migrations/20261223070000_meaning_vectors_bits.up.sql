@@ -14,12 +14,35 @@
 -- embedding_prefix is null on document and comment windows: no reader of those windows reads it,
 -- and on those windows it would take about a third of their TOAST.
 --
--- text_repeat comes first, with a constant default, which writes the catalog alone. The second
--- statement rewrites meaning_vectors and each partition under ACCESS EXCLUSIVE, which every vector
--- write of the five kinds waits for: it runs while no partition has a graph, before the first graph
--- build, so it rewrites only the copies the triggers made. The release before reads neither new
--- column and reads the prefix of the three kinds alone.
+-- The rewrite below holds ACCESS EXCLUSIVE on meaning_vectors and each partition, which every
+-- vector write of the five kinds waits for. So the table is emptied first where its fill has never
+-- run: nothing reads the table until the fill is done, and the fill writes each vector again from
+-- the start. Never run means not done, at an empty position; progress_at says nothing of it, since
+-- the migration that added the column set it. The block locks the fill's row before it reads the
+-- position, and before it locks the table, the order a fill batch takes the two in. Where the fill
+-- has begun, the rows stay and the rewrite copies them.
+--
+-- The default partition gets vacuum_index_cleanup = on here, so a fresh database's first boot has no
+-- partition to alter: the partition pass (store.EnsureMeaningVectorPartitions) gives it to each
+-- project's partition that lacks it, whose names no migration can write out.
+--
+-- text_repeat comes before the rewrite, with a constant default, which writes the catalog alone.
+-- The release before reads neither new column and reads the prefix of the three kinds alone.
 set local lock_timeout = '500ms';
+
+do $$
+declare
+  v_never_run boolean;
+begin
+  select not f.done and f.kind = '' and f.id = '' into v_never_run
+    from public.meaning_vectors_fill f where f.singleton for update;
+  if v_never_run then
+    truncate public.meaning_vectors;
+  end if;
+end;
+$$;
+
+alter table public.meaning_vectors_default set (vacuum_index_cleanup = on);
 
 alter table public.meaning_vectors add column text_repeat boolean not null default false;
 
@@ -30,8 +53,8 @@ alter table public.meaning_vectors
   alter column embedding_prefix set expression as (
     case when kind in ('issue', 'ask_part', 'message_block')
          then public.subvector(embedding, 1, 1024)::public.halfvec(1024) end),
-  -- The two generated columns make the one rewrite the header weighs: it runs before the first
-  -- graph build, over the copies the triggers made.
+  -- The two generated columns make the one rewrite the header weighs, over no row where the fill
+  -- has never run.
   -- squawk-ignore adding-field-with-default
   add column document_bits bit(1024) storage main generated always as (
     case when kind = 'document_block' and not text_repeat

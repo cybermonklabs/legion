@@ -275,7 +275,7 @@
 # not RUNNING removes the step's directory, says which machine stopped, and ends the step with
 # status 3, which series reports and stops on.
 #
-# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, gcloud and loadgen. Every
+# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, git, gcloud and loadgen. Every
 # subcommand needs --config; none creates, resizes or removes a machine or the instance.
 set -euo pipefail
 
@@ -285,6 +285,7 @@ source "$here/../common.sh"
 export LC_ALL=C TZ=UTC
 
 PACKAGE_DIR=$(cd -- "$here/.." && pwd -P)
+REPO_DIR=$(cd -- "$PACKAGE_DIR/../../.." && pwd -P)
 
 VM_ROOT=${LOADTEST_VM_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-vm}
 MAX_RUN_DURATION=259200
@@ -1435,6 +1436,7 @@ cmd_seed() {
     seed_adopt "$template" "$work" "$t0"
     return 0
   fi
+  vm_build_migration_versions >/dev/null
   : >"$RUN_DIR/seed.phases.jsonl"
   endpoints
   local pg_file token_file
@@ -1547,6 +1549,7 @@ seed_proof() {
 
 seed_adopt() {
   local template=$1 work=$2 t0=$3
+  seed_template_check psql_at "$template" "$(vm_build_migration_versions)"
   seed_proof "$template" "$work"
   jq -n --arg at "$(utc_now)" --argjson seconds "$(elapsed_since "$t0")" --arg template "$template" \
     --argjson evidence "$SEED_EVIDENCE" \
@@ -1556,12 +1559,22 @@ seed_adopt() {
 }
 
 
+vm_build_migration_versions() {
+  local image commit
+  image=$(container_image dispatch)
+  commit=$(docker_on "$DISPATCH_VM" image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
+    die "cannot read Dispatch image $image's revision, which names the build a seed is made or reused with. If the $DISPATCH_VM VM has not pulled that image yet, run vm.sh up first"
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "Dispatch image $image has no full revision label, which names the build a seed is made or reused with"
+  commit_migration_versions "$REPO_DIR" "$commit"
+}
+
 reset_deployment() {
   local record=$1 template database started t0=$EPOCHREALTIME role steps=()
   template=$(cfg .cloudsql.template dispatch_seed)
   database=$(cfg .cloudsql.database dispatch)
   started=$(utc_now)
   db_exists "$template" || die "the instance has no template database $template; vm.sh seed first"
+  seed_template_check psql_at "$template" "$(vm_build_migration_versions)"
 
   for role in "${DB_HOLDERS[@]}"; do
     container_stop "$role"

@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const seedLockWait = 20 * time.Second
+
 const (
 	seedLockProject = "SEEDLOCK"
 	seedLockIssue   = "SEEDLOCK-1"
@@ -233,8 +235,10 @@ func (f *seedLockFixture) startBatch(t *testing.T) (uint32, chan error) {
 
 func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint32, done chan error, what string) int {
 	t.Helper()
-	ctx := context.Background()
-	return testwait.Until(t, what+" to queue behind a holder", func() (int, bool) {
+	ctx, cancel := context.WithTimeout(t.Context(), seedLockWait)
+	defer cancel()
+	var queuedBehind int
+	if !testwait.Holds(seedLockWait, testwait.Poll, func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("%s finished without waiting for any holder: %v", what, err)
@@ -249,23 +253,28 @@ func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint
 				t.Fatalf("inspect the locks %s waits on: %v", what, err)
 			}
 			if queued {
-				return index, true
+				queuedBehind = index
+				return true
 			}
 		}
-		return -1, false
-	})
+		return false
+	}) {
+		t.Fatalf("%s queued behind no holder within %s", what, seedLockWait)
+	}
+	return queuedBehind
 }
 
 func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint32, done chan error, held, why string) {
 	t.Helper()
-	ctx := context.Background()
-	testwait.Until(t, "the batch to finish while another transaction holds "+held, func() (string, bool) {
+	ctx, cancel := context.WithTimeout(t.Context(), seedLockWait)
+	defer cancel()
+	if !testwait.Holds(seedLockWait, testwait.Poll, func() bool {
 		select {
 		case err := <-done:
 			if err != nil {
 				t.Fatalf("the batch while another transaction holds %s: %v", held, err)
 			}
-			return "finished", true
+			return true
 		default:
 		}
 		queued, err := storetest.QueuedBehind(ctx, holder, pid)
@@ -276,8 +285,10 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 			t.Fatalf("the batch queued behind the holder of %s, waiting on %q with locks on %v: %s",
 				held, seedLockStatement(t, f.database, pid), seedLockTables(t, f.database, pid), why)
 		}
-		return "still running", false
-	})
+		return false
+	}) {
+		t.Fatalf("the batch did not finish within %s while another transaction holds %s", seedLockWait, held)
+	}
 }
 
 func (f *seedLockFixture) requireWritten(t *testing.T, nodes ...graphstore.Node) {
@@ -360,8 +371,15 @@ func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 
 func requireSeedLockCommitted(t *testing.T, done chan error) {
 	t.Helper()
-	if err := testwait.Receive(t, "the batch to finish after its holders let go", done); err != nil {
-		t.Fatalf("the batch: %v", err)
+	ctx, cancel := context.WithTimeout(t.Context(), seedLockWait)
+	defer cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the batch: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the batch did not finish within %s after its holders let go", seedLockWait)
 	}
 }
 

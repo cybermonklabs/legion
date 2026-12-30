@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -17,7 +18,8 @@ const (
 )
 
 type conditionalKey struct {
-	route, path, person string
+	route, path string
+	reader      who
 }
 
 type conditionalReads struct {
@@ -48,21 +50,37 @@ func (c *conditionalReads) retain(k conditionalKey, res callResult) {
 	}
 }
 
-func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who) (callResult, bool) {
+func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who, userAgent string) (callResult, bool) {
+	opts := sendOptions{userAgent: userAgent, trees: rt.Trees, form: rt.form}
 	if !rt.Conditional {
-		return a.call(ctx, http.MethodGet, path, reader, nil), false
+		if rt.form != nil {
+			opts.userAgent = taggedAgent(userAgent, rt.form.agent(rt.value, path))
+		}
+		return a.send(ctx, http.MethodGet, path, reader, "", nil, "", opts), false
 	}
-	key := conditionalKey{route: rt.Name, path: path, person: reader.person}
-	opts := sendOptions{userAgent: conditionalUnvalidatedAgent}
+	if reader.person != "" {
+		reader.token = ""
+	}
+	key := conditionalKey{route: rt.Name, path: path, reader: reader}
+	tag := conditionalUnvalidatedAgent
+
 	if etag := a.conditional.validator(key); etag != "" {
-		opts = sendOptions{ifNoneMatch: etag, userAgent: conditionalAgent}
+		opts.ifNoneMatch, tag = etag, conditionalAgent
 	}
+	opts.userAgent = taggedAgent(userAgent, tag)
 	res := a.send(ctx, http.MethodGet, path, reader, "", nil, "", opts)
 	a.conditional.retain(key, res)
 	return res, opts.ifNoneMatch != ""
 }
 
 const conditionalPrimeFile = "conditional-prime.json"
+
+func taggedAgent(agent, tag string) string {
+	if agent == "" {
+		return tag
+	}
+	return agent + " " + tag
+}
 
 type conditionalPrime struct {
 	Keys              int                    `json:"keys"`
@@ -99,14 +117,21 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 	}
 	var keys []key
 	seen := map[conditionalKey]bool{}
-	start := time.Unix(0, 0)
-	ws := start.Add(st.cfg.warmup)
-	we := ws.Add(st.cfg.duration)
-	for _, p := range st.pops {
-		plan := ratePlan(p.requests, start, ws, st.cfg.schedule)
-		openLoopPlan(st.cfg.rngSeed, p.requestStream, plan, ws, we, func(r *rand.Rand, _ time.Time, _ bool) bool {
-			rt, path, reader := st.requestRead(p, r)
-			if k := (conditionalKey{route: rt.Name, path: path, person: reader.person}); rt.Conditional && !seen[k] {
+	if !slices.ContainsFunc(st.pops, func(p *population) bool {
+		return slices.ContainsFunc(p.routes.Routes, func(rt route) bool { return rt.Conditional })
+	}) {
+		return nil
+	}
+	simulation := &step{cfg: st.cfg}
+	simulation.openWindow(time.Unix(0, 0))
+	for _, live := range st.pops {
+		p := *live
+		p.routes = routesForPriming(live.routes)
+		picker := simulation.newRequestPicker(&p)
+		openLoopPlan(st.cfg.rngSeed, p.requestStream, simulation.requestPlan(&p), simulation.winStart, simulation.winEnd, func(r *rand.Rand, at time.Time, _ bool) bool {
+			rt, path, _ := picker.pick(r, at)
+			reader := st.cfg.requestIdentity(rt, r)
+			if k := (conditionalKey{route: rt.Name, path: path, reader: reader}); rt.Conditional && !seen[k] {
 				seen[k] = true
 				keys = append(keys, key{rt: rt, k: k})
 			}
@@ -118,9 +143,18 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 	}
 	out := conditionalPrime{Keys: len(keys), Reads: make([]conditionalPrimeRead, len(keys))}
 	for i, kk := range keys {
-		reader := kk.k.person
+		reader := kk.k.reader.person
 		if reader == "" {
 			reader = "agent"
+			if kk.k.reader.token != "" {
+				reader = "token"
+				for login, token := range st.cfg.tokens {
+					if token == kk.k.reader.token {
+						reader += ":" + login
+						break
+					}
+				}
+			}
 		}
 		out.Reads[i] = conditionalPrimeRead{Route: kk.rt.Name, Path: kk.k.path, Reader: reader}
 	}
@@ -132,7 +166,7 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 		for range min(8, len(keys)) {
 			wg.Go(func() {
 				for i := range work {
-					res, validated := a.sendRoute(ctx, keys[i].rt, keys[i].k.path, who{person: keys[i].k.person})
+					res, validated := a.sendRoute(ctx, keys[i].rt, keys[i].k.path, keys[i].k.reader, "")
 					rec := &out.Reads[i]
 					rec.Status[pass], rec.SentValidator[pass] = res.status, validated
 					if res.err != nil {
@@ -176,4 +210,33 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 		out.Passes[1].Started.UTC().Format(time.RFC3339Nano), out.Passes[1].Ended.UTC().Format(time.RFC3339Nano), out.Passes[1].WithValidator, out.Passes[1].Statuses,
 		out.MissingValidators, path)
 	return nil
+}
+
+func routesForPriming(mix routeMix) routeMix {
+	mix.Routes = slices.Clone(mix.Routes)
+	for i := range mix.Routes {
+		rt := &mix.Routes[i]
+		if rt.cursor != nil {
+			live := rt.cursor
+			rt.cursor = newChangedAfterLine(live.seed)
+			rt.cursor.next.Store(live.next.Load())
+		}
+		if rt.form != nil {
+			form := *rt.form
+			if live := form.pager; live != nil {
+				live.mu.Lock()
+				form.pager = &formPager{key: live.key, start: live.start, stride: live.stride, shift: live.shift}
+				form.pager.next.Store(live.next.Load())
+				form.pager.total.Store(live.total.Load())
+				live.mu.Unlock()
+			}
+			rt.form = &form
+		}
+		if rt.cycle != nil {
+			cycle := *rt.cycle
+			cycle.routes = routesForPriming(routeMix{Routes: cycle.routes}).Routes
+			rt.cycle = &cycle
+		}
+	}
+	return mix
 }

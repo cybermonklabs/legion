@@ -13,29 +13,34 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
-	var opts []store.OpenOption
+func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
+	opts := make([]store.OpenOption, 0, 4+len(extra))
+	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes))
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
-	opts = append(opts, extra...)
-	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
+	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
+}
+
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+		store.WithIdleSessionEnded(idleSessionEnded))
 	if err != nil {
 		return nil, err
 	}
@@ -46,33 +51,6 @@ func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOp
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
 	return database, nil
-}
-
-// giveWayOption is the give-way every lock watch runs on a store this binary opens to migrate or to
-// serve: a migration and the server's own index builds and drops each cancel a blocker that holds
-// the index upkeep's key (indexupkeep.KeyNamespace, key 0) and names itself a maintenance backend
-// (store.MaintenanceApplicationPrefix), and tell gave. The step-off boot's store (openStore), the
-// step-on boot's (openStepStore), envoy-dispatch migrate's (openReleaseStore) and a DB
-// subcommand's (openMigratedWithoutBlockSchema) all take it.
-func giveWayOption(gave *indexupkeep.GiveWays) store.OpenOption {
-	return store.WithGiveWay(pgmigrate.GiveWay{
-		Namespace: indexupkeep.KeyNamespace, Key: 0,
-		ApplicationPrefix: store.MaintenanceApplicationPrefix,
-		Gave:              gave.Gave,
-	})
-}
-
-// openStore opens a step-off boot's store (openServerStore) with the give-way (giveWayOption), which
-// tells startup.giveWays.
-func (startup *startupState) openStore() (*store.Store, error) {
-	return openServerStore(startup.ctx, startup.boot, giveWayOption(&startup.giveWays))
-}
-
-// openStepStore opens a step-on boot's store (openStepDatabase) with the same give-way, so the
-// server's own index builds and drops cancel a maintenance statement as a step-off boot's do. It
-// answers nil where the boot's context ended first.
-func (startup *startupState) openStepStore() *store.Store {
-	return openStepDatabase(startup.ctx, startup.boot, giveWayOption(&startup.giveWays))
 }
 
 func (startup *startupState) openDatabase() {
@@ -88,9 +66,10 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
+	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
 	var database *store.Store
 	if boot.MigrateStep {
-		database = startup.openStepStore()
+		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -100,21 +79,31 @@ func (startup *startupState) openDatabase() {
 		case <-ctx.Done():
 			startup.exitBoot()
 		}
+		if err := database.DecideSearchRanking(ctx); err != nil {
+			slog.Error("dispatch: decide how keyword search ranks", "error", err)
+			startup.exitBoot()
+		}
 	} else {
-		database, err = startup.openStore()
+		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
-	// A give-way the migrations' lock watch heard was logged at once; it is recorded now, against
-	// the record the migrations have made sure of, and every later one as it is heard. A step-on
-	// process binds once its gate has read this release's migrations applied.
-	startup.giveWays.Bind(database)
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		slog.Error("dispatch: raise event ids", "error", err)
+		startup.exitBoot()
+	}
+	ranking, err := database.SearchRanking(ctx, database.Pool)
+	if err != nil {
+		slog.Error("dispatch: read how keyword search ranks", "error", err)
+		startup.exitBoot()
+	}
+	logSearchRanking(ranking)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		fmt.Fprintln(os.Stderr, err)
@@ -132,13 +121,10 @@ func (startup *startupState) openDatabase() {
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 	}
 
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	applyStagedSetting(boot)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
@@ -151,8 +137,12 @@ func (startup *startupState) openDatabase() {
 	}
 
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
-	if appCfg == nil || appCfg.PEM == "" {
+	if (appCfg == nil || appCfg.PEM == "") && boot.ResultsGitHubTokenSource == nil {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
+	}
+	if err := delivery.ConfigureTaskReadinessRepositories(ctx, database.Pool, mergeWindow); err != nil {
+		slog.Error("dispatch: record the repositories GitHub readiness watches", "error", err)
+		startup.exitBoot()
 	}
 	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
 	if err != nil {
@@ -173,16 +163,15 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
-			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
-			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
-			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
-			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
+			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},
+			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
-				os.Exit(1)
+				startup.exit(1)
 			}
 		}
 
@@ -193,7 +182,7 @@ func (startup *startupState) openDatabase() {
 		}
 		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 
@@ -291,12 +280,12 @@ func explainMigrateError(err error) error {
 				"against this database for the first time - not something retrying the migration fixes)",
 			err,
 		)
-	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
-		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
+	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
-			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
-				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
-				"cloudsql.enable_pg_textsearch to on - not something retrying the migration fixes)",
+			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
+				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
+				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
+				"release; not something retrying the migration fixes)",
 			err,
 		)
 	}
@@ -304,8 +293,6 @@ func explainMigrateError(err error) error {
 }
 
 const dashboardPublishTimeout = 60 * time.Second
-
-const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
 
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
@@ -318,8 +305,6 @@ const (
 	searchFillTableStatementMargin = time.Second
 	searchFillTableClientMargin    = 4 * time.Second
 )
-
-const searchFillTableLockTimeoutFloor = time.Millisecond
 
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
 	if lock <= 0 {

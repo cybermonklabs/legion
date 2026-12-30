@@ -55,23 +55,14 @@ func TestArtifactMoveReadsOnlyTheAsksThatNameIt(t *testing.T) {
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
-			read := func() int64 {
-				t.Helper()
-				var n int64
-				if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)
-					from pg_stat_xact_user_tables where relid = 'public.asks'::regclass`).Scan(&n); err != nil {
-					t.Fatal(err)
-				}
-				return n
-			}
 			exec(`set local enable_seqscan = off`)
 			exec(`set local enable_mergejoin = off`)
 			for _, mode := range explaintest.PlanCacheModes {
 				exec(`savepoint move`)
 				exec(`set local plan_cache_mode = ` + mode)
-				before := read()
+				before := rowsReadOf(t, ctx, tx, "asks")
 				exec(`update artifacts set project_key = 'MVTO' where id = '` + document + `'`)
-				fetched := read() - before
+				fetched := rowsReadOf(t, ctx, tx, "asks") - before
 				exec(`rollback to savepoint move`)
 				t.Logf("under %s the move read %d rows of asks", mode, fetched)
 				if !control && fetched != 0 {

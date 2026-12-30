@@ -13,16 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// projectRowAuthors names, for each project of the seed, the person who writes its rows: one who
-// does not see that project (seededCallers), so a clause that let a row's author or a party of its
-// node read the row passes a viewer the project rule refuses.
 var projectRowAuthors = map[string]string{"PUB": bob, "PRIV": alice, "OTHER": carol}
 
 // TestEachItemClausePassesAProjectRowByItsProjectAlone holds IssueProjectClause, ItemOwnerClause,
-// OwnedRowClause, DocumentClause and MessageClause to the project rule (ProjectClause) over every
-// row of a project, for every seeded viewer and the server. Each meaning graph holds every copy of
-// its kind in its project, and a reader walks the graphs of each project it may read, so a row of a
-// project that only some of its readers could read would be one the others reach through the walk.
+// ItemClause, OwnedRowClause, DocumentClause and MessageClause to the project rule (ProjectClause)
+// over every row of a project, for every seeded viewer and the server. The search word counts are
+// kept per project, one count for every reader of the project, so a row that only some of its
+// readers could read would be counted for the others.
 //
 // Every row is written by a person who does not see its project (projectRowAuthors), and the
 // issue's, the document's and the message's nodes are reserved for that author and name that
@@ -53,8 +50,6 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 	}
 	reserveProjectRowNodes(ctx, t, database)
 
-	// Each read answers, for every row a clause is bound over, a label, the clause, and the project
-	// the row is in.
 	reads := []struct {
 		clause, sql string
 		rows        int
@@ -68,6 +63,16 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 				union all select 'ask', issue_key, artifact_id from asks) item
 			left join issues owner_issue on owner_issue.key = item.issue_key
 			left join artifacts owner_document on owner_document.id = item.artifact_id`, 18},
+		{"ItemClause", `
+			select 'comment on ' || coalesce(c.issue_key, owner_document.ref_key), ` + ItemClause("c", "$1") + `,
+				coalesce(owner_issue.project_key, owner_document.project_key)
+			from comments c left join issues owner_issue on owner_issue.key = c.issue_key
+			left join artifacts owner_document on owner_document.id = c.artifact_id
+			union all
+			select 'ask on ' || coalesce(k.issue_key, owner_document.ref_key), ` + ItemClause("k", "$1") + `,
+				coalesce(owner_issue.project_key, owner_document.project_key)
+			from asks k left join issues owner_issue on owner_issue.key = k.issue_key
+			left join artifacts owner_document on owner_document.id = k.artifact_id`, 18},
 		{"OwnedRowClause", `
 			select 'a row of ' || owned.project_key || coalesce(' on the file of ' || owned.session_id, ''),
 				` + OwnedRowClause("owned.project_key", "owned.session_id", "$1") + `, owned.project_key
@@ -83,8 +88,6 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 	for _, caller := range seededCallers() {
 		viewers[caller.name] = caller.want
 	}
-	// ruled records, for each row a clause is read over, which answers the project rule gave across
-	// the viewers: a row every viewer reads, or none does, cannot tell the project rule from another.
 	ruled := map[string]map[bool]bool{}
 	for viewerName, viewer := range viewers {
 		for _, read := range reads {
@@ -130,10 +133,6 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 	}
 }
 
-// reserveProjectRowNodes writes the node of each seeded issue, document and message reserved for
-// the row's author, with that author as its one party, straight into the store
-// (graphseedtest.SeedAuthorOnly): no writer of the store takes a node of these kinds reserved for
-// its author, and the test means to see whether a clause reads the node at all.
 func reserveProjectRowNodes(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `

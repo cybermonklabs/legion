@@ -62,7 +62,7 @@ func claimWindowHead(t *testing.T, listenerApp string, options ...Option) *windo
 		window: windowRun(2, "failure", "2026-11-22T00:06:00Z", windowApp),
 	}
 	for _, run := range []contracts.CIObservation{h.ciOK, h.window} {
-		if err := h.s.Record(context.Background(), run); err != nil {
+		if _, err := h.s.Record(context.Background(), run); err != nil {
 			t.Fatalf("record %s: %v", run.CheckName, err)
 		}
 	}
@@ -86,7 +86,7 @@ func (h *windowHead) pass() {
 
 func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 	t.Helper()
-	if err := h.s.Record(context.Background(), run); err != nil {
+	if _, err := h.s.Record(context.Background(), run); err != nil {
 		t.Fatalf("record %s run %d: %v", run.CheckName, run.CheckRunID, err)
 	}
 	waitHeadCached(t, func(st State) bool { return uint64(st.Checks[run.CheckName].CheckRunID) == run.CheckRunID }, h.s)
@@ -128,6 +128,7 @@ func heldRequest(t *testing.T, s *Store) (uint64, bool) {
 
 // If this test fails because it is brittle, delete it.
 func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
+	t.Parallel()
 	t.Run("pending", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp)
 		newer := windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp)
@@ -237,25 +238,109 @@ func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
 	})
 }
 
+// Dispatch's read of a head brings back the window's and the bot's older runs with no mark, since
+// its writer is told no App (OpenWriter), and the record changes nothing: the displaced run it keeps
+// among the name's other runs keeps its mark (Check.MergeWindow, Check.MergeBot), so the replay
+// reaches neither ChecksByApp nor the snapshot, whether the name's run is the same App's newer run
+// or another App's. Where Dispatch wrote the window's or the bot's run first, beside another App's
+// newer run, the listener's delivery of its completion takes it out of ChecksByApp and re-arms the
+// head's settlement, whose snapshot is again the one before Dispatch wrote the run.
 func TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp(t *testing.T) {
-	h := claimWindowHead(t, windowApp)
-	h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
-	before, revision := recordRunsStored(t, h.s)
-	changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{h.window})
-	if err != nil {
-		t.Fatal(err)
+	t.Parallel()
+	t.Run("under the App's newer run", func(t *testing.T) {
+		h := claimWindowHead(t, windowApp)
+		h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
+		before, revision := recordRunsStored(t, h.s)
+		changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{h.window})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, gotRevision := recordRunsStored(t, h.s)
+		if changed || gotRevision != revision || len(after.ChecksByApp) != 0 {
+			t.Errorf("Dispatch reread the older run: changed=%t, revision=%d (was %d), secondary App runs=%+v",
+				changed, gotRevision, revision, after.ChecksByApp)
+		}
+		h.observe(t, windowRun(4, "success", "2026-11-22T00:09:00Z", windowApp))
+		after, _ = recordRunsStored(t, h.s)
+		if after.SettledHash != before.SettledHash {
+			t.Errorf("new own run changed settled hash from %q to %q", before.SettledHash, after.SettledHash)
+		}
+		h.requireClaimStands(t, before, h.request, "the older reread and the next own run")
+	})
+	for _, row := range []struct {
+		name         string
+		older, newer contracts.CIObservation
+	}{
+		{"the window's run under another App's newer run",
+			windowRun(2, "failure", "2026-11-22T00:06:00Z", windowApp), windowRun(3, "success", "2026-11-22T00:08:00Z", foreignApp)},
+		{"the bot's run under another App's newer run",
+			botRun(3, "success", "2026-11-22T00:07:00Z", botApp), botRun(4, "success", "2026-11-22T00:08:00Z", foreignApp)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := claimWindowHead(t, windowApp, WithMergeBotApp(botApp))
+			h.observe(t, row.older)
+			h.observe(t, row.newer)
+			before, revision := recordRunsStored(t, h.s)
+			changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{row.older})
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, gotRevision := recordRunsStored(t, h.s)
+			if changed || gotRevision != revision || len(after.ChecksByApp) != 0 || after.Hash() != before.Hash() {
+				t.Errorf("Dispatch reread App %s's older run %d under App %s's run %d: changed=%t, revision=%d (was %d), secondary App runs=%+v, snapshot %s (was %s)",
+					row.older.AppID, row.older.CheckRunID, row.newer.AppID, row.newer.CheckRunID, changed, gotRevision, revision, after.ChecksByApp, after.Hash(), before.Hash())
+			}
+		})
 	}
-	after, gotRevision := recordRunsStored(t, h.s)
-	if changed || gotRevision != revision || len(after.ChecksByApp) != 0 {
-		t.Errorf("Dispatch reread the older run: changed=%t, revision=%d (was %d), secondary App runs=%+v",
-			changed, gotRevision, revision, after.ChecksByApp)
+	for _, row := range []struct {
+		name, app           string
+		foreign, own, final contracts.CIObservation
+	}{
+		{checknames.MergeWindowCheck, windowApp,
+			windowRun(6, "success", "2026-11-22T00:08:00Z", foreignApp),
+			windowRun(5, "", "2026-11-22T00:07:00Z", windowApp),
+			windowRun(5, "success", "2026-11-22T00:09:00Z", windowApp)},
+		{checknames.MergeBotCheck, botApp,
+			botRun(4, "success", "2026-11-22T00:08:00Z", foreignApp),
+			botRun(3, "", "2026-11-22T00:07:00Z", botApp),
+			botRun(3, "success", "2026-11-22T00:09:00Z", botApp)},
+	} {
+		row.own.Status = "in_progress"
+		t.Run("the "+row.name+" App's run Dispatch wrote first under another App's newer run", func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := standingFake()
+			s := openStore(t, conn, WithClock(stampsOn(t, fake)), WithMergeWindowApp(windowApp), WithMergeBotApp(botApp))
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			write := func(run contracts.CIObservation) {
+				t.Helper()
+				if _, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil {
+					t.Fatalf("write Dispatch's read of run %d: %v", run.CheckRunID, err)
+				}
+			}
+			write(recordRunsCheck("build", 50, "completed", "success", "2026-11-22T00:05:00Z"))
+			write(row.foreign)
+			alone, _ := recordRunsStored(t, s)
+			write(row.own)
+			written, _ := recordRunsStored(t, s)
+			if got := written.ChecksByApp[row.name][row.app]; got.CheckRunID != checkRunID(row.own.CheckRunID) {
+				t.Fatalf("Dispatch's write left App %s's run of %s as %+v, want run %d among the per-App runs", row.app, row.name, got, row.own.CheckRunID)
+			}
+			settled, revision := settleRecordRunsHead(t, s, fake)
+			fake.Advance(time.Second)
+			if _, err := s.Record(t.Context(), row.final); err != nil {
+				t.Fatalf("record run %d's completion: %v", row.final.CheckRunID, err)
+			}
+			st, again := recordRunsStored(t, s)
+			if run, held := st.ChecksByApp[row.name][row.app]; held || st.Hash() != alone.Hash() {
+				t.Fatalf("after the listener's completion of run %d, App %s's run of %s among the per-App runs is %+v (held %t) and the snapshot %s; want none and the snapshot %s of the record before Dispatch wrote the run",
+					row.final.CheckRunID, row.app, row.name, run, held, st.Hash(), alone.Hash())
+			}
+			if again <= revision || st.SettledEmitted || st.SettledHash != "" || st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
+				t.Fatalf("the listener's completion of run %d did not re-arm the settled head: before %+v, after %+v", row.final.CheckRunID, settled, st)
+			}
+		})
 	}
-	h.observe(t, windowRun(4, "success", "2026-11-22T00:09:00Z", windowApp))
-	after, _ = recordRunsStored(t, h.s)
-	if after.SettledHash != before.SettledHash {
-		t.Errorf("new own run changed settled hash from %q to %q", before.SettledHash, after.SettledHash)
-	}
-	h.requireClaimStands(t, before, h.request, "the older reread and the next own run")
 }
 
 const botApp = "5341240"
@@ -294,6 +379,7 @@ func storedChecksWire(t *testing.T, s *Store) map[string]map[string]any {
 
 // If this test fails because it is brittle, delete it.
 func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
+	t.Parallel()
 	t.Run("pending", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp, WithMergeBotApp(botApp))
 		bot := botRun(4, "failure", "2026-11-22T00:08:00Z", botApp)
@@ -363,7 +449,7 @@ func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 			t.Fatalf("the listener logged %d %q lines after two runs, want 2: %v", len(marked), mergeBotRunMarked, marked)
 		}
 		finished := botRun(5, "success", "2026-11-22T00:10:00Z", botApp)
-		if err := h.s.Record(context.Background(), finished); err != nil {
+		if _, err := h.s.Record(context.Background(), finished); err != nil {
 			t.Fatalf("record run %d again: %v", finished.CheckRunID, err)
 		}
 		waitHeadCached(t, func(st State) bool { return st.Checks[checknames.MergeBotCheck].Status == "completed" }, h.s)
@@ -429,6 +515,7 @@ func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 }
 
 func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -502,6 +589,7 @@ func dropMarks(t *testing.T, s *Store) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeldRunKeepsItsMark(t *testing.T) {
+	t.Parallel()
 	t.Run("unmarked", func(t *testing.T) {
 		h := claimWindowHead(t, "")
 		if st, _ := recordRunsStored(t, h.s); st.Checks["merge-window"].MergeWindow {
@@ -553,6 +641,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 }
 
 func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
+	t.Parallel()
 	h := claimWindowHead(t, windowApp)
 	newer := windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp)
 	if changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, newer}); err != nil || !changed {
@@ -589,6 +678,7 @@ func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
 }
 
 func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	fake := verifyFake()
@@ -645,6 +735,7 @@ func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T)
 }
 
 func TestAVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T) {
+	t.Parallel()
 	h := claimWindowHead(t, windowApp)
 	h.answer(t, h.request, h.ciOK, h.window)
 	h.pass()
@@ -684,6 +775,7 @@ func TestAVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
+	t.Parallel()
 	t.Run("overflowed", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp)
 		h.answer(t, h.request, h.ciOK, h.window)

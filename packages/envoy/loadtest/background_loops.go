@@ -61,15 +61,16 @@ var blockIndexEventsOwed = `(select count(*) from events where id > coalesce(
 
 var deliveryRule = strconv.Itoa(delivery.AttributionRuleVersion)
 
-var deliveryHeadsBelowTheRule = `select count(*) from pull_request_heads where ` + delivery.StaleHeadBelowRule(deliveryRule)
+var deliveryHeadsBelowTheRule = delivery.HeadsAwaitingRepositoryID + `
+	select count(*) from pull_request_heads where ` + delivery.StaleHeadBelowRule(deliveryRule)
 
 var deliveryHeadsRead = `read_via is null and state in ('open', 'merged') and not (` + delivery.StaleHeadUnread + `)
 	and not (` + delivery.StaleHeadBelowRule(deliveryRule) + `)`
 
 var deliveryInputsRead = `not partial and unfetchable_at is null and not (` + delivery.AttributionInputsOwed + `)`
 
-var deliveryParentHeadsDue = delivery.ParentHeadDue(`now() - make_interval(secs => ` +
-	strconv.FormatFloat(delivery.ParentPullRequestReadEvery.Seconds(), 'f', -1, 64) + `)`)
+var deliveryParentHeadsDue = delivery.ParentHeadDue(`now() - make_interval(secs => `+
+	strconv.FormatFloat(delivery.ParentPullRequestReadEvery.Seconds(), 'f', -1, 64)+`)`, deliveryRule)
 
 var deliveryParentHeadsRead = `read_via is not null and state in ('open', 'merged') and not (` + deliveryParentHeadsDue + `)`
 
@@ -401,8 +402,9 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "delivery reconcile", unit: "owed rows", tables: []string{"pull_request_heads", "delivery_owed_envelopes", "delivery_pull_requests"},
-		count: `select (select count(*) from pull_request_heads where ` + delivery.StaleHeadUnread + `),
-			(` + deliveryHeadsBelowTheRule + `),
+		count: delivery.HeadsAwaitingRepositoryID + `
+			select (select count(*) from pull_request_heads where ` + delivery.StaleHeadUnread + `),
+			(select count(*) from pull_request_heads where ` + delivery.StaleHeadBelowRule(deliveryRule) + `),
 			(select count(*) from pull_request_heads where ` + deliveryParentHeadsDue + `),
 			(select count(*) from delivery_owed_envelopes),
 			(select count(*) from delivery_pull_requests where ` + delivery.AttributionInputsOwed + `)`,

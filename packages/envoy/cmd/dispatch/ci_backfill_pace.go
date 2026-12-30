@@ -18,6 +18,8 @@ const backfillShare = 40
 
 const backfillPausedAt = 60
 
+const backfillSpacingSetting = "DISPATCH_TEST_CI_BACKFILL_SPACING"
+
 type backfillWindow struct {
 	start, end int
 	all        bool
@@ -175,7 +177,7 @@ type backfillPace struct {
 
 func newBackfillPace(env settingValues, clk clock.Clock, window backfillWindow, out io.Writer) (*backfillPace, error) {
 	pace := &backfillPace{clock: clk, window: window, spacing: time.Second}
-	if err := testHookDuration(env, backfillSpacingSetting, testHooksOn(env), &pace.spacing); err != nil {
+	if err := readBackfillSpacing(env, &pace.spacing); err != nil {
 		return nil, err
 	}
 	if pace.spacing != time.Second {

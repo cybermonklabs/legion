@@ -24,7 +24,6 @@ const (
 	wordIndexOtherRows = 15
 )
 
-// The store cannot import the API's capped-count statement without an import cycle.
 const wordIndexCappedCount = `select count(*) from (select 1 from search_items s
    where (($1::text = '' or s.project_key = $1::text)) is true
      and numnode(plainto_tsquery('english', $2::text)) > 0 and s.search @@ plainto_tsquery('english', $2::text)
@@ -97,7 +96,7 @@ func readWordIndex(t *testing.T, store *Store) *wordIndexReader {
 }
 
 func (r *wordIndexReader) read(ctx context.Context) error {
-	missing, err := MissingSearchIndexes(ctx, r.store.Pool)
+	missing, err := r.store.MissingSearchIndexes(ctx)
 	if err != nil {
 		return fmt.Errorf("read which search indexes are missing: %w", err)
 	}

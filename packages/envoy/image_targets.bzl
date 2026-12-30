@@ -1,4 +1,4 @@
-"""Bazel versions of the listener, intake receiver and merge-window release images."""
+"""Bazel versions of the listener, intake receiver and merge-window release images, and of the Dispatch image of a live test."""
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_oci//oci:defs.bzl", "oci_image")
@@ -19,12 +19,14 @@ _ASSEMBLE = "//scripts:assemble-third-party-notices.sh"
 _COLLECT = "//scripts:go-third-party-notices.sh"
 _WORK = ["//:go_work", "//tools:pinned_go_licenses"]
 _LISTENER = "//packages/envoy/cmd/listener"
+_DISPATCH = "//packages/envoy/cmd/dispatch"
 _INFRA = "//packages/envoy/infra/cmd/envoy-infra"
 _RDS = "docker/rds-global-bundle.pem"
-_TELEMETRY = "//packages/envoy/internal/dispatch/telemetry:reader/redpanda-connect.yaml"
+_TELEMETRY = "//packages/envoy/internal/dispatch/telemetry/reader:redpanda-connect.yaml"
 _STE = "//packages/envoy/internal/dispatch/specform/ste:LICENSE"
 _CHART = "//packages/envoy/infra/internal/natschart:LICENSE"
 _PLAIN_WORDS = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
+_MULTIPART = "//packages/envoy/internal/dispatch/api:artifact_upload_multipart_LICENSE"
 
 def _deb_repos(name):
     return {arch: "envoy_%s_debs_%s" % (name, arch) for arch in ["amd64", "arm64"]}
@@ -76,11 +78,12 @@ def _notices(name, binaries, description):
     )
     return ":" + name + "_notices"
 
-def _listener_image():
+def _listener_and_dispatch_proof_images():
     binaries = {
+        "//packages/envoy/cmd/audit-reader": "envoy-audit-reader",
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
-        "//packages/envoy/cmd/dispatch": "envoy-dispatch",
+        _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
         _LISTENER: "envoy-listener",
     }
@@ -89,7 +92,7 @@ def _listener_image():
         binaries = list(binaries),
         collector = _COLLECT,
         module = "packages/envoy",
-        srcs = _WORK + [_STE],
+        srcs = _WORK + [_STE, _MULTIPART],
     )
     go_notices(
         name = "smoke_infra_go_notices",
@@ -118,15 +121,21 @@ def _listener_image():
             "$(location :smoke_infra_go_notices)",
             shell.quote("Packages and typefaces shipped with the Dispatch web application"),
             "$(location :smoke_web_notice)",
-            shell.quote("The plain-words rules embedded in envoy-dispatch (EveryInc/compound-engineering-plugin, ce-noslop)"),
+            shell.quote("The plain-words rules embedded in envoy-dispatch, adapted from ce-noslop (EveryInc/compound-engineering-plugin)"),
             "$(location %s)" % _PLAIN_WORDS,
         ]),
     )
+    user, uid, home = "envoy", 999, "/home/envoy"
+    env = {
+        "DISPATCH_WEB_DIST": "/srv/dispatch-web",
+        "HOME": home,
+        "SSL_CERT_FILE": _CA_FILE,
+    }
     _program_layer(
         name = "smoke_application",
         binaries = binaries | {_INFRA: "envoy-infra"},
         notice = ":smoke_combined_notice",
-        uid = 999,
+        uid = uid,
         web = _WEB,
         assets = {
             _RDS: "etc/ssl/rds/global-bundle.pem",
@@ -136,39 +145,51 @@ def _listener_image():
     image_account(
         name = "smoke_account",
         base = _BOOKWORM,
-        user = "envoy",
-        uid = 999,
-        home = "/home/envoy",
+        user = user,
+        uid = uid,
+        home = home,
         owned_dirs = [
-            "home/envoy",
-            "home/envoy/.local",
-            "home/envoy/.local/share",
-            "home/envoy/.local/share/dispatch",
+            home.lstrip("/"),
+            home.lstrip("/") + "/.local",
+            home.lstrip("/") + "/.local/share",
+            home.lstrip("/") + "/.local/share/dispatch",
             "srv/dispatch-web",
         ],
     )
+    layers = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener")) + [":smoke_account"]
+    image = {
+        "base": _BOOKWORM,
+        "env": env,
+        "labels": _SOURCE,
+        "target_compatible_with": ["@platforms//os:linux"],
+        "user": user,
+    }
     oci_image(
         name = "smoke_image",
-        base = _BOOKWORM,
         entrypoint = ["/usr/local/bin/envoy-listener"],
-        env = {
-            "DISPATCH_WEB_DIST": "/srv/dispatch-web",
-            "HOME": "/home/envoy",
-            "SSL_CERT_FILE": _CA_FILE,
-        },
         exposed_ports = ["9020/tcp"],
-        labels = _SOURCE,
-        target_compatible_with = ["@platforms//os:linux"],
-        tars = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener")) + [":smoke_account", ":smoke_application"],
-        user = "envoy",
-        visibility = ["//packages/envoy/infra/host/heldportwrapper:__pkg__"],
+        tars = layers + [":smoke_application"],
+        **(image | {"labels": image["labels"] | {"org.cybermonklabs.envoy.login-levels": '{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}}]}'}})
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)
+    _program_layer(
+        name = "dispatch_proof_application",
+        binaries = {_DISPATCH: binaries[_DISPATCH]},
+        notice = ":smoke_web_notice",
+        uid = uid,
+        web = _WEB,
+    )
+    oci_image(
+        name = "dispatch_proof_image",
+        entrypoint = ["/usr/local/bin/" + binaries[_DISPATCH]],
+        tars = layers + [":dispatch_proof_application"],
+        **image
+    )
 
 def envoy_images():
     """Declare the native-platform OCI artifacts in the Envoy package."""
-    _listener_image()
+    _listener_and_dispatch_proof_images()
     for name, base, binary, user, ports, home, dirs in [
         ("merge_window", _TRIXIE, "merge-window", "merge-window", ["8780/tcp"], "/nonexistent", ["var/lib/merge-window"]),
         ("intake_receiver", _BOOKWORM, "intake-receiver", "intake-receiver", ["8080/tcp", "9090/tcp"], "/nonexistent", []),

@@ -99,7 +99,7 @@ type seedFinishFlags struct {
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the seeded dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long each wait on a Postgres count may take before it fails")
+	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long each wait on a Postgres count may take before it fails, a count that does not answer included")
 	fs.StringVar(&f.url, "url", "", "Dispatch base URL; with it, seed-finish also waits for meaning search to embed the seed")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer, required with -url")
 	f.tokenGiven.register(fs, "token", "-token-file")
@@ -199,7 +199,7 @@ func runSeedFinish(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, f.pg)
+	conn, err := connectWithoutStatementTimeout(ctx, f.pg)
 	if err != nil {
 		return fmt.Errorf("connect to -pg: %w", err)
 	}
@@ -249,9 +249,11 @@ func (f seedFinisher) settle(ctx context.Context, db pgSession) error {
 		if _, err := db.Exec(ctx, sqlRequestKeysDel); err != nil {
 			return fmt.Errorf("%s: %w", sqlRequestKeysDel, err)
 		}
-		var left int64
-		if err := db.QueryRow(ctx, sqlRequestKeysCount).Scan(&left); err != nil {
-			return fmt.Errorf("%s: %w", sqlRequestKeysCount, err)
+		bounded, cancel := context.WithTimeout(ctx, f.timeout)
+		defer cancel()
+		left, err := countOn(bounded, db, sqlRequestKeysCount)
+		if err != nil {
+			return f.unanswered(bounded, "", err)
 		}
 		if left != 0 {
 			return fmt.Errorf("request_keys still holds %d rows after the delete; the template would carry them", left)
@@ -260,9 +262,6 @@ func (f seedFinisher) settle(ctx context.Context, db pgSession) error {
 		f.lg.Print("no request_keys table (a build older than migration 0137): no idempotency keys to delete")
 	}
 	f.lg.Print("vacuum analyze")
-	if _, err := db.Exec(ctx, sqlNoStatementTimeout); err != nil {
-		return fmt.Errorf("%s: %w", sqlNoStatementTimeout, err)
-	}
 	if _, err := db.Exec(ctx, sqlVacuumAnalyze); err != nil {
 		return fmt.Errorf("%s: %w", sqlVacuumAnalyze, err)
 	}
@@ -275,31 +274,52 @@ func (f seedFinisher) settle(ctx context.Context, db pgSession) error {
 }
 
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {
-	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
-		var n int64
-		if err := db.QueryRow(ctx, query).Scan(&n); err != nil {
-			return 0, fmt.Errorf("%s: %w", query, err)
-		}
-		return n, nil
-	}, func(n int64) string { return fmt.Sprintf(pending, n) })
+	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) { return countOn(ctx, db, query) },
+		func(n int64) string { return fmt.Sprintf(pending, n) })
+}
+
+func countOn(ctx context.Context, db pgSession, query string) (int64, error) {
+	var n int64
+	if err := db.QueryRow(ctx, query).Scan(&n); err != nil {
+		return 0, fmt.Errorf("%s: %w", query, err)
+	}
+	return n, nil
 }
 
 func (f seedFinisher) waitOwed(ctx context.Context, owed func(context.Context) (int64, error), refusal func(int64) string) error {
-	deadline := f.now().Add(f.timeout)
+	bounded, cancel := context.WithTimeout(ctx, f.timeout)
+	defer cancel()
+	deadline, last := f.now().Add(f.timeout), ""
 	for {
-		n, err := owed(ctx)
+		n, err := owed(bounded)
 		if err != nil {
-			return err
+			return f.unanswered(bounded, last, err)
+
 		}
 		if n == 0 {
 			return nil
 		}
 		if !f.now().Before(deadline) {
 			return fmt.Errorf("%s after %s", refusal(n), seconds(f.timeout))
+
 		}
-		if !f.sleep(ctx, f.poll) {
-			return ctx.Err()
+		last = " (at the last answer, " + refusal(n) + ")"
+		if !f.sleep(bounded, f.poll) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return fmt.Errorf("%s after %s", refusal(n), seconds(f.timeout))
 		}
+	}
+}
+
+func (f seedFinisher) unanswered(bounded context.Context, last string, err error) error {
+	switch {
+	case errors.Is(bounded.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("no answer before the wait's %s ended%s: %w", seconds(f.timeout), last, err)
+	default:
+		return err
+
 	}
 }
 

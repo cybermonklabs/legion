@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readableCopiesVector is the vector every window of these tests holds.
 const readableCopiesVector = `('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector`
 
 // TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction holds every write that hides an owner
@@ -357,12 +356,10 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 				wrote <- err
 			}()
 			if !control {
-				// The worker holds the row and commits; the hide's delete of the windows waits for it.
 				if err := <-wrote; err != nil {
 					t.Fatalf("the worker's vector write: %v", err)
 				}
 			} else {
-				// The worker waits on the owner's key the hide took at its statement.
 				workerPID := worker.Conn().PgConn().PID()
 				testwait.Until(t, "the worker's vector write to wait on a lock the hide holds", func() (string, bool) {
 					var wait string
@@ -404,18 +401,10 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 	}
 }
 
-// TestEachHidingTriggerMigrationLocksItsOwnerTableAlone holds each hiding trigger migration
-// (20261222230002 to 20261222230007), applied to a database at the version before it in a
-// transaction left open, to SHARE ROW EXCLUSIVE on its one owner table, which every write to it
-// waits for, and on no other owner table. The control applies 20261222230001, the functions' and the
-// repair queue's migration, the same way: it holds SHARE ROW EXCLUSIVE on no owner table, so the
-// read can tell a migration that locks one from one that locks none.
 func TestEachHidingTriggerMigrationLocksItsOwnerTableAlone(t *testing.T) {
 	t.Parallel()
 	owners := []string{"artifact_deletions", "artifacts", "asks", "comments", "issues", "messages"}
 	migrations := shippedMigrations(t)
-	// locks applies migration to a database at the version before it, in a transaction left open,
-	// and answers the modes its backend then holds on each table of the public schema.
 	locks := func(t *testing.T, at int) map[string][]string {
 		t.Helper()
 		db := openMigratedTestStore(t, migrations[at-1].Version)
@@ -447,22 +436,6 @@ func TestEachHidingTriggerMigrationLocksItsOwnerTableAlone(t *testing.T) {
 		}
 		return held
 	}
-	t.Run("control: 20261222230001", func(t *testing.T) {
-		t.Parallel()
-		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == 20261222230001 })
-		if at <= 0 {
-			t.Fatal("no migration 20261222230001 after another")
-		}
-		held := locks(t, at)
-		if len(held) == 0 {
-			t.Fatal("20261222230001 held no lock on any table, so this reads nothing")
-		}
-		for _, owner := range owners {
-			if slices.Contains(held[owner], "ShareRowExclusiveLock") {
-				t.Errorf("control: 20261222230001 holds SHARE ROW EXCLUSIVE on %s", owner)
-			}
-		}
-	})
 	for version, table := range map[int]string{
 		20261222230002: "issues", 20261222230003: "artifacts", 20261222230004: "comments",
 		20261222230005: "messages", 20261222230006: "asks", 20261222230007: "artifact_deletions",

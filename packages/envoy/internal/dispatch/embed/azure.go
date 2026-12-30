@@ -277,9 +277,6 @@ func (c *AzureClient) send(ctx context.Context, body []byte, n int) ([][]float32
 	} else {
 		request.Header.Set("api-key", c.apiKey)
 	}
-	// The call ends in a defer, so a panic of the transport or of the answer's decoding still ends
-	// it; otherwise the host's record would count it in flight for good, which holds the keep-warm
-	// off and every later idle time at 0.
 	call := c.begin(ctx)
 	var header http.Header
 	err = errAzureCallPanicked

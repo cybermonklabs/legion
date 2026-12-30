@@ -134,9 +134,7 @@ packages/envoy/loadtest/polls-limits.sh "$base" "$head" "$out" --step control --
 
 Run it from a checkout of the head.
 `polls-limits.sh --help` lists its steps, files and verdicts.
-
 ### Open documents
-
 `loadgen open-docs` holds a multiple of production's peak open documents on Dispatch, each with its row's size and typing sockets.
 It carries `open-docs-2026-11-30.json` ([Standing inputs](#standing-inputs), from `loadgen open-docs-day`); `loadgen open-docs-reading` prints it.
 `loadgen open-docs-series` records Dispatch memory and open documents; `loadgen open-docs-judge` requires each process below 80% memory and documents at least 95% of target from warm-up through the window, with no missing reading.
@@ -188,6 +186,16 @@ Set `LOADTEST_REPLAY_ISSUE` to its issue, and `DISPATCH_URL` and `DISPATCH_TOKEN
 Replay sends writes only to the local stack.
 Run one replay step, not a series:
 
+These examples run both builds on one seed, so neither build may still run one of the ten one-time fills that Dispatch has retired.
+A build runs none of them when `git merge-base --is-ancestor fd07553d <commit>` exits 0.
+An older build needs a seed of its own: name it in `LOADTEST_DISPATCH_COMMIT` or `LOADTEST_DISPATCH_SRC`, run `stack.sh setup` and `stack.sh seed --force`, then its steps.
+On the seed of a build that has dropped the fills' tables it cannot start; on a newer seed that still has them it would run its fills, and send its older SQL until they end, while a step measures it.
+`run-step.sh` refuses that pair only where the older build lacks a migration that the seed holds.
+Nothing checks that an older build's fills ended on its own seed: before its steps, run the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed`, without the tables that its schema lacks.
+It has to answer `0`, and no wait changes the answer, since `seed` stops Dispatch before it names the database `dispatch_seed`, and each step runs on a copy.
+On another answer, run that older Dispatch on `dispatch_seed` itself: after `stack.sh reset`, run `stack.sh stop dispatch`, set `dispatch_db` to `dispatch_seed` in `$LOADTEST_ROOT/stack.json`, and run `stack.sh start-dispatch`.
+Once the query answers `0`, run `stack.sh stop dispatch`, then the steps.
+
 ```bash
 export LOADTEST_REPLAY_ISSUE DISPATCH_URL DISPATCH_TOKEN_FILE
 packages/envoy/loadtest/run-step.sh replay-sample --replay --rate 0.05
@@ -219,6 +227,8 @@ Check quota and storage against `cluster/cluster.sh --help`.
 The worker needs `kubectl`, `gh` and read access to the deployment repo; help lists other tools and prebuilt binaries.
 Use a Dispatch commit with an image and production's Postgres major.
 Supply a stored-order checker commit if that build lacks one.
+
+Set `LOADTEST_BILLING_LABEL_KEY`, for example to `accounting.example/session`, to label each pod of the copy with the session that runs `up`; `--attribute-spend` refuses to start without it.
 
 Run the quick profile first:
 
@@ -865,18 +875,20 @@ They have no limit, and they decide and void nothing.
 - **Parallel helpers that got no connection:** the share of the helpers that searches over the vector arms asked for and that got no connection, over the window and by the minute in which the search began.
   A server that writes no `statement_helpers` step leaves it unmeasured.
   The time of that step is the sum of the helpers' times, so it belongs to no sum of a search's steps.
-
 - **Active sessions with no wait:** the database's sessions in state active that wait for nothing, in the samples taken while a search waited for a slot in vain and in all other samples.
   Such a session can still wait for a CPU, so the count is no reading of the CPU.
 
 `loadgen pg-statements` counts the active sessions once a second (`-activity-interval`), on a connection of its own, and leaves out its own connections.
 The `db.backends.*` lines, the limiting minutes and the 1-minute series take the first sample of each minute, so they compare with runs that sampled once a minute.
 
-## Command help
+## List, ask and continuation workloads
 
+[WORKLOADS.md](WORKLOADS.md) describes the ten-times, issue-list and ask corpora, the route mixes that read them, and the checks and Jobs that measure them.
+It also says how to finish the retired one-time fills of an old replay dump.
+
+## Command help
 The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus`, which Go runs directly, print theirs on stderr.
 For the generator examples, run the local setup first to build its binary.
-
 | Program or helper | From `packages/envoy/loadtest` |
 | --- | --- |
 | loadgen | `./stack.sh loadgen --help` lists every command; `./stack.sh loadgen <command> -h` describes one and its flags. |
@@ -936,7 +948,6 @@ For the generator examples, run the local setup first to build its binary.
 - Service tokens use the copy's issuer and audience.
   The boot gives the stand-in's refusal of each refresh token the dump masks 30 s, and goes on.
   People sign in before the window, so their hourly confirmations come in one burst at the hour's end, not spread as production's are.
-
 - Test identities and session delivery approximate real clients.
   Simulated dashboard streams do not hold a browser's query cache.
   Document editors run only when requested and simulate no formatting, deletions or awareness updates.

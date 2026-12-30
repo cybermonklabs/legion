@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { tapListbox } from "./listbox-taps";
 import { measureTargets, openControls, pointers } from "./rows";
 
 test.skip(
@@ -11,6 +12,12 @@ test.use({
       "--blink-settings=primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=3",
     ],
   },
+});
+
+test.describe("native touch input with a mouse", () => {
+  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({page}) => {
+    await tapListbox(page, 1024, true);
+  });
 });
 
 test("fine pointer with touch keeps 28 px faces and 44 px targets", async ({ page }) => {

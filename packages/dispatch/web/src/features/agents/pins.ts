@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import { agentStateRequest } from "../../api/client";
+import { ApiError, agentStateRequest } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserAgentState, UserAgentStates } from "../../api/types";
@@ -52,7 +52,21 @@ function withPin(state: UserAgentState | undefined, pinned: boolean, at: string)
   return pinned ? { ...rest, pinned_at: at } : rest;
 }
 
-export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Promise<boolean> {
+export type PinWriteEnd = "agent unseen" | "failed" | "written";
+
+// On a write of `pinned: true` alone this code means that the person cannot mark that id.
+function refusesUnseenAgent(refusal: unknown): boolean {
+  return refusal instanceof ApiError && refusal.code === "INVALID_STATE";
+}
+
+export interface AgentPinWriteOptions {
+  /** Nobody pressed for these pins, so the refusal of an agent that the person cannot see is not shown to them. */
+  readonly unasked?: boolean;
+}
+
+export function useAgentPinWrite({
+  unasked = false,
+}: AgentPinWriteOptions = {}): (sessionId: string, pinned: boolean) => Promise<PinWriteEnd> {
   const queryClient = useQueryClient();
   const reread = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
@@ -62,6 +76,7 @@ export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Prom
       endsOn: agentStateWritten(sessionId),
       keys: [userAgentStateQuery().queryKey],
     }),
+    inline: (_press, refusal) => unasked && refusesUnseenAgent(refusal),
     label: ({ pinned, sessionId }) =>
       `${pinned ? "Pin" : "Unpin"} ${resolveAgent({ sessionId, storedTitle: undefined }, registryTitlesNow(queryClient)).name}`,
     onError: reread,
@@ -82,8 +97,8 @@ export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Prom
   return useCallback(
     (sessionId: string, pinned: boolean) =>
       mutateAsync({ pinned, sessionId }).then(
-        () => true,
-        () => false
+        () => "written",
+        (refusal: unknown) => (refusesUnseenAgent(refusal) ? "agent unseen" : "failed")
       ),
     [mutateAsync]
   );

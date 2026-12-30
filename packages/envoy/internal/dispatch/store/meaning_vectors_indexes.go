@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Every graph of meaning_vectors builds at m 16 and ef_construction 64: at m 48 and
-// ef_construction 400 a build took about ten times as long and its walks were 1.6 to 2.3 times
-// slower, at the same recall.
 const (
 	meaningGraphM              = 16
 	meaningGraphEFConstruction = 64
@@ -27,8 +25,6 @@ const (
 // release builds any longer and RetireIndexes drops.
 const MeaningVectorGraphSuffix = "_hnsw"
 
-// meaningGraphSuffixesSQL is the end of each graph's name after its partition's (MeaningGraphName),
-// as an SQL array.
 var meaningGraphSuffixesSQL = func() string {
 	quoted := make([]string, len(MeaningGraphKinds))
 	for i, kind := range MeaningGraphKinds {
@@ -67,7 +63,12 @@ var meaningVectorGraphsSQL = `select c.relname::text, coalesce(p.key, ''), s.suf
 	where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
 	order by pg_relation_size(c.oid) + coalesce(pg_total_relation_size(c.reltoastrelid), 0), c.relname, s.place`
 
-func MeaningVectorWorkSettled(ctx context.Context, q Queryer) (bool, error) {
+func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
+	return ReadMeaningVectorWorkSettled(ctx, s.Pool)
+}
+
+// ReadMeaningVectorWorkSettled is MeaningVectorWorkSettled read on q, such as a load test's session.
+func ReadMeaningVectorWorkSettled(ctx context.Context, q Queryer) (bool, error) {
 	var settled bool
 	if err := q.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
 		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
@@ -106,23 +107,47 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context, budget GraphBuild
 	if !ready || !pending {
 		return nil, nil
 	}
-	builds, first, err := s.awaitedMeaningGraphs(ctx)
-	if err != nil || len(builds) == 0 {
+	return s.runMeaningGraphBuilds(ctx, budget, prepareAwaitedMeaningGraphs)
+}
+
+func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]MeaningGraphBuild, error) {
+	builds, first, err := awaitedMeaningGraphs(ctx, coordinator)
+	if err != nil {
 		return nil, err
 	}
 	for _, partition := range first {
-		if err := s.markPartitionRepeats(ctx, partition); err != nil {
+		if err := markPartitionRepeats(ctx, coordinator, partition); err != nil {
 			return nil, err
 		}
+		if !slices.ContainsFunc(builds, func(b MeaningGraphBuild) bool { return b.Partition == partition && !meaningSliceExact(b.Kind, b.Rows) }) {
+			continue
+		}
+		if err := analyzeMeaningPartition(ctx, coordinator, partition); err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("analyze %s: %w", partition, err)
+			}
+			slog.Warn(meaningPartitionAnalyzeFailedLine, "partition", partition, "error", err)
+		}
 	}
-	return s.runMeaningGraphBuilds(ctx, budget, builds)
+	return builds, nil
 }
 
-// awaitedMeaningGraphs lists each graph of a project's partition that is not valid, ready and live,
-// with its partition's rows of its kind, and each partition of them that holds none of its graphs
-// yet, whose first build it is.
-func (s *Store) awaitedMeaningGraphs(ctx context.Context) (builds []MeaningGraphBuild, first []string, err error) {
-	rows, err := s.Pool.Query(ctx, meaningVectorGraphsSQL)
+const meaningPartitionAnalyzeFailedLine = "dispatch: analyzing a meaning vector partition before its first graph build failed; its graphs are built, and a search can read a large slice of it exactly until an autovacuum analyzes it"
+
+const meaningPartitionAnalyzeBound = pgmigrate.MigrationStatementTimeout
+
+func analyzeMeaningPartition(ctx context.Context, conn *pgx.Conn, partition string) error {
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, StatementTimeoutSetting(meaningPartitionAnalyzeBound)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `analyze `+pgx.Identifier{"public", partition}.Sanitize())
+		return err
+	})
+}
+
+func awaitedMeaningGraphs(ctx context.Context, conn *pgx.Conn) (builds []MeaningGraphBuild, first []string, err error) {
+	rows, err := conn.Query(ctx, meaningVectorGraphsSQL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list meaning vector graphs: %w", err)
 	}
@@ -152,7 +177,7 @@ func (s *Store) awaitedMeaningGraphs(ctx context.Context) (builds []MeaningGraph
 				return nil, nil, fmt.Errorf("no graph kind ends %q", g.suffix)
 			}
 			var count int64
-			if err := s.Pool.QueryRow(ctx, `select count(*) from `+pgx.Identifier{"public", g.partition}.Sanitize()+` where kind = $1`,
+			if err := conn.QueryRow(ctx, `select count(*) from `+pgx.Identifier{"public", g.partition}.Sanitize()+` where kind = $1`,
 				kind.VectorKind).Scan(&count); err != nil {
 				return nil, nil, fmt.Errorf("count %s's %s rows: %w", g.partition, kind.VectorKind, err)
 			}
@@ -172,7 +197,6 @@ func (s *Store) awaitedMeaningGraphs(ctx context.Context) (builds []MeaningGraph
 	return builds, first, nil
 }
 
-// meaningGraphKindOfSuffix is the graph kind whose graphs' names end suffix.
 func meaningGraphKindOfSuffix(suffix string) (MeaningGraphKind, bool) {
 	for _, kind := range MeaningGraphKinds {
 		if MeaningGraphName("", kind.Key) == suffix {
@@ -184,10 +208,10 @@ func meaningGraphKindOfSuffix(suffix string) (MeaningGraphKind, bool) {
 
 const meaningVectorRepeatRanges = 256
 
-func (s *Store) markPartitionRepeats(ctx context.Context, partition string) error {
+func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string) error {
 	var project string
 	var windows bool
-	if err := s.Pool.QueryRow(ctx, `select p.key, exists (select from `+pgx.Identifier{"public", partition}.Sanitize()+`
+	if err := conn.QueryRow(ctx, `select p.key, exists (select from `+pgx.Identifier{"public", partition}.Sanitize()+`
 			where kind in ('document_block', 'comment_block'))
 		from public.projects p where public.meaning_vectors_partition_name(p.key) = $1`, partition).Scan(&project, &windows); err != nil {
 		return fmt.Errorf("read %s's windows: %w", partition, err)
@@ -207,11 +231,11 @@ func (s *Store) markPartitionRepeats(ctx context.Context, partition string) erro
 			hi = &next
 		}
 		for {
-			err := markRepeatRange(ctx, s.Pool, project, lo, hi)
+			err := markRepeatRange(ctx, conn, project, lo, hi)
 			if err == nil {
 				break
 			}
-			if state := ReadSQLState(err); ctx.Err() != nil || !state.Is(pgerrcode.LockNotAvailable) && !state.Is(pgerrcode.SerializationFailure) {
+			if state := ReadSQLState(err); ctx.Err() != nil || !state.Is(pgerrcode.LockNotAvailable, pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected) {
 				return fmt.Errorf("mark %s's repeats of owners from %q: %w", partition, lo, err)
 			}
 		}
@@ -220,19 +244,18 @@ func (s *Store) markPartitionRepeats(ctx context.Context, partition string) erro
 	return nil
 }
 
-// markRepeatRange is one range of markPartitionRepeats.
-func markRepeatRange(ctx context.Context, pool *Pool, project, lo string, hi *string) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+func markRepeatRange(ctx context.Context, conn *pgx.Conn, project, lo string, hi *string) error {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(context.Background())
 	batch := &pgx.Batch{}
 	QueueExec(batch, "bound the range", `set local lock_timeout = '2s'`)
-	QueueExec(batch, "mark the range", `select public.meaning_vectors_set_repeats($1, null, $2, $3)`, project, lo, hi)
 	QueueExec(batch, "delete the range's queue rows", `delete from public.meaning_vectors_repeat_queue q
 		where q.project_key = $1 and q.kind in ('document_block', 'comment_block')
 		  and q.owner_id >= $2 and ($3::text is null or q.owner_id < $3)`, project, lo, hi)
+	QueueExec(batch, "mark the range", `select public.meaning_vectors_set_repeats($1, null, $2, $3)`, project, lo, hi)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}

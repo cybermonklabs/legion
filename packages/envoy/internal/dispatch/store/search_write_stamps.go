@@ -9,27 +9,28 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // SearchWriteCommittedLine is the line a process writes for each item a transaction of its own
 // queued on search_items_queue, once that transaction's commit has returned: the item's kind and
 // id, and committed_at, the moment the commit returned (RFC 3339 with nanoseconds, UTC).
-// SearchWriteTakenLine is the line a process writes for each item DrainSearchItemsQueueIn applied
-// to search_items, once the caller's commit has returned, with the same attributes. For a write, the
-// first taken line of its item at or after its committed line, less that committed line, is how
-// long the keyword index took to answer it.
+// SearchWriteTakenLine is the line a process writes for each item that one batch of
+// DrainSearchItemsQueueIn applied to search_items, once the caller's commit has returned, with the
+// same attributes and read_at, the moment before the batch read its first item's text. A write pairs
+// with the first taken line of its item whose read_at is after the write's committed_at, and where
+// there is none, once search_items_queue holds no row of the item, with the last whose committed_at
+// is. That line's committed_at less the write's is how long the keyword index took to answer it, or
+// longer: never less. An edit that commits after a batch read its item is not in that batch's row,
+// though the batch commits after it, so it pairs with a later batch.
 const (
 	SearchWriteCommittedLine = "dispatch: committed a searchable write"
 	SearchWriteTakenLine     = "dispatch: the keyword index took a write"
 )
 
-// searchWriteStampsSetting is the setting on which search_items_queue_stamp (migration
-// 20261224201702) sends a session, at the commit of a transaction that queued rows of
-// search_items_queue, one notice for each such row it still holds (queuedSearchItemNotice).
 const searchWriteStampsSetting = "dispatch.search_write_stamps"
 
-// queuedSearchItemNotice is that notice's message; its detail is the row's kind and item id,
-// separated by a space.
 const queuedSearchItemNotice = "dispatch: queued a searchable item"
 
 const (
@@ -37,14 +38,21 @@ const (
 	takenSearchItemsKey  = "dispatch.store.takenSearchItems"
 )
 
-// stampSearchWrites has each connection that config opens set searchWriteStampsSetting in its
-// startup message, keep the items its notices name (noteQueuedSearchItem), and write
-// SearchWriteCommittedLine for them once the statement they came with has committed
-// (settleQueuedSearchItems). The notices come with the commit's own statement, so a write sends no
-// statement more. Every pool of the store copies the shared pool's config (openPoolLocked).
+type takenSearchItems struct {
+	items  []SearchItemKey
+	readAt time.Time
+}
+
 func stampSearchWrites(config *pgx.ConnConfig) {
-	config.RuntimeParams[searchWriteStampsSetting] = "on"
-	config.OnNotice = noteQueuedSearchItem
+	pgdsn.SetRuntimeParam(config.RuntimeParams, searchWriteStampsSetting, "on")
+	pgdsn.SetRuntimeParam(config.RuntimeParams, "client_min_messages", "notice")
+	onNotice := config.OnNotice
+	config.OnNotice = func(conn *pgconn.PgConn, notice *pgconn.Notice) {
+		noteQueuedSearchItem(conn, notice)
+		if onNotice != nil {
+			onNotice(conn, notice)
+		}
+	}
 	config.Tracer = multitracer.New(config.Tracer, searchWriteStamps{})
 }
 
@@ -86,13 +94,10 @@ func (searchWriteStamps) TraceCopyFromEnd(_ context.Context, conn *pgx.Conn, dat
 	settleQueuedSearchItems(conn.PgConn(), data.CommandTag, data.Err)
 }
 
-// settleQueuedSearchItems runs as each statement, batch or copy of conn ends. Where it left no
-// transaction open it ended one: queued and applied items are logged only where it succeeded and
-// was no commit that rolled back (whose tag is ROLLBACK), and are forgotten otherwise.
 func settleQueuedSearchItems(conn *pgconn.PgConn, tag pgconn.CommandTag, err error) {
 	custom := conn.CustomData()
 	queued, _ := custom[queuedSearchItemsKey].([]SearchItemKey)
-	taken, _ := custom[takenSearchItemsKey].([]SearchItemKey)
+	taken, _ := custom[takenSearchItemsKey].([]takenSearchItems)
 	if (len(queued) == 0 && len(taken) == 0) || conn.TxStatus() != 'I' {
 		return
 	}
@@ -103,18 +108,23 @@ func settleQueuedSearchItems(conn *pgconn.PgConn, tag pgconn.CommandTag, err err
 	}
 	at := time.Now()
 	logSearchItems(SearchWriteCommittedLine, queued, at)
-	logSearchItems(SearchWriteTakenLine, taken, at)
+	for _, batch := range taken {
+		logSearchItems(SearchWriteTakenLine, batch.items, at, "read_at", searchWriteStamp(batch.readAt))
+	}
 }
 
-// logSearchItems writes line once for each distinct item of items, with at as its committed_at.
-func logSearchItems(line string, items []SearchItemKey, at time.Time) {
-	committedAt := at.UTC().Format(time.RFC3339Nano)
+func searchWriteStamp(at time.Time) string {
+	return at.UTC().Format(time.RFC3339Nano)
+}
+
+func logSearchItems(line string, items []SearchItemKey, at time.Time, more ...any) {
+	committedAt := searchWriteStamp(at)
 	logged := make(map[SearchItemKey]bool, len(items))
 	for _, item := range items {
 		if logged[item] {
 			continue
 		}
 		logged[item] = true
-		slog.Info(line, "kind", item.Kind, "id", item.ID, "committed_at", committedAt)
+		slog.Info(line, append([]any{"kind", item.Kind, "id", item.ID, "committed_at", committedAt}, more...)...)
 	}
 }

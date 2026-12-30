@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Run `merge-bot-check cause` to replay a staging failure and see which
-  members reach it. The `goal` audit checks the exact base run attempts
-  recorded by the bot and reports missing evidence as unknown.
-time: 2026-12-23T13:25:47Z
-custom:
-  Issue: INFRA-7964

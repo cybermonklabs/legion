@@ -62,6 +62,9 @@ type RefusedStatement struct {
 	Code  string
 }
 
+// SentStatement records a completed or failed execution. Rows counts its DataRow messages,
+// MaxColumnBytes is the largest non-null column in bytes, and ResultBytes includes each
+// DataRow's framing and column lengths. These counters exclude other backend messages.
 type SentStatement struct {
 	SQL             string
 	Failed          bool
@@ -73,6 +76,23 @@ type SentStatement struct {
 	formats         []int16
 	values          [][]byte
 	ConnectionFirst bool
+}
+
+// ConnectHook reports whether s is the connect hook's record of the session's default
+// statement_timeout (store.RecordDefaultStatementTimeoutQuery), the first statement of each
+// connection a pool opens and none of a read's own.
+func (s SentStatement) ConnectHook() bool {
+	return s.ConnectionFirst && s.SQL == store.RecordDefaultStatementTimeoutQuery
+}
+
+// ArgumentBytes is the size of s's arguments on the wire. It holds those of a batch that the store
+// encodes itself at a cut (store.SendBatchInOneTrip), which reach no tracer.
+func (s SentStatement) ArgumentBytes() int {
+	size := 0
+	for _, value := range s.values {
+		size += len(value)
+	}
+	return size
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -172,9 +192,19 @@ func (s SentStatement) format(index int) int16 {
 }
 
 func (r *SentStatements) Statements() []SentStatement {
+	return r.StatementsSince(0)
+}
+
+func (r *SentStatements) StatementCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]SentStatement(nil), r.sent...)
+	return len(r.sent)
+}
+
+func (r *SentStatements) StatementsSince(from int) []SentStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]SentStatement(nil), r.sent[from:]...)
 }
 
 func (r *SentStatements) RoundTrips() []RoundTrip {
@@ -230,7 +260,7 @@ func SentStoreWithMaxConns(maxConns int32) SentStoreOption {
 
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements, options ...SentStoreOption) *store.Store {
 	t.Helper()
-	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
+	return Reopened(t, database, func(config *pgxpool.Config) {
 		for _, option := range options {
 			option(config)
 		}
@@ -249,8 +279,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements, option
 			}
 			return newSendingConn(conn, sent), nil
 		}
-	})}
-	return withTestDeadline(t, sending)
+	})
 }
 
 const (

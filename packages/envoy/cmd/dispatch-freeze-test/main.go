@@ -23,11 +23,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 type options struct {
@@ -44,8 +46,8 @@ func run(ctx context.Context, args []string) (code int) {
 	stdoutErr = nil
 	var o options
 	flags := flag.NewFlagSet("dispatch-freeze-test", flag.ContinueOnError)
-	flags.StringVar(&o.mode, "mode", "scenarios", "scenarios, freeze-all, seed or mutants")
-	flags.StringVar(&o.which, "case", "all", "a through g for scenarios, a through c for freeze-all, or all")
+	flags.StringVar(&o.mode, "mode", "scenarios", "scenarios, seed or mutants")
+	flags.StringVar(&o.which, "case", "all", "a through g, or all")
 	flags.StringVar(&o.binary, "binary", "", "head envoy-dispatch binary")
 	flags.StringVar(&o.mainBinary, "main-binary", "", "main envoy-dispatch binary for the seed control")
 	flags.StringVar(&o.seedBinary, "seed-binary", "", "unmodified dispatch-seed binary")
@@ -73,21 +75,17 @@ func run(ctx context.Context, args []string) (code int) {
 		fmt.Fprintln(os.Stderr, "--binary, --root and --output are required, with no positional arguments")
 		return 2
 	}
-	allCases, known := map[string][]string{
-		"scenarios":  {"a", "b", "c", "d", "e", "f", "g"},
-		"freeze-all": {"a", "b", "c"},
-		"seed":       {"seed"},
-	}[o.mode]
-	if !known {
-		fmt.Fprintln(os.Stderr, "--mode must be scenarios, freeze-all, seed or mutants")
+	if o.mode != "scenarios" && o.mode != "seed" {
+		fmt.Fprintln(os.Stderr, "--mode must be scenarios, seed or mutants")
 		return 2
 	}
 	if o.mode == "seed" && (o.mainBinary == "" || o.seedBinary == "") {
 		fmt.Fprintln(os.Stderr, "seed requires --main-binary and --seed-binary")
 		return 2
 	}
-	if o.mode != "seed" && o.which != "all" && !slices.Contains(allCases, o.which) {
-		fmt.Fprintln(os.Stderr, "--case must be one of "+strings.Join(allCases, ", ")+", or all")
+	allCases := []string{"a", "b", "c", "d", "e", "f", "g"}
+	if o.which != "all" && !slices.Contains(allCases, o.which) {
+		fmt.Fprintln(os.Stderr, "--case must be a through g or all")
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
@@ -161,8 +159,11 @@ func run(ctx context.Context, args []string) (code int) {
 	setupFinished = true
 	endSetup(nil)
 	cases := []string{o.which}
-	if o.which == "all" || o.mode == "seed" {
+	if o.which == "all" {
 		cases = allCases
+	}
+	if o.mode == "seed" {
+		cases = []string{"seed"}
 	}
 	failed := false
 	for _, which := range cases {
@@ -319,14 +320,21 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		return err
 	}
 	if which == "seed" {
+		bare, password, given, split := pgdsn.WithoutPassword(dsn)
+		if split != nil {
+			return split
+		}
 		seedLog := filepath.Join(dir, "seed.log")
 		log, open := os.OpenFile(seedLog, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if open != nil {
 			return open
 		}
 		endSeed := stage(which + "/dispatch-seed")
-		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", dsn, "--scale", "1")
+		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", bare, "--scale", "1")
 		seed.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}
+		if given {
+			seed.Env = append(seed.Env, "PGPASSWORD="+password)
+		}
 		output := &seedCapture{log: log}
 		seed.Stdout, seed.Stderr = output, output
 		seedErr := seed.Run()
@@ -378,25 +386,18 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		endWait(waitErr)
 		return waitErr
 	}}
-	switch {
-	case which == "seed":
+	if which == "seed" {
 		err = h.Seed(ctx, func() (freezetest.Process, error) {
 			return start(ctx, o.mainBinary, o.root, dsn, dir, which, "seed-main", nil)
 		})
-	case o.mode == "freeze-all":
-		err = h.FreezeAll(ctx, which)
-	default:
+	} else {
 		err = h.Scenario(ctx, which)
 	}
 	return primary(err, closeRecord())
 }
 
 func prepare(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, which, dir string) (*store.Store, string, string, error) {
-	prefix := "freeze_proof_"
-	if o.mode == "freeze-all" {
-		prefix = "freeze_all_"
-	}
-	name, err := testdb.NewDatabaseName(prefix + which)
+	name, err := testdb.NewDatabaseName("freeze_proof_" + which)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -517,7 +518,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 			say("stage=%s/%s/readiness port-discovered", which, label)
 		}
 		if !listening {
-			if !strings.Contains(logs(), `msg="dispatch: listening"`) {
+			if !slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(logs()), isListeningLine) {
 				return false, nil
 			}
 			say("stage=%s/%s/readiness listening", which, label)
@@ -541,3 +542,5 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	}
 	return freezetest.Process{Logs: logs, Stop: stop, URL: baseURL}, nil
 }
+
+func isListeningLine(line dispatchlog.Line) bool { return line.Message == "dispatch: listening" }

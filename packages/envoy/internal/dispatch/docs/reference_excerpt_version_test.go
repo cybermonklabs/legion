@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -266,6 +268,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	default:
 	}
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))
@@ -616,7 +619,7 @@ func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
 		marked <- marking{owed: owed, err: err}
 	}()
 	waitForHeldOwnerLock(t, writer, store.IssueOwner(*owner.IssueKey), marked)
-	if _, err := RetireDocument(ctx, hold, testRetirements, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, hold, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := hold.Commit(ctx); err != nil {
@@ -716,6 +719,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	}
 	retry := backoffRetryAt(t, database, document)
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))

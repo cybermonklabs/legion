@@ -26,7 +26,7 @@ const (
 	eventStoreType       = "envoy-infra:gcp:EventStore"
 	eventStoreStateful   = "kubernetes:apps/v1:StatefulSet"
 	eventStoreClassType  = "kubernetes:storage.k8s.io/v1:StorageClass"
-	eventStoreServerURL  = "nats://envoy-nats.envoy.svc.cluster.local:4222"
+	eventStoreServerURL  = "nats://example-nats.envoy.svc.cluster.local:4222"
 	eventStoreImage      = "example.invalid/clickhouse-server@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 	eventStoreReaderImg  = "example.invalid/connect@sha256:4444444444444444444444444444444444444444444444444444444444444444"
 	eventStoreURN        = "urn:pulumi:s::p::" + eventStoreType + "::example-store"

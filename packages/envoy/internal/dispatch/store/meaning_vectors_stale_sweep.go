@@ -4,22 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// meaningVectorStaleSweepCopies bounds one batch of the stale-copy sweep: the owners it reads, in
-// (kind, owner_id) order through meaning_vectors_owner_idx, stop once their copies pass this many
-// (one owner larger than it is a batch of its own). The scan cost 43.6 µs a copy on the corpus
-// clone at a load average of about 1,400 (2026-12-19), so a batch of 2,000 copies is about 90 ms
-// there: well inside the maintenance pass's statement bound, and short enough that its row locks
-// hold no write for long.
 const meaningVectorStaleSweepCopies = 2000
 
-// meaningVectorStaleSweepBatches bounds one pass: at most this many batches, each a transaction of
-// its own, about 20,000 copies and 2 s on the corpus clone, so the sweep never takes the maintenance
-// slot from the owner repair that runs before it or the search record sweep after it. At that pace
-// production's 6.6M copies take about 330 passes, five and a half hours at a pass a minute, once.
 const meaningVectorStaleSweepBatches = 10
 
 // SweepStaleMeaningVectorCopies runs one bounded pass of the sweep that deletes the copies an
@@ -30,12 +21,16 @@ const meaningVectorStaleSweepBatches = 10
 //
 // It reads its progress row first (meaning_vectors_stale_sweep, migration 20261222230009), and a
 // done sweep returns there, after one read. Otherwise each batch, a transaction of its own, reads
-// the next owners after the cursor in (kind, owner_id) order through the owner index, up to
-// meaningVectorStaleSweepCopies copies, takes each owner's advisory key exclusively (the key the
-// sync holds shared and the hides take exclusively), deletes those owners' stale copies, and
-// records the last owner as the cursor; a batch that finds no owner after the cursor marks the sweep
-// done. No transaction stays open between batches, so the sweep holds back no repair's wait and keeps
-// no deleted row recently dead for a rebuild.
+// the next owners after the cursor in (kind, owner_id) order through the owner index, whole owners
+// until they hold at least meaningVectorStaleSweepCopies copies, so that a batch can pass that number
+// by the rest of its last owner, tries each owner's advisory key exclusively (the key the
+// sync holds shared and the hides take exclusively), deletes the stale copies of the owners before
+// the first whose key another session holds, and records the last of them as the cursor; a batch
+// that finds no owner after the cursor marks the sweep done. It never waits for a key, since it
+// holds the keys it has, and each write to those owners waits for them. A batch whose first owner is
+// held moves nothing and ends the pass, so the next pass starts at that owner. No transaction stays
+// open between batches, so the sweep holds back no repair's wait and keeps no deleted row recently
+// dead for a rebuild.
 func SweepStaleMeaningVectorCopies(ctx context.Context, pool *Pool) (deleted int64, done bool, err error) {
 	if err := pool.QueryRow(ctx, `select done from public.meaning_vectors_stale_sweep`).Scan(&done); err != nil {
 		return 0, false, fmt.Errorf("read the stale meaning vector sweep's progress: %w", err)
@@ -47,6 +42,11 @@ func SweepStaleMeaningVectorCopies(ctx context.Context, pool *Pool) (deleted int
 			n, done, err = sweepStaleMeaningVectorBatch(ctx, tx)
 			return err
 		})
+		var held staleSweepOwnerHeldError
+		if errors.As(err, &held) {
+			slog.Info(staleSweepOwnerBusyLine, "kind", held.kind, "owner", held.owner)
+			return deleted, false, nil
+		}
 		if err != nil {
 			return deleted, false, fmt.Errorf("sweep stale meaning vector copies: %w", err)
 		}
@@ -55,24 +55,28 @@ func SweepStaleMeaningVectorCopies(ctx context.Context, pool *Pool) (deleted int
 	return deleted, done, nil
 }
 
-// errStaleSweepMoved is a progress row another process advanced since this batch read it.
 var errStaleSweepMoved = errors.New("the stale meaning vector sweep's progress moved under this batch")
 
-// lockStaleSweepProgress takes the sweep's progress row for update, with the session's default
-// statement_timeout lifted for its wait (ExecLockWait): another process's batch holds it through
-// that batch's whole transaction.
+const staleSweepOwnerBusyLine = "dispatch: another session holds the key of the stale meaning vector sweep's next owner; the next pass goes on from that owner"
+
+type staleSweepOwnerHeldError struct{ kind, owner string }
+
+func (held staleSweepOwnerHeldError) Error() string {
+	return fmt.Sprintf("another session holds the key of %s %s", held.kind, held.owner)
+}
+
 func lockStaleSweepProgress(ctx context.Context, tx pgx.Tx) error {
 	return ExecLockWait(ctx, tx, `select 1 from public.meaning_vectors_stale_sweep for update`)
 }
 
-// lockStaleSweepOwners takes, in key order, the meaning_vectors lock of each owner whose copies a
-// batch deletes, with the session's default statement_timeout lifted for its wait (ExecLockWait).
-func lockStaleSweepOwners(ctx context.Context, tx pgx.Tx, kinds, keys []string) error {
-	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || k.kind || '/' || k.key, 0))
-		  from unnest($1::text[], $2::text[]) as k(kind, key) order by k.kind, k.key`, kinds, keys)
+func tryStaleSweepOwners(ctx context.Context, tx pgx.Tx, kinds, keys []string) (taken int, err error) {
+	err = tx.QueryRow(ctx, `
+		select coalesce(min(k.place) filter (where not k.taken), count(*) + 1) - 1
+		  from (select o.place, pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || o.kind || '/' || o.key, 0)) as taken
+		          from unnest($1::text[], $2::text[]) with ordinality as o(kind, key, place)) k`, kinds, keys).Scan(&taken)
+	return taken, err
 }
 
-// sweepStaleMeaningVectorBatch is one batch of SweepStaleMeaningVectorCopies, inside tx.
 func sweepStaleMeaningVectorBatch(ctx context.Context, tx pgx.Tx) (int64, bool, error) {
 	var afterKind, afterOwner *string
 	var done bool
@@ -117,9 +121,14 @@ func sweepStaleMeaningVectorBatch(ctx context.Context, tx pgx.Tx) (int64, bool, 
 		_, err := tx.Exec(ctx, `update public.meaning_vectors_stale_sweep set done = true, done_at = now()`)
 		return 0, true, err
 	}
-	if err := lockStaleSweepOwners(ctx, tx, kinds, keys); err != nil {
+	taken, err := tryStaleSweepOwners(ctx, tx, kinds, keys)
+	if err != nil {
 		return 0, false, err
 	}
+	if taken == 0 {
+		return 0, false, staleSweepOwnerHeldError{kinds[0], owners[0]}
+	}
+	kinds, owners = kinds[:taken], owners[:taken]
 	tag, err := tx.Exec(ctx, `
 		delete from public.meaning_vectors v
 		 using unnest($1::text[], $2::text[]) as b(kind, owner_id)

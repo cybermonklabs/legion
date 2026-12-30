@@ -165,8 +165,6 @@ func TestKeepWarmWaitsAnIntervalAfterSignInFails(t *testing.T) {
 		close(returned)
 	}()
 	defer func() {
-		// A failing implementation can spin without waiting. Holding a call in flight lets that
-		// implementation reach its context wait too, so a failed assertion leaves no goroutine.
 		primary.activity.begin(nil, "")
 		cancel()
 		testwait.Receive(t, "KeepWarm to return after the failed sign-in", returned)
@@ -207,8 +205,6 @@ func TestKeepWarmStopsWhenSignInEndsItsContext(t *testing.T) {
 		close(returned)
 	}()
 	defer func() {
-		// A failing implementation can spin without waiting. Holding a call in flight lets that
-		// implementation reach its context wait too, so a failed assertion leaves no goroutine.
 		primary.activity.begin(nil, "")
 		cancel()
 		testwait.Receive(t, "KeepWarm's goroutine to end", returned)

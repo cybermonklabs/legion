@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -37,7 +38,19 @@ var listedFencedReads = []string{
 }
 
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
-	blockerMerges := NewStoreWithBlockerMerges(testpg.Project, time.Hour, time.Now)
+	const taskID = "a"
+	const rowID = "f152995c-de90-4632-9abd-93ce64e33c20"
+	worker := claim.Token("legion-test-test-1-implementer")
+	locator := runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("scope-test-pod", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "scope-test", PodUID: "scope-test-pod",
+			Container: runtime.IssuePodContainer, Generation: 1},
+	}
+	launch := store.SavedTaskLaunch{
+		TaskLaunch:      claim.TaskLaunch{Issue: "A-1", Task: taskID, Attempt: rowID, Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: rowID, BindingID: rowID},
+		Claim:           worker, ProcessGeneration: 1, ProcessLocator: &locator,
+	}
 	return map[string]readCall{
 		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
 			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
@@ -48,17 +61,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record FlowIssueFactsTx": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := FlowIssueFactsTx(ctx, tx, testpg.Project, time.Now())
-			return err
-		},
-		"record Postgres.AcceptBlockerMerges": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := blockerMerges.AcceptBlockerMerges(ctx, tx, "A-1", 1, "merge", []string{"A-2"})
-			return err
-		},
-		"record Postgres.PutBlockerMergeReads": func(ctx context.Context, tx pgx.Tx) error {
-			return blockerMerges.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: "A-2", ReadAt: time.Now()}})
-		},
-		"record Postgres.ReconcileProvisionalBlockerMerges": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := blockerMerges.ReconcileProvisionalBlockerMerges(ctx, tx, "A-1", 1, time.Now(), []string{"A-2"}, nil, nil)
 			return err
 		},
 		"record Postgres.RecentClaimIssues": func(ctx context.Context, tx pgx.Tx) error {
@@ -77,19 +79,19 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}
 			return records.BaselineAgentTold(ctx, tx, "A-1", ToldAgent{Name: "agent-a", Session: "session-a"}, "A", time.Now())
 		},
+		"record Postgres.ClaimStopSeen": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ClaimStopSeen(ctx, tx, "A-1", "OTHER-1", 1, time.Now())
+			return err
+		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
 		},
 		"record Postgres.WaitEndCauses": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
+			_, _, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
 				Ref:   StepRef{task: TaskID{issue: "TEST-1", generation: 1, id: "default"}, kind: PlaceStep},
 				Claim: "legion-test-test-1-implementer", Role: "implementer",
 			}})
-			return err
-		},
-		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
 		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
@@ -109,15 +111,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.SessionClaim": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := records.SessionClaim(ctx, tx, "TEST", "session-1")
-			return err
-		},
-		"record Postgres.StatusWriteByID": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.StatusWriteByID(ctx, tx, "00000000-0000-4000-8000-000000000001")
-			return err
-		},
-		"record Postgres.PutStatusWriteAttempt": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.PutStatusWriteAttempt(ctx, tx, StatusWriteID{WriteID: "00000000-0000-4000-8000-000000000001",
-				Issue: "TEST-1", OutboxRow: 1, ReadSeq: 1}, "lease-1")
 			return err
 		},
 		"store PodRecords.ClaimBySession": func(ctx context.Context, tx pgx.Tx) error {
@@ -150,6 +143,37 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.ScanConversations(ctx, []store.AgentConversation{{Session: "session-1", Project: "TEST", Issue: "TEST-1",
 				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
+		},
+		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
+			return st.BindTaskProcessAt(ctx, launch, locator)
+		},
+		"store Store.MarkTaskRecoveryNotice": func(ctx context.Context, _ pgx.Tx) error {
+			replacement := launch
+			replacement.Launch++
+			return st.MarkTaskRecoveryNotice(ctx, replacement, "relaunch:scope-test")
+		},
+		"store Store.RecordObservedTaskExit": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordObservedTaskExit(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
+		},
+		"store Store.RecordTaskScopeEnd": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
+		},
+		"store Store.RecordTaskTake": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordTaskTake(ctx, store.SavedTaskTake{
+				Issue: "A-1", Task: taskID, TeamRun: rowID, RequestID: rowID, ReadinessRevision: 1,
+			}, rowID)
+		},
+		"store Store.RememberOutsideTaskGrants": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RememberOutsideTaskGrants(ctx, []store.OutsideTaskGrant{
+				{Issue: "B-1", Task: taskID, Attempt: rowID, TeamRun: rowID, Team: "A-1"},
+			})
+		},
+		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
+			return err
+		},
+		"record Postgres.RetractCheckResultDefect": func(ctx context.Context, tx pgx.Tx) error {
+			return records.RetractCheckResultDefect(ctx, tx, "A-1", "test-check", rowID, "test-head", time.Now())
 		},
 		"record ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ReadLineFacts(ctx, tx, records, "TEST", nil, nil)
@@ -211,6 +235,8 @@ var silentRefusals = []string{
 	"record Postgres.ClearTreeGeneration",
 	"record Postgres.CloseIntakeGiveUp",
 	"record Postgres.CompleteMergeSnapshot",
+	"record Postgres.CompleteMergeSnapshotFromGitHub",
+	"record Postgres.CompletePullRequestMerge",
 	"record Postgres.ControllerSession",
 	"record Postgres.CorrectIssueRepository",
 	"record Postgres.Declare",
@@ -258,7 +284,6 @@ var silentRefusals = []string{
 	"record Postgres.PutHandover",
 	"record Postgres.PutIssue",
 	"record Postgres.PutMergeSnapshot",
-	"record Postgres.PutReleaseRetry",
 	"record Postgres.PutReviewAssignment",
 	"record Postgres.PutRunWait",
 	"record Postgres.PutStanding",
@@ -287,9 +312,6 @@ var silentRefusals = []string{
 	"store PodRecords.RecordVolumeNotice",
 	"store PodRecords.VolumeNoticeCounts",
 	"store Store.AdvanceControllerPublication",
-	"store Store.ConfirmPodRelease",
-	"store Store.DeclineLeftPodClose",
-	"store Store.DeclinePodReplacement",
 	"store Store.EndPauseStop",
 	"store Store.EndPodHoldStreaks",
 	"store Store.HoldPodReplacement",
@@ -300,23 +322,19 @@ var silentRefusals = []string{
 	"store Store.RecordPodReplacement",
 	"store Store.RecordProjectRelease",
 	"store Store.ReleaseIdleIssue",
-	"store Store.ReleaseIdleIssueTx",
 	"store Store.Resume",
-	"store Store.StartKeptPod",
 	"store Store.StartProjectRelease",
 	"store Store.TakeProject",
-	"store Store.UsePodReleaseConfirmation",
 }
 
 var silentEmpty = []string{
 	"record Postgres.ArchitectEntries",
 	"record Postgres.ArchitectLaunches",
 	"record Postgres.AssignmentsFor",
-	"record Postgres.CheckStatesSeqs",
 	"record Postgres.ClaimKeptDecisions",
 	"record Postgres.ClearWaitShown",
 	"record Postgres.ClearWaitWithdrawals",
-	"record Postgres.ControllerNoticesPending",
+	"record Postgres.DeclaredWaitReleases",
 	"record Postgres.DesignChangesOf",
 	"record Postgres.DesignHistoryUnreadOf",
 	"record Postgres.DispatchChildren",
@@ -333,6 +351,7 @@ var silentEmpty = []string{
 	"record Postgres.PhasesOf",
 	"record Postgres.PlanVersionsInUse",
 	"record Postgres.PlansOf",
+	"record Postgres.ProjectionEntryRuns",
 	"record Postgres.ProjectionPullRequests",
 	"record Postgres.ProjectClaims",
 	"record Postgres.ProveCarriedUnmergedHeads",
@@ -349,10 +368,8 @@ var silentEmpty = []string{
 	"record Postgres.StepRuns",
 	"record Postgres.StoppedStep",
 	"record Postgres.SubmittedReviewOf",
-	"record Postgres.SubmittedReviewsOf",
 	"record Postgres.SweepPassedFailures",
 	"record Postgres.TaskPullRequestRowsOf",
-	"record Postgres.TellArchitectsStalled",
 	"record Postgres.TreeLifecycles",
 	"store PodRecords.ClaimByToken",
 	"store Store.GrantClaim",
@@ -420,6 +437,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	const lanes = 4
 	var reads [lanes]map[string]bool
+	var scoped [lanes]int
 	t.Run("calls", func(t *testing.T) {
 		for lane := range lanes {
 			t.Run(fmt.Sprintf("lane_%d", lane+1), func(t *testing.T) {
@@ -432,6 +450,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 					reading[name] = checkFenceRead(t, st, trace, name, calls[name])
 				}
 				reads[lane] = reading
+				scoped[lane] = trace.Scoped()
 			})
 		}
 	})
@@ -459,6 +478,14 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			fenced++
 		}
 	}
+	statements := 0
+	for _, count := range scoped {
+		statements += count
+	}
+	if statements == 0 {
+		t.Fatal("the SQL tracer saw no statements under a tree scope")
+	}
+	t.Logf("the SQL tracer saw %d statements under a tree scope", statements)
 	t.Logf("called %d functions; %d of them read tree state across the project", count, fenced)
 }
 
@@ -546,6 +573,45 @@ func checkFenceRead(t *testing.T, st *store.Store, trace *sqlcheck.Tracer, name 
 		t.Errorf("%s with nothing taken: %v, want no refusal", name, err)
 	}
 	return fenced
+}
+
+func TestStopClaimUsesTheRecipientsTreeAndRefusesInvalidSourceSequencesBeforeSQL(t *testing.T) {
+	t.Parallel()
+	st, trace, _ := fenceReadCalls(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(t.Context(), fenceSeed)
+		must(t, err)
+	})
+	claim := func(seq int64, claimed *bool) readCall {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			*claimed, err = records.ClaimStopSeen(ctx, tx, "A-1", "OTHER-1", seq, time.Now())
+			return err
+		}
+	}
+	exclusive := treelock.Exclusive()
+	for _, seq := range []int64{0, -1} {
+		var claimed bool
+		sent, err := readUnder(st, trace, &exclusive, claim(seq, &claimed))
+		if sent != 0 || err == nil || claimed {
+			t.Fatalf("claim at %d: %d statements, claimed=%t, err=%v; want a refusal before SQL", seq, sent, claimed, err)
+		}
+	}
+	for _, scope := range []treelock.Scope{exclusive, treelock.ForTrees("A")} {
+		var claimed bool
+		sent, err := readUnder(st, trace, &scope, claim(1, &claimed))
+		if sent != 1 || err != nil || !claimed {
+			t.Fatalf("positive claim under %v: %d statements, claimed=%t, err=%v; want one successful SQL statement", scope, sent, claimed, err)
+		}
+	}
+	other := treelock.ForTrees("B")
+	var claimed bool
+	sent, err := readUnder(st, trace, &other, claim(1, &claimed))
+	if why := fenceVerdict(err, false); why != "" || sent != 1 || claimed {
+		t.Fatalf("claim outside its recipient's tree: %d statements, claimed=%t, err=%v; want the table's fence refusal: %s", sent, claimed, err, why)
+	}
+	t.Log("positive sequence: one statement under Exclusive and its recipient's tree; another tree refused it. Zero and negative sequences sent no SQL.")
 }
 
 func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, read readCall) (sent int, err error) {

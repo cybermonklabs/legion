@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMeaningVectorProjectRecreateAfterReset(t *testing.T) {
@@ -91,16 +93,70 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	if after != "meaning_vectors_p_mvmove" || count != 2 {
 		t.Fatalf("after maintenance partition=%s rows=%d", after, count)
 	}
-	// The move keeps a window's repeat mark, so its bits stay null and its graph leaves it out.
 	var repeat, bits bool
 	if err := db.Pool.QueryRow(ctx, `select text_repeat, document_bits is not null from meaning_vectors_p_mvmove where kind = 'document_block'`).Scan(&repeat, &bits); err != nil || !repeat || bits {
 		t.Fatalf("the moved repeat holds text_repeat %t and bits %t (%v), want the mark and no bits", repeat, bits, err)
 	}
-	var cleanupDisabled bool
-	if err := db.Pool.QueryRow(ctx, `select coalesce(reloptions @> array['vacuum_index_cleanup=off'], false)
-		from pg_class where oid='meaning_vectors_p_mvmove'::regclass`).Scan(&cleanupDisabled); err != nil || cleanupDisabled {
-		t.Fatalf("new partition disables index cleanup=%t, error=%v; maintenance owns the setting", cleanupDisabled, err)
+}
+
+// TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum: the partition pass gives a partition
+// that stood before it, the default one among them, and one it makes vacuum_index_cleanup = on,
+// without which a vacuum may leave dead entries in the partition's graphs. A partition another
+// session holds locked waits for the next pass.
+func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openLabelTestStore(t)
+	cleaned := func() []string {
+		t.Helper()
+		var names []string
+		if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}') from pg_inherits i
+			join pg_class c on c.oid = i.inhrelid
+			where i.inhparent = 'public.meaning_vectors'::regclass and c.reloptions @> array['vacuum_index_cleanup=on']`).Scan(&names); err != nil {
+			t.Fatalf("read the partitions' options: %v", err)
+		}
+		return names
 	}
+	const standing, held, later = "meaning_vectors_default", "meaning_vectors_p_before", "meaning_vectors_p_after"
+	if got := cleaned(); !slices.Equal(got, []string{standing}) {
+		t.Fatalf("a fresh database's partitions %q clean their graphs, want its one partition %s, so that a first boot alters none", got, standing)
+	}
+	for _, partition := range cleaned() {
+		execFixture(t, ctx, db, "take the option off a partition", `alter table public.`+partition+` reset (vacuum_index_cleanup)`)
+	}
+	execFixture(t, ctx, db, "make a partition of the release before", `create table public.`+held+`
+		partition of public.meaning_vectors for values in ('BEFORE')`)
+	execFixture(t, ctx, db, "make a later project", `insert into projects (key, name, default_assignee) values ('AFTER', 'After', 'alice')`)
+	if got := cleaned(); len(got) != 0 {
+		t.Fatalf("control: before the pass %q clean their graphs, want none", got)
+	}
+
+	vacuum, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = vacuum.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := vacuum.Exec(ctx, `lock table public.`+held+` in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(when string, want ...string) {
+		t.Helper()
+		if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("run the partition pass %s: %v", when, err)
+		}
+		got := cleaned()
+		for _, partition := range []string{standing, held, later} {
+			if slices.Contains(got, partition) != slices.Contains(want, partition) {
+				t.Errorf("%s the pass left %q cleaning their graphs in each vacuum, want %q of the three", when, got, want)
+				return
+			}
+		}
+	}
+	pass("while a vacuum's lock holds one partition", standing, later)
+	if err := vacuum.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pass("once the lock is free", standing, held, later)
 }
 
 func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {

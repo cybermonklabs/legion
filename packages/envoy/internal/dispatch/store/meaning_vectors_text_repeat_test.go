@@ -12,21 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// textRepeatDocument and textRepeatOtherDocument are documents of LABL, and textRepeatComment a
-// comment on LABL-1, whose ids sort apart, so an owner range takes one document and not the other.
 const (
 	textRepeatDocument      = "d0000000-0000-4000-8000-000000000001"
 	textRepeatOtherDocument = "e0000000-0000-4000-8000-000000000001"
 	textRepeatComment       = "c0000000-0000-4000-8000-000000000001"
 )
 
-// signedVector is a vector(1536) whose value i, counted from 1, is positive where i % 3 = 1 or
-// i > 1,024: its first 1,024 values quantize to signedVectorBits.
 const signedVector = `(select array_agg(case when g % 3 = 1 or g > 1024 then 0.5 else -0.25 end order by g)
 	from generate_series(1, 1536) g)::real[]`
 
-// signedVectorBits is binary_quantize of signedVector's first 1,024 values: a 1 where the value is
-// positive.
 var signedVectorBits = func() string {
 	var bits strings.Builder
 	for i := 1; i <= 1024; i++ {
@@ -115,7 +109,6 @@ func TestTheBitsColumnsHoldTheQuantizedPrefixOfTheirOwnKindAlone(t *testing.T) {
 	check("unmarked", false)
 }
 
-// repeatQueue is each (project, kind, owner) meaning_vectors_repeat_queue holds, in text order.
 func repeatQueue(t *testing.T, ctx context.Context, db *Store) []string {
 	t.Helper()
 	rows, err := db.Pool.Query(ctx, `select coalesce(project_key, '-') || ' ' || kind || ' ' || owner_id from meaning_vectors_repeat_queue order by 1`)
@@ -178,10 +171,6 @@ func TestEachWriteThatCanMakeAWindowARepeatQueuesItsOwner(t *testing.T) {
 	}
 }
 
-// textRepeatFixture seeds LABL with two documents and a comment whose windows the sync copies into
-// LABL's partition. Of textRepeatDocument's windows, b2 repeats b1's current text, b3 holds other
-// text, and b4 holds b1's text but its vector is of an older text, so it is not current;
-// textRepeatOtherDocument's b1 and b2 repeat each other, and so do the comment's b1 and b2.
 func textRepeatFixture(t *testing.T) *Store {
 	t.Helper()
 	db := openLabelTestStore(t)
@@ -210,7 +199,6 @@ func textRepeatFixture(t *testing.T) *Store {
 	return db
 }
 
-// repeats is each LABL copy marked text_repeat, by its id.
 func repeats(t *testing.T, ctx context.Context, db *Store) []string {
 	t.Helper()
 	rows, err := db.Pool.Query(ctx, `select id from meaning_vectors where project_key = 'LABL' and text_repeat order by id`)
@@ -266,8 +254,8 @@ func TestSetRepeatsMarksEachWindowThatRepeatsAnEarlierCurrentWindowOfItsOwner(t 
 // short transaction of its own: it marks the owner's repeats and deletes the queue rows it read.
 // Before that build it takes none of the partition's owners, whose marks the build's bulk statement
 // sets. An owner whose key a writer holds stays queued for a later pass, as the fill leaves such an
-// owner. The backlog gauge names what the process's last pass left owed, and nothing before its
-// first pass.
+// owner. The backlog gauge counts every row that waits after the process's last pass, the rows that
+// wait for the first graph build among them, and answers nothing before its first pass.
 func TestTheRepeatPassMarksEachQueuedOwnerAndLeavesABusyOneQueued(t *testing.T) {
 	t.Parallel()
 	db := textRepeatFixture(t)
@@ -302,7 +290,11 @@ func TestTheRepeatPassMarksEachQueuedOwnerAndLeavesABusyOneQueued(t *testing.T) 
 	if owners, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil || owners != 0 || len(repeats(t, ctx, db)) != 0 {
 		t.Fatalf("the pass before LABL's first graph build marked %d owners (%v) and the copies %q, want none", owners, err, repeats(t, ctx, db))
 	}
-	backlog("before LABL's first graph build", "0")
+	waiting := len(repeatQueue(t, ctx, db))
+	if waiting == 0 {
+		t.Fatal("control: no row waits for LABL's first graph build")
+	}
+	backlog("before LABL's first graph build", fmt.Sprint(waiting))
 	execFixture(t, ctx, db, "build LABL's document graph", `create index `+MeaningGraphName("meaning_vectors_p_labl", "document")+
 		` on public.meaning_vectors_p_labl using hnsw (document_bits bit_hamming_ops) with (m = 16, ef_construction = 64)`)
 	writer, err := db.Pool.Begin(ctx)
@@ -338,4 +330,119 @@ func TestTheRepeatPassMarksEachQueuedOwnerAndLeavesABusyOneQueued(t *testing.T) 
 		t.Errorf("once the writer ended the marked copies are %q and the comment has %d queue rows, want the three b2 and none", got, queued(textRepeatComment))
 	}
 	backlog("after the queue emptied", "0")
+}
+
+// The repeat pass goes on past an owner whose marking fails, as the owner repair does: the owner
+// first in the queue is refused every mark (a trigger raises P0001), and one pass still marks the
+// two behind it, keeps the first queued and warns of it by its id. The control drops the trigger:
+// the next pass marks the first owner too.
+func TestAnOwnerWhoseMarkingKeepsFailingHoldsNoOwnerBehindIt(t *testing.T) {
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "build LABL's document graph", `create index `+MeaningGraphName("meaning_vectors_p_labl", "document")+
+		` on public.meaning_vectors_p_labl using hnsw (document_bits bit_hamming_ops) with (m = 16, ef_construction = 64)`)
+	var failing string
+	if err := db.Pool.QueryRow(ctx, `select owner_id from meaning_vectors_repeat_queue order by id limit 1`).Scan(&failing); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "refuse the first owner's marks", `create function refuse_repeat_mark() returns trigger language plpgsql as $$
+		begin
+		  if new.owner_id = '`+failing+`' then raise exception 'the mark is refused'; end if;
+		  return new;
+		end $$;
+		create trigger refuse_repeat_mark before update of text_repeat on meaning_vectors for each row execute function refuse_repeat_mark()`)
+	queued := func() (owners []string) {
+		t.Helper()
+		if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(distinct owner_id), '{}') from meaning_vectors_repeat_queue`).Scan(&owners); err != nil {
+			t.Fatal(err)
+		}
+		return owners
+	}
+	logs := captureLogs(t)
+	if owners, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil || owners != 2 {
+		t.Errorf("the pass whose first owner is refused marked %d owners (%v), want the two behind it", owners, err)
+	}
+	if got, marks := queued(), repeats(t, ctx, db); len(got) != 1 || got[0] != failing || len(marks) != 2 {
+		t.Errorf("after the pass the queue names %q and the marked copies are %q, want %q alone queued and two marks", got, marks, failing)
+	}
+	if logged := logs.String(); !strings.Contains(logged, meaningVectorRepeatFailedLine) || !strings.Contains(logged, "owner="+failing) {
+		t.Errorf("the pass logged %q, want a warning that names %s", logged, failing)
+	}
+	execFixture(t, ctx, db, "stop refusing the marks", `drop trigger refuse_repeat_mark on meaning_vectors; drop function refuse_repeat_mark()`)
+	if owners, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil || owners != 1 || len(queued()) != 0 || len(repeats(t, ctx, db)) != 3 {
+		t.Fatalf("control: once no mark was refused the pass marked %d owners (%v), the queue names %q and the marked copies are %q; want the first owner marked", owners, err, queued(), repeats(t, ctx, db))
+	}
+}
+
+// The marking before a partition's first graph build waits for no writer of an owner. Beside a
+// writer that has deleted one document's copies and not committed, it marks every other owner's
+// repeats and queues that document, which the queue did not name, so the repeat pass marks it once
+// the writer gives up.
+func TestTheFirstMarkingLeavesAnOwnerAWriterHoldsToTheRepeatPass(t *testing.T) {
+	t.Parallel()
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "empty the queue, as it is of copies older than the queue", `delete from meaning_vectors_repeat_queue`)
+	writer, err := connectForTest(t, ctx, db).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(ctx, `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1`, textRepeatDocument); err != nil {
+		t.Fatalf("delete the document's windows: %v", err)
+	}
+	marking := connectForTest(t, ctx, db)
+	marked := make(chan error, 1)
+	go func() { marked <- markPartitionRepeats(ctx, marking, "meaning_vectors_p_labl") }()
+	err, answered := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), marking.PgConn().PID(), marked)
+	if !answered {
+		if err := writer.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("the marking waited for the document's writer, then answered %v; want it to pass the document over", testwait.Receive(t, "the marking", marked))
+	}
+	if err != nil {
+		t.Fatalf("mark LABL's repeats beside the writer: %v", err)
+	}
+	if got := repeats(t, ctx, db); strings.Join(got, " ") != "comment/"+textRepeatComment+"#b2 "+textRepeatOtherDocument+"#b2" {
+		t.Errorf("beside the document's writer the marked copies are %q, want the comment's and the other document's b2", got)
+	}
+	if got := repeatQueue(t, ctx, db); strings.Join(got, "; ") != "LABL document_block "+textRepeatDocument {
+		t.Errorf("after the marking the queue names %q, want the held document once", got)
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "build LABL's document graph", `create index `+MeaningGraphName("meaning_vectors_p_labl", "document")+
+		` on public.meaning_vectors_p_labl using hnsw (document_bits bit_hamming_ops) with (m = 16, ef_construction = 64)`)
+	if owners, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil || owners != 1 {
+		t.Fatalf("the repeat pass once the writer gave up marked %d owners (%v), want the document", owners, err)
+	}
+	if got, left := repeats(t, ctx, db), repeatQueue(t, ctx, db); len(got) != 3 || len(left) != 0 {
+		t.Errorf("after the repeat pass the marked copies are %q and the queue names %q, want the three b2 and nothing", got, left)
+	}
+}
+
+// The marking runs a range of owners again where PostgreSQL ends it to break a deadlock (40P01).
+// A trigger raises that state at the first mark alone: a sequence keeps its count over a rollback.
+func TestTheFirstMarkingRunsARangeAgainAfterADeadlock(t *testing.T) {
+	t.Parallel()
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "end the first mark with a deadlock", `create sequence repeat_marks;
+		create function deadlock_first_mark() returns trigger language plpgsql as $$
+		begin
+		  if nextval('repeat_marks') = 1 then raise exception 'deadlock detected' using errcode = '40P01'; end if;
+		  return new;
+		end $$;
+		create trigger deadlock_first_mark before update of text_repeat on meaning_vectors for each row execute function deadlock_first_mark()`)
+	if err := markPartitionRepeats(ctx, connectForTest(t, ctx, db), "meaning_vectors_p_labl"); err != nil {
+		t.Fatalf("mark LABL's repeats: %v", err)
+	}
+	if got := repeats(t, ctx, db); len(got) != 3 {
+		t.Errorf("the marked copies are %q, want the three b2", got)
+	}
+	var marks int
+	if err := db.Pool.QueryRow(ctx, `select last_value from repeat_marks`).Scan(&marks); err != nil || marks != 4 {
+		t.Errorf("control: the trigger ran %d times (%v), want once for the ended mark and three times after it", marks, err)
+	}
 }

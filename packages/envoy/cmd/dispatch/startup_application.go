@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"os"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -39,8 +38,8 @@ func (startup *startupState) buildAppContext() bool {
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
-	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
+	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)
 	}
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
@@ -66,12 +65,13 @@ func (startup *startupState) buildAppContext() bool {
 		}
 		if err != nil {
 			slog.Error("dispatch: run the parent status repair", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
+		releaseEnv.Events = startup.broker
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 	startup.appCtx = appCtx

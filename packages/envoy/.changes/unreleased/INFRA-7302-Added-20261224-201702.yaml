@@ -7,12 +7,15 @@ body: |-
   `dispatch: committed a searchable write` with `kind`, `id` and `committed_at` (RFC 3339 with
   nanoseconds, UTC) for each item a transaction of its own queued on `search_items_queue`, once its
   commit has returned, and the search items worker logs `dispatch: the keyword index took a write`
-  with the same attributes for each item its batch applied, once the batch's commit has returned.
-  An item's first taken line at or after a write's committed line, less that line, is how long the
-  index took to answer the write. Migration `20261224201702` adds a deferred constraint trigger on
-  `search_items_queue` that sends a notice at the commit for each queued row still held, only to a
-  session that set `dispatch.search_write_stamps`, which the store's pools set at connect; the
-  notices come with the commit's own statement, so a write sends no statement more.
+  with the same attributes and `read_at`, the moment before its batch read its first item's text,
+  for each item the batch applied, once the batch's commit has returned. A write pairs with the
+  first taken line of its item whose `read_at` is after the write's `committed_at`, and where there
+  is none, with the last whose `committed_at` is; that line's `committed_at` less the write's is
+  how long the index took to answer the write. Migration `20261224201702` adds a deferred
+  constraint trigger on `search_items_queue` that sends a notice at the commit for each queued row
+  still held, only to a session that set `dispatch.search_write_stamps`, which the store's pools
+  set at connect; the notices come with the commit's own statement, so a write sends no statement
+  more.
 time: 2026-12-24T20:17:02Z
 custom:
   Issue: INFRA-7302

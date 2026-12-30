@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -18,13 +19,13 @@ func (route MountedRoute) TestHook() bool {
 }
 
 var testHookMounts = sync.OnceValue(func() map[MountedRoute]bool {
-	served := &server{deps: Deps{TestHooksEnabled: true}}
+	served := &server{Server: &core.Server{Deps: core.Deps{TestHooksEnabled: true}}}
 	out := map[MountedRoute]bool{}
-	for _, declaration := range routeRegistry {
-		if !declaration.TestHook {
+	for _, declaration := range served.Registries().SortedDeclarations() {
+		if !declaration.Decl.TestHook {
 			continue
 		}
-		for _, route := range testHookRoutes(served, declaration) {
+		for _, route := range testHookRoutes(served, declaration.Decl) {
 			out[MountedRoute{Method: route.Method, Pattern: route.Pattern}] = true
 		}
 	}
@@ -33,7 +34,7 @@ var testHookMounts = sync.OnceValue(func() map[MountedRoute]bool {
 
 func DeclaredRoutes() []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{Server: &core.Server{Deps: core.Deps{TestHooksEnabled: true}}}).routes() {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,7 +86,12 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	readyMeaningFill(t, ctx, s)
-	builds, _, err := s.awaitedMeaningGraphs(ctx)
+	reading, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builds, _, err := awaitedMeaningGraphs(ctx, reading.Conn())
+	reading.Release()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,8 +111,6 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 	}
 	execFixture(t, ctx, s, "set the graphs' shared memory budget", `insert into graph_build_budget values ($1)`, budget.MemoryBytes)
 
-	// One build waits for an old snapshot while another keeps its CPU claim, so the next phase
-	// timer confirms that the scheduler has reconsidered the first build without freeing its memory.
 	snapshot, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +127,8 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 	if _, err := writer.Exec(ctx, `lock table `+pgx.Identifier{"public", partitions[1]}.Sanitize()+` in row exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	fake := FakeClockForTest(s)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	s.locking.Clock = fake
 	type result struct {
 		built []string
 		err   error
@@ -151,9 +157,6 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 	fake.AwaitArmedAt(t, "the scheduler's first phase reading", phaseRead)
 	fake.Set(phaseRead)
 	fake.AwaitArmedAt(t, "the scheduler to finish its phase reading and reconsider pending graphs", phaseRead.Add(graphPhaseRead))
-	// A launched build takes MeaningGraphBuildsKey before its goroutine sends CREATE INDEX. Leave
-	// the snapshot held until each such goroutine has reached the trigger or ended.
-	// The pass's coordinator shares the builds' application name but never takes that key.
 	testwait.Until(t, "every launched graph build to enter its command or end", func() (bool, bool) {
 		var entered bool
 		if err := s.Pool.QueryRow(ctx, `select not exists (

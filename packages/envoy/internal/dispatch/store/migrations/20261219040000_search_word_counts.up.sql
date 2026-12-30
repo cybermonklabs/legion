@@ -6,7 +6,7 @@
 -- near-copy gate call, weighs each word of a text by how many of the project's items hold it. A
 -- count over a project's rows costs a pass over them for every pick, which a large project's gate
 -- cannot afford inside its bound, and Postgres keeps no count of rows that hold a word. So each
--- statement that writes search_items keeps the counts in its own transaction, and a pick reads them
+-- statement that writes search_items keeps the counts in its own transaction, for a pick to read
 -- with the changes the worker has not taken yet.
 --
 -- The tables:
@@ -17,7 +17,8 @@
 --   - search_word_projects: per project, how many of its rows hold at least one word (items), and
 --     whether it is on the list the walk has not filled yet (listed), with the last key of
 --     search_items the walk has counted for it (cursor_kind, cursor_id: the primary key (kind, id),
---     null for the start of the table). A project with no row is off the list with no item.
+--     both '' for the start of the table, since no row has an empty kind). A project with no row is
+--     off the list with no item.
 --     relists is how many times a statement found the project's counts wrong and listed it again
 --     ("A count wrong", below), and relisted_word the count it found wrong the last time: a word,
 --     or '' for the item count. A recount by hand changes neither, so the two say how often, and
@@ -113,8 +114,8 @@ create table public.search_word_projects (
   -- squawk-ignore prefer-bigint-over-int
   items integer not null default 0 check (items >= 0),
   listed boolean not null default false,
-  cursor_kind text,
-  cursor_id text,
+  cursor_kind text not null default '',
+  cursor_id text not null default '',
   -- A count of the times a statement listed the project again, far fewer than 2^31.
   -- squawk-ignore prefer-bigint-over-int
   relists integer not null default 0,
@@ -128,7 +129,7 @@ create table public.search_word_projects (
 create function public.search_word_counts_hold(p_listed boolean, p_cursor_kind text, p_cursor_id text, p_kind text, p_id text)
 returns boolean
 language sql immutable parallel safe as $$
-  select p_listed is not true or (p_cursor_kind is not null and (p_kind, p_id) <= (p_cursor_kind, p_cursor_id))
+  select p_listed is not true or (p_kind, p_id) <= (p_cursor_kind, p_cursor_id)
 $$;
 
 -- Adds rows to the counts: each row's project, stored vector and sign (1 for a row counted in, -1
@@ -197,12 +198,12 @@ begin
     end loop;
   end if;
   if pg_catalog.cardinality(v_wrong) > 0 then
-    insert into public.search_word_projects (project_key, items, listed, cursor_kind, cursor_id, relists, relisted_word)
-    select k.project_key, 0, true, null, null, 1, k.word
+    insert into public.search_word_projects (project_key, items, listed, relists, relisted_word)
+    select k.project_key, 0, true, 1, k.word
       from rows from (pg_catalog.unnest(v_wrong), pg_catalog.unnest(v_wrong_words)) as k (project_key, word)
      order by k.project_key
     on conflict (project_key) do update
-       set items = 0, listed = true, cursor_kind = null, cursor_id = null,
+       set items = 0, listed = true, cursor_kind = '', cursor_id = '',
            relists = search_word_projects.relists + 1, relisted_word = excluded.relisted_word;
     delete from public.search_word_counts where project_key = any (v_wrong);
   end if;

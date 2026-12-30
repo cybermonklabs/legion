@@ -289,20 +289,22 @@ ci_lane_streams() {
 }
 
 ci_backfill_pod_start() {
-  local name=$1 pod=$2 pods spec deadline found
+  local name=$1 pod=$2 pods spec deadline found billing_key
   copy_is_ours "the pod $CI_BACKFILL_POD" ||
     die "replay-mix $name: the CI lane's step stopped the run before load: the lock does not give this run the pod $CI_BACKFILL_POD (above)"
   kube_for 360 delete pod "$CI_BACKFILL_POD" --ignore-not-found --wait=true --timeout=300s >/dev/null ||
     die "replay-mix $name: the CI lane's step stopped the run before load: deleting a pod $CI_BACKFILL_POD left by an earlier step failed"
   pods=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json) ||
     die "replay-mix $name: the CI lane's step stopped the run before load: listing the Dispatch pods failed"
-  # shellcheck disable=SC2016 # $p, $name, $image, $rl, $run, $role, $res and $s are jq's variables
+  billing_key=$(run_billing_label_key) ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: reading the run's billing label key failed (above)"
+  # shellcheck disable=SC2016 # $p, $name, $image, $rl, $run, $role, $billing_key, $res and $s are jq's variables
   spec=$(jq -ce --arg p "$pod" --arg name "$CI_BACKFILL_POD" --arg image "$CI_BACKFILL_IMAGE" --arg rl "$RUN_LABEL" --arg run "$RUN" \
-    --arg role "$ROLE_LABEL" --argjson res "$CI_BACKFILL_POD_RESOURCES" '
+    --arg role "$ROLE_LABEL" --arg billing_key "$billing_key" --argjson res "$CI_BACKFILL_POD_RESOURCES" '
     [.items[] | select(.metadata.name == $p)][0] as $d | $d.spec as $s
     | {apiVersion: "v1", kind: "Pod",
         metadata: {name: $name,
-          labels: (($d.metadata.labels // {}) | with_entries(select(.key == "app.kubernetes.io/part-of" or .key == "theorem.dev/omp-session"))
+          labels: (($d.metadata.labels // {}) | with_entries(select(.key == "app.kubernetes.io/part-of" or ($billing_key != "" and .key == $billing_key)))
             + {($rl): $run, ($role): $name}),
           annotations: {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}},
         spec: ({restartPolicy: "Never", terminationGracePeriodSeconds: 5,

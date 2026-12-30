@@ -21,8 +21,15 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 		if len(sandboxes) == 0 {
 			return nil
 		}
+		retained := 0
 		for _, object := range sandboxes {
-			err := r.deleteSandbox(ctx, object)
+			kept, err := r.cleanupTreeSandbox(ctx, tree, object)
+			if err == nil {
+				if kept {
+					retained++
+				}
+				continue
+			}
 			if fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
 				select {
 				case <-ctx.Done():
@@ -31,11 +38,47 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 				}
 				break
 			}
-			if err != nil {
-				return err
-			}
+			return err
+		}
+		if retained == len(sandboxes) {
+			return nil
 		}
 	}
+}
+
+func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *unstructured.Unstructured) (bool, error) {
+	if !storedOwnsScopedVolume(object) {
+		return false, r.deleteSandbox(ctx, object)
+	}
+	release, err := r.lockPod(ctx, object.GetName())
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
+	s, err := decodeSandbox(object)
+	if err != nil {
+		return false, err
+	}
+	issue, provisioned := provisionedIssue(s.Spec.PodTemplate.Spec)
+	if !provisioned {
+		issue = s.Labels[labelIssue]
+	}
+	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	if err != nil {
+		return false, err
+	}
+	if kept, err := r.liveOtherSandboxHome(ctx, tree, home); err != nil || kept {
+		return kept, err
+	}
+	return false, r.deleteSandbox(ctx, object)
+}
+
+func (r *Runtime) liveOtherSandboxHome(ctx context.Context, tree, home string) (bool, error) {
+	if home == "" || home == tree {
+		return false, nil
+	}
+	return r.store.TreeLive(ctx, r.project, home)
 }
 
 func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructured.Unstructured, error) {

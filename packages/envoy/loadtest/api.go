@@ -23,6 +23,7 @@ type api struct {
 	base        string
 	token       string
 	client      *http.Client
+	forms       *http.Client
 	conditional conditionalReads
 	journal     *writeJournal
 }
@@ -48,10 +49,30 @@ func keepingTransport(maxIdle int) *http.Transport {
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
+	forms := tr.Clone()
+	forms.DisableCompression = true
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second},
+		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
+}
+
+func noRedirectClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: refuseRedirect}
+}
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func redactToken(err error, token string) error {
+	if err != nil && token != "" {
+		if message := err.Error(); strings.Contains(message, token) {
+			return errors.New(strings.ReplaceAll(message, token, "[redacted]"))
+		}
+	}
+	return err
 }
 
 type who struct {
 	person string
+	token  string
 }
 
 type callResult struct {
@@ -69,6 +90,9 @@ type callResult struct {
 	conn              connInfo
 	err               error
 	connFailure       string
+	cut               bool
+	bytes             int64
+	whole             *wholeRead
 }
 
 type connInfo struct {
@@ -243,6 +267,8 @@ type sendOptions struct {
 	userAgent   string
 	anonymous   bool
 	credential  *callerCredential
+	trees       bool
+	form        *encodedForm
 }
 
 func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
@@ -283,13 +309,13 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		return res
 	}
 	req.Header.Set("Accept", "application/json")
-	routeCostTagReferences(req)
 	if opts.ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", opts.ifNoneMatch)
 	}
 	if opts.userAgent != "" {
 		req.Header.Set("User-Agent", opts.userAgent)
 	}
+	routeCostTagReferences(req)
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -305,14 +331,25 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 			res.end, res.err = time.Now().UnixNano(), err
 			return res
 		}
+	case w.token != "":
+		req.Header.Set("Authorization", "Bearer "+w.token)
 	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	if key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
+	if opts.trees {
+		req.Header.Set("Dispatch-Trees", "1")
+	}
+	client := a.client
+	if opts.form != nil {
+		client = a.forms
+		opts.form.setHeaders(req.Header)
+	}
 	res.start = time.Now().UnixNano()
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
+
 	if err == nil {
 		res.status = resp.StatusCode
 		if processes := resp.Header.Values("X-Dispatch-Process"); len(processes) == 1 &&
@@ -323,7 +360,16 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		res.body, err = io.ReadAll(resp.Body)
+		switch form := opts.form; {
+		case form != nil && form.whole && resp.StatusCode/100 == 2:
+			res.whole, res.bytes, err = form.readWhole(resp)
+			res.cut = err != nil
+		case form != nil:
+			res.body, res.bytes, err = form.read(resp)
+			res.cut = err != nil
+		default:
+			res.body, err = io.ReadAll(resp.Body)
+		}
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()

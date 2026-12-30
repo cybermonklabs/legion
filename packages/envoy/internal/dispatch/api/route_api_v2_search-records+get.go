@@ -8,19 +8,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	least, fallback, most := searchRecordsList.limits()
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
-		Sight: sightFiltered,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	least, fallback, most := searchRecordsList.Limits()
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/search-records", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightFilteredForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
-			strconv.Itoa(wholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
+			strconv.Itoa(core.WholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
 			"search_id its answer carried, if it answered), searched_at, source, the caller recorded for the search " +
 			"(caller_kind and caller_id; a broker token keeps its writer even when its access line names " +
@@ -35,27 +36,47 @@ var _ = declareRow(func(s *server) routeRow {
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
 			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
-			"mark its answer carried: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial; " +
-			"null where it answered no page or carried none. degraded_cause is the mark's cause: beside meaning_partial, graph_missing, " +
-			"graph_cold, reach_failed, graph_held or filter_budget, the first in that order where its meaning half " +
-			"met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
+			"mark of the page it found: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial, kept where a " +
+			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
+			"beside meaning_partial, graph_missing, graph_cold, reach_failed, graph_held or filter_budget, the first in that order " +
+			"where its meaning half met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
+			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
-			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
+			strconv.Itoa(core.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
-			"kind is missing; absent where the read failed before it " +
-			"chose one, and in a record an older build stored); the embed step holds calls besides (each HTTP " +
-			"call its query embedding sent to the model service, in the order they began, as deployment, us, " +
-			"outcome, taken, idle_us, and headers and other_headers where an answer came; absent for an " +
-			"embedder other than Azure's and in a record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
+			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
+			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
+			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
+			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
+			"model service, in the order they began, as deployment, us, outcome, taken, idle_us, and headers " +
+			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
+			"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
-			strconv.Itoa(searchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
+			strconv.Itoa(core.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
 			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
 			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
-			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live); total_us, " +
+			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live). " +
+			"Each search also holds statement_count (its separate capped keyword count at the present), " +
+			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
+			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
+			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
+			"and by counted codes included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
+			"These times use us, microseconds. Both slowest steps always appear for a joined queue, zero where none ran, " +
+			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
+			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
+			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
+			"which stays the whole time less bm25_read and embed_wait. Add neither the parts nor the maxima to statement. " +
+			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
+			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
+			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
+			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
+			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
+			"is the sum of the time those that opened were held, which can pass the search's own time. It is there when the search fails " +
+			"too, and names no kind and no project. statement_round_1 leaves out what the helpers do before the join. " +
+			"Completed steps are appended as they end, except embed, whose place is reserved at its start; total_us, " +
 			"embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
@@ -89,16 +110,16 @@ var _ = declareRow(func(s *server) routeRow {
 			" (default " + strconv.Itoa(fallback) + ") and offset; total " +
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +
-			searchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
+			core.SearchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
 			"should end that window at least the search's own time plus that long before now." +
 			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
 			contracts.DispatchAsOfTokenNotServed + ".",
-		Handler:  s.listSearchRecords,
-		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
+		Handler:  (&server{Server: s}).listSearchRecords,
+		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},
 		Query:      searchRecordsQuery{},
-		Shape:      routeShape{Status: http.StatusOK, Response: page[searchRecordRead]{}},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
 		List:       searchRecordsList,
-		Refusals:   listRefusals(positionRefusal, searchRecordsWindowRefusal),
+		Refusals:   core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
 	}
 })

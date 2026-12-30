@@ -68,7 +68,7 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	if err != nil {
 		return nil, err
 	}
-	if err := store.importTree(ctx, root); err != nil {
+	if err := store.readReviewTrees(ctx, []string{root}, true); err != nil {
 		return nil, err
 	}
 	result, err := store.gitOKBounded(ctx, store.own(), "", store.limits.patchBytes, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", root)
@@ -81,11 +81,14 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	return result.stdoutBytes, nil
 }
 
-func (store *reviewObjectStore) importTree(ctx context.Context, root string) error {
-	level, walked := []string{root}, map[string]bool{root: true}
-	for len(level) != 0 {
+func (store *reviewObjectStore) readReviewTrees(ctx context.Context, roots []string, write bool) error {
+	walked := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		walked[root] = true
+	}
+	for level := roots; len(level) != 0; {
 		var next []string
-		if err := store.readEach(ctx, "tree", level, true, func(i int, data []byte) error {
+		if err := store.readEach(ctx, "tree", level, write, func(i int, data []byte) error {
 			entries, err := store.parseTree(level[i], data)
 			for _, entry := range entries {
 				if entry.mode == reviewTreeMode && !walked[entry.oid] {

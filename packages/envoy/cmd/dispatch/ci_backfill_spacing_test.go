@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -24,18 +26,14 @@ func spacedBackfill(t *testing.T, settings map[string]string) (code int, out str
 	return code, out, requests, gaps
 }
 
-func TestTheBackfillRefusesTheSpacingSettingWithoutTheTestHooks(t *testing.T) {
+func TestTheBackfillRefusesASpacingThatIsNoPositiveDuration(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		settings map[string]string
 		want     string
 	}{
-		{"without the hooks", map[string]string{backfillSpacingSetting: "50ms"},
-			"ci-backfill: DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_BACKFILL_SPACING\n"},
-		{"with the hooks off", map[string]string{"DISPATCH_TEST_HOOKS": "0", backfillSpacingSetting: "50ms"},
-			"ci-backfill: DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_BACKFILL_SPACING\n"},
-		{"no positive duration", map[string]string{"DISPATCH_TEST_HOOKS": "1", backfillSpacingSetting: "0s"},
+		{"no positive duration", map[string]string{backfillSpacingSetting: "0s"},
 			"ci-backfill: DISPATCH_TEST_CI_BACKFILL_SPACING=\"0s\" (expected a positive Go duration)\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -54,7 +52,7 @@ func TestTheBackfillRefusesTheSpacingSettingWithoutTheTestHooks(t *testing.T) {
 func TestTheBackfillSpacesEachInstallationsCallsAsTheSpacingSettingSays(t *testing.T) {
 	t.Parallel()
 	const spacing = 50 * time.Millisecond
-	code, out, _, gaps := spacedBackfill(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", backfillSpacingSetting: spacing.String()})
+	code, out, _, gaps := spacedBackfill(t, map[string]string{backfillSpacingSetting: spacing.String()})
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -76,7 +74,6 @@ func TestTheBackfillKeepsOneSecondBetweenCallsWithoutTheSpacingSetting(t *testin
 		settings map[string]string
 	}{
 		{"unset", nil},
-		{"the hooks alone", map[string]string{"DISPATCH_TEST_HOOKS": "1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

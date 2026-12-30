@@ -358,7 +358,7 @@ cmd_recall_prepared() {
       kube create -f - >/dev/null || die "recall: cannot create the contract's source ConfigMap"
     manifest=$(render_manifest "$MANIFESTS/recall-contract.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job" "RECALL_RUN=$run" "RECALL_IMAGE=$image" "RECALL_DEADLINE=$seconds" \
       "RECALL_STAGE=$stage" "RECALL_SOURCE=$source_dir" "RECALL_SOURCE_CONFIGMAP=$source_cm" "RECALL_COPY_WAIT=$RECALL_COPY_WAIT_SECONDS" "RECALL_GOARCH=$goarch" \
-      "OMP_SESSION=$RUN_SESSION") || die "recall: rendering the contract Job failed"
+      "BILLING_LABEL_KEY=$RUN_BILLING_LABEL_KEY" "OMP_SESSION=$RUN_SESSION") || die "recall: rendering the contract Job failed"
     kube create -f - <<<"$manifest" >/dev/null || { kube delete configmap "$source_cm" --ignore-not-found --wait=false >/dev/null 2>&1 || true; die "recall: creating the contract Job failed"; }
     recall_prepared_job_end "$job" contract "$stage" yes "" "$seconds" || die "recall: reading the contract Job failed"
     kube_read logs "job/$job" -c contract >"$dir/contract.log" 2>"$dir/logs.err" || logs=failed
@@ -436,7 +436,7 @@ cmd_recall_prepared() {
       kube create -f - >/dev/null || die "recall: cannot create the source ConfigMap; the evidence claim is retained"
     manifest=$(render_manifest "$MANIFESTS/recall-prepared.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job" "RECALL_RUN=$run" "RECALL_IMAGE=$image" "RECALL_DEADLINE=$((seconds + ready_s))" \
       "RECALL_CONFIGMAP=$cm" "RECALL_SOURCE_CONFIGMAP=$source_cm" "RECALL_CLAIM=$claim" "RECALL_STAGE=$stage" "RECALL_SOURCE=$source_dir" "RECALL_COPY_WAIT=$RECALL_COPY_WAIT_SECONDS" \
-      "DSN_HOST=$address" "DSN_PORT=5432" "DSN_LOGIN_SECRET=$secret" "OMP_SESSION=$RUN_SESSION") || die "recall: rendering the prepared Job failed; the evidence claim is retained"
+      "DSN_HOST=$address" "DSN_PORT=5432" "DSN_LOGIN_SECRET=$secret" "BILLING_LABEL_KEY=$RUN_BILLING_LABEL_KEY" "OMP_SESSION=$RUN_SESSION") || die "recall: rendering the prepared Job failed; the evidence claim is retained"
     kube create -f - <<<"$manifest" >/dev/null || die "recall: creating the prepared Job failed; the evidence claim is retained"
     note "recall: running the prepared check ($version, files $file_version, binary $binary_sha, commit $head) on $instance in the Job $job; its private evidence is the claim $claim"
   fi

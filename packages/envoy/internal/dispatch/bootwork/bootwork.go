@@ -1,7 +1,6 @@
 // Package bootwork answers whether a Dispatch server's boot work is settled: which boot fill,
-// queue or debt the server still owes on its database, by name. Two callers wait on it before
-// they measure a database: the HNSW freeze proof's barrier (hnswfreeze/freezetest's Warm) and the
-// load test's seed-finish (loadtest/seedfinish.go). Its inventory test reads each call of
+// queue or debt the server still owes on its database, by name. The load test's seed-finish
+// (loadtest/seedfinish.go) waits on it before it measures a database. Its inventory test reads each call of
 // cmd/dispatch's boot that writes the database or reaches the API's fill loops, each leased fill
 // the API runs and each fill, queue or debt table the migrations make, and fails by name on one
 // that no Work reads and no reason leaves out, and by file and line on a function value it cannot
@@ -17,8 +16,6 @@ import (
 	"fmt"
 	"math/bits"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,24 +54,19 @@ func (d Debt) String() string {
 // Works is every boot fill, queue and debt the server owes after it boots, in the order a caller
 // that waits on each in turn waits: the fills before the queues and debts their rows feed.
 var Works = []Work{
-	fill("document_search_backfill", "the document_search fill of the documents stored before its trigger", store.DocumentSearchFillDone),
-	emptied("session_titles_backfill", "the session_titles fill of the events stored before its trigger"),
-	emptied("issue_sessions_fill", "the issue_sessions fill of the events stored before its triggers"),
-	fill("embeddings_project_key_backfill", "the project_key fill of the embeddings stored before the column", store.EmbeddingProjectKeyFillDone),
 	{
 		Name:   "meaning_vectors",
 		What:   "the meaning vector fill, each project's partition and each partition's graph",
 		Needs:  []string{"meaning_vectors_fill", "projects"},
 		Tables: []string{"meaning_vectors_fill"},
 		count: func(ctx context.Context, q store.Queryer) (int64, error) {
-			settled, err := store.MeaningVectorWorkSettled(ctx, q)
+			settled, err := store.ReadMeaningVectorWorkSettled(ctx, q)
 			if errors.Is(err, store.ErrMeaningVectorsFillProgressGone) {
 				return 1, nil
 			}
 			return owedUnless(settled), err
 		},
 	},
-	fill("search_items_fill", "the search_items fill of the items stored before its triggers", store.SearchItemsFillDone),
 	{
 		Name:   "search_items_bm25_terms_fill",
 		What:   "the BM25 counts fill of the long items stored before its triggers",
@@ -90,16 +82,12 @@ var Works = []Work{
 		count: rowCount(`select count(*) from (select from public.events where id >
 			coalesce((select event_id from public.search_text_versions_fill where id = 1), 0) limit ` + fmt.Sprint(countCap) + `) owed`),
 	},
-	fill(store.PriorityMembersFill.Table(), "the priority_members fill of the issues stored before its triggers", store.PriorityMembersFill.Done),
-	fill(store.IssueResolvedFill.Table(), "the issue_resolved fill of the issues stored before its triggers", store.IssueResolvedFill.Done),
-	fill(store.PriorityMembersFieldsFill.Table(), "the fill of the issue fields priority_members stores", store.PriorityMembersFieldsFill.Done),
-	fill(store.PriorityMembersOrderFill.Table(), "the fill of the rank and creation time priority_members stores", store.PriorityMembersOrderFill.Done),
 	{
 		Name:  "search_indexes",
 		What:  "the search indexes on search_items the boot or its background build makes",
 		Needs: []string{"search_items"},
 		count: func(ctx context.Context, q store.Queryer) (int64, error) {
-			missing, err := store.MissingSearchIndexes(ctx, q)
+			missing, err := store.ReadMissingSearchIndexes(ctx, q)
 			return int64(bits.OnesCount32(uint32(missing))), err
 		},
 	},
@@ -120,13 +108,6 @@ var Works = []Work{
 		count: rowCount(`select case when exists (select from public.text_tree_rebuild r where r.done and r.version = (
 			select b.version from public.text_tree_builds b where b.version is not null order by b.last_started desc limit 1))
 			then 0 else 1 end`),
-	},
-	{
-		Name:   "search_coverage_filled",
-		What:   "the search coverage counts' first fill",
-		Needs:  []string{"search_coverage_filled"},
-		Tables: []string{"search_coverage_filled"},
-		count:  rowCount(`select case when exists (select from public.search_coverage_filled where id) then 0 else 1 end`),
 	},
 	queue("search_items_queue", "the search_items writes its triggers queued"),
 	queue("search_coverage_deltas", "the search coverage counts' queued changes"),
@@ -172,22 +153,6 @@ var Works = []Work{
 	queue("doc_settlements_pending", "the documents owed a settlement"),
 	queue("reference_excerpt_owed", "the documents owed their references' excerpts"),
 	queue("meaning_vectors_owner_repairs", "the meaning vector owners queued for a repair"),
-}
-
-func fill(table, what string, done func(context.Context, store.Queryer) (bool, error)) Work {
-	return Work{Name: table, What: what, Needs: []string{table}, Tables: []string{table},
-		count: func(ctx context.Context, q store.Queryer) (int64, error) {
-			settled, err := done(ctx, q)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return 1, nil
-			}
-			return owedUnless(settled), err
-		}}
-}
-
-func emptied(table, what string) Work {
-	return Work{Name: table, What: what, Needs: []string{table}, Tables: []string{table},
-		count: rowCount(`select count(*) from public.` + table)}
 }
 
 func queue(table, what string) Work {
