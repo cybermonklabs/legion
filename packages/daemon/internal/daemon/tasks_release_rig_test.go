@@ -59,7 +59,7 @@ type leftIssueRig struct {
 
 func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
 	t.Helper()
-	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left, (*leftIssueRig).keepPriorImplementation)
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
 	r.boot()
 	return r
 }
