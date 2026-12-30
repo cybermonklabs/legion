@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -842,6 +844,42 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	}
 }
 
+type expiryCopyReadFault struct {
+	KeptLaneReader
+	sequence uint64
+}
+
+func (r *expiryCopyReadFault) ReadStoredMessageAt(ctx context.Context, sequence uint64) (bus.StoredMessage, error) {
+	if r.sequence != 0 && sequence == r.sequence {
+		return bus.StoredMessage{}, context.DeadlineExceeded
+	}
+	return r.KeptLaneReader.ReadStoredMessageAt(ctx, sequence)
+}
+
+func requireExpiryCopyReadError(t *testing.T, records []slog.Record, subject string) {
+	t.Helper()
+	for _, record := range records {
+		if record.Level != slog.LevelError || record.Message != "dispatch outbox: record a kept notice" {
+			continue
+		}
+		var named string
+		var reason error
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "subject":
+				named = attr.Value.String()
+			case "error":
+				reason, _ = attr.Value.Any().(error)
+			}
+			return true
+		})
+		if named == subject && errors.Is(reason, context.DeadlineExceeded) {
+			return
+		}
+	}
+	t.Fatalf("the copy-read failure did not log the subject %q and the read deadline: %+v", subject, records)
+}
+
 // TestAnUnreadableNewestNoticeHoldsBackNoOlderOne stores two expiry notices and damages the newer
 // one's stored bytes on the server's disk (testnats.Server.FlipStored), so the server can load the
 // older one and not the newer. A take must record and acknowledge the older notice and record
@@ -854,8 +892,9 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 // take's failure flag to nothing while the notice is unreadable. The newer notice comes again here
 // because the flip back restarts the server and the durable takes up the position it stored, the
 // older notice's; a later notice delivered while it is unreadable would move that position past it.
+// After the notice is readable again, a timeout reading the copy it names must log the notice's
+// subject and give the notice back. This test captures the default logger.
 func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	server, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
@@ -866,7 +905,10 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	t.Cleanup(func() { bustest.Close(t, client) })
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	lengthenKeptNoticesAckWait(t, rig)
-	outbox := holding(t, rig.deps())
+	deps := rig.deps()
+	reader := &expiryCopyReadFault{KeptLaneReader: deps.KeptLanes}
+	deps.KeptLanes = reader
+	outbox := holding(t, deps)
 	const role, unread = "expiry-older", "expiry-unread"
 	older := expireRoutedCopy(t, rig, outbox, "T-1", role)
 	newer := expireRoutedCopy(t, rig, outbox, "T-2", unread)
@@ -901,8 +943,9 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	if err := readBack(olderNotice); err != nil {
 		t.Fatalf("UNKNOWN: with the newer notice damaged the older one at %d reads back %v, want it whole", olderNotice.Sequence, err)
 	}
-	if err := readBack(notice); err == nil {
-		t.Fatalf("UNKNOWN: the damaged notice at %d reads back whole", notice.Sequence)
+	api := bus.JetStreamAPI{Requests: client.ConnectedConn()}
+	if _, err := bus.ReadSubject(testwait.Context(t), api, topology.KeptNoticesStream, notice.Subject, "outbox_test"); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("UNKNOWN: reading the damaged notice at %d by subject answered %v, want bus.ErrUnreadableSubject", notice.Sequence, err)
 	}
 
 	for take := 1; take <= 2; take++ {
@@ -924,6 +967,24 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	if err := readBack(notice); err != nil {
 		t.Fatalf("UNKNOWN: the notice at %d, whole again, reads back %v", notice.Sequence, err)
 	}
+
+	reader.sequence = newer.sequence
+	answers := watchKeptNoticeAnswers(t, testnats.Connect(t, url))
+	var logged logtest.Recorder
+	restore := logtest.Swap(t, &logged)
+	full, failed := outbox.takeKeptNotices(ctx, unfenced{})
+	restore()
+	reader.sequence = 0
+	if full || !failed {
+		t.Fatalf("the take whose copy read timed out answered full %t, failed %t; want a failed take", full, failed)
+	}
+	requireExpiryCopyReadError(t, logged.Records(), notice.Subject)
+	requireExpiriesRecorded(t, rig, "after the failed copy read", older)
+	acked, givenBack := answers.sentBy(t, client)
+	if len(acked) != 0 || !slices.Equal(givenBack, []uint64{notice.Sequence}) {
+		t.Fatalf("the failed copy read acknowledged %v and gave back %v, want no acknowledgement and %d given back", acked, givenBack, notice.Sequence)
+	}
+	answers.awaitTakenBack(t, givenBack)
 	if full, failed := outbox.takeKeptNotices(ctx, unfenced{}); full || failed {
 		t.Fatalf("the take of the notice that is whole again answered full %t, failed %t; want it to reach the notices' end", full, failed)
 	}
