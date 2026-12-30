@@ -417,7 +417,7 @@ func TestOrdinaryReferencesReadCostsTheSameWithANamedSession(t *testing.T) {
 						request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 					}
 					response := httptest.NewRecorder()
-					rig.Handler.ServeHTTP(response, request)
+					rig.handler.ServeHTTP(response, request)
 					return apitest.WantStatus(t, "read "+target, response, http.StatusOK)
 				}
 				withSession := path + "&session=s-reader"
