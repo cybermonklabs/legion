@@ -3300,7 +3300,7 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 }
 
 func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if string(spec.Role) == "planner" { return runtime.Locator{}, fmt.Errorf("planted: no planner launch") }; if err := m.prepareProcessStart(ctx, &spec); err != nil {
+	if err := m.prepareProcessStart(ctx, &spec); err != nil {
 		return runtime.Locator{}, err
 	}
 	if runtime.Of(spec.Backend) == runtime.BackendCodex {
