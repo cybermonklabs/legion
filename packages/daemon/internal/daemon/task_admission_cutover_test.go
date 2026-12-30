@@ -105,7 +105,11 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 		}
 		return true
 	})
-	r.boot()
+	r.boot(func(o *overrides) {
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			return row.Issue == issue && row.Kind == record.OutboxKindSupervise
+		}
+	})
 	if taskAdmissionSlot(t.Context(), t, r, issue) {
 		t.Fatalf("%s already held a slot before becoming eligible", issue)
 	}
