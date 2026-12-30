@@ -192,7 +192,10 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 		return model.ChildStatusEventPayload{ChildKey: key, From: "todo", To: "done"}
 	}
 	result := func(from string) any {
-		return map[string]any{"result_id": "r-1", "issue": from, "check_issue": rig.issue, "verdict": "pass"}
+		return model.CheckResultEventPayload{ResultID: "r-1", Issue: from, CheckIssue: rig.issue, Verdict: "pass"}
+	}
+	retraction := func(from string) any {
+		return model.CheckResultRetractedEventPayload{ResultID: "r-1", Issue: from, CheckIssue: rig.issue}
 	}
 	for _, row := range []struct {
 		name, eventType, key string
@@ -210,7 +213,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry(false)},
 		{"a result that an issue of another project recorded", "result.recorded", "OTHER-9", result, own,
 			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry(false)},
-		{"a result of another project's issue, retracted", "result.retracted", "OTHER-9", result, own,
+		{"a result of another project's issue, retracted", "result.retracted", "OTHER-9", retraction, own,
 			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry(false)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -224,7 +227,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 	}{
 		{"a child of the own project", contracts.DispatchChildStatus, child("TEST-9")},
 		{"a result that an issue of the own project recorded", "result.recorded", result("TEST-9")},
-		{"a step of the issue itself", "step.recorded", map[string]any{"issue": rig.issue}},
+		{"a step of the issue itself", "step.recorded", model.StepRecordedEventPayload{StepRecord: model.StepRecord{Issue: rig.issue}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id, what := appended(t, core.IssueOwnerForTest(rig.issue), row.eventType, row.payload)

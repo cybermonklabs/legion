@@ -47,7 +47,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		Payload: model.IssueEventPayload{Issue: model.Issue{Project: "TT"}},
 	})
 	project := appendEvent(t, database, broker, model.Event{
-		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: map[string]any{},
+		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{},
 	})
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

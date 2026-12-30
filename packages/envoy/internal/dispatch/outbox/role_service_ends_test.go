@@ -238,7 +238,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 
 		for eventType, payload := range map[string]any{
 			contracts.DispatchChildStatus: model.ChildStatusEventPayload{ChildKey: "KID-7", From: "todo", To: "done"},
-			"result.recorded":             map[string]any{"issue": "KID-7", "check_issue": relayIssue, "verdict": "pass"},
+			"result.recorded":             model.CheckResultEventPayload{Issue: "KID-7", CheckIssue: relayIssue, Verdict: "pass"},
 		} {
 			ofAnother := rig.routed(t, eventType, payload)
 			sent := func() []rolesend.Request { return rig.asked(fmt.Sprint(ofAnother.ID)) }

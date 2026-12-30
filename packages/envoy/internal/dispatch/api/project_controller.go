@@ -16,11 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const projectControllerChanged = "project.controller_changed"
 
 type projectControllerRecord struct {
 	Session       *string    `json:"session"`
@@ -33,12 +31,6 @@ type projectControllerState struct {
 	projectControllerRecord
 	publishedSession       *string
 	publishedStatusSession *string
-}
-
-type projectControllerChange struct {
-	PreviousSession *string   `json:"previous_session"`
-	Session         *string   `json:"session"`
-	WrittenAt       time.Time `json:"written_at"`
 }
 
 func readProjectController(ctx context.Context, q core.Queryer, key string) (projectControllerState, error) {
@@ -180,7 +172,7 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	if !p0Changed {
 		return stored, tx.Commit(ctx)
 	}
-	event, err := s.AppendEvent(ctx, tx, core.ProjectOwner(key).Event(projectControllerChanged, writer.Actor, projectControllerChange{
+	event, err := s.AppendEvent(ctx, tx, model.ProjectControllerChanged.New(model.Event{ProjectKey: &key}, writer.Actor, model.ProjectControllerEventPayload{
 		PreviousSession: before.Session, Session: stored.Session, WrittenAt: *stored.WrittenAt,
 	}))
 	if err != nil {

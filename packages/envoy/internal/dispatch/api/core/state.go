@@ -9,16 +9,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type UserIssueState struct {
-	Pinned      bool     `json:"pinned"`
-	LastReadSeq int      `json:"last_read_seq"`
-	Dismissed   []string `json:"dismissed"`
-	Seq         int64    `json:"seq"`
-}
+// UserIssueState is model.UserIssueState, which user_state.updated carries, under the name the
+// routes that answer it use.
+type UserIssueState = model.UserIssueState
 
 type UserAgentState struct {
 	ClearedBefore *string `json:"cleared_before,omitempty"`

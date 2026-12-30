@@ -442,7 +442,7 @@ func Quiet(e model.Event) bool {
 		update, err := model.IssueUpdated.Payload(e)
 		return err == nil && (resolvedPriorityOnly(update) || rankCaused(update))
 	case "project.updated":
-		return rankOrderOnly(e.Payload)
+		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -456,13 +456,13 @@ func Quiet(e model.Event) bool {
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
-		edit, _ := model.AskEdited.Payload(e)
-		return edit.Quiet
+		edit, err := model.AskEdited.Payload(e)
+		return err == nil && edit.Quiet
 	case "ask.resolved":
-		resolution, _ := model.AskResolved.Payload(e)
-		return resolution.Quiet
+		resolution, err := model.AskResolved.Payload(e)
+		return err == nil && resolution.Quiet
 	case model.CheckStateChangedEventType:
-		if quietCheckState(e.Payload) {
+		if quietCheckState(e) {
 			return true
 		}
 	case "artifact.version":
@@ -496,16 +496,9 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-func quietCheckState(payload any) bool {
-	switch state := payload.(type) {
-	case model.CheckStateChangedEventPayload:
-		return state.Quiet
-	case map[string]any:
-		quiet, _ := state["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
+func quietCheckState(e model.Event) bool {
+	state, err := model.CheckStateChanged.Payload(e)
+	return err == nil && state.Quiet
 }
 
 func resolvedPriorityOnly(update model.IssueEventPayload) bool {
@@ -521,16 +514,16 @@ func rankCaused(update model.IssueEventPayload) bool {
 	return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
 }
 
-func rankOrderOnly(payload any) bool {
-	switch update := payload.(type) {
-	case model.ProjectRankOrderEventPayload:
-		return true
-	case map[string]any:
-		names, _ := update["changed"].([]any)
-		return len(names) == 1 && names[0] == model.ProjectRankOrderField
-	default:
-		return false
+func rankOrderOnly(e model.Event) bool {
+	var changed []string
+	if stored, undecoded := e.Payload.(model.UndecodedEventPayload); undecoded {
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(stored, &members)
+		_ = json.Unmarshal(members["changed"], &changed)
+	} else if update, err := model.ProjectUpdated.Payload(e); err == nil {
+		changed = update.Changed
 	}
+	return len(changed) == 1 && changed[0] == model.ProjectRankOrderField
 }
 
 func resolvedPriorityField(field string) bool {
