@@ -11,6 +11,7 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
+import { disarm, pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -898,7 +899,12 @@ test("while one source refreshes, the other source's Refresh is held: it takes t
     await screen.findByRole("button", { name: "Refreshing acme/infra…" });
     const other = screen.getByRole("button", { name: "Refresh legion/legion" });
     expect(heldNotDisabled(other as HTMLButtonElement, "Refresh legion/legion")).toBe(true);
-    expect(other).toHaveAttribute("aria-busy", "true");
+    expect(other).not.toHaveAttribute("aria-busy");
+    expect(other).toHaveAccessibleDescription("Another source is refreshing.");
+    expect(screen.getByRole("button", { name: "Refreshing acme/infra…" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
 
     act(() => other.focus());
     await user.keyboard("{Enter}");
@@ -1134,6 +1140,35 @@ for (const press of ATTACHMENT_PRESSES) {
 
   test(`${press[0]} that may have been made hands the focus on once the tree read again takes its row`, () =>
     attachmentWriteHandsOn(press, "may have been made"));
+}
+
+for (const [label, view, list] of [
+  ["Save reason", "unassigned", "unassigned-list"],
+  ["Reconsider", "none", "not-architectural-list"],
+] as const) {
+  test(`a press of ${label} arms the hand-off of the focus`, async () => {
+    const user = userEvent.setup();
+    const pane = renderPane(fixture(), `?view=${view}`);
+    const answer = Promise.withResolvers<never>();
+    pane.patchIssue.mockReturnValue(answer.promise);
+    try {
+      const rows = within(await screen.findByTestId(list));
+      if (label === "Save reason") {
+        await user.click(rows.getByRole("button", { name: "Not architectural…" }));
+        await user.type(
+          rows.getByRole("textbox", { name: "Why CORE-7 is not architectural" }),
+          "Not code"
+        );
+      }
+      const button = rows.getByRole("button", { name: label });
+      expect(await pressArms(() => user.click(button))).toBe(true);
+      expect(pane.patchIssue).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
+      disarm();
+      pane.restore();
+    }
+  });
 }
 
 test("while a reason is saved, Save reason and Not architectural… are held: a press of either sends nothing more and leaves the form open", async () => {

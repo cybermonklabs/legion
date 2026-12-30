@@ -25,7 +25,8 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -221,7 +222,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		if minute == 1 {
 			callIn(t, githubrate.WithApp(githubrate.WithCaller(t.Context(), string(githubreads.WebhookRedelivery)), "4242"),
 				counter, github, "/app/hook/deliveries", "an-app-jwt")
-			callAs(t, counter, github, "/user", "a-persons-token", api.GitHubCaller)
+			callAs(t, counter, github, "/user", "a-persons-token", core.GitHubCaller)
 			counter.Refused(githubrate.WithCaller(t.Context(), "ci_reconcile"), "Bearer ghs_acme", githubrate.Core)
 		}
 		if minute == 2 {

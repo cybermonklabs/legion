@@ -15,8 +15,16 @@ import { WriteBoundError } from "../../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
 import { goingBounds } from "../going-store";
 
+export interface RowSource {
+  readonly field?: string;
+  readonly record: string;
+  readonly words: string;
+}
+
 export type PlanRow = Omit<GoingPlanRow, "class"> & {
   readonly class: GoingPlanRow["class"] | "send" | "text";
+  readonly source?: RowSource;
+  readonly undoable?: boolean;
 };
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
 export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & { readonly plan?: ChangePlan };

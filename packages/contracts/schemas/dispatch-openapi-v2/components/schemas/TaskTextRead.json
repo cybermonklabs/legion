@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "read_at": {
+      "description": "When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "text",
+    "read_at"
+  ],
+  "type": "object"
+}

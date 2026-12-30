@@ -20,7 +20,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
-import { ISSUE_PAGE_ROWS } from "./issue-pages";
+import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
@@ -526,6 +526,20 @@ const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
   ...(open ? { open: true } : {}),
 });
 
+export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
+  const params = advancesIssuesParams(listing, open);
+  if (
+    listing.advances === "none" ||
+    listing.advances === "any" ||
+    listing.own ||
+    listing.statuses?.length ||
+    listing.moved
+  ) {
+    return api.listIssues(params);
+  }
+  return everyIssue((page) => api.listIssuePage({ ...params, ...page }));
+}
+
 export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
   queryOptions({
     queryKey: [
@@ -537,14 +551,11 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       ...(listing.moved ? ["moved"] : []),
       ...(open ? ["open"] : []),
     ] as unknown[],
-    queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
+    queryFn: () => everyAdvancesIssue(listing, open),
   });
 
 const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
-
-export const everyAdvancesIssue = (listing: AdvancesListing) =>
-  api.listIssues(advancesIssuesParams(listing));
 
 export const issueListingQuery = (listing: IssueListing, open = false) =>
   "project" in listing

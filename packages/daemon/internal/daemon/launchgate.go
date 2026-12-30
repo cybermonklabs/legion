@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func gateLaunch(store supervise.Store, release *projectRelease, check func(context.Context, supervise.Claim) error) launchGatedStore {
@@ -54,6 +56,24 @@ func (s launchGatedStore) AdmitClaim(ctx context.Context, c supervise.Claim) (su
 	return s.Store.AdmitClaim(ctx, c)
 }
 
+func acceptanceArchitectInWorkflow(ctx context.Context, client dispatch.Client, issue record.Issue) (bool, error) {
+	current, err := client.IssueRow(ctx, issue.Key)
+	var refusal *dispatch.Error
+	switch {
+	case errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound:
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read Dispatch before resuming the architect of %s: %w", issue.Key, err)
+	case current.Key != issue.Key || current.Project != issue.Project:
+		return false, fmt.Errorf("Dispatch returned issue %q in %q while checking the architect of %s in %s",
+			current.Key, current.Project, issue.Key, issue.Project)
+	case current.Status == "" || current.LastSeq < issue.LastDispatchSeq:
+		return false, wait.Routine(wait.Errorf("the architect of %s waits for its current Dispatch status", issue.Key))
+	default:
+		return current.HandedOver && !record.OutOfWorkflow(current.Status), nil
+	}
+}
+
 func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supervise.Claim) error {
 	if c.Role != claim.RoleArchitect {
 		return nil
@@ -69,6 +89,15 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	}
 	if issue.StoppedBy != "" {
 		return fmt.Errorf("the architect of %s is stopped by %s: %w", c.Issue, issue.StoppedBy, supervise.ErrLaunchWaits)
+	}
+	if record.HeldAcceptanceArchitect(*issue, c.Role) {
+		active, err := acceptanceArchitectInWorkflow(ctx, w.dispatch, *issue)
+		if err != nil {
+			return fmt.Errorf("resume the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
+		}
+		if !active {
+			return fmt.Errorf("Dispatch shows %s outside the workflow: %w", c.Issue, supervise.ErrLaunchWaits)
+		}
 	}
 	if issue.Readmitted() == nil && issue.Phase == phase.Admitted && c.ServingGeneration == 0 {
 		stopped, native, err := firstArchitectAdmissionStopped(ctx, w.taskIssues.client, *issue, w.clockNow())

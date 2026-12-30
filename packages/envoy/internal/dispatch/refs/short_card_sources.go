@@ -19,6 +19,8 @@ func shortCardSourcesReadable(run string, viewer func() string) string {
 			select kind, item_id as id from going_request_sources where request_id = ` + run + `
 			union all select data->>'kind', data->>'id' from going_events
 				where request_id = ` + run + ` and name = '` + contracts.GoingEventItem + `'
+			union all select data->'owner'->>'kind', coalesce(data->'owner'->>'key', data->'owner'->>'artifact_id') from going_events
+				where request_id = ` + run + ` and name = '` + contracts.GoingEventItem + `' and data->'owner' is not null
 			union all select 'comment', comment_id::text from going_request_posts
 				where request_id = ` + run + ` and comment_id is not null
 			union all select 'message', message_id::text from going_request_posts

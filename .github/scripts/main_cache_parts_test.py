@@ -39,6 +39,12 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',
             'packages/envoy/internal/dispatch/api': 'dispatch',
+            'packages/envoy/internal/dispatch/telemetry': 'server',
+            'packages/envoy/internal/dispatch/telemetry/reader': 'server',
+            'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
+            'packages/envoy/loadtest': 'scenarios',
+            'packages/envoy/loadtest/listenerclient': 'scenarios',
+            'packages/envoy/loadtestdata': 'envoy',
             'packages/envoy/scripts': 'scenarios',
             'packages/envoy/cmd/dispatch': 'server',
             'packages/envoy/cmd/dispatch-seed': 'programs',
@@ -52,7 +58,9 @@ class MainGroupsTest(unittest.TestCase):
             'bazel/tools': 'rest',
         }
         for package, group in packages.items():
-            self.assertEqual(MODULE['part_of'](f'@@//{package}:test'), group, package)
+            for prefix in ('', '@', '@@'):
+                label = f'{prefix}//{package}:test'
+                self.assertEqual(MODULE['part_of'](label), group, label)
 
     def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
         for prefix in ('', '@', '@@'):
@@ -76,6 +84,46 @@ class MainGroupsTest(unittest.TestCase):
             self.assertEqual((parts / 'layout.txt').read_text().split(), [web + 'e2e_layout', web + 'e2e_layout_shard_1'])
             self.assertEqual((parts / 'web.txt').read_text().split(), [web + 'build', web + 'regular'])
             self.assertEqual((parts / 'rest.txt').read_text().split(), ['//other:test'])
+
+    def test_the_browser_suite_cannot_send_layout_shards_to_web(self):
+        web = MODULE['WEB']
+        suite = web + 'e2e_all'
+        shard = web + 'e2e_layout_shard_1'
+        browser = web + 'e2e_chromium_bus'
+        rules = '\n'.join(json.dumps({'rule': {'name': label}}) for label in (suite, shard, web + 'build'))
+        for labels in ([web + 'all'], ['@@' + suite, '@' + shard, web + 'build'], [suite]):
+            with self.subTest(labels=labels), tempfile.TemporaryDirectory() as directory:
+                selection = Path(directory, 'selection')
+                selection.write_text('\n'.join(labels))
+                parts = Path(directory, 'parts')
+                queries = {web + 'all': rules, f'tests({suite})': f'{shard}\n{browser}\n'}
+                with patch.object(subprocess, 'check_output', side_effect=lambda args, **kwargs: queries[args[-1]]):
+                    MODULE['divide'](selection, parts)
+                self.assertEqual((parts / 'layout.txt').read_text().split(), [shard])
+                expected = [browser] if labels == [suite] else [web + 'build', browser]
+                self.assertEqual((parts / 'web.txt').read_text().split(), expected)
+
+    def test_a_non_test_in_the_browser_suite_stops_selection(self):
+        def query(args, **kwargs):
+            if '--strict_test_suite' in args:
+                raise subprocess.CalledProcessError(1, args)
+            return MODULE['WEB'] + 'e2e_chromium_bus\n'
+
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(MODULE['WEB'] + 'e2e_all\n')
+            with patch.object(subprocess, 'check_output', side_effect=query):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    MODULE['divide'](selection, Path(directory, 'parts'))
+
+    def test_the_browser_suite_must_return_local_tests(self):
+        suite = MODULE['WEB'] + 'e2e_all'
+        for result in ('', '//elsewhere:test', suite, MODULE['WEB'] + 'all', MODULE['WEB'] + '*'):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                selection = Path(directory, 'selection')
+                selection.write_text(suite)
+                with patch.object(subprocess, 'check_output', return_value=result), self.assertRaises(SystemExit):
+                    MODULE['targets'](selection)
 
     def test_only_the_control_inventory_joins_the_sessions(self):
         inventory = '//scripts:e2e_control_runs'
@@ -286,7 +334,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
-        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-failed-targets.py", "ci-oom-kills.sh"):
+        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-disk-floor.py", "ci-failed-targets.py", "ci-oom-kills.sh"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -350,6 +398,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
             GITHUB_RUN_ATTEMPT="1",
             GITHUB_JOB=name,
             BAZEL_SAW=str(self.saw),
+            CI_DISK_FLOOR_BYTES="0",
+            CI_DISK_FLOOR_INODES_PERCENT="0",
             BAZEL_FAILED=failed_test("//:small"),
             BAZEL_BROKEN="\n".join(
                 json.dumps(event)

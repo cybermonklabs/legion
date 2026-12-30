@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type versionPassHookAnswer struct {
@@ -23,14 +23,14 @@ type versionPassHookAnswer struct {
 func noLiveProcessWaited(context.Context, versions.Querier) ([]string, error) { return nil, nil }
 
 func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
-	ctx := poolguard.WithTransactionTracking(r.Context())
-	pool := s.deps.Store.Pool
+	ctx := r.Context()
+	pool := s.Deps.Store.Pool
 	var answer versionPassHookAnswer
 	var failed []string
 	for {
-		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, versions.DefaultPassLimits, s.log())
+		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, versions.DefaultPassLimits, s.Log())
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		answer.Documents += report.Documents
@@ -39,17 +39,17 @@ func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
 		answer.Skipped += report.Skipped
 		answer.Failed += report.Failed
 		failed = append(failed, report.FailedArtifacts...)
-		var swept bool
-		if err := pool.QueryRow(ctx, `select finished_at is not null from artifact_version_pass_sweep`).Scan(&swept); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the version pass's sweep has finished: %w", err))
+		swept, err := versions.SweepFinished(ctx, pool)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if report.OwedLeft == 0 && swept {
-			WriteJSON(w, http.StatusOK, answer)
+			core.WriteJSON(w, http.StatusOK, answer)
 			return
 		}
 		if report.Changed == 0 && report.Documents == 0 && report.SweepMarked == 0 {
-			writeError(w, r, apicode.InternalError, fmt.Sprintf(
+			core.WriteError(w, r, apicode.InternalError, fmt.Sprintf(
 				"the version pass stopped with work left (owed documents: %d, sweep finished: %t); the documents its calls failed: %s",
 				report.OwedLeft, swept, cmp.Or(strings.Join(failed, ", "), "none")))
 			return

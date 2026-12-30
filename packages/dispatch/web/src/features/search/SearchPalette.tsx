@@ -53,7 +53,7 @@ import { NO_MODEL_WORDS } from "../going/answer-status";
 import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
-import { KeptRunLine, RunHead } from "../going/plan-card/PlanCard";
+import { KeptRunLine, RunHead, RunView } from "../going/plan-card/PlanCard";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
@@ -1139,7 +1139,7 @@ function PaletteDialog({
             />
           )}
           {runOpen ? null : boxBlock}
-          {changeBar.view}
+          {changeBar.view === undefined ? null : <RunView {...changeBar.view} />}
           {runOpen ? boxBlock : null}
           {changeBar.kept === undefined ? null : <KeptRunLine {...changeBar.kept} />}
           {showOperators ? (

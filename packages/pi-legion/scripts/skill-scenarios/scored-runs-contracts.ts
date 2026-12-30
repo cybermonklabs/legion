@@ -472,7 +472,11 @@ export const ApprovalPathRequest = z.strictObject({
   approvalPath,
 });
 export type ApprovalPathRequest = z.infer<typeof ApprovalPathRequest>;
-const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w, err)"] as const;
+const PARSER_GLUE_FORMS = [
+  "writeHandlerError(w, r, err)",
+  "writeHandlerError(w, err)",
+  "WriteHandlerError(w, r, err)",
+] as const;
 export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
 const PARSER_DOCS_GLUE_FORMS = [

@@ -29,6 +29,7 @@ go_library(
         "question_map_revisions.go",
         "race_disabled.go",
         "race_enabled.go",
+        "read_role.go",
         "restore.go",
         "rollback.go",
         "runs.go",

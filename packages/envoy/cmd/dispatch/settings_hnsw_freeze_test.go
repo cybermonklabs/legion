@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -17,7 +19,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, raw := range []string{"0", "-1", "+1", "1.5", "9223372036854775808"} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD": raw}, "expected a positive int64 age")
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD": "10000"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL": func(t *testing.T) {
 		for _, every := range []time.Duration{time.Millisecond, time.Second, time.Hour} {
@@ -29,6 +30,5 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HNSW_FREEZE_INTERVAL": raw}, "expected a positive Go duration")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HNSW_FREEZE_INTERVAL": "1h1ns"}, "expected at most 1h")
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HNSW_FREEZE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 })

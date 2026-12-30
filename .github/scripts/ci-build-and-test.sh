@@ -31,8 +31,10 @@ ci_bazel_run() {
     if printenv LC_ALL > /dev/null; then bazel_locale=("LC_ALL=$LC_ALL"); fi
     # Only timeout's own messages go through the pipe, so no text that Bazel prints can pass for one. They
     # are read in the C locale, and Bazel keeps the job's.
+    # shellcheck disable=SC2016 # the inner bash expands $1, $2 and $$, so $$ is the shell that becomes Bazel
     { LC_ALL=C timeout --verbose --kill-after="${grace}s" "${remaining}s" \
-      bash -c 'exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
+      bash -c 'python3 -I "$1" "$$" "$2" >&3 2>&3 < /dev/null 3>&- & shift 2; exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
+      "$script_dir/ci-disk-floor.py" "$command" \
       "${bazel_locale[@]}" "$ci_bazel_binary" "$@" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
     status=${ended[0]}
     printf '%s\n' "$status" > "$state/$command.exit" || unwritten=1

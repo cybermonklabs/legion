@@ -138,6 +138,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],
   ["POST", "/api/v2/issues/{key}/close", "none", ["reason"]],
   ["POST", "/api/v2/issues/{key}/notice-comments", "none", BODY],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}", "none", ["task_text.text"]],
   ["PUT", "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", "none", ["reason"]],
   ["PUT", "/api/v2/issues/{key}/runs/{run}/reports", "none", ["body", "rating_reason", "summary"]],
   [

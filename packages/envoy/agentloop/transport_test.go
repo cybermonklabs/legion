@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -67,6 +68,30 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	}
 	if driven < rowsToDrive {
 		t.Fatalf("the table drove %d rows, want %d", driven, rowsToDrive)
+	}
+}
+
+func TestACallSendsNothingAfterItsGateRefuses(t *testing.T) {
+	t.Parallel()
+	closed := errors.New("the reader lost a source")
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic, OpenAIChat, OpenAIResponses} {
+		for sent := range 3 {
+			t.Run(fmt.Sprintf("%s, refused after %d", kind, sent), func(t *testing.T) {
+				t.Parallel()
+				s := newStandInAnsweringEvery(t, reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "0"}, body: []byte(`{}`)})
+				f := newFixture(t, s, kind, 1)
+				asked := 0
+				result, err := Run(WithGate(t.Context(), func(context.Context) error {
+					if asked++; asked > sent {
+						return closed
+					}
+					return nil
+				}), f.req)
+				if got := len(s.attempts()); got != min(sent, 2) || (err == nil && result.Fault == "") {
+					t.Errorf("a call whose gate opens %d times sends %d requests and ends %+v, %v", sent, got, result, err)
+				}
+			})
+		}
 	}
 }
 

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar checks each number of an answer against the sentence it comes from. Where an item gives the number for something else, such as a berth number given as a count of sailings, the answer is written again. A sentence that is refused a second time is left out, with those after it that speak of what it counts, such as \"Of those, 3 are late\": the rest of the answer stays, and says that a number is missing. A number that only a comment left out of the answer holds is no longer accepted, and a span of days such as \"23 to 25 October\" is read as a date. An answer that the model cut off before its end is no longer shown as a whole one, and a link to one of two agent sessions with the same title goes to that session."
+time: 2026-12-29T23:18:40Z
+custom:
+  Issue: INFRA-1588

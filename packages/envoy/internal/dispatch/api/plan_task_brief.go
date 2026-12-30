@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -42,7 +43,7 @@ func bindPlanTaskBriefs(markdown, document string, blocks []model.ArtifactBlock,
 	return nil
 }
 
-func (s *server) importedPlanText(ctx context.Context, q queryer, issue string, held *workflowstore.Plan, document workflowstore.PlanDocument, imported []byte) ([]workflowstore.PlanTask, error) {
+func (s *server) importedPlanText(ctx context.Context, q core.Queryer, issue string, held *workflowstore.Plan, document workflowstore.PlanDocument, imported []byte) ([]workflowstore.PlanTask, error) {
 	ref, oldMarkdown, oldBlocks, err := s.readPlanTaskBlocks(ctx, q, issue, *held.Document)
 	if err != nil {
 		return nil, err
@@ -94,7 +95,7 @@ func (s *server) importedPlanText(ctx context.Context, q queryer, issue string, 
 			continue
 		}
 		if held.FixedGroup() && (old.ID != "default" || old.Guidance != next.Guidance) {
-			return nil, errorf(apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
+			return nil, core.Errorf(apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
 		}
 		task := &tasks[i]
 		if old.Text != next.Text {
@@ -104,23 +105,23 @@ func (s *server) importedPlanText(ctx context.Context, q queryer, issue string, 
 			case old.Text != "" && strings.Count(task.Text, old.Text) == 1:
 				task.Text = strings.Replace(task.Text, old.Text, next.Text, 1)
 			default:
-				return nil, errorf(apicode.PlanInput, "converted task %s has retained instructions outside its selected brief", task.ID)
+				return nil, core.Errorf(apicode.PlanInput, "converted task %s has retained instructions outside its selected brief", task.ID)
 			}
 		}
 		task.Guidance = next.Guidance
 		changed = true
 	}
 	if !changed {
-		return nil, errorf(apicode.PlanInput, "no converted task instructions changed")
+		return nil, core.Errorf(apicode.PlanInput, "no converted task instructions changed")
 	}
 	return tasks, nil
 }
 
 func importedPlanStructureChanged() error {
-	return errorf(apicode.PlanInput, "an imported plan edit can change only task text")
+	return core.Errorf(apicode.PlanInput, "an imported plan edit can change only task text")
 }
 
-func importedTaskDocumentIDs(ctx context.Context, q queryer, issue string, held *workflowstore.Plan, blocks map[string]model.ArtifactBlock, imported []byte) (map[string]string, error) {
+func importedTaskDocumentIDs(ctx context.Context, q core.Queryer, issue string, held *workflowstore.Plan, blocks map[string]model.ArtifactBlock, imported []byte) (map[string]string, error) {
 	var attempts []workflowstore.TaskImportAttempt
 	if err := json.Unmarshal(imported, &attempts); err != nil {
 		return nil, err
@@ -168,7 +169,7 @@ func importedTaskDocumentIDs(ctx context.Context, q queryer, issue string, held 
 	}
 	for _, task := range unbound {
 		if ids[task] == "" {
-			return nil, errorf(apicode.PlanInput, "converted task %s has no block in the selected plan document", task)
+			return nil, core.Errorf(apicode.PlanInput, "converted task %s has no block in the selected plan document", task)
 		}
 	}
 	return ids, nil

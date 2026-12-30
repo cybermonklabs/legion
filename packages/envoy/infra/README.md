@@ -375,10 +375,11 @@ takes any write a listed key signs. So a rotation goes in this order:
    ```
 
 4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name,
-   in the same database, every row the first read lists, the hold row and the cutover rows included, and for each log
-   entry it lists, first the journal of that entry's hold, since the journal names the entry (one
-   the new key wrote last, of a hold that began under the old key, still names rows the old key
-   signed, and the restore reads a journal naming rows its log does not hold as unknown):
+   in the same database, every row the first read lists, the hold row and the cutover rows included,
+   and for each log entry it lists, first the journal of that entry's hold, since the journal names
+   the entry (one the new key wrote last, of a hold that began under the old key, still names rows
+   the old key signed, and the restore reads a journal naming rows its log does not hold as
+   unknown):
 
    ```sql
    delete from nats_hold where gen = <gen>;

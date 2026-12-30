@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -18,15 +19,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type bootConfig struct {
+	bootTestSettings
 	DatabaseURL                   string
 	Roles                         dispatchroles.Set
 	PoolSizes                     store.PoolSizes
@@ -35,8 +37,8 @@ type bootConfig struct {
 	AgentTokens                   *auth.SharedAgentTokens
 	ProjectOwnerFallback          string
 	Admins                        []string
-	AccessAccounts                []api.ServiceSubject
-	PrivacyStores                 api.PrivacyStores
+	AccessAccounts                []core.ServiceSubject
+	PrivacyStores                 core.PrivacyStores
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string
@@ -70,9 +72,9 @@ type bootConfig struct {
 	SignInGroup                   string
 	SignInDomain                  string
 	NATSDisabled                  bool
+	NATSCredential                natscred.Credential
 	NATSReplicas                  int
-	TestHooksEnabled              bool
-	ExtraLeaseCaller              string
+	MachineID                     string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
@@ -85,11 +87,10 @@ type bootConfig struct {
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
 	DefineBound                   time.Duration
-	GoingFrozenSearch             *api.GoingFrozenSearch
+	GoingFrozenSearch             *core.GoingFrozenSearch
 	HorizonStallAfter             time.Duration
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration
-	MigrateTestRetryBudget        time.Duration
 	CIReconcileInterval           time.Duration
 	CIReconcileAtStart            bool
 	CIReconcilePassDeadline       clock.Deadline
@@ -97,12 +98,9 @@ type bootConfig struct {
 	DBSizeInterval                time.Duration
 	DBSizeRetry                   time.Duration
 	IntakeTakeDeadline            clock.Deadline
-	DeliveryShortHolds            bool
-	DeliveryStandbyReports        bool
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
 	LeaseInterval                 time.Duration
-	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
@@ -111,7 +109,6 @@ type bootConfig struct {
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
 	SearchFillReadTimeout         time.Duration
-	CoverageStatementTimeout      time.Duration
 	SearchFillLockTimeout         time.Duration
 	BootRepairRetry               time.Duration
 	SearchFillStandbyRetry        time.Duration
@@ -124,10 +121,8 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
-	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
-	CreateStaged                  bool
 	ReconcileAtStart              bool
 	PoolBudget                    int
 	PoolIdle                      time.Duration
@@ -138,19 +133,18 @@ type bootConfig struct {
 	DecisionsStepInterval     time.Duration
 	VersionPassInterval       time.Duration
 	ArchitectureImportAtStart bool
-	DeliveryCommit            string
 	MergeBotFast              bool
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
-	ProjectRepositoryReaders  []api.ServiceSubject
-	SessionMoveConsumers      []api.ServiceSubject
+	ProjectRepositoryReaders  []core.ServiceSubject
+	SessionMoveConsumers      []core.ServiceSubject
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
 	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
-	DeployRecorderRows        api.DeployRecorderRows
+	DeployRecorderRows        core.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -166,6 +160,7 @@ type bootConfig struct {
 	PprofAddr                 string
 	MaxLiveRooms              int
 	MaxDocConnections         int
+	OutboxLaneWindow          int
 	DevSignIn                 bool
 	DevSignInSharedKey        string
 	WebDist                   string

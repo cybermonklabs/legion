@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Caller: callerRule{Kind: callerNamedSession}, Versions: onlyV2,
-		Sight: sightOwn,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Caller: core.CallerRule{Kind: core.CallerNamedSessionForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOwnForAPI,
 		Description: "The session's own program reports that it carried out one unsubscribe request, so the request is " +
 			"open no longer: event_id is the one GET /api/v2/agents/{session_id}/unsubscribe-requests answers. Appends " +
 			"subscription.removed with reported true on the issue or the document the request is about, which the " +
@@ -20,14 +21,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"SESSION_SCOPE. 404 UNSUBSCRIBE_REQUEST_NOT_FOUND for an event_id that is malformed or unknown, of another " +
 			"session, or of an event that is no unsubscribe request. A session_id that is no session id is 400 " +
 			"INVALID_SESSION_ID.",
-		Handler:  s.putUnsubscribeRequestReportV2,
-		Resource: "report", Kind: kindSingleton, Key: "{event_id}",
-		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape: routeShape{Status: http.StatusNoContent},
-		Scope: scopeSession, SessionPath: "session_id",
+		Handler:  (&server{Server: s}).putUnsubscribeRequestReportV2,
+		Resource: "report", Kind: core.KindSingletonForAPI, Key: "{event_id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Shape: core.RouteShape{Status: http.StatusNoContent},
+		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
 		NoCommand: "program-only:unsubscribe-requests",
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, sessionIDMalformedRefusal, unsubscribeRequestMissingRefusal,
+			core.UndeclaredKeyRefusal, sessionIDMalformedRefusal, unsubscribeRequestMissingRefusal,
 			unsubscribeRequestNotTheSessionRefusal,
 		},
 	}

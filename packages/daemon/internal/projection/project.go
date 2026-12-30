@@ -564,57 +564,14 @@ func byIssue[R any](runs []R, issue func(R) string) map[string][]R {
 }
 
 func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.ProjectedRun, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
-	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
+	claimsByIssue := make(map[string][]*supervise.Claim)
 	for i := range claims {
-		byToken[claims[i].Token] = &claims[i]
+		claimsByIssue[claims[i].Issue] = append(claimsByIssue[claims[i].Issue], &claims[i])
 	}
 	listed := make(map[string]listedIssue, len(issues))
 	for _, issue := range issues {
-		entry := listedIssue{observed: record.ObservationOf(issue), boardRank: issue.Rank}
-		rows := phases[issue.Key]
-		runs := entryRuns[issue.Key]
-		for _, role := range record.IssueRoles(rows) {
-			var now record.PhaseRow
-			var chose record.ProjectedRun
-			var ran bool
-			if role == claim.RoleArchitect {
-				now = record.ArchitectRow(rows)
-			} else {
-				now, chose, ran = record.RoleRowNowRun(rows, runs, issue.Key, role)
-			}
-			at := slices.IndexFunc(rows, func(row record.PhaseRow) bool {
-				return row.Role == role && row.StepTask == now.StepTask && row.StepPlace == now.StepPlace
-			})
-			if at < 0 {
-				continue
-			}
-			row := &rows[at]
-			token := row.Claim
-			if role != claim.RoleArchitect {
-				run := chose
-				if !ran {
-					run, _ = record.RoleEntryRun(runs, issue.Key, role)
-				}
-				worker, ofProject := run.ClaimOf(projectToken)
-				if !ofProject {
-					own, err := claim.NewToken(projectToken, issue.Key, role)
-					if err != nil {
-						continue
-					}
-					worker = own
-				}
-				token = worker
-			}
-			shown, live := byToken[token]
-			if !live {
-				continue
-			}
-			if role == claim.RoleArchitect {
-				entry.architect = shown
-				continue
-			}
-			entry.showWorker(role, shownWorker{claim: shown, row: row, task: chose.Ref.Task(), ran: ran})
-		}
+		entry := selectIssueClaims(issue.Key, phases[issue.Key], entryRuns[issue.Key], claimsByIssue[issue.Key], projectToken)
+		entry.observed, entry.boardRank = record.ObservationOf(issue), issue.Rank
 		listed[issue.Key] = entry
 	}
 	for i := range slots {
@@ -634,20 +591,14 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 		entry, known := listed[current.Issue]
 		if !known {
 			unrecorded = append(unrecorded, current.Issue)
-			entry = listedIssue{observed: record.IssueObservation{Phase: api.Unrecorded}}
+			entry = selectIssueClaims(current.Issue, nil, nil, claimsByIssue[current.Issue], projectToken)
+			entry.observed = record.IssueObservation{Phase: api.Unrecorded}
 		}
 		if fullClaimViews != nil && showIssue(current.Issue) {
 			if entry.claims == nil {
 				entry.claims = make(map[claim.Token]api.IssueClaimView)
 			}
 			entry.claims[current.Token] = api.IssueClaimView{Role: current.Role, Claim: fullClaimViews[current.Token]}
-		}
-		if current.Role == claim.RoleArchitect {
-			if entry.architect == nil {
-				entry.architect = current
-			}
-		} else if _, shown := entry.workers[current.Role]; !shown {
-			entry.showWorker(current.Role, shownWorker{claim: current})
 		}
 		listed[current.Issue] = entry
 	}
