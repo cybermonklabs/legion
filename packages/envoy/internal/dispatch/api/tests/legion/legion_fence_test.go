@@ -97,7 +97,7 @@ func TestTheLegionEpochHeaderParses(t *testing.T) {
 			}
 			epoch, named, err := api.ParseLegionEpochForTest(request.Header, fenceTestProject)
 			if row.refused {
-				var refusal *core.ApiErrorForTest
+				var refusal *apicode.Refused
 				if !errors.As(err, &refusal) || refusal.Code != apicode.EpochInput {
 					t.Fatalf("%q answered epoch %d, named %v, error %v, want 400 EPOCH_INPUT", row.lines, epoch, named, err)
 				}
