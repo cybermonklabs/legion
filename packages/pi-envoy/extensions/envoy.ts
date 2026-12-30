@@ -177,6 +177,7 @@ import {
 	registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
+	handedConfigFile,
 	type SessionSettings,
 	sessionConfigFile,
 	sessionDispatchSettings,
@@ -910,6 +911,22 @@ function envoySkillsDirectory(): string {
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(
 	dispatchFirstSkillFile(SKILLS_DIRECTORY),
 );
+
+const NATIVE_ASK_OFF =
+	"Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
+
+async function dispatchSetUpInAgentShell(cwd: string): Promise<boolean> {
+	const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => value));
+	const session = env.DISPATCH_SESSION_ID;
+	if (session === undefined) return false;
+	const file = handedConfigFile(env) ?? sessionConfigFile("omp", env);
+	const { dispatch } = await sessionDispatchSettings(file, env, {
+		cwd,
+		session,
+		tokenFiles: true,
+	});
+	return dispatch.enabled || dispatch.error !== null;
+}
 
 const PLUGIN_BIN = resolve(
 	dirname(fileURLToPath(import.meta.url)),
@@ -10864,7 +10881,10 @@ function installRunHooks(
 	}
 
 	const writeToolCallTitle = dispatchTitleWriter();
-	pi.on("tool_call", async (_event, context) => {
+	pi.on("tool_call", async (event, context) => {
+		if (event.toolName === "ask" && (await dispatchSetUpInAgentShell(context.cwd))) {
+			return { block: true, reason: NATIVE_ASK_OFF };
+		}
 		if (context.agent?.kind !== "main") return undefined;
 		writeToolCallTitle(context);
 		return undefined;
