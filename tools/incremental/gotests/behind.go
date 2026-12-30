@@ -90,7 +90,10 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	if err != nil {
 		return nil, err
 	}
-	refused := compiles(ctx, root, b.Path, f, env)
+	refused, err := compiles(ctx, root, b.Path, f, env)
+	if err != nil {
+		return nil, err
+	}
 	if refused != nil {
 		b.Unknown = cmp.Or(b.Unknown, refused.Error())
 	}
@@ -151,9 +154,30 @@ var ofTests = regexp.MustCompile(`(^|[\s'"])--?(bench\w*|cover\w*|cpu|exec|failf
 // compiles says why the compiler refuses the test binary. It refuses more than go/types does, such as a //go:embed where
 // embed is not imported, and then go test runs no test at all. The go command keeps each package that it compiled. It is not
 // to ask git for the state of the tree, which writes a lock file into .git.
-func compiles(ctx context.Context, root, path string, f flags, env []string) error {
-	_, err := commandWith(ctx, env, root, "go", append(append([]string{"list", "-test", "-export", "-buildvcs=false", "-f", `{{""}}`}, f.args()...), path)...)
-	return err
+//
+// The standard library is the changed one of the recorded binary, on which every package rests: so build finds all compiled but our
+// own packages and the hook. Our own are not the rewritten ones, since the compiler can take a copy whose source it refuses.
+func compiles(ctx context.Context, root, path string, f flags, env []string) (refused, err error) {
+	where, err := place()
+	if err != nil {
+		return nil, err
+	}
+	work, err := os.MkdirTemp(where, "list-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(work)
+	replace := map[string]string{}
+	if err := installHook(ctx, root, work, replace); err != nil {
+		return nil, err
+	}
+	overlay, err := overlayOf(work, replace)
+	if err != nil {
+		return nil, err
+	}
+	args := append([]string{"list", "-test", "-export", "-buildvcs=false", "-f", `{{""}}`, "-overlay", overlay}, f.args()...)
+	_, refused = commandWith(ctx, env, root, "go", append(args, path)...)
+	return refused, nil
 }
 
 // within is a path as seen from root, where it is below that.

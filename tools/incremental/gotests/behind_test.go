@@ -374,8 +374,8 @@ func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
 	if !a.holds(t.Context(), root) {
 		t.Error("git status counts as an edit")
 	}
-	if err := compiles(t.Context(), root, ".", flags{}, nil); err != nil {
-		t.Fatal(err)
+	if refused, err := compiles(t.Context(), root, ".", flags{}, nil); refused != nil || err != nil {
+		t.Fatal(refused, err)
 	}
 	if !a.holds(t.Context(), root) {
 		t.Error("the look whether the binary compiles counts as an edit")
@@ -386,6 +386,56 @@ func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
 	git("add", "new.h")
 	if a.holds(t.Context(), root) {
 		t.Error("a new file of the repository counts as no edit")
+	}
+}
+
+// From an empty build cache, the look whether the binary compiles and the build of the recorded one compile each package of others once
+// between them. Our own are compiled in each, as they are and rewritten.
+func TestTheBuildTakesWhatTheLookCompiled(t *testing.T) {
+	h := only(t, map[string]string{
+		"p.go":       "package project\n\nimport \"example.com/project/own\"\n\nfunc Answer() string { return own.Text }\n",
+		"own/own.go": "package own\n\nimport \"strings\"\n\nvar Text = strings.ToLower(\"ONE\")\n",
+		"p_test.go":  "package project\n\nimport \"testing\"\n\nfunc TestAnswer(t *testing.T) {\n\tif Answer() != \"one\" {\n\t\tt.Fatal(Answer())\n\t}\n}\n",
+	})
+	dir := t.TempDir()
+	starts, log := filepath.Join(dir, "starts"), filepath.Join(dir, "log")
+	// The go command starts each program of its own through this one.
+	text := "#!/bin/sh\ncase \"$1 $*\" in */compile\\ *\\ -p\\ *) rest=${*#* -p }; echo \"${rest%% *}\" >> " + log + ";; esac\nexec \"$@\"\n"
+	if err := os.WriteFile(starts, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "-toolexec="+starts)
+	t.Setenv("GOCACHE", filepath.Join(dir, "cache"))
+	compiled := func() []string {
+		t.Helper()
+		said, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(log); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(said))
+	}
+	a, err := analyse(t.Context(), h.root, "example.com/project", h.args[3], flags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := compiled()
+	if _, err := build(t.Context(), a, h.args[1], h.root, t.TempDir(), flags{}); err != nil {
+		t.Fatal(err)
+	}
+	var twice []string
+	for _, name := range compiled() {
+		if slices.Contains(look, name) {
+			twice = append(twice, name)
+		}
+	}
+	slices.Sort(twice)
+	t.Logf("the look compiled %d packages; %s", len(look), a.Unknown)
+	if want := []string{"example.com/project", "example.com/project/own", "main"}; !slices.Contains(look, "runtime") || !slices.Equal(twice, want) {
+		t.Errorf("both compiled %v, want %v; the look compiled %v", twice, want, look)
 	}
 }
 
