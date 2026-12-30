@@ -64,7 +64,7 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
 		return caller{}, false
 	}
-	if s.refuseEndedCaller(w, r, verified) {
+	if s.refuseEndedCaller(w, r, verified) || s.refuseServiceEndedAtHold(w, r, verified) {
 		return caller{}, false
 	}
 	return caller{path: who}, true
@@ -292,6 +292,7 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 	paths := s.deps.SessionPaths
 	changed, refused, err := paths.Store.Change(r.Context(), paths.Rules, body.request(session, who))
 	switch {
+	case refuseHoldEnded(w, err):
 	case err != nil:
 		refusePathUnread(w, "change the session's path", err, "session", session)
 	case refused != nil:

@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/testpool"
@@ -97,6 +99,7 @@ func newHoldRig(t *testing.T) *holdRig {
 			OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
 		},
 		SessionPaths: api.SessionPaths{Token: tokens.Verify, Store: servingPaths()},
+		OpenAnswers:  openanswer.New(serviceends.Store{Pool: pool}),
 	}}
 	rig.restart()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { rig.mux.Load().ServeHTTP(w, req) }))
