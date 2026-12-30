@@ -46,6 +46,8 @@ const (
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
 )
 
+const exceptionTries = 3
+
 const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
 
 func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
@@ -400,15 +402,36 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 	return exception, nil
 }
 
-func publishDeliveryException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
+func publishDeliveryException(clk clock.Clock, client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
 	if err != nil {
 		return err
 	}
-	if err := client.Publish(exception); err != nil {
+	if client.UsesCoreTransport(exception.Topic) {
+		err = client.Publish(exception)
+	} else {
+		err = storeException(clk, client, exception)
+	}
+	if err != nil {
 		return fmt.Errorf("publish delivery exception: %w", err)
 	}
 	return nil
+}
+
+func storeException(clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
+	whole, end := clock.WithShownTimeout(clk, context.Background(), bus.PublishBound)
+	defer end()
+	for try := 1; ; try++ {
+		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
+		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
+			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+		})
+		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
+		cancel()
+		if err == nil || !unanswered || try == exceptionTries || whole.Err() != nil {
+			return err
+		}
+	}
 }
 
 type deliveryOutcome struct {
@@ -444,7 +467,7 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 	if outcome.exceptionReason != "" && !isExceptionsTopic(item.Topic) && (isControlTopic(item.Topic) || outcome.fanoutRefusal) {
 		if !cfg.edge.publishesException(item) {
 			cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
-		} else if err := publishDeliveryException(cfg.client, item, outcome.exceptionReason, outcome.sessionID); err != nil {
+		} else if err := publishDeliveryException(cfg.clk(), cfg.client, item, outcome.exceptionReason, outcome.sessionID); err != nil {
 			cfg.logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
 			if outcome.exceptionFailureClearsAttempt {
 				cfg.attemptCache.Clear(key, outcome.sessionID)
@@ -780,20 +803,14 @@ func readAgentSession(cfg listenerDeliveryHandlerConfig, item contracts.Envelope
 
 func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read agentSessionRead) {
 	deliveryTimer := metrics.NewTimer()
-	outcome := session.HandleAgentMessage(cfg.machineID, read.interest, read.err)
+	outcome := session.HandleAgentMessage(cfg.machineID, read.interest, read.err, func() bool { return readsSessionConsumers(cfg) })
 	switch outcome {
 	case session.AgentOwnedElsewhere:
 		cfg.logger.DeliveryLog(slog.LevelDebug, "listener agent session owned by another listener", sessionID, item.Topic, item.EventID, "owned_elsewhere")
+		cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 		message.finalize(false)
 		return
 	case session.AgentHasRecord:
-		// The session's own consumer holds this message, or the consumer its next registration
-		// starts will. A copy that consumer holds (SessionEntry.ConsumerHoldsStored) is held in
-		// the stream until it takes it, and reported where it did not (decideConsumerCopy); one
-		// no consumer of the session holds is acknowledged. Either way any attempt recorded for
-		// it is rolled back and no dedupe key is written: this path handed the message to nobody,
-		// and a record of it would have the next copy of the same event, or a redelivery of this
-		// one, skipped as already taken or already on its way.
 		if read.entry.ConsumerHoldsStored(message.storedSeq()) {
 			decideConsumerCopy(cfg, message, item, sessionID, &deliveryTimer)
 			return

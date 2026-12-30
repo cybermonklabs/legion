@@ -1055,8 +1055,9 @@ type Config struct {
 	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
-	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Needs
-	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
+	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Leave it set for 72 hours
+	// after BROKER_ENVOY_WAKE_LANE is set, so the notices first sent through the listener are sent
+	// again there. Needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
 	EnvoyURL string
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount
 	// token, read afresh at each call (ciphertoken.AccountToken), which the broker presents to
@@ -1066,18 +1067,20 @@ type Config struct {
 	EnvoyAccountTokenFile string
 	// BROKER_ENVOY_WAKE_LANE: brokerwake, the one value it takes, has the broker publish each such
 	// notice itself, on notifications.envoy.brokerwake.<session>, in place of a send through
-	// BROKER_ENVOY_URL. Set it only where the hub's notification stream stores that lane and the
-	// hub lets the broker's account publish there: the broker cannot look at the stream, and a
-	// notice that no stream stores is sent again until it is 72 hours old and then given up. Unset,
+	// BROKER_ENVOY_URL. Set it only where every listener of the stack puts that subject in the
+	// filter of each session's consumer, the hub's notification stream stores the lane and the hub
+	// lets the broker's account publish there. The broker can look at none of these. Under an older
+	// listener a notice counts as sent and no session gets it, and one that no stream stores is sent
+	// again until it is 72 hours old and then given up. Unset,
 	// each notice goes through BROKER_ENVOY_URL. A notice keeps the way it was first sent, so a
 	// change of this setting moves later notices alone. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeOnLane bool
 	// BROKER_ENVOY_WAKE_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount token for
 	// the hub's audience (BROKER_NATS_K8S_AUDIENCE of the broker that answers the hub's logins),
 	// read afresh at each login, with which it connects to the hub as the user service to publish
-	// on the lane that BROKER_ENVOY_WAKE_LANE names. Leave it set for 72 hours after that setting is
-	// cleared, so the notices first published on the lane are sent again there. Needs
-	// BROKER_ENVOY_WAKE_NATS_URLS or BROKER_NATS_URLS.
+	// on the lane that BROKER_ENVOY_WAKE_LANE names. Leave it and BROKER_ENVOY_WAKE_NATS_URLS as they
+	// are for 72 hours after that setting is cleared, so the notices first published on the lane are
+	// sent again there. Needs BROKER_ENVOY_WAKE_NATS_URLS or BROKER_NATS_URLS.
 	EnvoyWakeTokenFile string
 	// BROKER_ENVOY_WAKE_NATS_URLS: comma-separated NATS URLs of the hub that the wake lane is
 	// published on, for a broker whose NATS auth service is off or answers another hub. It turns
@@ -1482,7 +1485,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_ENVOY_TOKEN_FILE", noSharedEnvoyBearer},
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
-	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
+	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only the dedicated test broker takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
 }
 
 var ignoredVars = []struct{ name, reason string }{

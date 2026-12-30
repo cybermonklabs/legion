@@ -3,9 +3,8 @@ package core
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
-
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 )
 
 var (
@@ -14,7 +13,7 @@ var (
 )
 
 func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
-	input := step.Decoded.Body.(CreateAskInput)
+	input := step.Decoded.Body.(askroutes.CreateAskInput)
 	own := IssueOwner(step.Path.PathValue("key"))
 	if step.Path.PathValue("key") == "" {
 		_, document, err := s.DocumentOwnerOf(ctx, q, step.Path.PathValue("id"), ApiV2, RefusesDeleted)
@@ -26,34 +25,14 @@ func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCalle
 	if _, err := IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	if _, err := normalizeAskKind(input.Kind); err != nil {
-		return nil, err
-	}
-	if sent := step.MemberSent("question"); sent {
-		if err := ValidateAskInputLength(input.Question, "question"); err != nil {
-			return nil, err
-		}
-	}
-	question, options := pmdoc.LineFeeds(input.Question), AskLineFed(input.Options)
-	sent := step.MemberSent("question")
-	if sent {
-		if err := ValidateAskQuestion(question); err != nil {
-			return nil, err
-		}
-	}
-	if err := ValidateAskOptions(options); err != nil {
-		return nil, err
-	}
-	if sent {
-		if err := ValidateAskWording(question, options); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := NormalizeAskUrgency(input.Urgency); err != nil {
+	ask, err := askroutes.NewAskOf(input, step.MemberSent("question"))
+	if err != nil {
 		return nil, err
 	}
 	if input.AskedOf != nil {
-		if _, err := AllowedProjectLogin(ctx, q, *input.AskedOf, askOwnerProject(ctx, q, step.Path, own)); err != nil {
+		if _, err := AllowedProjectLogin(ctx, q, *input.AskedOf, func() (string, error) {
+			return s.AskReads().In(q).OwnerProject(ctx, own.IssueKey, own.ArtifactID)
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -63,7 +42,7 @@ func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCalle
 	if input.Anchor != nil {
 		return s.anchorAtCall(ctx, q, own, input.Anchor, false)
 	}
-	_, err := VisiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID},
-		bodyPersonMentions(question, s.Deps.Origins), nil)
+	_, err = VisiblePersonMentions(ctx, q, threads.Write{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID},
+		threads.PeopleIn(ask.Question, s.Deps.Origins), nil)
 	return nil, err
 }
