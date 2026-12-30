@@ -193,21 +193,18 @@ func (c *roleKeepLaneCursor) settled(seq uint64) bus.KeptRoleCursor {
 
 func (c *roleKeepLaneCursor) passed(seq uint64, forwardUnconfirmed bool) bus.KeptRoleCursor {
 	next := c.at
-	next.Passed = slices.Clone(next.Passed)
-	if i := next.PassedAt(seq); i >= 0 {
-		next.Passed[i].ForwardUnconfirmed = forwardUnconfirmed
-		return next
-	}
-	next.Passed = append(next.Passed, bus.PassedKeptCopy{Sequence: seq, ForwardUnconfirmed: forwardUnconfirmed})
+	next.Passed = append(slices.Clone(next.Passed), bus.PassedKeptCopy{Sequence: seq, ForwardUnconfirmed: forwardUnconfirmed})
 	next.Kept, next.ForwardUnconfirmed = seq, 0
 	return next
 }
 
 func (c *roleKeepLaneCursor) released(seq uint64, forwardUnconfirmed bool) bus.KeptRoleCursor {
-	if c.at.PassedAt(seq) >= 0 {
-		return c.passed(seq, forwardUnconfirmed)
-	}
 	next := c.at
+	if i := next.PassedAt(seq); i >= 0 {
+		next.Passed = slices.Clone(next.Passed)
+		next.Passed[i].ForwardUnconfirmed = forwardUnconfirmed
+		return next
+	}
 	next.ForwardUnconfirmed = 0
 	if forwardUnconfirmed {
 		next.ForwardUnconfirmed = seq
@@ -1312,7 +1309,7 @@ func (w *keptRoleWalk) passOver(ctx context.Context, seq uint64, forwardUnconfir
 
 func (w *keptRoleWalk) mayPass(seq uint64) bool {
 	at := w.cursor.at
-	if at.PassedAt(seq) >= 0 || len(at.Passed) < roleKeepPassedMax {
+	if len(at.Passed) < roleKeepPassedMax {
 		return true
 	}
 	w.cfg.logger.Warn("listener kept role drain stopped at a copy its holder cannot be given: the lane's list of passed copies is full",
@@ -1415,7 +1412,7 @@ func (w *keptRoleWalk) forward(ctx context.Context, stored bus.StoredMessage, ju
 
 func (w *keptRoleWalk) leaveClaimed(ctx context.Context, seq uint64, forwardUnconfirmed bool) (keptCopyLeft, error) {
 	left, next := keptCopyStays, w.cursor.released(seq, forwardUnconfirmed)
-	if !w.cfg.privacy.olderListenersMayRun() && w.mayPass(seq) {
+	if w.cursor.at.PassedAt(seq) < 0 && !w.cfg.privacy.olderListenersMayRun() && w.mayPass(seq) {
 		left, next = keptCopyPassed, w.cursor.passed(seq, forwardUnconfirmed)
 	}
 	err := w.cursor.write(ctx, next)

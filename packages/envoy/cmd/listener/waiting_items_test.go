@@ -646,6 +646,12 @@ func TestAListenerThatCannotStoreWhatWaitsEndsNoneOfIt(t *testing.T) {
 			if listed := cursor.Cursor.PassedAt(kept.sequence) >= 0; listed != (row.last == bus.PrivacyAnswerRestricted) {
 				t.Fatalf("the lane's cursor is %+v, listed=%t, want the copy listed only while no older listener can run", cursor.Cursor, listed)
 			}
+			cfg.waiting.resumes.Store(0)
+			cfg.roleKeepDrains = newRoleKeepGuards()
+			sweep(cfg)
+			if again, err := rig.harness.client.ReadKeptRoleCursor(ctx, role); err != nil || !again.Cursor.Equal(cursor.Cursor) {
+				t.Fatalf("the next walk that cannot store the copy leaves the lane's cursor %+v (%v), want it as it was, %+v", again.Cursor, err, cursor.Cursor)
+			}
 			if notices := storedForwards(t, rig.harness.client, bus.KeptExpiredSubject(role)); notices != 0 {
 				t.Fatalf("Dispatch was told %d times that the copy ended, want never", notices)
 			}

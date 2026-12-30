@@ -629,7 +629,7 @@ func TestEachCursorAWalkWritesKeepsTheCopiesPassedBefore(t *testing.T) {
 			`{"kept":9,"claiming":5,"forward_unconfirmed":10,"passed":[{"seq":5,"dead_letter":"expired","notice":{"nonce":"n","event_id":"e","dedupe_key":"d"}},{"seq":7,"forward_unconfirmed":true}]}`},
 		{"a delivery after a passed copy whose end began", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(10) },
 			`{"kept":10,"claiming":0,"passed":[{"seq":5,"dead_letter":"delivery_mode"}]}`},
-		{"a passed copy whose end began, passed again", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.passed(5, true) },
+		{"a release of a passed copy whose end began", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.released(5, true) },
 			`{"kept":9,"claiming":0,"passed":[{"seq":5,"forward_unconfirmed":true,"dead_letter":"delivery_mode"}]}`},
 		{"that copy ended", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(5) }, `{"kept":9,"claiming":0}`},
 		{"a claim of the copy after them", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(10, "", bus.NoticeIdentity{}) },

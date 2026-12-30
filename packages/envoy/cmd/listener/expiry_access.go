@@ -37,7 +37,7 @@ func (m *sessionRelays) expiryFactsAndRecipient(sessionID string, stored bus.Sto
 }
 
 func (m *sessionRelays) recordExpiryRecipient(subject string, text frameprojects.Text, facts *session.ExpiryAccessFacts) bool {
-	if !m.cfg.recipientAccess().stands() || m.cfg.privacy.current() == bus.PrivacyAnswerOpen {
+	if m.cfg.recipientAccess().public() {
 		return false
 	}
 	var item contracts.Envelope
@@ -260,7 +260,7 @@ type expiryRecipientInspection struct {
 }
 
 func (m *sessionRelays) fillExpiryRecipients(ctx context.Context, sessionID string, read session.ExpiryRead, expiry *session.KnownExpiry, recipients map[session.ExpiryKey]expiryRecipientInspection) error {
-	if !m.cfg.recipientAccess().stands() || m.cfg.privacy.current() == bus.PrivacyAnswerOpen {
+	if m.cfg.recipientAccess().public() {
 		return nil
 	}
 	for i := range expiry.Owed {
