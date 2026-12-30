@@ -67,6 +67,11 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(ROUTER['plan']({server, 'packages/envoy/internal/dispatch/apiv2'}), [])
         self.assertEqual(ROUTER['plan']({'packages/envoy/internal/dispatch/api/tests/delivery'}), [])
 
+    def test_api_subpackage_without_dispatch_keeps_the_existing_split(self):
+        self.assert_parts(scripts=['//packages/envoy/scripts:smoke_test'],
+                          other=['//packages/envoy/internal/dispatch/api/tests/delivery:envoy_gofmt_test',
+                                 '//packages/envoy:go_vet_linux'])
+
     def test_dispatch_and_listener_share_work_with_existing_api_part(self):
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
         sibling = '//packages/envoy/cmd/listener-tools:test'

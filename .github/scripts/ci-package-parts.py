@@ -29,9 +29,9 @@ def plan(packages):
     def touches(root):
         return any(inside(package, root) for package in packages)
 
-    if touches(API):
-        packages = packages | {API}
     dispatch = PROGRAMS + '/dispatch' in packages
+    if dispatch and touches(API):
+        packages = packages | {API}
     if WEB in packages and not touches(ENVOY):
         if any(not inside(package, WEB) for package in packages):
             return ['layout', 'web', 'other']
