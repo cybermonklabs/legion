@@ -29,6 +29,7 @@ import {
   preparedUploadGlue,
   READ_BACK_GLUE,
   readBackGlue,
+  selectParserBuild,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
   uploadPreconditionGlue,
   VERSION_BLOCKS_GLUE,
@@ -132,6 +133,10 @@ test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
     const module = apiModule(WITH_REQUEST);
+    writeFileSync(
+      path.join(module, "internal/dispatch/api/asks.go"),
+      'package api\nfunc parseAskListState(r *http.Request) (string, error) { return "all", nil }\nfunc (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }\n'
+    );
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
@@ -950,7 +955,7 @@ function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARA
 test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
   const commit = "4".repeat(40);
   const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;
-  expect(admittedCallerGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.admittedCallerGlue).toBeNull();
   const declaring = admittedCallerModule("declared");
   const none = admittedCallerModule();
   expect([declaring, none].map((module) => admittedCallerGlue(module, commit))).toEqual([
@@ -990,13 +995,28 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
   const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
   const module = (...declarations: string[]) =>
     plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
-  expect(preparedUploadGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.preparedUploadGlue).toBeNull();
   expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
   expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
   for (const declarations of [[other, read], [prepare]]) {
     expect(() => preparedUploadGlue(module(...declarations), commit)).toThrow(
       `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
     );
+  }
+});
+
+test("the split parser decodes typed request bodies in both API packages", () => {
+  expect(built.glue).toBe("WriteHandlerError(w, r, err)");
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  for (const [route, body, invalid] of [
+    ["POST /api/v1/issues", '{"project":"example"}', '{"project":42}'],
+    ["POST /api/v1/issues/{key}/claim", '{"force":true}', '{"force":42}'],
+  ] as const) {
+    expect(parser.readBody(route, body)).toEqual({ refusal: undefined, untyped: false });
+    expect(parser.readBody(route, invalid)).toMatchObject({
+      refusal: { status: 400, body: { code: "INVALID_JSON" } },
+      untyped: false,
+    });
   }
 });
 

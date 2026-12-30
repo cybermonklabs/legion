@@ -575,7 +575,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 		restore.shape = restoredShape{added: pointers}
 	}
 	// kept for one release: stored-ask-state
-	blocks, _ := readableAskBlocks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
+	blocks := readableAskBlocks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
 	read, err := readBlockAsks(ctx, r.tx, r.spec.id, nil, blocks, readCopiedAskSources)
 	if err != nil {
 		return nil, err

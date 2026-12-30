@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The warning that a reconcile waits for the stream's last message says that the end of the Dispatch consumer's stored messages is not known, also when the consumer's own state got no answer.
+time: 2026-12-29T03:50:00Z
+custom:
+  Issue: INFRA-8526

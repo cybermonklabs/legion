@@ -54,7 +54,7 @@ func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T)
 		if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 			t.Fatalf("load live document: %v", err)
 		}
-		artifact, _, err := reviewedArtifact(ctx, service.store.Pool, artifactID)
+		artifact, err := reviewedArtifact(ctx, service.store.Pool, artifactID)
 		if err != nil {
 			t.Fatal(err)
 		}
