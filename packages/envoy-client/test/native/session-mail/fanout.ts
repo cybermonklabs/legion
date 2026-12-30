@@ -73,16 +73,14 @@ export class Fanout {
         const { message } = read;
         if (message.log_seq > from && this.#copyOf(read.session, message.id) === undefined)
           this.copy(read.session, message);
-      } else if (isNew) {
-        const { write_id, writtenAt } = read.entry;
+      } else if (isNew || read.entry.log_seq > from) {
         const own = before.get(read.session);
-        fanout.rows.set(read.session, {
-          ...structuredClone(read.entry),
-          writtenAt: own?.write_id === write_id ? own.writtenAt : writtenAt,
-          isGapDue: row?.isGapDue === true,
-        });
-      } else if (read.entry.log_seq > from)
-        fanout.rows.set(read.session, nextRow(row, read.entry, read.storedAt));
+        const next = isNew
+          ? { ...structuredClone(read.entry), isGapDue: row?.isGapDue === true }
+          : nextRow(row, read.entry, read.storedAt);
+        if (own?.write_id === next.write_id) next.writtenAt = own.writtenAt;
+        fanout.rows.set(read.session, next);
+      }
     }
     if (isNew || log.last > from) fanout.place = { log_id: log.id, log_seq: log.last };
   }
