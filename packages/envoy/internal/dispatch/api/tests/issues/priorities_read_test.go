@@ -494,6 +494,14 @@ func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byt
 
 func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []string, summary bool) []byte {
 	t.Helper()
+	if summary {
+		return prioritiesBytesBy(t, database, projects, "", prioritySummaryWalkQuery)
+	}
+	return prioritiesBytesBy(t, database, projects, priorityReadWalkQuery, "")
+}
+
+func prioritiesBytesBy(t *testing.T, database *store.Store, projects []string, read, summarize string) []byte {
+	t.Helper()
 	ctx := context.Background()
 	nodes, err := prioritystore.List(ctx, database.Pool)
 	if err != nil {
@@ -508,15 +516,15 @@ func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []strin
 	for index, node := range nodes {
 		ids[index], at[node.ID] = node.ID, index
 	}
-	if summary {
-		if err := database.Pool.QueryRow(ctx, prioritySummaryWalkQuery, ids, projects).
+	if summarize != "" {
+		if err := database.Pool.QueryRow(ctx, summarize, ids, projects).
 			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
-			t.Fatalf("count the faults by the walk: %v", err)
+			t.Fatalf("count the faults: %v", err)
 		}
 	} else {
 		var answer api.PriorityReadAnswerForTest
-		if err := database.Pool.SendBatch(ctx, api.PriorityReadBatchForTest(priorityReadWalkQuery, ids, projects, &answer)).Close(); err != nil {
-			t.Fatalf("read the priorities by the walk: %v", err)
+		if err := database.Pool.SendBatch(ctx, api.PriorityReadBatchForTest(read, ids, projects, &answer)).Close(); err != nil {
+			t.Fatalf("read the priorities: %v", err)
 		}
 		for _, node := range nodes {
 			body.Priorities = append(body.Priorities, displaymodel.PriorityRow{
