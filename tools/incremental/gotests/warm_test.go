@@ -5,18 +5,21 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-// These tests can run as many programs beside each other, and each would make Go's own packages and the proof about the go
-// command (cache.go) again. So one start of this program makes them for all: with GOTESTS_WARM_INTO, TestTheWarmDirectorySparesWork
-// fills that directory. With GOTESTS_WARM a program begins from a copy of it. It costs time where something in it is of another
-// version of Go or of this program, and changes no result: the go command and the plug-in look for each thing by all that it was
-// made from.
+// These tests can run as many programs beside each other, and each would compile and analyse Go's own packages and make the proof
+// about the go command (cache.go) again. So one start of this program does it for all: with GOTESTS_WARM_INTO,
+// TestTheWarmDirectorySparesWork fills that directory. With GOTESTS_WARM a program begins from copies of its parts. It costs time
+// where something in it is of another version of Go or of this program, and changes no result: the go command and the plug-in look
+// for each thing by all that it was made from.
 const (
+	// warmCache is a build cache, warmProofs holds what proofFiles gives, and warmKeep is a -keep directory.
 	warmCache  = "gocache"
 	warmProofs = "proofs"
+	warmKeep   = "keep"
 )
 
 // ownCache gives a build cache in which nothing of any project is. Go's own packages are there if the warm directory has them.
@@ -58,13 +61,26 @@ func warmed(run func() int) (code int, err error) {
 func TestTheWarmDirectorySparesWork(t *testing.T) {
 	t.Parallel()
 	const imports = "package project\n\nimport (\n\t_ \"embed\"\n\t_ \"encoding/json\"\n\t_ \"go/parser\"\n\t_ \"html/template\"\n\t_ \"log/slog\"\n\t_ \"math/rand\"\n\t_ \"math/rand/v2\"\n\t_ \"net/http\"\n\t_ \"os/exec\"\n\t_ \"os/signal\"\n\t_ \"runtime/metrics\"\n\t\"testing\"\n)\n\nfunc TestAll(t *testing.T) { t.Log(Answer()) }\n"
-	run := func(t *testing.T, cache string, change func(*host)) {
+	run := func(t *testing.T, cache, keep string, change func(*host)) (said string) {
 		h := only(t, map[string]string{"p.go": "package project\n\nfunc Answer() string { return \"" + t.Name() + "\" }\n", "p_test.go": imports})
 		h.unset, h.env = append(h.unset, "GOCACHE"), append(h.env, "GOCACHE="+cache)
-		change(h)
-		if got := h.settle(); got["TestAll"] != "done" {
-			t.Fatalf("the tests ended with %v", got)
+		if keep != "" {
+			h.args = append(h.args, "-keep", keep)
 		}
+		// The plug-in lives on until the end of this test, so it says this in a file.
+		file, err := os.Create(filepath.Join(t.TempDir(), "said"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		h.stderr = file
+		change(h)
+		got := h.settle()
+		text, err := os.ReadFile(file.Name())
+		if got["TestAll"] != "done" || err != nil {
+			t.Fatalf("the tests ended with %v, %v\n%s", got, err, text)
+		}
+		return string(text)
 	}
 	withCgo := func(h *host) {
 		needsCompiler(h.t)
@@ -80,6 +96,11 @@ func TestTheWarmDirectorySparesWork(t *testing.T) {
 		{"with trimmed paths", func(h *host) { h.env = append(h.env, "GOFLAGS=-trimpath") }},
 	}
 	if into := os.Getenv("GOTESTS_WARM_INTO"); into != "" {
+		keep := filepath.Join(into, warmKeep)
+		if err := os.MkdirAll(keep, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		proven(t, keep)
 		t.Run("all", func(t *testing.T) {
 			for i, way := range ways {
 				t.Run(way.name, func(t *testing.T) {
@@ -87,7 +108,7 @@ func TestTheWarmDirectorySparesWork(t *testing.T) {
 					if i > 0 {
 						t.Parallel()
 					}
-					run(t, filepath.Join(into, warmCache), way.change)
+					run(t, filepath.Join(into, warmCache), keep, way.change)
 				})
 			}
 		})
@@ -119,7 +140,10 @@ func TestTheWarmDirectorySparesWork(t *testing.T) {
 		t.Run(way.name, func(t *testing.T) {
 			t.Parallel()
 			cache := ownCache(t)
-			run(t, cache, way.change)
+			said := run(t, cache, "", way.change)
+			if own := regexp.MustCompile(`: (\d+) of its \d+ packages from their source`).FindStringSubmatch(said); own == nil || len(own[1]) > 1 {
+				t.Errorf("more than the project's packages were analysed from their source:\n%s", said)
+			}
 			// The project's package is compiled in a few forms, with its tests, and once more as it is recorded.
 			if made := packagesIn(t, cache) - there; made < 1 || made > 20 {
 				t.Errorf("%d packages were compiled beside the %d there, so Go's own were too, or this counts nothing", made, there)

@@ -419,6 +419,9 @@ func newHost(t *testing.T) *host {
 		buildRewriter(t, rewriter)
 	}
 	keep := t.TempDir()
+	if err := takeWarm(keep, warmKeep); err != nil {
+		t.Fatal(err)
+	}
 	proven(t, keep)
 	cache := t.TempDir()
 	t.Cleanup(func() { openPlaces(cache) })
