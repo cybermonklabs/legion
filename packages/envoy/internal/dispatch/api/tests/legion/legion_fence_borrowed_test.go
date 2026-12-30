@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -621,7 +621,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 					t.Fatal(err)
 				}
 				if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
-					accessrule.SessionOwnerLock, rig.Person); err != nil {
+					store.SessionOwnerLock, rig.Person); err != nil {
 					t.Fatal(err)
 				}
 				answered := sentThrough(rig.Handler, borrowedRequest(t, rig, operation, "ACME/2", "borrowed-rechecked"))

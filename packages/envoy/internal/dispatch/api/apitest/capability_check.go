@@ -28,7 +28,7 @@ var capabilityEffectStatement = regexp.MustCompile(`\b(?:pg_notify|nextval|setva
 
 var SessionTieLockStatement = NormalizedStatement(`
 	with person_locked as (
-		select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2))
+		select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
 	)
 	select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked`)
 
@@ -74,8 +74,8 @@ var CallerProofStatement = NormalizedStatement(`insert into dpop_proofs (jti, ht
 	where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())
 	returning true`)
 
-var PersonRecordStatement = regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+\(last_request_at\s+is\s+null\s+or\s+last_request_at\s*<\s*now\(\)\s*-\s*interval\s+'1 hour'\)\s+returning\s+1\s*\)\s*` +
-	`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)
+var PersonRecordStatement = regexp.MustCompile(`(?is)^\s*with\s+created\s+as\s*\(\s*insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+people\s+where\s+email\s*=\s*\$1\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*\)\s*` +
+	`select\s+exists\s*\(\s*select\s+1\s+from\s+people\s+where\s+email\s*=\s*\$1\s+and\s+\(last_request_at\s+is\s+null\s+or\s+last_request_at\s*<\s*now\(\)\s*-\s*interval\s+'1 hour'\)\s*\)\s*$`)
 
 func CheckBegins(statements []RequestTraceStatement) int {
 	return slices.IndexFunc(statements, func(statement RequestTraceStatement) bool {

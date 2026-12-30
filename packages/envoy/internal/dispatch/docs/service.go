@@ -1494,7 +1494,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		if err == nil || !advanced {
 			return nil
 		}
-		if !exposedRepair && store.CommitWasNotSent(err) {
+		if !exposedRepair && store.CommitStoredNothing(err) {
 			advanced = false
 			return nil
 		}

@@ -438,14 +438,10 @@ func (s *Service) ProjectMark(ctx context.Context, artifactID, markID string, re
 	if retired, err := retiredOutsideLiveWrite(ctx, artifactID); err != nil || retired {
 		return err
 	}
-	plain, err := toPlain(record)
-	if err != nil {
-		return err
-	}
-	return s.applyMargin(commentMarkOperation(ctx), artifactID, actor, markID, plain)
+	return s.applyMargin(commentMarkOperation(ctx), artifactID, actor, markID, record)
 }
 
-func toPlain(record MarkRecord) (map[string]any, error) {
+func toPlain(record MarkRecord) (any, error) {
 	if record.Replies == nil {
 		record.Replies = []MarkReply{}
 	}
@@ -453,7 +449,7 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var plain map[string]any
+	var plain any
 	if err := json.Unmarshal(encoded, &plain); err != nil {
 		return nil, err
 	}
