@@ -227,7 +227,7 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventR
 	var scope, askScope *string
 	var quotesAsk bool
 	var planAccess []byte
-	var chosePlans *model.Viewer
+	var planViewer *model.Viewer
 	destinations := []any{
 		&event.ID,
 		&event.IssueKey,
@@ -258,12 +258,12 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventR
 		if quotesAsk {
 			event.QuotedAskScope = model.ScopeNamed(askScope)
 		}
-		if planAccess != nil && chosePlans == nil {
+		if planAccess != nil && planViewer == nil {
 			viewer, err := access.ArgumentViewer(planAccess)
 			if err != nil {
 				return nil, err
 			}
-			chosePlans = &viewer
+			planViewer = &viewer
 		}
 		events = append(events, event)
 		actors = append(actors, actor)
@@ -286,10 +286,10 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventR
 		return nil, err
 	}
 	if viewer, held := ViewerFrom(ctx); held {
-		if chosePlans == nil {
-			chosePlans = &viewer
+		if planViewer == nil {
+			planViewer = &viewer
 		}
-		if err := s.projectEventPage(ctx, events, viewer, *chosePlans); err != nil {
+		if err := s.projectEventPage(ctx, events, viewer, *planViewer); err != nil {
 			return nil, err
 		}
 	}

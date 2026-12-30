@@ -23,16 +23,14 @@ func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
-// projectEventPage hides what viewer may not see from the events of a page, and from its recorded
-// plans what chosePlans, the access that chose them, may not see.
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, chosePlans model.Viewer) error {
+func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer) error {
 	seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
-	hides, hidesInPlans := !access.SeesEveryRow(viewer), !access.SeesEveryRow(chosePlans)
+	hides, hidesInPlans := !access.SeesEveryRow(viewer), !access.SeesEveryRow(planViewer)
 	var plans []recordedPlan
 	for i := range events {
 		switch isPlan := events[i].Type == model.PlanRecordedEventType; {
 		case isPlan && hidesInPlans:
-			hideWorkflowEventActor(&events[i], chosePlans)
+			hideWorkflowEventActor(&events[i], planViewer)
 			plan, err := decodeRecordedPlan(&events[i])
 			if err != nil {
 				return err
@@ -44,7 +42,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 			}
 		}
 	}
-	_, err := s.projectRecordedPlans(ctx, plans, chosePlans)
+	_, err := s.projectRecordedPlans(ctx, plans, planViewer)
 	return err
 }
 
