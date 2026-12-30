@@ -168,6 +168,7 @@ export function IssueTableStatus({
           const count = statusCounts.get(status) ?? 0;
           const on = statusPicks.length === 0 || statusPicks.includes(status);
           return (
+            // biome-ignore lint/plugin/native-control: a segment of a chart, as wide as its share of the issues
             <button
               aria-label={namesOverflow ? `${statusLabel(status)} ${count}` : undefined}
               className={`truncate text-left ${namesOverflow ? COUNT_SEGMENT : SEGMENT} ${issueStatusScale[status]} ${on ? "" : "opacity-30"}`}
