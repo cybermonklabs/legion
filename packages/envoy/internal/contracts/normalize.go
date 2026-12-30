@@ -36,9 +36,9 @@ func IsLegionDaemonSession(id string) bool {
 // carries; empty means that no envelope carries a github_body. SlimBody is the cut of it the
 // delivery's own envelopes carry (githubbody.ProjectSlim); empty, they carry BodyProjection too.
 // BodyOmitted, set where BodyProjection is empty, is why the listener keeps no body its readers
-// could take for whole (a body that lacks a field they need, githubbody.ErrIncomplete): the
-// delivery's own envelopes carry the github_body_omitted marker with that reason and BodyBytes, the
-// size of GitHub's body.
+// could take for whole (a body that lacks a field they need, or holds one in a form they cannot
+// read, githubbody.ErrIncomplete): the delivery's own envelopes carry the github_body_omitted
+// marker with that reason and BodyBytes, the size of GitHub's body.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -224,7 +224,10 @@ func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInp
 // githubBodyCopied reports whether a delivery of event that carries its body ends with the body
 // copy: a pull request, a review and a push, whose own envelopes carry a cut of it, so that the
 // copy is where the whole body is read. A retry of a delivery with a copy reads the envelope the
-// stream holds for it (package webhook), which a retry of a delivery without one never does.
+// stream holds for it (package webhook), which a retry of a delivery without one never does. The
+// events are those githubbody cuts (its slimProjections; githubbody imports this package, so this
+// one cannot read them): where the two part, the webhook's tests of the cut kinds
+// (TestTheRouteProjectsRecordedGitHubBodies) or of the kinds without a copy (ctxServe) fail.
 func githubBodyCopied(event string) bool {
 	switch event {
 	case "pull_request", "pull_request_review", "push":
@@ -1088,10 +1091,7 @@ func githubNumber(event string, body map[string]any) string {
 	case "issues":
 		return GithubPRNumber(nested(body, "issue", "number"))
 	case "sub_issues":
-		if strings.HasPrefix(stringValue(body["action"]), "parent_issue_") {
-			return GithubPRNumber(nested(body, "sub_issue", "number"))
-		}
-		return GithubPRNumber(nested(body, "parent_issue", "number"))
+		return GithubPRNumber(nested(body, GithubSubIssueSide(body), "number"))
 	case "issue_comment":
 		return GithubPRNumber(nested(body, "issue", "number"))
 	case "check_run", "check_suite":

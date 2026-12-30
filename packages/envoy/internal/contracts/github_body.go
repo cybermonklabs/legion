@@ -47,12 +47,21 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 	case "issue_comment", "pull_request_review_comment":
 		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "comment", "id"), Number: githubNumber(event, body)}
 	case "sub_issues":
-		// The issue of the delivery's repository, whose number githubNumber names.
-		side := "parent_issue"
-		if strings.HasPrefix(stringValue(body["action"]), "parent_issue_") {
-			side = "sub_issue"
-		}
+		side := GithubSubIssueSide(body)
 		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, side, "id"), Number: githubNumber(event, body)}
 	}
 	return EnvelopeGithubBodyOmitted{}
+}
+
+// GithubSubIssueSide is the issue of a sub_issues delivery that is its repository's: "sub_issue"
+// where its action is parent_issue_added or parent_issue_removed, which GitHub sends to the
+// sub-issue's repository, else "parent_issue". The delivery's subject names that issue's number, and
+// its body (githubbody.Project) and marker carry that issue alone: the other can be another
+// repository's. Every reader of the delivery picks the issue by this, from the body as the listener
+// decodes it (encoding/json into a map), by the exact key "action".
+func GithubSubIssueSide(body map[string]any) string {
+	if strings.HasPrefix(stringValue(body["action"]), "parent_issue_") {
+		return "sub_issue"
+	}
+	return "parent_issue"
 }

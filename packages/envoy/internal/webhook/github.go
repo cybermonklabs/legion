@@ -368,10 +368,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					if err == nil {
 						slim, err = githubbody.ProjectSlim(event, body)
 					}
-					// A body that lacks a field ctx-memory needs goes as the marker, whose readers read
-					// the delivery's object from GitHub, rather than as a body they would take for whole.
+					// A body that lacks a field ctx-memory needs, or holds one in a form ctx cannot read,
+					// goes as the marker, whose readers read the delivery's object from GitHub, rather
+					// than as a body they would take for whole.
 					if errors.Is(err, githubbody.ErrIncomplete) {
 						input.BodyOmitted, input.BodyBytes, err = err.Error(), len(body), nil
+						projection, slim = "", ""
 					}
 					if err != nil {
 						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
@@ -878,8 +880,8 @@ func githubPayloadDigest(raw []byte) (digest, members string) {
 	return fmt.Sprintf("%x", hasher.Sum(nil)), named.String()
 }
 
-// splitBodyCopy takes the body copy, the last of a delivery's envelopes where they carry GitHub's
-// body (contracts.GithubEnvelopes), from the others.
+// splitBodyCopy takes the body copy, the last of a delivery's envelopes where a pull request, a
+// review or a push carries GitHub's body (contracts.GithubEnvelopes), from the others.
 func splitBodyCopy(items []contracts.Envelope) (*contracts.Envelope, []contracts.Envelope) {
 	n := len(items)
 	if n < 2 || !contracts.IsGithubBodySubject(items[n-1].Topic) {

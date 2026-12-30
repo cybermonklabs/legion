@@ -5,15 +5,17 @@ import (
 	"time"
 )
 
-// The fields a delivery's own envelopes carry (ProjectSlim): the fields their remaining readers
-// take, with the identity Of reads (action, and the repository's full_name, name and owner's
-// login). Their readers are Dispatch's merge window, which decodes them with PullRequestOf,
-// ReviewOf and PushOf (internal/dispatch/delivery/window_apply.go, windowPullRequestFields,
-// windowReviewFields, windowPushFields and windowPushOwesCodeOwners), and the deploy probe of the
-// listener's bodies, which reads a pull request's action. A reader of anything else reads the
-// delivery's body copy (Project). They leave out the html_url of a pull request or a review and a
-// push's compare, which ctx-memory reads as the mark of a whole body: it builds no record from an
-// envelope whose body lacks them, and reads the delivery from its body copy.
+// The fields a pull request's, a review's and a push's own envelopes carry (ProjectSlim): the
+// fields their remaining readers take, with the identity Of reads (action, and the repository's
+// full_name, name and owner's login). Their readers are Dispatch's merge window, which decodes them
+// with PullRequestOf, ReviewOf and PushOf (internal/dispatch/delivery/window_apply.go,
+// windowPullRequestFields, windowReviewFields, windowPushFields and windowPushOwesCodeOwners), and
+// the deploy probe of the listener's bodies, which reads a pull request's action. A reader of
+// anything else of these reads the delivery's body copy (Project). They leave out the html_url of a
+// pull request or a review and a push's compare, which ctx-memory reads as the mark of a whole
+// body: it builds no record from an envelope whose body lacks them, and reads the delivery from its
+// body copy. An issue, a comment and a sub-issue change carry their whole projection (Project) on
+// their own envelopes, and have no copy.
 
 type slimPullRequestEvent struct {
 	Action, Before, Reason string
@@ -126,10 +128,13 @@ type pushCopyFields struct {
 // Item::new (src/source/github/bus/changes.rs:270-305); the rest in issue_built and comment_built
 // (src/source/github/records.rs:61-121, 138-166, 226-254, 476-525). A field tagged
 // githubbody:"required" is one without which ctx would build a wrong record or none from a body it
-// takes for whole, so a body without it goes as the github_body_omitted marker (ErrIncomplete). The
-// repository's and the installation's id are not: ctx falls back to the payload's, and GitHub sends
-// an installation only to an App. An author or an issue's body that GitHub sends as null stays
-// null.
+// takes for whole, so a body without it goes as the github_body_omitted marker (ErrIncomplete), as
+// does one that names it other than exactly, names it twice, or holds it as another JSON kind than
+// its Go type, a number that is not a whole one, or null where its type is no pointer: ctx reads
+// keys exactly, and its read of the lane fails on an item that is not an object or a number that is
+// not an unsigned integer. The repository's and the installation's id are not required: ctx falls
+// back to the payload's, and GitHub sends an installation only to an App. An author or an issue's
+// body that GitHub sends as null stays null.
 //
 // Of a sub_issues delivery only the issue of the delivery's repository: its parent where GitHub
 // sends the delivery to the parent's repository (sub_issue_added, sub_issue_removed), its sub-issue

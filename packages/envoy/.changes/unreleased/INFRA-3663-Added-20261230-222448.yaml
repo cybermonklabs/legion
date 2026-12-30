@@ -9,9 +9,10 @@ body: |-
   `pull_request`; and a comment's parent `number` and its `id`, `body`, `html_url`, `created_at`,
   `updated_at` and author `login`, `id` and `type`. Of a `sub_issues` delivery it keeps only the
   issue of the delivery's own repository. Values stay as GitHub sent them. A body that lacks one of
-  these fields, other than the two ids, goes as `github_body_omitted`, which names the missing field
-  and the item's `number` and `object_id`. These kinds get no copy on
-  `notifications.github.<owner>.<repo>.body`.
+  these fields, other than the two ids, or holds one in a form ctx-memory cannot read (another key
+  case, twice, another JSON type, a number that is not whole, or an unexpected `null`), goes as
+  `github_body_omitted`, which names the field and the item's `number` and `object_id`. These kinds
+  get no copy on `notifications.github.<owner>.<repo>.body`.
 time: 2026-12-30T22:24:48Z
 custom:
     Issue: INFRA-3663

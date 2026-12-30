@@ -139,9 +139,12 @@ Of a `sub_issues` delivery the body keeps only the issue of the delivery's own r
 and `parent_issue_removed`. The other issue can be in a repository whose readers must not see it.
 Values stay as GitHub sent them: an `assignees` list of `[]` stays `[]`, and an author of `null`
 stays `null`. A body that lacks one of these fields, other than the repository's and the
-installation's `id`, goes as `github_body_omitted` on each envelope: its `body_omitted` names the
-missing field, and its `number` and `object_id` name the item (the issue's or comment's `id`).
-These kinds get no `body` copy, because their own envelopes carry the whole projection.
+installation's `id`, goes as `github_body_omitted` on each envelope. So does a body that holds one
+in a form ctx-memory cannot read: under a key that is not exactly its name, twice, as another JSON
+type, as a number that is not a whole one, or as `null` where GitHub sends none. Its
+`body_omitted` names the field, and its `number` and `object_id` name the item (the issue's or
+comment's `id`). These kinds get no `body` copy, because their own envelopes carry the whole
+projection.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.

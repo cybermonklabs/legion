@@ -115,6 +115,13 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
 	}
+	switch envelope.GithubEvent {
+	case "issues", "issue_comment", "pull_request_review_comment", "sub_issues":
+		// The window reads no issue, comment or sub-issue change, so the body or marker the listener
+		// adds to one for ctx-memory is not decoded: the envelope is taken as one with no body, and a
+		// body the window could not decode records no gap, which would owe a read from GitHub.
+		return windowPayloadSource(repos, payload, fields), nil
+	}
 	malformed := func(err error) (windowSource, error) {
 		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
 		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
@@ -139,12 +146,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if body.Event == "push" {
 			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
 				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
-		}
-		switch body.Event {
-		case "issues", "issue_comment", "pull_request_review_comment", "sub_issues":
-			// The window reads no issue, comment or sub-issue change: the marker of one (a body that
-			// lacks a field ctx-memory reads, githubbody.ErrIncomplete) is taken as no body is.
-			return windowPayloadSource(repos, payload, fields), nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {

@@ -7,17 +7,20 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Project returns the JSON fields of a delivery's body copy: those the decoder for event reads and
 // those ctx-memory reads beside them (shapes.go), or an empty string for an unsupported event. The
 // caller supplies a validated webhook object. Keep JSON values as sent: decoding and re-encoding
 // them could round numbers or change the bytes read as json.RawMessage. For a body that lacks a
-// field ctx-memory needs (githubbody:"required" in shapes.go), Project returns an error that wraps
-// ErrIncomplete and names the field's path.
+// field ctx-memory needs (githubbody:"required" in shapes.go), or holds one in a form ctx cannot
+// read, Project returns an error that wraps ErrIncomplete and names the field's path.
 func Project(event string, raw []byte) (string, error) {
 	if event == "sub_issues" && toSubIssue(raw) {
 		event = subIssueSide
@@ -26,12 +29,14 @@ func Project(event string, raw []byte) (string, error) {
 }
 
 // ErrIncomplete is the error Project wraps for a body that lacks a field ctx-memory needs to build
-// the delivery's record from it: a reader that took the projection for the whole body would build
-// a wrong record, so the delivery goes as the github_body_omitted marker.
+// the delivery's record from it, or holds one in a form ctx cannot read: a reader that took the
+// projection for the whole body would build a wrong record or fail, so the delivery goes as the
+// github_body_omitted marker.
 var ErrIncomplete = errors.New("the GitHub body lacks a field its readers need")
 
 // missingFields is an ErrIncomplete that names the missing fields' paths: dotted names, a name
-// followed by [] standing for the items of an array.
+// followed by [] standing for the items of an array, and a field its readers cannot read followed
+// by why in parentheses.
 type missingFields []string
 
 func (m missingFields) Error() string { return ErrIncomplete.Error() + ": " + strings.Join(m, ", ") }
@@ -42,14 +47,13 @@ func (m missingFields) Unwrap() error { return ErrIncomplete }
 // sub-issue's repository.
 const subIssueSide = "sub_issues/sub_issue"
 
-// toSubIssue reports whether GitHub sent the sub_issues delivery to the sub-issue's repository:
-// its action is parent_issue_added or parent_issue_removed. The normalizer names the sub-issue's
-// number in its subject for these (contracts.githubNumber), and Of reads the action as this does.
+// toSubIssue reports whether GitHub sent the sub_issues delivery to the sub-issue's repository
+// (contracts.GithubSubIssueSide), which reads the action as the normalizer does: from the body
+// decoded into a map, by the exact key "action". A body that names its action otherwise goes as the
+// marker (projectionField.read), so the projection never names another issue than the subject.
 func toSubIssue(raw []byte) bool {
-	var named struct {
-		Action string `json:"action"`
-	}
-	return json.Unmarshal(raw, &named) == nil && strings.HasPrefix(named.Action, "parent_issue_")
+	var body map[string]any
+	return json.Unmarshal(raw, &body) == nil && contracts.GithubSubIssueSide(body) == "sub_issue"
 }
 
 // ProjectSlim returns the JSON fields of the body a delivery's own envelopes carry: those their
@@ -120,7 +124,10 @@ func merged(a, b projection) projection {
 		}
 		for name, field := range b.fields {
 			if kept, ok := out.fields[name]; ok {
-				field.key, field.name, field.required = kept.key, kept.name, kept.required || field.required
+				if kept.required || !field.required {
+					field.takes, field.null = kept.takes, kept.null
+				}
+				field.key, field.name, field.json, field.required = kept.key, kept.name, kept.json, kept.required || field.required
 				field.value = merged(kept.value, field.value)
 			}
 			out.fields[name] = field
@@ -146,12 +153,18 @@ type projection struct {
 	raw    bool
 }
 
-// projectionField is a field a projection keeps: its JSON key as written, its name as matched, and
-// whether a body without it is incomplete (ErrIncomplete).
+// projectionField is a field a projection keeps: its JSON key as written, its name as matched, its
+// name as GitHub sends it, and whether a body without it is incomplete (ErrIncomplete). A required
+// field is also incomplete named other than exactly json, named twice, or holding another JSON kind
+// than takes ('{', '[', '"', 't' for a boolean, '0' for a whole number, 0 for any), or null where
+// null is false: ctx-memory reads keys exactly, and fails on an item that is not an object or a
+// number that is not an unsigned integer.
 type projectionField struct {
-	key, name string
-	required  bool
-	value     projection
+	key, name, json string
+	required        bool
+	takes           jsontext.Kind
+	null            bool
+	value           projection
 }
 
 func projectionOf(t reflect.Type) projection {
@@ -181,7 +194,8 @@ func projectionOf(t reflect.Type) projection {
 			}
 			key, _ := json.Marshal(name)
 			fields[strings.ToLower(name)] = projectionField{
-				key: string(key) + ":", name: strings.ToLower(name), required: f.Tag.Get("githubbody") == "required", value: projectionOf(f.Type),
+				key: string(key) + ":", name: strings.ToLower(name), json: name, required: f.Tag.Get("githubbody") == "required",
+				takes: kindOf(f.Type), null: f.Type.Kind() == reflect.Pointer, value: projectionOf(f.Type),
 			}
 		}
 		return projection{fields: fields}
@@ -197,6 +211,56 @@ func projectionOf(t reflect.Type) projection {
 		panic("unsupported GitHub body projection type: " + t.String())
 	}
 }
+
+// kindOf is the JSON kind a field of type t holds, as projectionField.takes names it.
+func kindOf(t reflect.Type) jsontext.Kind {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch {
+	case t == reflect.TypeFor[json.RawMessage]():
+		return 0
+	case t == reflect.TypeFor[time.Time]():
+		return '"'
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		return '{'
+	case reflect.Slice:
+		return '['
+	case reflect.String:
+		return '"'
+	case reflect.Bool:
+		return 't'
+	case reflect.Int, reflect.Int64:
+		return '0'
+	}
+	return 0
+}
+
+// read is why a required field, named key in the body and holding value as written there, is not
+// one its readers take, or "" for one they take. seen names the required fields already read in
+// the same object.
+func (f projectionField) read(key string, value []byte, seen []string) string {
+	kind := jsontext.Value(value).Kind()
+	switch {
+	case slices.Contains(seen, f.name):
+		return "named twice"
+	case key != f.json:
+		return "named " + strconv.Quote(key)
+	case kind == 'n' && f.null, f.takes == 0:
+		return ""
+	case f.takes == 't' && (kind == 't' || kind == 'f'):
+		return ""
+	case kind != f.takes:
+		return "a JSON " + kindNames[kind]
+	case kind == '0' && strings.Trim(string(value), "0123456789") != "":
+		return "not a whole number"
+	}
+	return ""
+}
+
+var kindNames = map[jsontext.Kind]string{'n': "null", 'f': "boolean", 't': "boolean", '"': "string", '0': "number", '{': "object", '[': "array"}
 
 func (p projection) field(name string) (projectionField, bool) {
 	if field, ok := p.fields[name]; ok {
@@ -247,13 +311,15 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 	var missing missingFields
 	for dec.PeekKind() != end {
 		var field projectionField
+		var name string
 		if object {
 			key, err := dec.ReadToken()
 			if err != nil {
 				return err
 			}
 			var ok bool
-			field, ok = p.field(key.String())
+			name = key.String()
+			field, ok = p.field(name)
 			if !ok {
 				if err := dec.SkipValue(); err != nil {
 					return err
@@ -267,6 +333,7 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 			out.WriteByte(',')
 		}
 		out.WriteString(field.key)
+		start := out.Len()
 		if err := field.value.write(out, dec); err != nil {
 			var below missingFields
 			if !errors.As(err, &below) {
@@ -277,6 +344,9 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 			}
 		}
 		if field.required {
+			if why := field.read(name, []byte(out.String()[start:]), seen); why != "" {
+				missing = append(missing, field.name+" ("+why+")")
+			}
 			seen = append(seen, field.name)
 		}
 		comma = true
