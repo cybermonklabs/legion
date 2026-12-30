@@ -365,8 +365,8 @@ func (a *answer) githubThings() []githubThing {
 	repositories := a.repositories()
 	for _, text := range own {
 		bare := webAddressIn.ReplaceAllString(text, " ")
-		placed := map[string]bool{}
-		named := func(owner, repo, word, number string) {
+		var placed [][]int
+		named := func(at []int, owner, repo, word, number string) {
 			if !repositoryPart(owner) || !repositoryPart(repo) {
 				return
 			}
@@ -375,25 +375,28 @@ func (a *answer) githubThings() []githubThing {
 				kind = thingIssue
 			}
 			add(githubThing{owner: owner, repo: repo, kind: kind, ref: number})
-			placed[number] = true
+			placed = append(placed, at)
 		}
-		for _, found := range repoNumbered.FindAllStringSubmatch(bare, -1) {
-			named(found[1], found[2], "issue", found[3])
+		for _, at := range repoNumbered.FindAllStringSubmatchIndex(bare, -1) {
+			found := submatches(bare, at)
+			named(at, found[1], found[2], "issue", found[3])
 		}
-		for _, found := range repoThingNamed.FindAllStringSubmatch(bare, -1) {
-			named(found[1], found[2], found[3], found[4])
+		for _, at := range repoThingNamed.FindAllStringSubmatchIndex(bare, -1) {
+			found := submatches(bare, at)
+			named(at, found[1], found[2], found[3], found[4])
 		}
-		for _, found := range thingOfRepo.FindAllStringSubmatch(bare, -1) {
-			named(found[3], found[4], found[1], found[2])
+		for _, at := range thingOfRepo.FindAllStringSubmatchIndex(bare, -1) {
+			found := submatches(bare, at)
+			named(at, found[3], found[4], found[1], found[2])
 		}
 		inProject := func(pattern *regexp.Regexp, kind string) {
-			for _, found := range pattern.FindAllStringSubmatch(bare, -1) {
-				if placed[found[1]] {
+			for _, at := range pattern.FindAllStringSubmatchIndex(bare, -1) {
+				if slices.ContainsFunc(placed, func(span []int) bool { return span[0] <= at[2] && at[3] <= span[1] }) {
 					continue
 				}
 				for _, repository := range repositories {
 					owner, repo, _ := strings.Cut(repository, "/")
-					add(githubThing{owner: owner, repo: repo, kind: kind, ref: found[1]})
+					add(githubThing{owner: owner, repo: repo, kind: kind, ref: bare[at[2]:at[3]]})
 				}
 			}
 		}
@@ -412,6 +415,16 @@ func (a *answer) githubThings() []githubThing {
 		}
 	}
 	return things
+}
+
+func submatches(text string, at []int) []string {
+	found := make([]string, len(at)/2)
+	for group := range found {
+		if at[2*group] >= 0 {
+			found[group] = text[at[2*group]:at[2*group+1]]
+		}
+	}
+	return found
 }
 
 func (a *answer) webPages() []string {

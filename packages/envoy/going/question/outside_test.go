@@ -276,13 +276,17 @@ func TestTheWordsOfASearchAreThePersonsOwn(t *testing.T) {
 func TestAGitHubIssueNumberIsAGitHubThing(t *testing.T) {
 	ferry := "acme/ferry"
 	for words, want := range map[string][]string{
-		"who opened GitHub issue 12?":              {"GitHub issue 12 of acme/ferry"},
-		"what does issue #12 ask for":              {"GitHub issue 12 of acme/ferry"},
-		"is acme/harbor issue 88 still open":       {"GitHub issue 88 of acme/harbor"},
-		"what do they say on issue 5 of acme/dock": {"GitHub issue 5 of acme/dock"},
-		"who opened acme/harbor#12":                {"GitHub issue 12 of acme/harbor"},
-		"what does FERRY-12 say":                   nil,
-		"what does issue 12 say":                   nil,
+		"who opened GitHub issue 12?":                      {"GitHub issue 12 of acme/ferry"},
+		"what does issue #12 ask for":                      {"GitHub issue 12 of acme/ferry"},
+		"is acme/harbor issue 88 still open":               {"GitHub issue 88 of acme/harbor"},
+		"what do they say on issue 5 of acme/dock":         {"GitHub issue 5 of acme/dock"},
+		"who opened acme/harbor#12":                        {"GitHub issue 12 of acme/harbor"},
+		"compare acme/harbor#12 and pull request 12":       {"GitHub issue 12 of acme/harbor", "pull request 12 of acme/ferry"},
+		"compare acme/harbor issue 12 and GitHub issue 12": {"GitHub issue 12 of acme/harbor", "GitHub issue 12 of acme/ferry"},
+		"compare issue 12 of acme/dock and acme/harbor#12": {"GitHub issue 12 of acme/harbor", "GitHub issue 12 of acme/dock"},
+		"what does acme/harbor pull request 12 change?":    {"pull request 12 of acme/harbor"},
+		"what does FERRY-12 say":                           nil,
+		"what does issue 12 say":                           nil,
 	} {
 		a := newAnswer(&fakeRun{}, Request{Words: words, Project: "FERRY"})
 		a.projects = []projectRead{{Key: "FERRY", Name: "Ferry", Repository: &ferry}}
