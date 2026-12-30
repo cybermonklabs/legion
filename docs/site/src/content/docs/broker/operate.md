@@ -477,7 +477,7 @@ The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=f
   It takes effect with Dispatch's next usable answer.
 
 While all of Dispatch is away, nobody gets a new token from the broker either.
-So a session signs in again only until its token ends: about 15 minutes later by default, and five at most for the token that a restricted member's machine trades.
+So a session signs in again only until its token ends: about 15 minutes later by default, and five at most for a token that a restricted member's machine login traded.
 
 [What to alert on](#what-to-alert-on) has the alarm for it, which holds after one minute, and what to do for each cause.
 
