@@ -767,6 +767,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
+	c.connectionSettings = allOf(c.connectionSettings, recordRefusals)
 	stream := opts.streamConfig()
 	if ownsStream {
 		c.streamConfig = &stream
@@ -2857,9 +2858,14 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	}
 	bounded, stop := f.watch.bound(deadlineCtx)
 	defer stop()
+	replyCtx, stopHearing := endedByRefusal(bounded, f.watch.conn, f.unconfirmed)
+	defer stopHearing()
 	for {
-		response, err := f.replies.NextMsgWithContext(bounded)
+		response, err := f.replies.NextMsgWithContext(replyCtx)
 		if err != nil {
+			if refused := refusalThatEnded(replyCtx); refused != nil {
+				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
+			}
 			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
 					return StoredAck{}, named

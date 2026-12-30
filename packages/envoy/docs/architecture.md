@@ -714,7 +714,10 @@ above. A publish on either transport can be denied this way: a core
 publish reads the denial from the connection's last error across its flush (`confirmPublished`,
 `internal/bus/confirm.go`), and a JetStream publish, which the stream acknowledges with nothing
 when the server refuses it, reads the violation the server reported under its own subject
-(`deniedPublish`, `internal/bus/denials.go`). So a topic the stream captures is answered that 403
+(`deniedPublish`, `internal/bus/denials.go`). A connection keeps only its last error, so a request
+that finds another subject's refusal there, while it waits for its answer, takes its own from the
+order in which the connection read them (`refusalOrder`, `internal/bus/refusal_order.go`): one that
+names its subject and came after its publish, never an older one. So a topic the stream captures is answered that 403
 too, and so is `POST /v1/messages/send`, which publishes `notifications.agent.<id>` over
 JetStream. That is a change for a client: such a publish and such a send were the retried `503`
 with `Retry-After: 1` before, and are now a `403` with none, which
