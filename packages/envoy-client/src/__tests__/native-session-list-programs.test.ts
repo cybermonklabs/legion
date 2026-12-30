@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   ack,
+  answerTo,
+  beat,
   gap,
   giveGap,
   known,
@@ -190,9 +192,13 @@ test("FO3.1: simultaneous follows reconcile to both stored topics in both host r
 
 describe("rule 7: another program stores a list before each try of ours", () => {
   let seq = 1n;
-  const changed = (rig: Rig) => {
+  const newer = (off: readonly string[] = []) => {
     seq += 1n;
-    rig.answer("list", { status: "changed", context_id: "c", list: { ...list, list_seq: seq } });
+    const taken_off = new Map(off.length > 0 ? [["private_project", off]] : []);
+    return { status: "changed", context_id: "c", list: { ...list, list_seq: seq, taken_off } };
+  };
+  const changed = (rig: Rig, off?: readonly string[]) => {
+    rig.answer("list", newer(off));
     saveAll(rig);
     return rig.calls("list").length;
   };
@@ -260,5 +266,67 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     const sent = follows(rig, "T").calls("list").length;
     expect(sent).toBe(6);
     expect(changed(rig)).toBe(sent + 1);
+  });
+
+  const closes = (rig: Rig) =>
+    answerTo(rig, rig.last("list"), {
+      refusal: { code: "unavailable", retry_after_ms: 60_000 },
+    });
+  const hears = (rig: Rig, off: readonly string[]) =>
+    beat(rig, { ...known(), list_seq: seq, taken_off: new Map([["private_project", off]]) });
+
+  function overtaken() {
+    const rig = followed();
+    seq += 1n;
+    const stored = { ...list, list_seq: seq, topics: ["T"] };
+    rig.answer("list", { ...STORED, list: stored, added: ["T"] });
+    saveAll(rig);
+    saveAll(hears(rig, ["T"]));
+    expect(rig.last("list").request).toMatchObject({ request: { saved: ["T"] } });
+    for (const ms of [0, 5_000, 10_000]) {
+      changed(rig, ["T"]);
+      rig.advance(rig.now + ms);
+    }
+    return rig;
+  }
+
+  test("a list that has nothing left to send leaves no pause to the next one", () => {
+    const rig = overtaken();
+    changed(rig, ["T"]);
+    const sent = rig.calls("list").length;
+    rig.advance(rig.now + 2_000);
+    expect(hears(rig, []).calls("list")).toHaveLength(sent);
+    rig.advance(rig.now + 1_000);
+    expect(follows(rig, "D").calls("list")).toHaveLength(sent + 1);
+  });
+
+  test("the pause of a try without an answer stays, though nothing is left to send", () => {
+    const rig = overtaken();
+    const sent = rig.calls("list").length;
+    expect(hears(rig, []).calls("list")).toHaveLength(sent);
+    expect(follows(rig, "D").calls("list")).toHaveLength(sent);
+    waits(rig, 5_000);
+  });
+
+  test("a wait that the service has named stays, though nothing is left to send", () => {
+    const rig = overtaken();
+    closes(rig);
+    const sent = rig.calls("list").length;
+    hears(rig, []);
+    expect(follows(rig, "D").calls("list")).toHaveLength(sent);
+    waits(rig, 60_000);
+  });
+
+  test("a wait that the service has named outlives the pause of an overtaken try, also on a new connection", () => {
+    const rig = followed();
+    changed(rig);
+    const older = rig.last("list");
+    rig.advance(rig.now + 5_000);
+    closes(rig);
+    answerTo(rig, older, { result: newer() });
+    saveAll(rig);
+    const sent = rig.calls("list").length;
+    expect(reconnect(rig).calls("list")).toHaveLength(sent);
+    waits(rig, 60_000);
   });
 });

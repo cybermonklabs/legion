@@ -189,7 +189,7 @@ export const numberOf = (state: Mailbox, id: string): bigint | undefined =>
   state.identities.get(id)?.numbers.get(state.store ?? "");
 
 export function mailOf(state: Mailbox) {
-  const { reads, readsFrom, tries, ...rest } = state;
+  const { reads, readsFrom, tries, pages, storeFrom, ...rest } = state;
   return rest;
 }
 

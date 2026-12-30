@@ -11,7 +11,7 @@ import {
 } from "./follows";
 import { wholeList } from "./list-answer";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
-import { cut, hearReach, isNext, newMailbox } from "./mailbox";
+import { cut, endWait, hearReach, isNext, newMailbox } from "./mailbox";
 import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
 import {
@@ -89,6 +89,7 @@ export function heartbeatFence(state: Session): HeartbeatFence {
     connection: state.version,
     list: { answeredCall, savedNews },
     receipts: state.receipts,
+    pages: state.mailbox.pages,
   };
 }
 
@@ -221,6 +222,7 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
   update(turn, {
     unknownSince: undefined,
     follows: followsBeat(turn.state.follows, event.fence.list, mail, turn.state.end?.forever),
+    mailbox: endWait(turn.state.mailbox, mail.mailbox_id, event.fence.pages),
   });
   restore(turn, mail.mailbox_id);
   const newest = mail.newest.get(turn.state.name) ?? 0n;

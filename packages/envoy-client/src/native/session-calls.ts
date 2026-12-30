@@ -24,7 +24,7 @@ import {
   update,
   waiting,
 } from "./session-state";
-import { canGo, idle, type Pace, sent } from "./session-waits";
+import { canGo, idle, opened, type Pace, sent } from "./session-waits";
 
 const END_AGAIN_MS = 250;
 
@@ -104,11 +104,14 @@ function receiptOf(state: Session) {
 }
 
 function hasReceipt(state: Session): boolean {
-  return state.mailbox.reading === "none"
-    ? [...state.mailbox.identities.values()].some(
-        ({ completed, numbers }) => completed !== undefined && numbers.size > 0
-      ) || state.mailbox.savedGaps.length > 0
-    : receiptOf(state) !== undefined;
+  const { answered, identities, reading, savedGaps, store } = state.mailbox;
+  if (reading !== "none") return receiptOf(state) !== undefined;
+  if (savedGaps.length > 0) return true;
+  return [...identities.values()].some(
+    ({ completed, numbers }) =>
+      completed !== undefined &&
+      [...numbers].some(([name, seq]) => name !== store || seq > (answered?.seq ?? -1n))
+  );
 }
 
 function owed(state: Session): boolean {
@@ -132,7 +135,11 @@ export function restLanes(turn: Turn): void {
   }
   const isHeldBack =
     follows.hostQuestion !== undefined || follows.news.some(({ holds }) => holds === "list");
-  if (!wants.list && !isHeldBack) update(turn, { changedTries: 0 });
+  if (!wants.list && !isHeldBack && turn.state.changedTries > 0) {
+    if (!turn.state.attempts.some(({ kind }) => kind === "list"))
+      lane(turn, "list", opened(turn.state.lanes.list, turn.now));
+    update(turn, { changedTries: 0 });
+  }
   update(turn, {
     attempts: turn.state.attempts.filter(
       (attempt) => attempt.kind !== "mail" || isReadHeard(mailbox, attempt.read, turn.now)

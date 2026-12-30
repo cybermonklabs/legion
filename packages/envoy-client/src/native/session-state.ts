@@ -62,6 +62,7 @@ export interface HeartbeatFence {
   readonly connection: number;
   readonly list: ListMoment;
   readonly receipts: number;
+  readonly pages: number;
 }
 
 export type SessionEvent =

@@ -107,7 +107,6 @@ export function malformed(turn: Turn, call: number): void {
   if (attempt !== undefined) defer(turn, attempt, paceOf(turn, attempt));
 }
 
-/** A try has ended without an answer. Where a newer one is out, its pause goes on, unless this pace waits longer. */
 function defer(turn: Turn, attempt: Attempt, pace: Pace): void {
   drop(turn, attempt.call);
   if (attempt.kind === "mail")
@@ -170,8 +169,13 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     return;
   }
   if (refusal.code === "no_list" && attempt.kind === "mail") {
-    update(turn, { follows: signIn(turn.state.follows, "start") });
-    defer(turn, attempt, paceOf(turn, attempt));
+    const { lanes, mailbox } = turn.state;
+    const isOutdated = attempt.read.moment <= mailbox.readsFrom;
+    update(turn, {
+      follows: signIn(turn.state.follows, "start"),
+      mailbox: outdateReads(mailbox),
+    });
+    defer(turn, attempt, isOutdated ? openedRead(turn) : lanes.mail);
     return;
   }
   if (attempt.kind === "end" && isWait) {
@@ -273,8 +277,12 @@ function owesRead(turn: Turn): void {
   const { attempts, mailbox } = turn.state;
   update(turn, { mailbox: outdateReads(mailbox) });
   if (attempts.some((open) => open.kind === "mail" && open.read.moment === mailbox.reads)) return;
-  const { mail } = turn.state.lanes;
-  lane(turn, "mail", unmoved(mail, opened(mail, turn.now), turn.now));
+  lane(turn, "mail", openedRead(turn));
+}
+
+function openedRead({ state, now }: Turn): Pace {
+  const { mail } = state.lanes;
+  return unmoved(mail, opened(mail, now), now);
 }
 
 function pageAnswered(
