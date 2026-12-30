@@ -874,6 +874,9 @@ Keep `meaningVectorArmKinds` joined in its own initializer, not filled by other 
 A search filtered by status, author or date first counts the passing windows of its large comment and document slices, because a walk with a filter in it can end long before its limit where few windows pass, and no filter field is copied to `meaning_vectors`.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
 
+A filtered search of issues, asks or messages reads a vector by its item in 22 to 35 µs, where a walk hands up a row in 8 to 13 µs: 2.0 to 3.6 walked rows for each vector, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
+`meaningKeptVectorWalkRows` holds that cost as 3, so measure it again when the vectors' width, their storage or the statement that reads them changes.
+
 A search reads the fill's record and marks its helpers' connections before its transaction opens, because `poolguard` refuses a second connection to a caller that holds one.
 It exports its snapshot as the transaction's first statement: a failed export aborts the transaction, which is cheap to begin again only before any read, and PostgreSQL refuses an export inside a savepoint.
 A helper waits `meaningArmsAcquireWait` for a connection and not zero, because `pgxpool` refuses a context that has already ended even while a connection is idle; the wait is ten times the p95 of its ping of an idle connection.
