@@ -281,7 +281,7 @@ export function useInboxThreadRows({
   const ready = !reads || shownOutcome?.ready === true;
   const rowsRead: RowsRead = {
     failed: readRefused || (reads && done && (answers.isError || dismissed.isError)),
-    more: reads && shownOutcome?.more === true,
+    more: false,
     reading: !ready,
   };
   return {
