@@ -7,7 +7,6 @@ import {
   type LedgerState,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
-import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import { storedFacts, stringField } from "@legion/pi-shared/read-once";
@@ -17,9 +16,7 @@ export const ENVOY_MESSAGE = "envoy-message";
 export function withRepeatNote(
   content: string | readonly ContentBlock[]
 ): string | readonly ContentBlock[] {
-  return typeof content === "string"
-    ? `${content}\n${MAY_BE_A_REPEAT}`
-    : [...content, { type: "text", text: MAY_BE_A_REPEAT }];
+  return content;
 }
 
 export const REPLAY_DELIVERED_ENTRY = "envoy-replay-delivered";
