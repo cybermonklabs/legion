@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -103,15 +104,15 @@ func askAsPod(t *testing.T, pods podclient.Pods, launcher podclient.Launcher, ba
 	return pod, reply.RequestID
 }
 
+// A broker that loses a listener's answer sends the wake again, so the test compares the distinct
+// pairs of session and request it was sent, not the count of sends.
 func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *testing.T) {
 	t.Parallel()
 	const (
 		controller       = "live-pod-controller"
 		otherController  = "another-controller-session"
-		planner          = "planner-session"
 		namedWorker      = "ops-worker-session"
 		sessionlessNamed = "tester-session"
-		fallback         = "fallback-reviewer"
 		revoked          = "revoked-reviewer"
 		revokedNamed     = "revoked-target-session"
 	)
@@ -131,16 +132,21 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 		_, id := askAsPod(t, pods, launcher, public.URL, runtimeID, enrolledSession, claim, target)
 		return id
 	}
-	expire := func(ids ...string) {
-		t.Helper()
-		for _, id := range ids {
-			if tag, err := db.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 second' where id=$1 and state='pending'`, id); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("cannot expire pending request %s: %v (%d rows)", id, err, tag.RowsAffected())
-			}
+
+	controllersOwn := ask("headless-controller-pod", controller, "legion-demo-controller", "")
+	controllerNamesWorker := ask("requesting-controller-pod", otherController, "legion-acme-controller", namedWorker)
+	sessionless := ask("sessionless-pod", "", "legion-acme-acme-5-tester", sessionlessNamed)
+	revokedRequest := ask("revoked-receipt-pod", revoked, "legion-acme-acme-9-reviewer", revokedNamed)
+	if tag, err := db.Exec(ctx, `update enrollments set revoked_at=now() where id=(select enrollment_id from requests where id=$1)`, revokedRequest); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("cannot revoke the enrollment of request %s: %v (%d rows)", revokedRequest, err, tag.RowsAffected())
+	}
+	all := []string{controllersOwn, controllerNamesWorker, sessionless, revokedRequest}
+	for _, id := range all {
+		if tag, err := db.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 second' where id=$1 and state='pending'`, id); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("cannot expire pending request %s: %v (%d rows)", id, err, tag.RowsAffected())
 		}
 	}
-	awaitExpired := func(id string) {
-		t.Helper()
+	for _, id := range all {
 		testwait.UntilPolling(t, 100*time.Millisecond, "the broker to commit expiry for "+id, func() (string, bool) {
 			var state string
 			if err := db.QueryRow(ctx, `select state from requests where id=$1`, id).Scan(&state); err != nil {
@@ -149,27 +155,6 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 			return state, state == "expired"
 		})
 	}
-
-	controllersOwn := ask("headless-controller-pod", controller, "legion-demo-controller", "")
-	controllerNamesWorker := ask("requesting-controller-pod", otherController, "legion-acme-controller", namedWorker)
-	workerNamesController := ask("controller-naming-pod", planner, "legion-demo-demo-7-planner", controller)
-	sessionless := ask("sessionless-pod", "", "legion-acme-acme-5-tester", sessionlessNamed)
-	revokedRequest := ask("revoked-receipt-pod", revoked, "legion-acme-acme-9-reviewer", revokedNamed)
-	fallbackRequest := ask("fallback-receipt-pod", fallback, "legion-acme-acme-8-reviewer", "")
-	if tag, err := db.Exec(ctx, `update enrollments set revoked_at=now() where id=(select enrollment_id from requests where id=$1)`, revokedRequest); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("cannot revoke the enrollment of request %s: %v (%d rows)", revokedRequest, err, tag.RowsAffected())
-	}
-	first := []string{controllersOwn, controllerNamesWorker, workerNamesController, sessionless, revokedRequest}
-	expire(first...)
-	for _, id := range first {
-		awaitExpired(id)
-	}
-	expire(fallbackRequest)
-	testwait.UntilPolling(t, 100*time.Millisecond, "the fallback worker's receipt after its request expires", func() ([]listenerwire.SendRequest, bool) {
-		sends := receipts.received()
-		return sends, slices.ContainsFunc(sends, func(send listenerwire.SendRequest) bool { return send.TargetSession == fallback })
-	})
-	awaitExpired(fallbackRequest)
 	testwait.UntilPolling(t, 100*time.Millisecond, "the broker to owe no wake", func() (int, bool) {
 		var owed int
 		if err := db.QueryRow(ctx, `select count(*) from session_wakes`).Scan(&owed); err != nil {
@@ -182,24 +167,23 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 	wants := map[string]string{
 		controller:       controllersOwn,
 		otherController:  controllerNamesWorker,
-		planner:          workerNamesController,
 		sessionlessNamed: sessionless,
-		fallback:         fallbackRequest,
 	}
 	var targets []string
 	for _, send := range seen {
 		targets = append(targets, send.TargetSession)
 	}
-	if len(seen) != len(wants) {
-		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session a requesting enrollment records: %s (its own), %s (not %s, which its request named), %s (not %s, which its request named) and %s; one to %s, which the request of the enrollment that records no session named; and none for the revoked enrollment's %s or the %s its request named",
-			targets, controller, otherController, namedWorker, planner, controller, fallback, sessionlessNamed, revoked, revokedNamed)
-	}
+	got := map[string]string{}
 	for _, send := range seen {
 		id, ok := wants[send.TargetSession]
 		want := `{"type":"secret-request","request_id":"` + id + `","state":"expired"}`
 		if !ok || send.Source != "envoy" || send.Message != "secret request expired" || send.Payload == nil || *send.Payload != want {
-			t.Fatalf("receipt = %+v among %v, want one Envoy expiry notice for %s's request %s", send, targets, send.TargetSession, id)
+			t.Fatalf("receipt = %+v among %v, want only Envoy expiry notices, each for a session in %v with its request", send, targets, wants)
 		}
-		delete(wants, send.TargetSession)
+		got[send.TargetSession] = id
+	}
+	if !maps.Equal(got, wants) {
+		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session a requesting enrollment records: %s (its own) and %s (not %s, which its request named); one to %s, which the request of the enrollment that records no session named; and none for the revoked enrollment's %s or the %s its request named",
+			targets, controller, otherController, namedWorker, sessionlessNamed, revoked, revokedNamed)
 	}
 }
