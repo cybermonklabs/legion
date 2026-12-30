@@ -98,7 +98,7 @@ function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
   return createPortal(
-    <DragOverlay dropAnimation={null} zIndex={60}>
+    <DragOverlay dropAnimation={null} style={{ zIndex: "var(--layer-popup-in-modal)" }}>
       {typeof sessionId === "string" ? (
         <div
           className={`pointer-events-none max-w-60 rounded border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
