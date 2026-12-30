@@ -242,7 +242,7 @@ func (s *server) markInboxReadUnder(
 //     message_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
 //     or the delete that follows re-locks;
 //  5. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
-//     order, which the same statement deletes (pruneAgentReplies, api/state.go); the other
+//     order, which the delete that follows re-locks (pruneAgentReplies, api/state.go); the other
 //     writer of that table, putUserAgentState, takes them in that order too;
 //  6. the project of every row that update moved, through LockOwners, in sorted key order and
 //     before the first append.
@@ -682,8 +682,8 @@ func (s *server) markInboxReadAgentReplies(
 	}
 	touched := slices.Sorted(maps.Keys(sessions))
 	if len(touched) > 0 {
-		if _, err := tx.Exec(ctx, pruneAgentReplies, login, touched); err != nil {
-			return nil, 0, fmt.Errorf("prune the agent replies the read marks cover: %w", err)
+		if err := pruneAgentReplies(ctx, tx, login, touched); err != nil {
+			return nil, 0, err
 		}
 	}
 	return touched, len(roots), nil

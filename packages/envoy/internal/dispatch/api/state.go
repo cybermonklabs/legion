@@ -437,26 +437,36 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		announce = announce || inserted.RowsAffected() > 0
 	}
 	if readThrough != nil {
-		if _, err := tx.Exec(ctx, pruneAgentReplies,
-			model.CanonicalLogin(actor.ID), []string{sessionID},
-		); err != nil {
+		if err := pruneAgentReplies(ctx, tx, model.CanonicalLogin(actor.ID), []string{sessionID}); err != nil {
 			return false, err
 		}
 	}
 	return announce, nil
 }
 
-const pruneAgentReplies = `
-	with locked as materialized (
-		select user_agent_reply_read.reply_id
-		from user_agent_reply_read, messages, user_agent_read
-		where user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
-		  and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
-		  and messages.id = user_agent_reply_read.reply_id
-		  and messages.created_at <= user_agent_read.read_through
-		order by user_agent_reply_read.reply_id
-		for no key update of user_agent_reply_read
-	)
-	delete from user_agent_reply_read
-	using locked
-	where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = locked.reply_id`
+const (
+	agentReplyIsCovered = `user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
+		and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
+		and messages.id = user_agent_reply_read.reply_id
+		and messages.created_at <= user_agent_read.read_through`
+
+	lockCoveredAgentReplies = `
+	select 1 from user_agent_reply_read, messages, user_agent_read
+	where ` + agentReplyIsCovered + `
+	order by user_agent_reply_read.reply_id
+	for no key update of user_agent_reply_read`
+
+	deleteCoveredAgentReplies = `
+	delete from user_agent_reply_read using messages, user_agent_read
+	where ` + agentReplyIsCovered
+)
+
+func pruneAgentReplies(ctx context.Context, tx pgx.Tx, login string, sessions []string) error {
+	if _, err := store.LockRows(ctx, tx, lockCoveredAgentReplies, login, sessions); err != nil {
+		return fmt.Errorf("lock the agent replies the read marks cover: %w", err)
+	}
+	if _, err := tx.Exec(ctx, deleteCoveredAgentReplies, login, sessions); err != nil {
+		return fmt.Errorf("prune the agent replies the read marks cover: %w", err)
+	}
+	return nil
+}
