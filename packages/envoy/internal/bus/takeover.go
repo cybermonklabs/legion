@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -320,20 +321,27 @@ func (c *Client) SessionReadFloorInTurn(ctx context.Context, sessionID string) (
 }
 
 func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last lastStoredRead) (SessionFloor, error) {
-	consumers := c.sessionReader()
-	info, err := consumers.Info(ctx, sessionID)
+	reader := c.sessionReader()
+	info, err := cmp.Or(c.sessionConsumers.Load(), reader).Info(ctx, sessionID)
 	if err == nil {
 		return SessionFloor{Floor: ackFloor(info), Known: true, Consumer: true}, nil
 	}
 	if !errors.Is(err, ErrSessionConsumerNotFound) {
 		return SessionFloor{}, err
 	}
-	state, err := consumers.streamState(ctx)
+	state, err := reader.streamState(ctx)
 	if err != nil {
 		return SessionFloor{}, err
 	}
-	floor, known, err := consumers.resumeFloorBy(ctx, sessionID, state.id, last)
+	floor, known, err := reader.resumeFloorBy(ctx, sessionID, state.id, last)
 	return SessionFloor{Floor: floor, Known: known}, err
+}
+
+// ReadSessionConsumersThrough makes c ask for a session's consumer over the connection of consumers, which refuses the
+// call until it has read the cutover marker. In a converted store the consumer's fixed name would answer that the
+// session has none. The resume record stays c's own read, inside its limit on reads by number.
+func (c *Client) ReadSessionConsumersThrough(consumers *SessionConsumers) {
+	c.sessionConsumers.Store(consumers)
 }
 
 func (c *Client) sessionReader() *SessionConsumers {
