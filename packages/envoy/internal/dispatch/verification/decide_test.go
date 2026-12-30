@@ -208,11 +208,22 @@ func TestDecideCountsNoRecordOfAnotherCommit(t *testing.T) {
 		"acceptance: the acceptance of #7 is at aaaaaaaaaa, not at bbbbbbbbbb")
 }
 
+// TestDecideRequiresEveryAttesterOfEveryCarriedTask carries needs two deep: impl, the only task a run
+// names for the pull request, needs mid, which needs base, so base's attester must attest at the head
+// though no run of base names the pull request and impl does not need base directly.
 func TestDecideRequiresEveryAttesterOfEveryCarriedTask(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
-	r.attestations = r.attestations[:1]
+	r.plan.Tasks = []workflowstore.PlanTask{
+		{ID: "base", Needs: needs(), Attesters: attesters(workflowstore.PlanAttester{Task: "base", Place: 2})},
+		{ID: "mid", Needs: needs("base"), Attesters: attesters(workflowstore.PlanAttester{Task: "mid", Place: 2})},
+		{ID: "impl", Needs: needs("mid"), Attesters: attesters(workflowstore.PlanAttester{Task: "impl", Place: 2})},
+	}
+	r.steps = []workflowstore.StepRead{run("impl", 1, "implementer"), run("impl", 2, "tester")}
+	r.attestations = []workflowstore.Attestation{pass("impl", 2, headA), pass("mid", 2, headA)}
 	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa")
+	r.attestations = append(r.attestations, pass("base", 2, headA))
+	wantMissing(t, decide(t, r, headA))
 }
 
 func TestDecideRefusesALegionPRWhosePlanRecordsNoAttesters(t *testing.T) {
