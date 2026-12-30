@@ -262,7 +262,8 @@ async function startParent(
   listener: MailListener,
   files: Files,
   prior: readonly unknown[] = [],
-  saved = true
+  saved = true,
+  flush?: () => Promise<void>
 ) {
   processes += 1;
   const { default: envoyExtension }: EnvoyModule = await import(
@@ -293,6 +294,7 @@ async function startParent(
       getSessionFile: () => (saved ? files.parent : undefined),
       getBranch: entries,
       getEntries: entries,
+      ...(flush === undefined ? {} : { flushSyncThenConfirm: flush }),
     },
     isIdle: () => true,
     hasPendingMessages: () => false,
@@ -413,9 +415,10 @@ async function startParent(
             await copies();
           }
         },
-        park: async () => {
+        end: async (how: "parked" | "finished") => {
           const roster = testAgentRoster();
-          roster.splice(roster.indexOf(scout), 1, { ...scout, session: null, status: "parked" });
+          const status = how === "parked" ? "parked" : "aborted";
+          roster.splice(roster.indexOf(scout), 1, { ...scout, session: null, status });
           await ask({ kind: "inbox-close" });
         },
         kill: () => clock.waitOn("the worker thread's end", kill()),
@@ -1975,6 +1978,60 @@ describe("mail for a task subagent that has ended", () => {
     })
   );
 
+  for (const [does, end, save] of [
+    ["works on while the parent saves that", undefined, { ms: 100 }],
+    ["works on while the parent saves that for 40 seconds", undefined, { ms: 40_000 }],
+    ["works on and the parent's first save of that fails", undefined, { ms: 100, fails: true }],
+    ["parks while the parent saves that", "parked", { ms: 100 }],
+    ["is killed while the parent saves that", "finished", { ms: 100 }],
+    ["is killed while the parent saves that for 40 seconds", "finished", { ms: 40_000 }],
+    ["is killed and the parent's first save of that fails", "finished", { ms: 100, fails: true }],
+    ["is killed after the parent saved that", "finished", { ms: 0 }],
+  ] as const) {
+    test(
+      `a message that a subagent on a worker thread answers late is handed over once and never told to its parent when it ${does}`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const held = Promise.withResolvers<void>();
+        let isHeld = false;
+        let isSaving = false;
+        const parent = await startParent(clock, listener, files, [], true, async () => {
+          if (!isHeld) return;
+          isSaving = true;
+          await held.promise;
+        });
+        const endSave = () => {
+          isHeld = false;
+          if ("fails" in save) held.reject(new Error("the disk is full"));
+          else held.resolve();
+        };
+        const thread = await parent.startThread();
+        listener.send("ses_peer", "are you there?");
+        await thread.steps(8_000);
+        expect(settledSeqs(listener)).toEqual([]);
+
+        isHeld = true;
+        await thread.modelEnds("stop");
+        await clock.wait("the parent's save of the answer", () => isSaving);
+        if (save.ms === 0) {
+          endSave();
+          await clock.steps(1_000, 100);
+        }
+        if (end !== undefined) await thread.end(end);
+        await clock.steps(save.ms, Math.min(save.ms, 500));
+        expect(parent.cards).toEqual([]);
+        if (save.ms > 0) endSave();
+        await clock.steps(60_000, 500);
+
+        expect(parent.cards).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([1]);
+        expect(
+          parent.entries().filter((entry) => JSON.stringify(entry).includes('"kind":"hand-over"'))
+        ).toHaveLength(1);
+      })
+    );
+  }
+
   test(
     "a message that a subagent on a worker thread left unanswered at two stops, each after a try had timed out, is told to its parent once",
     row(async (clock, files) => {
@@ -1987,7 +2044,7 @@ describe("mail for a task subagent that has ended", () => {
         await thread.steps(45_000);
         await thread.modelEnds("error");
         copies.push(...(await thread.copies()));
-        await thread.park();
+        await thread.end("parked");
         expect(parent.cards).toEqual([]);
         expect(settledSeqs(listener)).toEqual([]);
       }

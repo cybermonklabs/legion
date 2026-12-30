@@ -21,7 +21,7 @@ export interface SubagentTopicTarget {
   readonly deliver: (
     frame: SubagentTopicFrame,
     direct?: SubagentDirectRender,
-    writtenLate?: () => void
+    writtenLate?: () => Promise<void>
   ) => void | Promise<void>;
 }
 
@@ -334,7 +334,8 @@ function openMainWorkerDirectLink(
       }
       const requestID = ++nextDelivery;
       const late = Promise.withResolvers<string>();
-      late.promise.then(writtenLate, () => undefined);
+      const end = late.promise.then(writtenLate);
+      end.catch(() => undefined);
       await waitForDirectResult(
         pending,
         requestID,
@@ -346,7 +347,7 @@ function openMainWorkerDirectLink(
             render,
           }),
         WORKER_DELIVERY_MS,
-        () => new ChildHoldsMailError(late.promise),
+        () => new ChildHoldsMailError(end),
         late
       );
     },

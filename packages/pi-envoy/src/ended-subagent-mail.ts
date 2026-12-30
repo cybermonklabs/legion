@@ -146,7 +146,10 @@ interface SubagentDelivery {
     | {
         readonly wake: () => Promise<void>;
         readonly attached: () => boolean;
-        readonly write: (writtenLate: () => void, mayBeRepeat: boolean) => Promise<void>;
+        readonly write: (
+          writtenLate: (saved: Promise<void>) => Promise<void>,
+          mayBeRepeat: boolean
+        ) => Promise<void>;
       }
     | undefined;
   readonly sessionOpen: () => boolean;
@@ -366,7 +369,7 @@ export class EndedSubagentMail {
 
   async #write(
     delivery: SubagentDelivery,
-    write: (writtenLate: () => void, mayBeRepeat: boolean) => Promise<void>
+    write: NonNullable<SubagentDelivery["subagent"]>["write"]
   ): Promise<void> {
     const { topic, message } = delivery;
     const { key } = message;
@@ -381,8 +384,15 @@ export class EndedSubagentMail {
     let end: Promise<unknown> | undefined;
     try {
       await write(
-        () => {
-          if (!delivery.sessionOpen()) this.#writtenAfterClose.add(key);
+        async (saved) => {
+          mail.writing += 1;
+          try {
+            await saved;
+            if (!delivery.sessionOpen()) this.#writtenAfterClose.add(key);
+          } finally {
+            mail.writing -= 1;
+            if (mail.endsOnceWritten && delivery.sessionOpen()) this.#endOnceWritten(mail);
+          }
         },
         this.#possiblyShown.has(key) || this.#host.mayBeRepeat?.(message.identity) === true
       );

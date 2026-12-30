@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { digestOfWords, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
@@ -257,6 +257,53 @@ test("a message that a replaced subagent held comes to the next one once, as a p
     expect(repeats()).toEqual([false, true]);
   } finally {
     module.clear();
+  }
+});
+
+test("a late answer whose save ends after the session was left gives up no address", async () => {
+  jest.useFakeTimers();
+  const epoch = {};
+  const released: string[] = [];
+  const save = Promise.withResolvers<void>();
+  const [message] = mail(["are you there?"]);
+  if (message === undefined) throw new Error("no message");
+  let isOpen = true;
+  let end: Promise<void> | undefined;
+  const module = new EndedSubagentMail({
+    sessionFile: () => undefined,
+    tell: async () => true,
+    delivered: () => false,
+    connectedEpoch: () => epoch,
+    release: (topic) => released.push(topic),
+  });
+  try {
+    await module.deliver({
+      topic: "scout",
+      name: "Scout",
+      message,
+      subagent: {
+        wake: async () => undefined,
+        attached: () => true,
+        write: async (writtenLate) => {
+          end = writtenLate(save.promise);
+          throw new ChildHoldsMailError(end);
+        },
+      },
+      sessionOpen: () => isOpen,
+      failed: () => undefined,
+      taken: () => undefined,
+      refuse: () => undefined,
+    });
+    expect(module.endsWithMail("scout")).toBe(true);
+    module.clear();
+    isOpen = false;
+    save.resolve();
+    await end;
+    jest.advanceTimersByTime(120_000);
+    expect(released).toEqual([]);
+  } finally {
+    module.clear();
+    jest.useRealTimers();
   }
 });
 

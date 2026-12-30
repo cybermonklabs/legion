@@ -190,6 +190,8 @@ claude-envoy is the same design for Claude Code.
 - While the parent's registration holds a private address, an agent's message for it ends in the subagent's conversation or in its parent's, never in a silent `done` (`src/ended-subagent-mail.ts`).
   Only a subagent that cannot be woken, or that ended, loses its address: one that is attached and slow to answer keeps it, because the model of a worker thread answers later than the parent waits for the worker's reply, so the end of that wait is neither a stop nor a failure.
   The error of that wait carries the worker's later reply, because a stop that the worker reports then counts too.
+  A later answer counts only once the parent has saved it.
+  Until then the message is still at the worker, and the end of the subagent waits for that save, so the parent is not told of a message that was answered.
   A link that closes while a message is still at the worker is such a stop too, because the parent cannot tell whether the child had shown it.
   A subagent that stopped twice without an answer to one message keeps its address too, and only that message goes to the parent.
   A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.

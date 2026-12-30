@@ -5554,13 +5554,12 @@ function installDelivery(
           await route.target.deliver(
             frame,
             { ...rendered, subagentIdentity: identity, mayBeRepeat },
-            () => {
-              void childTookMail(owner, message.key).then(writtenLate, (error: unknown) =>
+            () =>
+              writtenLate(childTookMail(owner, message.key)).catch((error: unknown) =>
                 logger.warn("envoy: a child message written late could not be recorded", {
                   error: messageFor(error),
                 })
-              );
-            }
+              )
           );
           await childTookMail(owner, message.key);
         },
