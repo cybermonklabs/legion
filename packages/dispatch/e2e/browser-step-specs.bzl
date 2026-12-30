@@ -10,6 +10,7 @@ E2E_CLOCK_SPECS = [
     "e2e/model-aid-latency.e2e.ts",
     "e2e/nested-directive.e2e.ts",
     "e2e/textarea-list-newline-timing.e2e.ts",
+    "e2e/threads-large.e2e.ts",
 ]
 
 E2E_OTHER_STEP_SPECS = [
