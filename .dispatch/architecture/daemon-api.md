@@ -11,6 +11,7 @@ depends_on:
   dispatch-legion: build
   dispatch-lib: build
   dispatch-posts: build
+  dispatch-telemetry: runtime
   envoy: build
   envoy-eventline: build
   workspace: build

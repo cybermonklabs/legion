@@ -491,12 +491,12 @@ const sendSessionReadTimeout = 1 * time.Second
 
 const senderStampReadTimeout = 1 * time.Second
 
-func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
-	check := d.client.TooLargeToPublish
-	if byKey {
-		check = d.client.TooLargeToPublishByKey
+func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, msgID string) bool {
+	tooLarge := d.client.TooLargeToPublishAs
+	if item.Source == "dispatch" || item.Role != "" {
+		tooLarge = d.client.SessionCopyTooLarge
 	}
-	err := check(item)
+	err := tooLarge(item, msgID)
 	if err == nil {
 		return false
 	}
@@ -526,6 +526,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		if refusal := projectRefusal(r, d.dispatchPrincipal, request); refusal != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, projectField)
+			return
+		}
 		if contracts.TakeoverTarget(targetSession) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
 			return
@@ -599,6 +603,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
+		placed := placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
 		record.item = &item
 		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
@@ -622,22 +627,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if item.Role == "" {
-			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
-				return
-			}
-		} else {
-			msgID := ""
-			if request.ConnectedOnly {
-				msgID = bus.StoredMsgID(item)
-				if body.IdempotencyKey != "" {
-					msgID = bus.KeyedMsgID(item, item.Topic)
-				}
-			}
-			if err := d.client.TooLargeToStore(item, msgID); err != nil {
-				record.refuseBusUnavailable(w, err)
-				return
-			}
+		if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
+			return
 		}
 		chargeItem := item
 		if aliasSource {
@@ -676,10 +667,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if holder != targetSession {
 				class, caller := roleSendCaller(r, d.dispatchPrincipal, item.SourceSession)
 				eventline.NewRoleSend(eventline.ViaSend, item.Role, class, caller).Write()
-				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
+				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, bus.ForwardKeep(placed.subject, keep))
 				return
 			}
 			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
+			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
+				return
+			}
 		}
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
 		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, found, err); confErr != nil {
@@ -717,11 +711,14 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		target, recipientState := sought.entry, sought.state
 		wakeKey := bus.MsgIDKey(item)
 		if keep.For > 0 && !sessionIsLive(recipientState) {
-			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
+			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, bus.ForwardKeep(placed.subject, keep))
 			if !live {
 				return
 			}
 			target, recipientState, err = result.Entry, result.HolderState, nil
+			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
+				return
+			}
 		}
 		hasEntry := err == nil
 		wakeOwed := false
@@ -762,7 +759,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if sought.recorded {
-				if refusal := d.client.UndeployedRefusal(ctx, item.Topic); refusal != nil {
+				if refusal := d.client.UndeployedRefusal(ctx, placed.subject); refusal != nil {
 					record.refuseBusUnavailable(w, refusal)
 					return
 				}
@@ -836,15 +833,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if epoch != "" {
 				var err error
-				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
+				original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
 				return original, err
 			}
-			if body.IdempotencyKey != "" {
-				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
-			}
-			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
+			return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
 		}
-		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		duplicate, err := publishHeld(ctx, d.client, placed.subject, publish, record, sender, &item)
 		if err == nil && !original.Duplicate && original.Sequence != 0 {
 			originCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
 			err := d.client.RecordDirectSendOrigin(originCtx,
@@ -1245,7 +1239,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(w, d, record, item, request.IdempotencyKey != "") {
+		msgID := bus.StoredMsgID(item)
+		if request.IdempotencyKey != "" {
+			msgID = bus.KeyedMsgID(item, item.Topic)
+		}
+		if refuseTooLargeToPublish(w, d, record, item, msgID) {
 			return
 		}
 		if d.client.ReachesNoSession(request.Topic) && d.client.AskDeployedSubjects().Uncaptured(ctx, request.Topic) {
@@ -1300,7 +1298,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			return d.client.PublishAckOn(ctx, item, jetStream)
 		}
-		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
+		duplicate, err := publishHeld(ctx, d.client, item.Topic, publish, record, senderOf(r, item), &item)
 		if err != nil {
 			if reportsPublishBusCalls() {
 				logger.Info("listener publish bus call failed", slog.String("topic", item.Topic), slog.String("error", err.Error()))
