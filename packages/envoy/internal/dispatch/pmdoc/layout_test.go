@@ -139,6 +139,10 @@ func cloneLayout(layout *Layout) *Layout {
 	clone := *layout
 	clone.ends = slices.Clone(layout.ends)
 	clone.flags = slices.Clone(layout.flags)
+	if layout.census != nil {
+		census := slices.Clone(*layout.census)
+		clone.census = &census
+	}
 	return &clone
 }
 
@@ -917,8 +921,8 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
-	if size := layoutSize(layout); size < 5*5 || size > 5*5+int(unsafe.Sizeof(Layout{})) {
-		t.Errorf("layoutSize = %d, want 5 bytes per block and the layout's own fields", size)
+	if size := layoutSize(layout) - carryCensusSize(layout.census); size < 5*5 || size > 5*5+int(unsafe.Sizeof(Layout{})) {
+		t.Errorf("layoutSize without its carry census = %d, want 5 bytes per block and the layout's own fields", size)
 	}
 }
 
@@ -947,5 +951,5 @@ func layoutSize(l *Layout) int {
 		return bytes
 	}
 	size += mapStrings(l.footnotes.keys) + mapStrings(l.footnotes.lowered)
-	return size
+	return size + carryCensusSize(l.census)
 }
