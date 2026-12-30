@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A migration that builds an index concurrently is no longer recorded as applied over an index that another session's build of the same name left unfinished. The migrate run, or a boot that migrates, now fails with an error naming the index, and the next one drops the unfinished index and builds it. The broker's migrations and Dispatch's search indexes take the same check.
-  Only a build that the run itself makes is checked. An unfinished index of a migration that is already recorded stops no boot.
-  A search-index build that succeeds but cannot read its resulting index or restore its session still reports the error and logs any required BM25 repack warning, and so does a build whose connection breaks before PostgreSQL answers. Retrying a valid index does not lose that warning.
-time: 2026-12-28T05:35:00Z
-custom:
-  Issue: INFRA-10020
