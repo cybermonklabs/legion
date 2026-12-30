@@ -3,15 +3,15 @@
 # must fail: TestThePreparationOfAPoolEndsInTimeAndSaysWhatItLeft
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -11,7 +11,6 @@
- 	"context"
+@@ -12,7 +12,6 @@
  	"embed"
+ 	"errors"
  	"fmt"
 -	"log/slog"
  	"net"
  	"slices"
- 	"strconv"
-@@ -175,7 +174,6 @@
+ 	"strings"
+@@ -189,7 +188,6 @@
  				}
  			}
  			if left = slices.DeleteFunc(left, func(err error) bool { return err == nil }); len(left) > 0 {

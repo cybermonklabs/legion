@@ -1,0 +1,14 @@
+# nats-session-path-login-without-a-hub-raises-the-generation: a copy without a hub makes its profile generation current while it waits for its tables, so the copies that serve refuse each request.
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutAHubIsReadyOnlyOnceItsTablesAreChangedOrNobodyElseServes/another-one-serves
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -644,7 +644,7 @@
+ 		case cfg.NATS.Enabled():
+ 			replica.held = hubHolds(&callout)
+ 		case login.Apart():
+-			replica.held = func() bool { return login.turn() != nil }
++			replica.held = nil
+ 		}
+ 	}
+ 	if current.Staged() && airlockCA != nil {
