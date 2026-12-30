@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -826,19 +827,12 @@ test("an upload refused before its key was read, after a lost answer, says it ma
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
-  const forbidden = new ApiError(
-    403,
-    { code: "FORBIDDEN", error: "This attempt was forbidden" },
-    undefined,
-    undefined,
-    true
-  );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
     (_owner, _input, bounds) => {
       bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
       const made = uploadArtifact.mock.calls.length;
       if (made > 2) return Promise.reject(new ApiError(409, CHANGED_UNDER_IT));
-      return Promise.reject(made > 1 ? forbidden : unreachable);
+      return Promise.reject(made > 1 ? refusedBeforeKey() : unreachable);
     }
   );
 
@@ -885,18 +879,12 @@ test("an upload refused before its key was read, after a lost answer, says it ma
 test("a draft's upload refused before its key was read, after a lost answer, says it may be stored, and so after a Retry", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const forbidden = () =>
-    new ApiError(
-      403,
-      { code: "FORBIDDEN", error: "This attempt was forbidden" },
-      undefined,
-      undefined,
-      true
-    );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
     (_owner, _input, bounds) => {
       bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
-      return Promise.reject(uploadArtifact.mock.calls.length > 1 ? forbidden() : unreachable);
+      return Promise.reject(
+        uploadArtifact.mock.calls.length > 1 ? refusedBeforeKey() : unreachable
+      );
     }
   );
   const view = renderWith(<DraftHarness />);

@@ -4,10 +4,16 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { ArtifactDropZone, captureUploadBase, useArtifactUpload } from "./ArtifactUpload";
+import {
+  ArtifactDropZone,
+  ArtifactUploadStatus,
+  captureUploadBase,
+  useArtifactUpload,
+} from "./ArtifactUpload";
 import { renderHarness, renderWith, UPLOADED } from "./artifact-upload-fixture";
 
 test("choosing a file stages it behind a summary field instead of uploading immediately", async () => {
@@ -162,8 +168,6 @@ test.each(["second.md", "first.md"])(
   }
 );
 
-const FORBIDDEN = { code: "FORBIDDEN", error: "This attempt was forbidden" };
-
 test.each([
   { lost: 0, said: "first.md: This attempt was forbidden", what: "a refusal" },
   {
@@ -208,7 +212,7 @@ test.each([
       await untilAttempted(uploadArtifact, lost + 1);
 
       await choose("second.md");
-      last.reject(new ApiError(403, FORBIDDEN, undefined, undefined, true));
+      last.reject(refusedBeforeKey());
       await tick(0);
       expect(screen.getByRole("alert").textContent).toBe(said);
       expect(screen.getByText("second.md")).toBeInTheDocument();
@@ -304,36 +308,64 @@ test.each([
   }
 );
 
-test("a summary stays when the file is chosen again after a refusal", async () => {
+test("after a delete took the document, the line says to press Upload again, and that sends the file with its summary", async () => {
   const user = userEvent.setup();
   const uploadArtifact = spyOn(api, "uploadArtifact")
     .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: "it is gone" }))
     .mockResolvedValue(UPLOADED);
-  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
-    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
-  );
+  const ownerArtifactText = spyOn(api, "ownerArtifactText")
+    .mockResolvedValueOnce({
+      markdown: "# Notes\n",
+      token: "sha256:before-the-delete",
+      unsettled: false,
+      version: 1,
+    })
+    .mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+    );
   const view = renderHarness();
-  const choose = () =>
-    user.upload(screen.getByLabelText("Upload artifact"), [
-      new File(["content"], "notes.md", { type: "text/markdown" }),
-    ]);
 
   try {
-    await choose();
+    const file = new File(["content"], "notes.md", { type: "text/markdown" });
+    await user.upload(screen.getByLabelText("Upload artifact"), [file]);
     await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
     await user.click(screen.getByRole("button", { name: "Upload" }));
-    expect((await screen.findByRole("alert")).textContent).toStartWith("Choose the file again");
-
-    await choose();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect((await screen.findByRole("alert")).textContent).toBe("Press Upload again. it is gone");
     expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+
     await user.click(screen.getByRole("button", { name: "Upload" }));
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(2));
-    expect(uploadArtifact.mock.calls[1]?.[1].summary).toBe("First draft");
+    const [first, again] = uploadArtifact.mock.calls.map(([, input]) => input);
+    expect(first).toMatchObject({ precondition: { document: "sha256:before-the-delete" } });
+    expect(again).toMatchObject({ file, summary: "First draft" });
+    expect(again).not.toHaveProperty("precondition");
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
     ownerArtifactText.mockRestore();
+  }
+});
+
+test("a summary stays when another file is chosen after a refusal", async () => {
+  const user = userEvent.setup();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" })
+  );
+  const view = renderHarness();
+
+  try {
+    const input = screen.getByLabelText("Upload artifact");
+    await user.upload(input, [new File(["bytes"], "large.bin")]);
+    await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("the file is too large");
+
+    await user.upload(input, [new File(["b"], "small.bin")]);
+    expect(await screen.findByText("small.bin")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
   }
 });
 
@@ -346,6 +378,7 @@ function ImmediateHarness(): ReactNode {
         onChange={(event) => upload.setSummary(event.target.value)}
         value={upload.summary}
       />
+      <ArtifactUploadStatus upload={upload} />
     </ArtifactDropZone>
   );
 }
@@ -362,6 +395,29 @@ test("a form that uploads a file at once sends the summary typed before it, and 
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
     expect(uploadArtifact.mock.calls[0]?.[1].summary).toBe("First draft");
     await waitFor(() => expect(screen.getByLabelText("Summary")).toHaveValue(""));
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("a form that uploads a file at once names the file that failed", async () => {
+  const user = userEvent.setup();
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockRejectedValueOnce(new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" }))
+    .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: "it is gone" }));
+  const view = renderWith(<ImmediateHarness />);
+
+  try {
+    const input = screen.getByLabelText("Upload artifact");
+    await user.upload(input, [new File(["bytes"], "data.bin")]);
+    expect((await screen.findByRole("alert")).textContent).toBe("data.bin: the file is too large");
+    await user.upload(input, [new File(["bytes"], "notes.bin")]);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "notes.bin: Upload the file again. it is gone"
+      )
+    );
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
@@ -716,7 +772,7 @@ test.each([
     try {
       await uploadNotes(ownerArtifactText);
       const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toBe(`Choose the file again and upload it. ${said}`);
+      expect(alert.textContent).toBe(`Press Upload again. ${said}`);
       expect(uploadArtifact).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
