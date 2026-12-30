@@ -457,6 +457,15 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaning
 	}
 	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
 	defer stopAcquiring()
+	if q.s.Deps.Store.Pool.IsRequest() {
+		opening := q.clock.Now()
+		tx, err := q.s.Deps.Store.Pool.BeginTxWithAcquireBound(ctx, acquiring, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
+			BeginQuery: "begin isolation level repeatable read read only; set transaction snapshot " + store.QuoteLiteral(snapshot) + "; " + strings.Join(settings, "; ")})
+		if err != nil {
+			return nil, nil, err
+		}
+		return tx, q.timingHold(opening, func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }), nil
+	}
 	conn, err := q.s.Deps.Store.Pool.Acquire(acquiring)
 	if err != nil {
 		return nil, nil, err

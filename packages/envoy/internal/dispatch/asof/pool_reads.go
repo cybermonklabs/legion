@@ -96,6 +96,13 @@ func BeginImport(ctx context.Context, pool *store.Pool, wait time.Duration, snap
 	ctx = WithoutCut(ctx)
 	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
 	defer stopAcquiring()
+	if pool.IsRequest() {
+		tx, err := pool.BeginTxWithAcquireBound(ctx, acquiring, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly, BeginQuery: begin})
+		if err != nil {
+			return nil, err
+		}
+		return &cutTx{Tx: tx, cut: cut}, nil
+	}
 	conn, err := pool.Acquire(acquiring)
 	if err != nil {
 		return nil, err
