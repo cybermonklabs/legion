@@ -1303,7 +1303,7 @@ func (e *Evaluator) publish(pubs []*publication) {
 			continue
 		}
 		for _, other := range pubs {
-			if !other.stopped {
+			if !other.stopped && other.left > 0 {
 				other.cost.deferred += other.left
 				other.stop(p.due)
 			}
