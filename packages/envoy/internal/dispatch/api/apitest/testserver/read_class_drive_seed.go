@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -627,13 +628,11 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 		t.Fatalf("encode the writer's actor: %v", err)
 	}
 	var going string
-	if err := w.Raw.Pool.QueryRow(context.Background(), `
+	facts.Row(t, w.Raw.Pool, &going, `
 		insert into going_requests (author, project, words, created_at, ends_at)
 		values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 		returning id::text
-	`, author).Scan(&going); err != nil {
-		t.Fatalf("write a going run past its deadline: %v", err)
-	}
+	`, author)
 	w.Values["going"] = going
 }
 

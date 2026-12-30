@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func stampedTables() []string {
@@ -123,12 +125,17 @@ func cloneStoredRow(t *testing.T, database *Store, table string, patch map[strin
 		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attgenerated = ''`, table).Scan(&columns); err != nil {
 		return err
 	}
-	tag, err := database.Pool.Exec(t.Context(), `insert into public.`+table+` (`+columns+`) overriding system value select `+columns+
-		` from jsonb_populate_record(null::public.`+table+`, (select to_jsonb(held) from public.`+table+` held order by held.ctid limit 1) || $1::jsonb) patched`, encoded)
-	if err == nil && tag.RowsAffected() != 1 {
-		return fmt.Errorf("copied %d rows", tag.RowsAffected())
-	}
-	return err
+	return pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(t.Context(), `insert into public.`+table+` (`+columns+`) overriding system value select `+columns+
+			` from jsonb_populate_record(null::public.`+table+`, (select to_jsonb(held) from public.`+table+` held order by held.ctid limit 1) || $1::jsonb) patched`, encoded)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("copied %d rows", tag.RowsAffected())
+		}
+		return facts.Follow(t.Context(), tx)
+	})
 }
 
 const fileOfASession = `project_key = null, issue_key = null, session_id = 'catalog-session'`

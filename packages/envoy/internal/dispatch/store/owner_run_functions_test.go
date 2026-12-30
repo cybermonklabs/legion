@@ -31,6 +31,15 @@ var ownerRunFunctions = []string{
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"going_request_guard",
+	"going_requests_fill",
+	"going_requests_guard",
+	"going_run_guard",
+	"going_runs_fill",
+	"going_runs_guard",
+	"graph_nodes_interaction_guard",
+	"graph_tuples_interaction_guard",
+	"interaction_guard",
 	"priority_members_recompute",
 }
 
