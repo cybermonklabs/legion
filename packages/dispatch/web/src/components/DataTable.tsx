@@ -378,7 +378,7 @@ function TableHeaderCell<TData>({
       }}
     >
       <span
-        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center any-pointer-coarse:gap-1" : "items-center gap-0 md:gap-1"}`}
+        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center any-pointer-coarse:gap-1 md:any-pointer-coarse:gap-2" : "items-center gap-0 md:gap-1"}`}
       >
         {column.getCanSort() ? (
           <SortButton

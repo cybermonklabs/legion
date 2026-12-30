@@ -2,6 +2,7 @@ import {
   type IconName,
   Listbox,
   type ListboxSearchProps,
+  PaletteEnd,
   PaletteScope,
   scrollToShow,
   shownSpan,
@@ -606,7 +607,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
             staysPut={staysPut}
           >
-            <PaletteScope name={null}>
+            <PaletteEnd>
               <FieldSearch headRef={setHead} input={searchBox} />
               <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
                 {visibleDisabledOption === undefined ? null : (
@@ -680,7 +681,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   }
                 />
               )}
-            </PaletteScope>
+            </PaletteEnd>
           </PanelPopover>
         ) : null}
       </PaletteScope>

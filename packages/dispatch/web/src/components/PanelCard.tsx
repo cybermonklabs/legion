@@ -1,18 +1,16 @@
-import { type PreviewCardProps, usePaletteMark, usePopupLayer } from "@legion/design/ui";
+import type { PreviewCardProps } from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
-  type Ref,
+  type RefObject,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
-  useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 
 import { card } from "../theme/shell-classes";
 import { loadPanelParts, usePanelParts } from "./panel-parts-store";
+import { WaitingBox } from "./waiting-box";
 import { placeWaiting } from "./waiting-place";
 
 export interface PanelCardProps
@@ -20,7 +18,7 @@ export interface PanelCardProps
   readonly anchor: { readonly getBoundingClientRect: () => DOMRect };
   readonly children: ReactNode;
   readonly "data-define-popover"?: "";
-  readonly ref: Ref<HTMLDivElement>;
+  readonly ref: RefObject<HTMLDivElement | null>;
   readonly sideOffset: number;
 }
 
@@ -30,18 +28,7 @@ export function PanelCard(props: PanelCardProps): ReactNode {
   return <OpenedAs {...props} />;
 }
 
-function WaitingCard({
-  anchor,
-  className,
-  layer,
-  ref,
-  sideOffset,
-  ...props
-}: PanelCardProps): ReactNode {
-  const { container } = usePopupLayer();
-  const box = useRef<HTMLDivElement>(null);
-  useImperativeHandle(ref, () => box.current as HTMLDivElement);
-  const parent = container != null && "current" in container ? container.current : container;
+function WaitingCard({ anchor, className, ref, sideOffset, ...props }: PanelCardProps): ReactNode {
   useEffect(() => {
     loadPanelParts().catch(() => {});
   }, []);
@@ -50,16 +37,9 @@ function WaitingCard({
     "--anchor-width": `${at.width}px`,
   };
   useLayoutEffect(() => {
-    if (box.current !== null) placeWaiting(box.current, at, { gap: sideOffset });
+    if (ref.current !== null) placeWaiting(ref.current, at, { gap: sideOffset });
   });
-  return createPortal(
-    <div
-      {...props}
-      {...usePaletteMark()}
-      className={`fixed max-h-(--available-height) overflow-y-auto rounded-lg border shadow-lg ${layer} ${card} ${className}`}
-      ref={box}
-      style={style}
-    />,
-    parent ?? document.body
+  return (
+    <WaitingBox {...props} className={`border ${card} ${className}`} ref={ref} style={style} />
   );
 }

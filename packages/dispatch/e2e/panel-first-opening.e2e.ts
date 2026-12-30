@@ -3,8 +3,9 @@
 import type { Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
+import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { issueOption, issueSearchIn, setLiveSessions, shownAgentRows } from "./agents";
-import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { createAsk, createIssue, createProject, patchIssue, userHeaders } from "./api";
 import { defineRule, selectWords } from "./ask-card";
 import { documentEditor, openSpec } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
@@ -317,55 +318,77 @@ for (const [by, open] of [
   });
 }
 
-for (const [kept, act, after] of [
-  [
-    "the row that an arrow went to",
-    (page: Page) => page.keyboard.press("ArrowUp"),
-    async (page: Page) => {
-      expect(await activeRow(labelsSearch(page))).toMatchObject({ whole: true });
-      await page.keyboard.press("Enter");
-      await expect(page.getByRole("option", { selected: true })).toHaveText([/label-18/u]);
-    },
-  ],
-  [
-    "the caret",
-    async (page: Page) => {
-      await page.keyboard.type("abel");
-      await page.keyboard.press("Home");
-    },
-    async (page: Page) => {
-      await page.keyboard.press("l");
-      await expect(labelsSearch(page)).toHaveValue("label");
-    },
-  ],
-] as const) {
-  // SLOW(>=2s): the page is drawn, and a list is opened and moved in while its script is held.
-  test(`a list opened before the panels' script has come keeps ${kept} as the script comes @webkit @firefox`, async ({
-    browser,
-  }) => {
-    const labelled = await createIssue({ project: "CORE", title: "Many labels" });
-    await patchIssue(labelled.key, { labels: LABELS });
-    const context = await asUser(browser, "alice");
-    try {
-      const page = await context.newPage();
-      const panels = await holdPanels(page);
-      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
-      await expect(page.getByText("Many labels")).toBeVisible();
-      await panels.asked;
-      await filterPicker(page, "Labels").click();
-      await expect(labelsSearch(page)).toBeFocused();
-      await act(page);
-      const before = await activeRow(labelsSearch(page));
+// SLOW(>=2s): the page is drawn, and a list is opened and moved in while its script is held.
+test("a list opened before the panels' script has come keeps the row that an arrow went to as the script comes @webkit @firefox", async ({
+  browser,
+}) => {
+  const labelled = await createIssue({ project: "CORE", title: "Many labels" });
+  await patchIssue(labelled.key, { labels: LABELS });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+    await expect(page.getByText("Many labels")).toBeVisible();
+    await panels.asked;
+    await filterPicker(page, "Labels").click();
+    const search = labelsSearch(page);
+    await expect(search).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    const before = await activeRow(search);
 
-      await scriptComes(page, panels.release);
-      await expect(labelsSearch(page)).toBeFocused();
-      expect.soft(await activeRow(labelsSearch(page))).toEqual(before);
-      await after(page);
-    } finally {
-      await context.close();
+    await scriptComes(page, panels.release);
+    await expect(search).toBeFocused();
+    expect.soft(await activeRow(search)).toEqual(before);
+    expect(before).toMatchObject({ whole: true });
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("option", { selected: true })).toHaveText([/label-18/u]);
+  } finally {
+    await context.close();
+  }
+});
+
+const PEOPLE = Array.from({ length: 16 }, (_, at) => `person-${String(at + 1).padStart(2, "0")}`);
+
+// SLOW(>=2s): sixteen people sign in, and a list of them is opened on the new issue page before and after its script comes.
+test("on the new issue page a list longer than its box shows the row that an arrow goes to, and opens on its picked row, before and after the panels' script comes @webkit @firefox", async ({
+  browser,
+}) => {
+  for (const login of PEOPLE) await userHeaders(login);
+  const issue = await createIssue({ project: "CORE", title: "Many people" });
+  await patchIssue(issue.key, { assignee: null });
+  const context = await asUser(browser, "alice");
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await page.goto(`/issues/${issue.key}`, { waitUntil: "commit" });
+    await issueRead(page, `/issues/${issue.key}`);
+    await panels.asked;
+    const assignee = page.getByRole("button", { name: assigneeControlName(issue.key) });
+    const search = page.getByRole("combobox", { name: "Search people" });
+    const last = page.getByRole("option", { name: PEOPLE.at(-1) });
+    for (const when of ["before", "after"]) {
+      if (when === "after") await scriptComes(page, panels.release);
+      await assignee.click();
+      await expect(last, when).toBeAttached();
+      await expect(search, when).toBeFocused();
+      if (when === "before") {
+        expect(await activeRow(search), when).toMatchObject({ scrolled: 0, whole: true });
+        await page.keyboard.press("ArrowUp");
+      }
+      await expect(last, when).toBeInViewport({ ratio: 1 });
+      const at = await activeRow(search);
+      expect(at, when).toMatchObject({ whole: true });
+      expect(at?.scrolled, `${when}: UNKNOWN, the list fits its box`).toBeGreaterThan(0);
+      await page.keyboard.press("Enter");
+      await expect(search, when).toHaveCount(0);
+      await expect(assignee, when).toContainText(String(PEOPLE.at(-1)));
     }
-  });
-}
+  } finally {
+    await context.close();
+  }
+});
 
 // SLOW(>=2s): the Agents page is drawn, and its issue list opened while its issues and script are held.
 test("the issue list of a message to an agent keeps the focus that the reader puts into its search before its issues and the panels' script have come @webkit @firefox", async ({

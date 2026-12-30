@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { usePanelParts } from "./panel-parts-store";
+import { WaitingList } from "./WaitingList";
 import { WaitingPanel } from "./WaitingPanel";
 
 export function PanelPopover({
@@ -17,6 +18,10 @@ export function PanelPopover({
     if (!props.open) heldFocus.current = false;
   }, [props.open]);
   if (waits)
-    return <WaitingPanel {...props} childrenAtOnce={childrenAtOnce} heldFocus={heldFocus} />;
+    return childrenAtOnce ? (
+      <WaitingList {...props} />
+    ) : (
+      <WaitingPanel {...props} heldFocus={heldFocus} />
+    );
   return parts === undefined ? null : <parts.PanelPopoverBody {...props} heldFocus={heldFocus} />;
 }

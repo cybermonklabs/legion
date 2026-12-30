@@ -297,7 +297,7 @@ function layOutList(
   height: (option: Element) => number = () => 44
 ): HTMLElement {
   const listbox = screen.getByRole("listbox");
-  const box = listbox.parentElement;
+  const box = listbox.closest<HTMLElement>("[data-anchored-panel]");
   const search = screen.getByRole("combobox");
   const head = search.parentElement;
   if (box === null || head === null) throw new Error("the list is drawn outside its panel");
@@ -339,6 +339,11 @@ function activeName(search: HTMLElement): string {
   return option?.textContent?.replace("✓", "") ?? "no option";
 }
 
+const PAGES = [
+  ["another page", undefined],
+  ["the new issue page", NoTooltips],
+] as const;
+
 const STATUSES = [
   "Triage",
   "Backlog",
@@ -350,73 +355,77 @@ const STATUSES = [
   "Retro",
 ];
 
-test("ArrowDown and ArrowUp scroll the list the least that shows the option they mark active whole below its text box, and scroll nothing else", async () => {
-  const user = userEvent.setup();
-  const view = render(<SingleHost initial="Triage" options={STATUSES} />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
-  try {
-    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
-    await user.click(trigger);
-    const box = layOutList(trigger);
-    const search = screen.getByRole("combobox", { name: "Search epics" });
-    expect(activeName(search)).toBe("Triage");
-    const walked: [string, number][] = [];
-    const down = Array<string>(7).fill("ArrowDown");
-    for (const key of [...down, "ArrowUp", "ArrowDown", "ArrowDown", "ArrowUp"]) {
-      await user.keyboard(`{${key}}`);
-      walked.push([activeName(search), box.scrollTop]);
+for (const [page, wrapper] of PAGES) {
+  test(`ArrowDown and ArrowUp scroll the list on ${page} the least that shows the option they mark active whole below its text box, and scroll nothing else`, async () => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost initial="Triage" options={STATUSES} />, { wrapper });
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+      await user.click(trigger);
+      const box = layOutList(trigger);
+      const search = screen.getByRole("combobox", { name: "Search epics" });
+      expect(activeName(search)).toBe("Triage");
+      const walked: [string, number][] = [];
+      const down = Array<string>(7).fill("ArrowDown");
+      for (const key of [...down, "ArrowUp", "ArrowDown", "ArrowDown", "ArrowUp"]) {
+        await user.keyboard(`{${key}}`);
+        walked.push([activeName(search), box.scrollTop]);
+      }
+      expect(walked).toEqual([
+        ["Backlog", 0],
+        ["Todo", 0],
+        ["In progress", 0],
+        ["Blocked", 0],
+        ["Testing", 39],
+        ["Needs review", 83],
+        ["Retro", 127],
+        ["Needs review", 127],
+        ["Retro", 127],
+        ["Triage", 0],
+        ["Retro", 127],
+      ]);
+      expect(scrolls).not.toHaveBeenCalled();
+    } finally {
+      scrolls.mockRestore();
+      view.unmount();
     }
-    expect(walked).toEqual([
-      ["Backlog", 0],
-      ["Todo", 0],
-      ["In progress", 0],
-      ["Blocked", 0],
-      ["Testing", 39],
-      ["Needs review", 83],
-      ["Retro", 127],
-      ["Needs review", 127],
-      ["Retro", 127],
-      ["Triage", 0],
-      ["Retro", 127],
-    ]);
-    expect(scrolls).not.toHaveBeenCalled();
-  } finally {
-    scrolls.mockRestore();
-    view.unmount();
-  }
-});
+  });
+}
 
-test("the arrows scroll a multi-select's list the least that shows the option they mark active whole above its Clear foot", async () => {
-  const user = userEvent.setup();
-  const labels = ["api", "docs", "frontend", "infra", "mobile", "ops", "qa", "web"];
-  const view = render(<Host options={labels} />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
-  try {
-    const trigger = screen.getByRole("button", { name: "Labels" });
-    await user.click(trigger);
-    await user.click(screen.getByRole("option", { name: "api" }));
-    const box = layOutList(trigger);
-    const search = screen.getByRole("combobox", { name: "Search labels" });
-    expect(search).toHaveFocus();
-    const walked: [string, number][] = [];
-    for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp"]) {
-      await user.keyboard(`{${key}}`);
-      walked.push([activeName(search), box.scrollTop]);
+for (const [page, wrapper] of PAGES) {
+  test(`the arrows scroll a multi-select's list on ${page} the least that shows the option they mark active whole above its Clear foot`, async () => {
+    const user = userEvent.setup();
+    const labels = ["api", "docs", "frontend", "infra", "mobile", "ops", "qa", "web"];
+    const view = render(<Host options={labels} />, { wrapper });
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      const trigger = screen.getByRole("button", { name: "Labels" });
+      await user.click(trigger);
+      await user.click(screen.getByRole("option", { name: "api" }));
+      const box = layOutList(trigger);
+      const search = screen.getByRole("combobox", { name: "Search labels" });
+      expect(search).toHaveFocus();
+      const walked: [string, number][] = [];
+      for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp"]) {
+        await user.keyboard(`{${key}}`);
+        walked.push([activeName(search), box.scrollTop]);
+      }
+      expect(walked).toEqual([
+        ["docs", 0],
+        ["frontend", 0],
+        ["infra", 12],
+        ["frontend", 12],
+        ["docs", 12],
+        ["api", 0],
+      ]);
+      expect(scrolls).not.toHaveBeenCalled();
+    } finally {
+      scrolls.mockRestore();
+      view.unmount();
     }
-    expect(walked).toEqual([
-      ["docs", 0],
-      ["frontend", 0],
-      ["infra", 12],
-      ["frontend", 12],
-      ["docs", 12],
-      ["api", 0],
-    ]);
-    expect(scrolls).not.toHaveBeenCalled();
-  } finally {
-    scrolls.mockRestore();
-    view.unmount();
-  }
-});
+  });
+}
 
 function layOutListsAsOpened(
   trigger: HTMLElement,
@@ -446,47 +455,49 @@ function layOutListsAsOpened(
   return { box: () => box, restore: () => spy.mockRestore() };
 }
 
-test("a single pick opens with its picked option shown whole below its text box, however it opens, and scrolls nothing else", async () => {
-  const user = userEvent.setup();
-  const view = render(<SingleHost initial="Testing" options={STATUSES} />);
-  const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
-  const lists = layOutListsAsOpened(trigger);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
-  try {
-    const opened: [string, string, number | undefined][] = [];
-    const shown = (way: string) =>
-      opened.push([
-        way,
-        activeName(screen.getByRole("combobox", { name: "Search epics" })),
-        lists.box()?.scrollTop,
+for (const [page, wrapper] of PAGES) {
+  test(`a single pick opens on ${page} with its picked option shown whole below its text box, however it opens, and scrolls nothing else`, async () => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost initial="Testing" options={STATUSES} />, { wrapper });
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    const lists = layOutListsAsOpened(trigger);
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      const opened: [string, string, number | undefined][] = [];
+      const shown = (way: string) =>
+        opened.push([
+          way,
+          activeName(screen.getByRole("combobox", { name: "Search epics" })),
+          lists.box()?.scrollTop,
+        ]);
+      const opens: Readonly<Record<string, () => Promise<void>>> = {
+        "a click": () => user.click(trigger),
+        ArrowDown: () => user.keyboard("{ArrowDown}"),
+        Enter: () => user.keyboard("{Enter}"),
+      };
+      for (const [way, open] of Object.entries(opens)) {
+        await open();
+        shown(way);
+        await user.keyboard("{Escape}");
+      }
+      await user.click(trigger);
+      await user.keyboard("test{Enter}");
+      await user.click(trigger);
+      shown("a click after a search");
+      expect(opened).toEqual([
+        ["a click", "Testing", 39],
+        ["ArrowDown", "Testing", 39],
+        ["Enter", "Testing", 39],
+        ["a click after a search", "Testing", 39],
       ]);
-    const opens: Readonly<Record<string, () => Promise<void>>> = {
-      "a click": () => user.click(trigger),
-      ArrowDown: () => user.keyboard("{ArrowDown}"),
-      Enter: () => user.keyboard("{Enter}"),
-    };
-    for (const [way, open] of Object.entries(opens)) {
-      await open();
-      shown(way);
-      await user.keyboard("{Escape}");
+      expect(scrolls).not.toHaveBeenCalled();
+    } finally {
+      scrolls.mockRestore();
+      lists.restore();
+      view.unmount();
     }
-    await user.click(trigger);
-    await user.keyboard("test{Enter}");
-    await user.click(trigger);
-    shown("a click after a search");
-    expect(opened).toEqual([
-      ["a click", "Testing", 39],
-      ["ArrowDown", "Testing", 39],
-      ["Enter", "Testing", 39],
-      ["a click after a search", "Testing", 39],
-    ]);
-    expect(scrolls).not.toHaveBeenCalled();
-  } finally {
-    scrolls.mockRestore();
-    lists.restore();
-    view.unmount();
-  }
-});
+  });
+}
 
 test("a single pick keeps the option it opened on shown whole as its options and its box change, until the reader moves on in the list", async () => {
   const user = userEvent.setup();
@@ -1925,14 +1936,15 @@ test("on the new issue page an open list stands on that page's ground, and its t
       seen[page] = [
         panel?.getAttribute("data-palette"),
         list.closest("[data-palette]") === panel ? "the panel alone" : "none",
-        String(list.querySelector("[data-palette]")),
+        String(panel?.querySelector("[data-palette]")),
+        [...(panel?.children ?? [])].includes(list) ? "in the panel itself" : "in a box of its own",
       ];
     } finally {
       view.unmount();
     }
   }
   expect(seen).toEqual({
-    "another page": [null, "none", "null"],
-    "the issue page": ["page", "the panel alone", "null"],
+    "another page": [null, "none", "null", "in the panel itself"],
+    "the issue page": ["page", "the panel alone", "null", "in the panel itself"],
   });
 });

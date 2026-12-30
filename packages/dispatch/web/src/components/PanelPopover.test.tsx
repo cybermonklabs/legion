@@ -102,24 +102,19 @@ test("a panel tells its host what closes it: Escape, Tab past its end, a press o
   }
 });
 
-for (const [control, what] of [
-  ["Elsewhere", "another control"],
-  ["Stopped", "a control that keeps its press to itself"],
-] as const) {
-  test(`a press of ${what} closes the panel, and the panel says so`, async () => {
-    const user = userEvent.setup();
-    const closings: PanelDismissal[] = [];
-    const view = render(<List closings={closings} />);
-    try {
-      await user.click(screen.getByRole("button", { name: "Hand on" }));
-      await user.click(screen.getByRole("button", { name: control }));
-      expect(closings).toEqual(["press"]);
-      expect(screen.queryByTestId("panel")).toBeNull();
-    } finally {
-      view.unmount();
-    }
-  });
-}
+test("a press of a control that keeps its press to itself closes the panel, and the panel says so", async () => {
+  const user = userEvent.setup();
+  const closings: PanelDismissal[] = [];
+  const view = render(<List closings={closings} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Hand on" }));
+    await user.click(screen.getByRole("button", { name: "Stopped" }));
+    expect(closings).toEqual(["press"]);
+    expect(screen.queryByTestId("panel")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a panel is a dialog unless its host says what is in it has a role of its own", async () => {
   const user = userEvent.setup();

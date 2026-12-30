@@ -357,23 +357,78 @@ test("a list stays open when its owner puts the focus into it as it opens", asyn
 });
 
 for (const when of ["before", "after"] as const) {
-  test(`a list opened ${when} the code has come, and without the focus, stays open as the focus moves on the page, and Tab from its button goes into it`, async () => {
+  const openList = async (closings: ListClosing[]) => {
     const user = userEvent.setup();
-    const closings: ListClosing[] = [];
     render(<Picker closings={closings} focusOnOpen={false} />, { wrapper: MemoryRouter });
-    if (when === "after") await arrives();
-    const trigger = screen.getByRole("button", { name: "Assignee" });
-    await user.click(trigger);
+    if (when === "after") {
+      const asked = loadPanelParts();
+      await arrives();
+      await act(() => asked);
+    }
+    await user.click(screen.getByRole("button", { name: "Assignee" }));
+    const panel = searchPeople().closest("[data-anchored-panel]");
+    expect(panel?.hasAttribute("data-open"), "drawn by the shared popover").toBe(when === "after");
+    return user;
+  };
+
+  test(`a list opened ${when} the code has come, and without the focus, stays open as the focus moves on the page, and Tab from its button goes into it`, async () => {
+    const closings: ListClosing[] = [];
+    const user = await openList(closings);
     act(() => screen.getByRole("button", { name: "Row" }).focus());
     expect(closings).toEqual([]);
 
-    act(() => trigger.focus());
+    act(() => screen.getByRole("button", { name: "Assignee" }).focus());
     await user.tab();
     expect(searchPeople()).toHaveFocus();
-    await act(async () => screen.getByRole("button", { name: "Row" }).focus());
+    await user.tab();
     expect(closings).toEqual(["tab"]);
   });
+
+  test(`a list opened ${when} the code has come stays open when a press that began in it ends outside, and closes on one that began outside`, async () => {
+    const closings: ListClosing[] = [];
+    const user = await openList(closings);
+    const search = searchPeople();
+    await user.pointer([
+      { keys: "[MouseLeft>]", target: search },
+      { target: document.body },
+      { keys: "[/MouseLeft]", target: document.body },
+    ]);
+    expect(closings).toEqual([]);
+    expect(search).toHaveFocus();
+    await user.click(document.body);
+    expect(closings).toEqual(["press"]);
+  });
+
+  test(`a list opened ${when} the code has come leaves Escape to the control elsewhere that has the focus`, async () => {
+    const closings: ListClosing[] = [];
+    const user = await openList(closings);
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    pageKeys.length = 0;
+    document.addEventListener("keydown", pageHears);
+    await user.keyboard("{Escape}");
+    expect(closings).toEqual([]);
+    expect(pageKeys).toEqual(["Escape"]);
+    expect(elsewhere).toHaveFocus();
+    act(() => screen.getByRole("button", { name: "Assignee" }).focus());
+    await user.keyboard("{Escape}");
+    expect(closings).toEqual(["escape"]);
+  });
 }
+
+test("Tab out of a list closes it after a drag that began in it", async () => {
+  const user = userEvent.setup();
+  const closings: ListClosing[] = [];
+  render(<Picker closings={closings} />, { wrapper: MemoryRouter });
+  await user.click(screen.getByRole("button", { name: "Assignee" }));
+  const search = searchPeople();
+  await user.pointer({ keys: "[MouseLeft>]", target: search });
+  act(() => {
+    search.dispatchEvent(new Event("dragend", { bubbles: true }));
+  });
+  act(() => screen.getByRole("button", { name: "Row" }).focus());
+  expect(closings).toEqual(["tab"]);
+});
 
 for (const [how, leave] of Object.entries({
   escape: (user: UserEvent) => user.keyboard("{Escape}"),
