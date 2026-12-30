@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -343,6 +344,83 @@ func TestTheWindowReadsALinkedHeadOnceAndAgainAfterARefusedRead(t *testing.T) {
 		t.Fatalf("Refresh: %v", err)
 	}
 	want("a refresh once #20 is read", 2)
+}
+
+func TestOwedWindowReadsUseTheWindowRepositoryAfterALinkOrClaimChange(t *testing.T) {
+	t.Parallel()
+	const number = 20
+	const url = "https://github.com/acme/widgets/pull/20"
+	for _, reason := range []string{"current link", "removed link", "refused claim"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			seedLinkIssues(t, ctx, r.pool, 2)
+			seedReadHead(t, ctx, r.pool, forkRepo, number, "open", "LINK-1")
+			nameTheParentsPullRequest(t, ctx, r.pool, number)
+			fake.app.answerInstallation(parentRepo, http.StatusNotFound)
+			fake.rest[number] = linkTestPull(number, "LINK-2: the work")
+			repo, err := settingRepo(forkRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRequests := []string{
+				"GET /repos/acme/widgets/installation",
+				"POST /app/installations/1/access_tokens",
+				"GET /repos/acme/widgets/pulls/20",
+			}
+			switch reason {
+			case "current link":
+				linkPull(t, ctx, r.pool, "LINK-2", url)
+			case "removed link":
+				linkPull(t, ctx, r.pool, "LINK-1", url)
+				tx, err := r.pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = 'LINK-1' and url = $1`, url); err != nil {
+					t.Fatal(err)
+				}
+				commitLinkChange(t, ctx, r.pool, tx, r.attributor, []string{url})
+			case "refused claim":
+				r.WithHeads(r.attributor.WithMergeBotClaims([]string{forkRepo}), nil)
+				fake.rest[number]["body"] = "Dispatch: LINK-2"
+				fake.restForbidden = true
+				client, sent := recordedClient(t, fake.app)
+				r.github = client
+				pull := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main"}
+				if err := r.headRow(ctx, repo, pull, true, true, &windowPassCost{}); err != nil {
+					t.Fatal(err)
+				}
+				if got := sent(); !slices.Equal(got, wantRequests) {
+					t.Fatalf("initial claim read sent %q, want %q", got, wantRequests)
+				}
+				fake.restForbidden = false
+			}
+			if !linkReadOwed(t, ctx, r.pool, forkRepo, number) {
+				t.Fatal("the window owes no read")
+			}
+			if _, err := r.pool.Exec(ctx, `update pull_request_link_reads set due_at = clock_timestamp()
+				where repo = $1 and number = $2`, forkRepo, number); err != nil {
+				t.Fatal(err)
+			}
+			client, sent := recordedClient(t, fake.app)
+			r.github = client
+			if err := r.readLinkedHeads(ctx, repo, &windowPassCost{}, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := sent(); !slices.Equal(got, wantRequests) {
+				t.Errorf("owed window read sent %q, want %q", got, wantRequests)
+			}
+			if linkReadOwed(t, ctx, r.pool, forkRepo, number) {
+				t.Error("the answered window generation is still owed")
+			}
+			if got := headIssue(readHead(t, ctx, r.pool, forkRepo, number)); got != "LINK-2, read" {
+				t.Errorf("the fork head is %s, want LINK-2, read", got)
+			}
+		})
+	}
 }
 
 func TestAHeadWriteBetweenALinkAndItsReadLeavesTheReadOwed(t *testing.T) {
