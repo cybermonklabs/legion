@@ -78,12 +78,13 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 }
 
 // eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
-// /api/v2/events) adds to its statement for caller: prefix before the statement and condition
-// after its where. A workflow record follows the project of its issue (workflowRecordVisibleSQL),
-// and an event of a direct conversation the person rule of the conversation's read
-// (directConversationEventVisibleSQL). A caller neither judges adds nothing.
+// /api/v2/events) adds to its statement for caller: prefix before the statement, with the query
+// record_visibility that core.EventLogSelect reads, and condition after its where. A workflow
+// record follows the project of its issue (workflowRecordVisibleSQL), and an event of a direct
+// conversation the person rule of the conversation's read (directConversationEventVisibleSQL). A
+// caller neither judges adds no condition.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	args = arguments
+	prefix, args = core.NoRecordVisibility, arguments
 	if viewer, held := core.ViewerFrom(ctx); caller.Credential != nil || held && !viewer.All {
 		credential, err := access.CredentialArgument(caller)
 		if err != nil {
@@ -178,7 +179,7 @@ func (s *Server) ReadEventsAfterID(ctx context.Context, who model.Actor, after, 
 	if err != nil {
 		return nil, err
 	}
-	return core.AnswerEvents(s.ReadEventRows(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
+	return core.AnswerEvents(s.ReadEventLog(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
 }
 
 func (s *Server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
