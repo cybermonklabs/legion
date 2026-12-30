@@ -78,7 +78,7 @@ func seededProcessPair(t *testing.T, markdown string, logger *slog.Logger, servi
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)
-	deps.TestHooks, deps.Settle, deps.Logger, deps.Clock = true, time.Hour, logger, serviceClock
+	deps.TestHooks, deps.Settle, deps.Logger, deps.Clock = testHooksOn, time.Hour, logger, serviceClock
 	taskA := newSeamService(t, deps)
 	if residentA {
 		holdRoomsResident(t, taskA)
@@ -87,7 +87,7 @@ func seededProcessPair(t *testing.T, markdown string, logger *slog.Logger, servi
 	gateB := newGatedAppends(databaseB, logger)
 	deps = testServiceDeps(databaseB)
 	deps.Persistence = gateB
-	deps.TestHooks, deps.Settle, deps.Logger, deps.Clock = true, time.Hour, logger, serviceClock
+	deps.TestHooks, deps.Settle, deps.Logger, deps.Clock = testHooksOn, time.Hour, logger, serviceClock
 	taskB := newSeamService(t, deps)
 	testcleanup.Add(t, gateB.release)
 	waitForAnswers(t, taskA, taskB)

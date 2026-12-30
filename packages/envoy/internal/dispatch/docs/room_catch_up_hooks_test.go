@@ -4,14 +4,18 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -338,5 +342,160 @@ func TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting(t
 	requireRoomStillWrites(t, service, artifactID, 1)
 	if rows := storedUpdateRows(t, service, artifactID, persistence.Version(storedHead(t, service.store, artifactID))); rows != 1 {
 		t.Errorf("the room's latest update is stored in %d rows, want 1", rows)
+	}
+}
+
+func TestACompletedCatchUpKeepsANewerBusyRetry(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	pair := newResidentProcessPair(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	pair.leaveTaskABehind(t, 1, bob, "Bob's first paragraph.\n")
+	firstHead := storedHead(t, pair.database, pair.artifactID)
+	live := pair.taskA.srv.GetDoc(pair.artifactID)
+	cursor := pair.taskA.cursorOf(live)
+	catchUps := pair.taskA.catchUps
+	now := time.Now()
+	catchUps.now = func() time.Time { return now }
+	gate := holdCatchUps(pair.taskA, pair.artifactID)
+	gate.hold()
+	var workers sync.WaitGroup
+	testcleanup.Add(t, func() {
+		cancel()
+		gate.open()
+		workers.Wait()
+	})
+	caught := make(chan struct{})
+	workers.Go(func() {
+		defer close(caught)
+		catchUps.catchUpFor(ctx, pair.artifactID, catchUpNotified)
+	})
+	gate.awaitHeld(t, "the first stored head")
+
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 1, bob, appendBlocks(t, "Bob's newer paragraph.\n"))
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	latestHead := storedHead(t, pair.database, pair.artifactID)
+	if latestHead <= firstHead {
+		t.Fatalf("the newer write left head %d, want it past the first catch-up's %d", latestHead, firstHead)
+	}
+	pair.taskA.roomReread.perform(ctx, roomWorkKey{room: pair.artifactID}, roomWork{behind: true, head: latestHead})
+	if wake := catchUps.wakeIn(); wake <= 0 {
+		t.Fatalf("the catch-up that found the room busy armed no retry (wakeIn = %s)", wake)
+	}
+
+	gate.open()
+	testwait.Receive(t, "the first catch-up to finish after the newer retry was armed", caught)
+	if through := cursor.heldThrough(); through != firstHead {
+		t.Fatalf("the first catch-up reached version %d, want only the head it read, %d", through, firstHead)
+	}
+	counters, err := pair.taskA.RoomCounters(pair.artifactID)
+	if err != nil {
+		t.Fatalf("read the room counters after the first catch-up: %v", err)
+	}
+	if counters.NotifiedHead != firstHead || counters.SweptHead >= latestHead {
+		t.Fatalf("the first catch-up recorded notified head %d and swept head %d, want notified head %d and swept head below %d",
+			counters.NotifiedHead, counters.SweptHead, firstHead, latestHead)
+	}
+	wake := catchUps.wakeIn()
+	if wake <= 0 {
+		t.Fatalf("the completed catch-up erased the newer busy retry (wakeIn = %s)", wake)
+	}
+	now = now.Add(wake)
+	catchUps.woke(ctx)
+	if pair.taskA.srv.GetDoc(pair.artifactID) != live {
+		t.Fatal("the retry replaced the room")
+	}
+	if roomBehind(t, pair.taskA, pair.artifactID) {
+		t.Fatal("the retry left the room behind its latest stored head")
+	}
+	if text, stored := liveMarkdownOf(t, pair.taskA, pair.artifactID), storedMarkdown(t, pair.database, pair.artifactID); text != stored || !strings.Contains(text, "Bob's newer paragraph.") {
+		t.Fatalf("the retried room renders %q, want the latest stored text %q with the newer paragraph", text, stored)
+	}
+	counters, err = pair.taskA.RoomCounters(pair.artifactID)
+	if err != nil {
+		t.Fatalf("read the room counters after the retry: %v", err)
+	}
+	if counters.SweptHead != latestHead {
+		t.Fatalf("the retry recorded swept head %d, want the latest stored head %d", counters.SweptHead, latestHead)
+	}
+	if wake := catchUps.wakeIn(); wake != 0 {
+		t.Fatalf("the successful retry left another armed (wakeIn = %s)", wake)
+	}
+}
+
+func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
+	t.Parallel()
+	pair := newResidentProcessPair(t)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindSignal}})
+	hub := newListenerHub(pair.taskA)
+	up := make(chan struct{})
+	var dials atomic.Int32
+	dial := hub.Dial
+	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, errors.New("the listener hub has no connection")
+		}
+		select {
+		case <-up:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return dial(ctx)
+	}
+	connected, _ := startRoomSync(t, hub, newRoomSync(pair.taskA))
+	room := func() *crdt.Doc {
+		if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+			t.Fatalf("load task A's room: %v", err)
+		}
+		return pair.taskA.srv.GetDoc(pair.artifactID)
+	}()
+	waitForCatchUpsIdle(t, pair.taskA, pair.artifactID)
+
+	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while the listener is redialing.\n")
+	close(up)
+	testwait.Receive(t, "the room sync to reconnect", connected)
+	testwait.Until(t, "task A's room to reach the stored head after the reconnect", func() (string, bool) {
+		behind := roomBehind(t, pair.taskA, pair.artifactID)
+		return fmt.Sprintf("task A's room behind the stored head: %t", behind), !behind
+	})
+	if pair.taskA.srv.GetDoc(pair.artifactID) != room {
+		t.Fatal("task A's room was replaced rather than caught up")
+	}
+}
+
+func TestABurstOfHeadSignalsCostsOneCatchUp(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatalf("load task A's room: %v", err)
+	}
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+	notes := runCatchUps(t, pair.taskA)
+	release := holdCatchUpLane(t, pair.taskA)
+
+	const burst = 5
+	update := paragraphUpdate()
+	for range burst {
+		var head int64
+		if err := pair.database.Pool.QueryRow(context.Background(), `
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select $1, coalesce(max(version), 0) + 1, $2, true from doc_updates where artifact_id = $1
+			returning version
+		`, pair.artifactID, update).Scan(&head); err != nil {
+			t.Fatalf("append as an old build: %v", err)
+		}
+		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, 0, head))
+		waitNote(t, notes.decided, pair.artifactID, "the burst's signal")
+	}
+	release()
+	waitNote(t, notes.reads, pair.artifactID, "the burst's catch-up")
+	awaitCatchUpLane(t, pair.taskA)
+	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
+		t.Fatalf("a burst of %d head signals cost %d catch-up reads, want one", burst, reads+1)
+	}
+	if roomBehind(t, pair.taskA, pair.artifactID) {
+		t.Fatal("task A's room is behind the head after the burst's catch-up")
 	}
 }

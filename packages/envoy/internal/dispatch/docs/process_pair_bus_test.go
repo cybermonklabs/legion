@@ -46,7 +46,7 @@ func newBusProcessPair(t *testing.T, prepare ...func(processPair)) processPair {
 	gateB := newGatedAppends(databaseB, nil)
 	deps := testServiceDeps(databaseB)
 	deps.Persistence = gateB
-	deps.Rooms, deps.TestHooks, deps.Settle = roombus.Over(roomsB), true, time.Hour
+	deps.Rooms, deps.TestHooks, deps.Settle = roombus.Over(roomsB), testHooksOn, time.Hour
 	taskB := newSeamService(t, deps)
 	testcleanup.Add(t, gateB.release)
 	waitForAnswers(t, taskA, taskB)
@@ -87,7 +87,7 @@ func newBusProcessPair(t *testing.T, prepare ...func(processPair)) processPair {
 func newBusServiceOnClock(t *testing.T, database *store.Store, rooms *envoybus.Rooms, serviceClock clock.Clock) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
-	deps.Rooms, deps.TestHooks = roombus.Over(rooms), true
+	deps.Rooms, deps.TestHooks = roombus.Over(rooms), testHooksOn
 	deps.Settle, deps.Clock = time.Hour, serviceClock
 	return newSeamService(t, deps)
 }
