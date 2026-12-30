@@ -94,11 +94,11 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return service.backfillBlockIDs(ctx, artifactID).Err
 		}},
 	}
+	service, artifactID, serverURL := newPeeredService(t, seeded)
+	service.markWait = 10 * time.Millisecond
+	headingID := firstBlockID(t, service, artifactID)
 	for _, test := range reads {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID, serverURL := newPeeredService(t, seeded)
-			service.markWait = 10 * time.Millisecond
-			headingID := firstBlockID(t, service, artifactID)
 			peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 			ctx := context.Background()
 			overlapping(t, func() bool {
@@ -141,7 +141,6 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
 		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		for typed, ended := peerApplied(service, artifactID, peer)+200, testwait.Context(t); peerApplied(service, artifactID, peer) < typed; {
 			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil || ended.Err() != nil {
@@ -151,7 +150,6 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("published edit", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
 		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		ctx := context.Background()
 		tx, err := service.store.Pool.Begin(ctx)
@@ -194,7 +192,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		}
 		service.afterSettleLock = func(string) { locked.Store(applied()) }
 		service.afterSettleRead = func(string) { read.Store(applied()) }
-		peer.Store(typeIntoDocument(t, service, serverURL, artifactID, 20*time.Millisecond))
+		peer.Store(typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond))
 		overlapping(t, func() bool {
 			state := service.room(artifactID)
 			state.mu.Lock()
@@ -243,7 +241,6 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("update observer", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
 		first := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		second := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		testwait.Until(t, "the room to apply 200 clocks of each peer's typing", func() (uint64, bool) {

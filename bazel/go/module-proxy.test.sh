@@ -164,7 +164,7 @@ run_graph() {
     '[ "$command" != "work sync" ] || echo "require example.com/n v1.0.0" >> b/go.mod'
   run_graph "graph: a go work sync that fails fails the action" 1 "go work sync could not finish" \
     '[ "$command" != "work sync" ]'
-  run_graph "graph: a download that fails fails the action" 1 "go mod download all could not finish" \
+  run_graph "graph: a download that fails fails the action" 1 "go mod download all could not finish in the root workspace" \
     '[ "$command" != "mod download all" ]'
   run_graph "graph: a -dropuse flag that names no used module is refused" 1 "a -dropuse flag did not remove a module" "" -dropuse=./c
   run_graph "graph: a dropped module that a module of the worker image needs fails the action" 1 "could not finish in the worker workspace" \
