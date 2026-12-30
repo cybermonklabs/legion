@@ -1,0 +1,128 @@
+package model
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+)
+
+type payloadDeclaration struct {
+	decode  func([]byte) (any, error)
+	accepts func(any) bool
+}
+
+var payloadDeclarations = map[string]payloadDeclaration{}
+
+// EventPayload declares the Go payload shared by one event type's writers and readers.
+type EventPayload[T any] struct{ kind string }
+
+func declareEventPayload[T any](kind string) EventPayload[T] {
+	if _, exists := payloadDeclarations[kind]; exists {
+		panic("duplicate event payload declaration: " + kind)
+	}
+	payloadDeclarations[kind] = payloadDeclaration{
+		decode: func(raw []byte) (any, error) {
+			if data := bytes.TrimSpace(raw); len(data) == 0 || data[0] != '{' {
+				return nil, fmt.Errorf("%s payload is not an object", kind)
+			}
+			var payload T
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return nil, err
+			}
+			return storedEventPayload{raw: json.RawMessage(raw), value: payload}, nil
+		},
+		accepts: func(payload any) bool { _, ok := payload.(T); return ok },
+	}
+	return EventPayload[T]{kind: kind}
+}
+
+// New constructs an event of the declared type with its owner's addressing fields.
+func (declaration EventPayload[T]) New(owner Event, actor Actor, payload T) Event {
+	return Event{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, ProjectKey: owner.ProjectKey,
+		Project: owner.Project, Type: declaration.kind, Actor: actor, Payload: payload}
+}
+
+// Payload reads the declared value of a newly written or stored event.
+func (declaration EventPayload[T]) Payload(event Event) (T, error) {
+	var zero T
+	if event.Type != declaration.kind {
+		return zero, fmt.Errorf("event %s is not %s", event.Type, declaration.kind)
+	}
+	value := event.Payload
+	if stored, ok := value.(storedEventPayload); ok {
+		value = stored.value
+	}
+	payload, ok := value.(T)
+	if !ok {
+		return zero, fmt.Errorf("event %s payload is %T, not its declared type", event.Type, value)
+	}
+	return payload, nil
+}
+
+// CheckEventPayload refuses the old payload form for an event family that has moved.
+func CheckEventPayload(kind string, payload any) error {
+	if declaration, exists := payloadDeclarations[kind]; exists && !declaration.accepts(payload) {
+		return fmt.Errorf("%s payload must have its declared Go type, got %T", kind, payload)
+	}
+	return nil
+}
+
+// DecodeEventPayload decodes declared families without replacing their stored JSON.
+// Families not yet moved retain their existing map-shaped decode.
+func DecodeEventPayload(kind string, raw []byte) (any, error) {
+	if declaration, exists := payloadDeclarations[kind]; exists {
+		return declaration.decode(raw)
+	}
+	var payload any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+// StoredPayloadString reads a string member by its exact JSON name, including after a decode fails.
+func StoredPayloadString(payload any, key string) string {
+	if values, ok := payload.(map[string]any); ok {
+		value, _ := values[key].(string)
+		return value
+	}
+	fields, object := payload.(map[string]json.RawMessage)
+	if !object {
+		var raw json.RawMessage
+		switch stored := payload.(type) {
+		case interface{ StoredJSON() json.RawMessage }:
+			raw = stored.StoredJSON()
+		case json.RawMessage:
+			raw = stored
+		default:
+			var err error
+			raw, err = json.Marshal(payload)
+			if err != nil {
+				return ""
+			}
+		}
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return ""
+		}
+	}
+	var value string
+	_ = json.Unmarshal(fields[key], &value)
+	return value
+}
+
+type storedEventPayload struct {
+	raw   json.RawMessage
+	value any
+}
+
+func (payload storedEventPayload) MarshalJSON() ([]byte, error) { return payload.raw, nil }
+func (payload storedEventPayload) StoredJSON() json.RawMessage  { return payload.raw }
+
+// UndecodedEventPayload preserves an unreadable event for owner-topic publication only.
+type UndecodedEventPayload json.RawMessage
+
+// MarshalJSON retains every stored member rather than encoding an empty decoded value.
+func (payload UndecodedEventPayload) MarshalJSON() ([]byte, error) { return payload, nil }
+
+// StoredJSON exposes the original object to code that withholds members for a reader.
+func (payload UndecodedEventPayload) StoredJSON() json.RawMessage { return json.RawMessage(payload) }

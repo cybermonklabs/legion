@@ -116,7 +116,7 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
-const ROW_CHECKBOX = 'input[type="checkbox"]';
+const ROW_CHECKBOX = '[role="checkbox"]';
 
 const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
 
@@ -860,45 +860,49 @@ export function IssuesTable({
               onOpenFilterChange={setOpenFilter}
               openFilter={openFilter}
               pager={ISSUE_TABLE_PAGER}
-              renderGroup={({ entry, index, measure }) => (
-                <GroupRow
-                  busy={busy}
-                  columns={visibleColumns}
-                  viewportWidth={boxWidth}
-                  continued={entry.continued}
-                  epics={epics}
-                  grouping={grouping[0] ?? ""}
-                  index={index}
-                  measure={measure}
-                  onMerge={mergeEpic === undefined ? undefined : askMerge}
-                  shown={entry.shown}
-                  onRename={renameEpic}
-                  onStartAll={(key) =>
-                    startNext(
-                      allItems.filter((item) => item.epicKey === key).map((item) => item.issue.key)
-                    )
-                  }
-                  row={entry.row}
-                />
-              )}
-              renderRow={({ row, index, measure }) => (
-                <IssueRow
-                  allIn={issues.allIn}
-                  busy={busy}
-                  index={index}
-                  measure={measure}
-                  moved={moved}
-                  onStartNext={rowActions ? (key) => startNext([key]) : undefined}
-                  row={row}
-                />
-              )}
               scrollTestId="issues-table-scroll"
               size="compact"
               stackColumn="title"
               trailingWidth={actions}
               unread={unread}
               waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
-            />
+            >
+              {({ group, index, measure, row }) =>
+                row === undefined ? (
+                  <GroupRow
+                    busy={busy}
+                    columns={visibleColumns}
+                    viewportWidth={boxWidth}
+                    continued={group.continued}
+                    epics={epics}
+                    grouping={grouping[0] ?? ""}
+                    index={index}
+                    measure={measure}
+                    onMerge={mergeEpic === undefined ? undefined : askMerge}
+                    shown={group.shown}
+                    onRename={renameEpic}
+                    onStartAll={(key) =>
+                      startNext(
+                        allItems
+                          .filter((item) => item.epicKey === key)
+                          .map((item) => item.issue.key)
+                      )
+                    }
+                    row={group.row}
+                  />
+                ) : (
+                  <IssueRow
+                    allIn={issues.allIn}
+                    busy={busy}
+                    index={index}
+                    measure={measure}
+                    moved={moved}
+                    onStartNext={rowActions ? (key) => startNext([key]) : undefined}
+                    row={row}
+                  />
+                )
+              }
+            </DataTable>
           </OpenedLabelsContext.Provider>
 
           <IssueTableSelection

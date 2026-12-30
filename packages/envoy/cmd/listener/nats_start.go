@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -25,16 +24,21 @@ type natsStart struct {
 	refusal atomic.Pointer[string]
 	clock   clock.Clock
 	extra   []bus.ConnectOption
+	exit    func(code int)
 }
 
 func newNATSStart(wait time.Duration) *natsStart {
-	return &natsStart{wait: wait, clock: clock.Real()}
+	return &natsStart{wait: wait, clock: clock.Real(), exit: exitListener}
 }
 
 func (s *natsStart) options() []bus.ConnectOption {
-	s.once.Do(func() { s.began = s.clock.Now() })
 	wait := storeRequestWait()
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.waitLeft(), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
+}
+
+func (s *natsStart) waitLeft() time.Duration {
+	s.once.Do(func() { s.began = s.clock.Now() })
+	return s.wait - s.clock.Now().Sub(s.began)
 }
 
 func (s *natsStart) refused(err error) {
@@ -63,17 +67,9 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 	return line
 }
 
-func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int), options ...bus.ConnectOption) (*bus.Client, error) {
-	client, err := connectListenerBus(cfg, edge, instance, start, options...)
-	if err != nil {
-		lines.Print(startFailureLine(err, start, environment))
-		exit(1)
-	}
-	return client, err
-}
-
 func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
 	options := append(append(edge.connectOptions(), start.options()...), sessionPullExpiresOptions()...)
+	options = append(options, bus.WithConsumerNames(cfg.ConsumerNames))
 	delivery, err := connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, options...)
 	if err != nil {
 		return nil, err
@@ -101,7 +97,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 	})
 }
 
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[startingListener], start *natsStart, issuers func(*listenerwire.Health)) {
 	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, starting, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -109,7 +111,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if !verified {
 		if r.ctx.SignIn != nil {
-			http.Redirect(w, req, "/auth/start?next="+url.QueryEscape(githubLinkSettingsPage), http.StatusSeeOther)
+			writeOnwardPage(w, req.Host, "/auth/start?next="+url.QueryEscape(githubLinkSettingsPage), "Sign in to link your GitHub account")
 			return
 		}
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
@@ -154,9 +156,20 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		"code_challenge_method": {"S256"},
 	}
 	http.SetCookie(w, githubLinkCookieFor(flow, githubLinkMaxAge, !r.ctx.InsecureCookie))
-	setNoStoreNoReferrer(w.Header())
 	slog.Info("dispatch: GitHub account link started", "email", email, "origin", origin)
-	http.Redirect(w, req, link.WebOrigin+"/login/oauth/authorize?"+authorize.Encode(), http.StatusSeeOther)
+	writeOnwardPage(w, req.Host, link.WebOrigin+"/login/oauth/authorize?"+authorize.Encode(), "Continue to GitHub")
+}
+
+func writeOnwardPage(w http.ResponseWriter, host, address, action string) {
+	setPageHeaders(w.Header(), host, "", framedByNone)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	setNoStoreNoReferrer(w.Header())
+	fmt.Fprintf(w, `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=%[1]s"><title>Dispatch: linking GitHub</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem">
+<p><a href="%[1]s">%[2]s</a></p>
+</body></html>
+`, html.EscapeString(address), action)
 }
 
 func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
@@ -228,7 +241,7 @@ var githubLinkRelayPage = `<!doctype html>
 </body></html>
 `
 
-var githubLinkRelayPolicy = pageReportPolicy(inlineScriptSources([]byte(githubLinkRelayPage)))
+var githubLinkRelayScripts = inlineScriptSources([]byte(githubLinkRelayPage))
 
 func scriptInts(values []int) string {
 	words := make([]string, len(values))
@@ -238,8 +251,8 @@ func scriptInts(values []int) string {
 	return "[" + strings.Join(words, ", ") + "]"
 }
 
-func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
-	setPageHeaders(w.Header(), githubLinkRelayPolicy, framedByNone)
+func (r *router) authGitHubRelay(w http.ResponseWriter, req *http.Request) {
+	setPageHeaders(w.Header(), req.Host, githubLinkRelayScripts, framedByNone)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	setNoStoreNoReferrer(w.Header())
 	_, _ = io.WriteString(w, githubLinkRelayPage)
@@ -327,7 +340,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
-	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
 }
 
 func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, bool) {
@@ -375,6 +388,7 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}
+	core.HoldSignedInPerson(req.Context(), email)
 	principal, found, err := r.principalOf(req, email)
 	if err != nil {
 		return "", auth.Principal{}, false, err

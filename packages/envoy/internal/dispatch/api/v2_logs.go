@@ -16,285 +16,104 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
-	undeclaredKeyRefusal = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
-	limitRefusal         = apicode.Refusal{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit}
-	offsetRefusal        = apicode.Refusal{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset}
-	positionRefusal      = apicode.Refusal{Condition: apicode.PositionMalformed, Code: apicode.PositionInvalid}
+	eventIDPosition   = core.PositionFieldForAPI{Field: "id", Type: core.PositionInteger}
+	sourceSeqPosition = core.PositionFieldForAPI{Field: "source_seq", Type: core.PositionInteger}
+	dismissedPosition = core.PositionFieldForAPI{Field: "dismissed_at,thread_id", Type: core.PositionTimeAndID}
 )
-
-func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append([]apicode.Refusal{undeclaredKeyRefusal, limitRefusal, offsetRefusal}, more...)
-}
-
-var (
-	seqPosition       = positionField{Field: "seq", Type: PositionInteger}
-	eventIDPosition   = positionField{Field: "id", Type: PositionInteger}
-	sourceSeqPosition = positionField{Field: "source_seq", Type: PositionInteger}
-	dismissedPosition = positionField{Field: "dismissed_at,thread_id", Type: PositionTimeAndID}
-)
-
-const ownerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
-	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone. " +
-	"sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before " +
-	"past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total " +
-	"the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no " +
-	"integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and " +
-	"seq; more than 50 ids is 400 INVALID_QUERY."
 
 type eventLogV2Query struct {
-	pageQuery
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	Sort   QuerySort `query:"sort" enum:"id" default:"id"`
+	core.PageQuery `dispatch:"private"`
+	After          *string        `query:"after"`
+	Before         *string        `query:"before"`
+	Sort           core.QuerySort `query:"sort" enum:"id" default:"id"`
 }
-
-type ownerEventsV2Query struct {
-	pageQuery
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	IDs    []int64   `query:"ids,comma" min:"1"`
-	Sort   QuerySort `query:"sort" enum:"seq" default:"seq"`
-}
-
-const maxEventIDs = 50
 
 type referencesV2Query struct {
-	pageQuery
-	To             string    `query:"to"`
-	From           string    `query:"from"`
-	Kind           []string  `query:"kind,comma"`
-	DependencyKind string    `query:"dependency_kind" enum:"build,runtime"`
-	After          *string   `query:"after"`
-	Before         *string   `query:"before"`
-	Sort           QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	core.PageQuery `dispatch:"private"`
+	To             string         `query:"to"`
+	From           string         `query:"from"`
+	Kind           []string       `query:"kind,comma"`
+	DependencyKind string         `query:"dependency_kind" enum:"build,runtime"`
+	After          *string        `query:"after"`
+	Before         *string        `query:"before"`
+	Sort           core.QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referencesV2 struct {
-	Node         graphNodeRead `json:"node"`
-	UnknownKinds []string      `json:"unknown_kinds,omitempty"`
-	page[graphEdgeRead]
+	Node                          core.GraphNodeRead `json:"node"`
+	UnknownKinds                  []string           `json:"unknown_kinds,omitempty"`
+	core.Page[core.GraphEdgeRead] `dispatch:"private"`
 }
 
 type myThreadsV2Query struct {
-	pageQuery
-	Kind     []string `query:"kind,comma" enum:"reply,agent"`
-	State    string   `query:"state" enum:"unread,inbox,dismissed" default:"unread"`
-	After    *string  `query:"after"`
-	Before   *string  `query:"before"`
-	Issue    string   `query:"issue"`
-	Artifact string   `query:"artifact"`
+	core.PageQuery `dispatch:"private"`
+	Kind           []string `query:"kind,comma" enum:"reply,agent"`
+	State          string   `query:"state" enum:"unread,inbox,dismissed" default:"unread"`
+	After          *string  `query:"after"`
+	Before         *string  `query:"before"`
+	Issue          string   `query:"issue"`
+	Artifact       string   `query:"artifact"`
 }
 
 type myThreadsV2 struct {
-	logPage[displaymodel.MyReplyRow]
-	AsOf time.Time `json:"as_of"`
-}
-
-type logPositions struct {
-	after, before *int64
-}
-
-func integerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
-	var positions logPositions
-	for _, position := range []struct {
-		name string
-		raw  *string
-		into **int64
-	}{{"after", after, &positions.after}, {"before", before, &positions.before}} {
-		if position.raw == nil {
-			continue
-		}
-		value, err := strconv.ParseInt(*position.raw, 10, 64)
-		if err != nil || value < 0 {
-			return logPositions{}, errorf(apicode.PositionInvalid,
-				"%s reads this log's %s, an integer of 0 or more; %q is none", position.name, field, *position.raw)
-		}
-		*position.into = &value
-	}
-	if positions.after == nil {
-		return positions, nil
-	}
-	highest, err := last()
-	if err != nil {
-		return logPositions{}, err
-	}
-	if *positions.after > highest {
-		return logPositions{}, errorf(apicode.PositionInvalid,
-			"after is %d, above this log's last %s, %d: no %s above it has been written", *positions.after, field, highest, field)
-	}
-	return positions, nil
-}
-
-func knownPosition(last int64) func() (int64, error) {
-	return func() (int64, error) { return last, nil }
-}
-
-func (s *server) highestEventID(ctx context.Context) func() (int64, error) {
-	return func() (int64, error) {
-		var highest int64
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&highest); err != nil {
-			return 0, fmt.Errorf("read the highest event id: %w", err)
-		}
-		return highest, nil
-	}
-}
-
-func logOrder(r *http.Request, sort QuerySort, field string, positions logPositions) QuerySort {
-	if decoded, ok := decodedV2(r); ok {
-		if _, named := decoded.values["sort"]; named {
-			return sort
-		}
-	}
-	switch {
-	case positions.after != nil:
-		return QuerySort{Field: field}
-	case positions.before != nil:
-		return QuerySort{Field: field, Descending: true}
-	}
-	return sort
-}
-
-func sqlDirection(sort QuerySort) string {
-	if sort.Descending {
-		return "desc"
-	}
-	return "asc"
+	core.LogPage[displaymodel.MyReplyRow] `dispatch:"private"`
+	AsOf                                  time.Time `json:"as_of"`
 }
 
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[eventLogV2Query](r)
-	positions, err := integerPositions(query.After, query.Before, eventIDPosition.Field, s.highestEventID(r.Context()))
+	query := core.V2Query[eventLogV2Query](r)
+	positions, err := core.IntegerPositions(query.After, query.Before, eventIDPosition.Field, s.HighestEventID(r.Context()))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(r.Context(), referencesSinceWait)
+	through, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	order := logOrder(r, query.Sort, eventIDPosition.Field, positions)
+	order := core.LogOrder(r, query.Sort, eventIDPosition.Field, positions)
 	after := int64(0)
-	if positions.after != nil {
-		after = *positions.after
+	if positions.After != nil {
+		after = *positions.After
 	}
 	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
-	if positions.before != nil {
-		arguments = append(arguments, *positions.before)
+	statement := core.EventLogSelect + ` where e.id > $1 and e.id <= $2`
+	if positions.Before != nil {
+		arguments = append(arguments, *positions.Before)
 		statement += ` and e.id < $3`
 	}
-	caller := s.requestReader(r)
+	caller := s.RequestReader(r)
 	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), caller, arguments)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	statement += visible
 	arguments = append(arguments, query.Limit, query.Offset)
-	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), caller, prefix+statement, arguments...)
+	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments))
+	events, err := core.AnswerEvents(s.ReadEventLog(r.Context(), caller, prefix+statement, arguments...))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events, reader)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
-}
-
-type ownerEventsRead struct {
-	logPositions
-	ids  []int64
-	sort QuerySort
-	page pageQuery
-}
-
-func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (ownerEventsRead, error) {
-	positions, err := integerPositions(query.After, query.Before, seqPosition.Field, knownPosition(last))
-	if err != nil {
-		return ownerEventsRead{}, err
-	}
-	for _, position := range []struct {
-		name  string
-		value *int64
-	}{{"after", positions.after}, {"before", positions.before}} {
-		if position.value != nil && !fitsIntegerColumn(*position.value) {
-			return ownerEventsRead{}, errorf(apicode.PositionInvalid,
-				"%s reads this log's %s, an integer from 0 to %d; %d is none", position.name, seqPosition.Field, maxIntegerColumn, *position.value)
-		}
-	}
-	if len(query.IDs) > maxEventIDs {
-		return ownerEventsRead{}, errorf(apicode.InvalidQuery, "ids names %d events; it names at most %d", len(query.IDs), maxEventIDs)
-	}
-	return ownerEventsRead{
-		logPositions: positions, ids: query.IDs,
-		sort: logOrder(r, query.Sort, seqPosition.Field, positions), page: query.pageQuery,
-	}, nil
-}
-
-func ownerEventsPage(ctx context.Context, owner owner, read ownerEventsRead) (page, where string, pageArguments, whereArguments []any, err error) {
-	var arguments []any
-	argument := func(value any) string {
-		arguments = append(arguments, value)
-		return "$" + strconv.Itoa(len(arguments))
-	}
-	var conditions []string
-	switch {
-	case owner.IssueKey != nil:
-		conditions = append(conditions, "e.issue_key = "+argument(*owner.IssueKey))
-	case owner.ArtifactID != nil:
-		conditions = append(conditions, "e.artifact_id = "+argument(*owner.ArtifactID))
-	default:
-		return "", "", nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
-	}
-	if read.after != nil {
-		conditions = append(conditions, "e.seq > "+argument(*read.after))
-	}
-	if read.before != nil {
-		conditions = append(conditions, "e.seq < "+argument(*read.before))
-	}
-	if len(read.ids) > 0 {
-		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
-	}
-	where = ` where ` + strings.Join(conditions, " and ")
-	if owner.IssueKey != nil {
-		visible, bound := childEventVisibility(ctx, arguments)
-		where, arguments = where+visible, bound
-	}
-	whereArguments = arguments[:len(arguments):len(arguments)]
-	page = where + ` order by e.seq ` + sqlDirection(read.sort) +
-		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
-	return page, where, arguments, whereArguments, nil
-}
-
-func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
-	selection, where, arguments, counted, err := ownerEventsPage(ctx, owner, read)
-	if err != nil {
-		return page[model.Event]{}, err
-	}
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
-		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
-	}
-	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...)
-	if err != nil {
-		return page[model.Event]{}, err
-	}
-	return newPage(events, total, read.page), nil
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	core.AttachEventTrees(events, reader)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read ownerEventsRead, sight string, trees bool) string {
+func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read core.OwnerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -303,153 +122,153 @@ func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read own
 	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
-		basis.createdAt.UnixMicro(), basis.lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+		basis.createdAt.UnixMicro(), basis.lastSeq, position(read.After), position(read.Before), read.Sort.Descending, read.Page.Limit, read.Page.Offset)
 	if sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
 	}
-	for _, id := range read.ids {
+	for _, id := range read.Ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
 	writeReaderScopes(hash, who, basis.scopes)
-	return s.listETag(hash, trees)
+	return s.ListETag(hash, trees)
 }
 
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	query := v2Query[ownerEventsV2Query](r)
+	query := core.V2Query[core.OwnerEventsV2Query](r)
 	selection, arguments := "", []any{key}
-	if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
-		if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
-			s.writeHandlerError(w, r, err)
+	if chosen, err := core.OwnerEventsReadOf(r, query, core.MaxIntegerColumn); err == nil {
+		if selection, _, arguments, _, err = core.OwnerEventsPage(r.Context(), core.IssueOwner(key), chosen); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
 	basis, err := s.issueEventBasis(r.Context(), selection, arguments)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !basis.held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	read, err := ownerEventsReadOf(r, query, int64(basis.lastSeq))
+	read, err := core.OwnerEventsReadOf(r, query, int64(basis.lastSeq))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	_, limited := restrictedPersonViewer(r.Context())
-	var kept listAnswerKey
+	trees := texttrees.Wanted(r)
+	_, limited := core.RestrictedPersonViewer(r.Context())
+	var kept core.ListAnswerKey
 	if !limited {
-		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
-		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
-		if answerNotModified(w, r, kept.etag) {
+		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
+		if core.AnswerNotModified(w, r, kept.Etag) {
 			return
 		}
-		if s.listAnswers.answer(w, kept) {
+		if s.ListAnswers.Answer(w, kept) {
 			return
 		}
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
+	events, err := s.ReadOwnerEventsV2(r.Context(), s.RequestReader(r), core.IssueOwner(key), read)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), trees)
-	attachEventTrees(events.Items, reader)
-	reader.resolve()
+	reader := s.ReadDisplayTrees(r.Context(), trees)
+	core.AttachEventTrees(events.Items, reader)
+	reader.Resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		WriteJSON(w, http.StatusOK, scopedEventPage(events))
+		core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
 		return
 	}
-	encoded, err := encodeListAnswer(scopedEventPage(events))
+	encoded, err := core.EncodeListAnswer(core.ScopedEventPage(events))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, true)
+	s.WriteListAnswer(w, kept, encoded, true)
 }
 
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
-	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.Deps.Store.Pool, r, core.ReadsDeleted)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var lastSeq int64
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
+			s.WriteHandlerError(w, r, core.Errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 			return
 		}
-		s.writeHandlerError(w, r, fmt.Errorf("read the document's event sequence: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("read the document's event sequence: %w", err))
 		return
 	}
-	read, err := ownerEventsReadOf(r, v2Query[ownerEventsV2Query](r), lastSeq)
+	read, err := core.OwnerEventsReadOf(r, core.V2Query[core.OwnerEventsV2Query](r), lastSeq)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), owner, read)
+	events, err := s.ReadOwnerEventsV2(r.Context(), s.RequestReader(r), owner, read)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events.Items, reader)
-	reader.resolve()
-	if _, limited := restrictedPersonViewer(r.Context()); limited {
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	core.AttachEventTrees(events.Items, reader)
+	reader.Resolve()
+	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	WriteJSON(w, http.StatusOK, scopedEventPage(events))
+	core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
 }
 
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[referencesV2Query](r)
-	edgeQuery, ref, unknownKinds, err := referencesQueryFor(query.To, query.From, strings.Join(query.Kind, ","), s.deps.Origins)
+	query := core.V2Query[referencesV2Query](r)
+	edgeQuery, ref, unknownKinds, err := referencesQueryFor(query.To, query.From, strings.Join(query.Kind, ","), s.Deps.Origins)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	positions, err := integerPositions(query.After, query.Before, sourceSeqPosition.Field, s.highestEventID(r.Context()))
+	positions, err := core.IntegerPositions(query.After, query.Before, sourceSeqPosition.Field, s.HighestEventID(r.Context()))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
+	edgeQuery.Since, edgeQuery.DependencyKind = positions.After, query.DependencyKind
 	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
 	}
 	edges := answer.Edges
-	if positions.before != nil {
-		edges = slices.DeleteFunc(edges, func(edge graphEdgeRead) bool {
-			return edge.SourceSeq == nil || *edge.SourceSeq >= *positions.before
+	if positions.Before != nil {
+		edges = slices.DeleteFunc(edges, func(edge core.GraphEdgeRead) bool {
+			return edge.SourceSeq == nil || *edge.SourceSeq >= *positions.Before
 		})
 	}
-	sortReferenceEdges(edges, logOrder(r, query.Sort, sourceSeqPosition.Field, positions))
-	WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, page: pageOf(edges, query.pageQuery)})
+	sortReferenceEdges(edges, core.LogOrder(r, query.Sort, sourceSeqPosition.Field, positions))
+	core.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(edges, query.PageQuery)})
 }
 
-func sortReferenceEdges(edges []graphEdgeRead, sort QuerySort) {
+func sortReferenceEdges(edges []core.GraphEdgeRead, sort core.QuerySort) {
 	switch {
 	case sort.Field == "created_at" && !sort.Descending:
 		slices.Reverse(edges)
 	case sort.Field == "source_seq":
-		slices.SortStableFunc(edges, func(left, right graphEdgeRead) int {
+		slices.SortStableFunc(edges, func(left, right core.GraphEdgeRead) int {
 			switch {
 			case left.SourceSeq == nil || right.SourceSeq == nil:
-				return boolOrder(left.SourceSeq == nil, right.SourceSeq == nil)
+				return core.BoolOrder(left.SourceSeq == nil, right.SourceSeq == nil)
 			case sort.Descending:
 				return cmp.Compare(*right.SourceSeq, *left.SourceSeq)
 			}
@@ -458,25 +277,15 @@ func sortReferenceEdges(edges []graphEdgeRead, sort QuerySort) {
 	}
 }
 
-func boolOrder(left, right bool) int {
-	switch {
-	case left == right:
-		return 0
-	case left:
-		return 1
-	}
-	return -1
-}
-
 func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[myThreadsV2Query](r)
+	query := core.V2Query[myThreadsV2Query](r)
 	reply, agent, err := parseThreadKinds(query.Kind)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !reply && !agent {
@@ -484,7 +293,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	issue, artifact, err := parseThreadOwner(query.Issue, query.Artifact)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var from, after *myRepliesCursor
@@ -497,12 +306,12 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if query.State != myRepliesStateDismissed {
-			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
+			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery,
 				"%s reads the dismissed threads alone, state=%s, which are ordered by when each was dismissed", position.name, myRepliesStateDismissed))
 			return
 		}
 		if *position.into, err = dismissedThreadPosition(position.name, *position.raw); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
@@ -510,23 +319,23 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
 		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
-		trees:    wantsDisplayTrees(r),
-		afterRaw: deref(query.After),
+		trees:    texttrees.Wanted(r),
+		afterRaw: core.Deref(query.After),
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := myThreadsV2{logPage: logPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
+	answer := myThreadsV2{LogPage: core.LogPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 	at, thread, found := strings.Cut(raw, ",")
-	refusal := errorf(apicode.PositionInvalid,
+	refusal := core.Errorf(apicode.PositionInvalid,
 		"%s reads the dismissed threads' %s, an RFC3339 time and a thread id joined by a comma; %q is none", name, dismissedPosition.Field, raw)
 	if !found {
 		return nil, refusal
@@ -547,7 +356,7 @@ func dismissedAfterWritten(ctx context.Context, tx pgx.Tx, login, raw string, af
 		return fmt.Errorf("read the newest dismissal of %s: %w", login, err)
 	}
 	if !reached {
-		return errorf(apicode.PositionInvalid,
+		return core.Errorf(apicode.PositionInvalid,
 			"after is %q, above this log's last %s: no thread has been dismissed at or after it", raw, dismissedPosition.Field)
 	}
 	return nil
