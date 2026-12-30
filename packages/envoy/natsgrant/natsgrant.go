@@ -734,7 +734,7 @@ func Host(machineID string) Permissions {
 	return built(Permissions{
 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
-		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), privateProjectWakes, bus.PrivateLegionWakeSubjects()),
+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
 		SubscribeDeny: listener.SubscribeDeny,
 	})
 }
