@@ -1071,11 +1071,17 @@ type Config struct {
 	// change of this setting moves later notices alone. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeOnLane bool
 	// BROKER_ENVOY_WAKE_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount token for
-	// the hub's audience (BROKER_NATS_K8S_AUDIENCE), read afresh at each login, with which it
-	// connects to BROKER_NATS_URLS as the user service to publish on the lane that
-	// BROKER_ENVOY_WAKE_LANE names. Leave it set for 72 hours after that setting is cleared, so the
-	// notices first published on the lane are sent again there. Needs BROKER_NATS_URLS.
+	// the hub's audience (BROKER_NATS_K8S_AUDIENCE of the broker that answers the hub's logins),
+	// read afresh at each login, with which it connects to the hub as the user service to publish
+	// on the lane that BROKER_ENVOY_WAKE_LANE names. Leave it and BROKER_ENVOY_WAKE_NATS_URLS as they
+	// are for 72 hours after that setting is cleared, so the notices first published on the lane are
+	// sent again there. Needs BROKER_ENVOY_WAKE_NATS_URLS or BROKER_NATS_URLS.
 	EnvoyWakeTokenFile string
+	// BROKER_ENVOY_WAKE_NATS_URLS: comma-separated NATS URLs of the hub that the wake lane is
+	// published on, for a broker whose NATS auth service is off or answers another hub. It turns
+	// that service neither on nor off. A URL that carries user info, a query or a fragment refuses
+	// the start. Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
@@ -3318,8 +3324,16 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
 	}
-	if cfg.EnvoyWakeTokenFile != "" && !cfg.NATS.Enabled() {
-		return Config{}, errors.New("BROKER_ENVOY_WAKE_TOKEN_FILE needs BROKER_NATS_URLS, the hub whose wake lane the broker publishes on")
+	if cfg.EnvoyWakeURLs, err = parseHubURLs("BROKER_ENVOY_WAKE_NATS_URLS", getenv("BROKER_ENVOY_WAKE_NATS_URLS"), "BROKER_ENVOY_WAKE_TOKEN_FILE"); err != nil {
+		return Config{}, err
+	}
+	if cfg.EnvoyWakeURLs != nil && cfg.EnvoyWakeTokenFile == "" {
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_NATS_URLS needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own projected ServiceAccount token for the hub's audience")
+	}
+	if cfg.EnvoyWakeURLs == nil && cfg.EnvoyWakeTokenFile != "" {
+		if cfg.EnvoyWakeURLs = cfg.NATS.URLs; cfg.EnvoyWakeURLs == nil {
+			return Config{}, errors.New("BROKER_ENVOY_WAKE_TOKEN_FILE needs BROKER_ENVOY_WAKE_NATS_URLS, or BROKER_NATS_URLS, the hub whose wake lane the broker publishes on")
+		}
 	}
 	switch lane := strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_LANE")); {
 	case lane == "":

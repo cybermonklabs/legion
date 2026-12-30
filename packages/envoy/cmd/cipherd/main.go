@@ -989,7 +989,7 @@ func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
 		wakes.Listener = wake.NewEnvoy(cfg.EnvoyURL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile)
 	}
 	if cfg.EnvoyWakeTokenFile != "" {
-		lane, err := wake.NewLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+		lane, err := wake.NewLane(cfg.EnvoyWakeURLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
 		if err != nil {
 			return nil, err
 		}
