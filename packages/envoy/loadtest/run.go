@@ -1503,7 +1503,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	}
 	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
 	if st.boundary != nil {
-		sum.BoundaryState = st.boundary.summary(filepath.Join(cfg.out, "dispatch.log"), st.winStart, st.winEnd, sum.Metrics.LogDropped)
+		sum.BoundaryState = st.boundary.summary(filepath.Join(cfg.out, "dispatch.log"), st.winStart, st.winEnd)
 	}
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)

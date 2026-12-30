@@ -316,8 +316,8 @@ func TestALogThatWasNotReadWholeLeavesAnAbsentLineUnknown(t *testing.T) {
 		}
 	}
 	unbooted := boundaryTestLogOf(t, boundaryTestLog[strings.Index(boundaryTestLog, "time=2026-12-29T09:59"):])
-	if started, ok := unbooted["version pass"]["started"]; !ok || started != nil || unbooted[""]["boots"] != nil {
-		t.Errorf("with no line of the process's jobs, started is %v and boots %v, want null for both", started, unbooted[""]["boots"])
+	if started, ok := unbooted["version pass"]["started"]; !ok || started != nil || unbooted[""]["boots"] != nil || unbooted[""]["error"] == nil {
+		t.Errorf("with no line of the process's jobs, started is %v and boots %v with the error %v, want null for both and an error", started, unbooted[""]["boots"], unbooted[""]["error"])
 	}
 }
 

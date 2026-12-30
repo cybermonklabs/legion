@@ -38,6 +38,7 @@ type boundaryHelper struct {
 	BinarySHA256        *string  `json:"binary_sha256"`
 	GoVersion           *string  `json:"go_version"`
 	CoverageReportPools []string `json:"coverage_report_pools"`
+	CoveragePoolsError  string   `json:"coverage_report_pools_error,omitempty"`
 	Error               string   `json:"error,omitempty"`
 }
 
@@ -177,11 +178,9 @@ func (b *boundaryProbe) readAt(ctx context.Context, due, over time.Time) boundar
 	return r
 }
 
-func (b *boundaryProbe) summary(log string, from, to time.Time, dropped *float64) *boundaryState {
-	s := &boundaryState{DispatchCommit: b.commit, Helper: b.helper, Process: b.process,
+func (b *boundaryProbe) summary(log string, from, to time.Time) *boundaryState {
+	return &boundaryState{DispatchCommit: b.commit, Helper: b.helper, Process: b.process,
 		Start: b.start, End: b.end, Log: readBoundaryLog(log, from, to)}
-	s.Log.DroppedLines = dropped
-	return s
 }
 
 func unreadBoundary(why string) boundaryAnswer {
@@ -262,10 +261,9 @@ func settingOf(environ, name string) *processSetting {
 }
 
 type boundaryLog struct {
-	Boots        []dispatchBoot `json:"boots"`
-	Workers      []workerLog    `json:"workers"`
-	DroppedLines *float64       `json:"dropped_lines"`
-	Error        string         `json:"error,omitempty"`
+	Boots   []dispatchBoot `json:"boots"`
+	Workers []workerLog    `json:"workers"`
+	Error   string         `json:"error,omitempty"`
 }
 
 type dispatchBoot struct {
@@ -303,7 +301,7 @@ var boundaryWorkers = []boundaryWorker{
 	{
 		job:       "version pass",
 		logs:      func(msg, _ string) bool { return strings.HasPrefix(msg, "dispatch: version pass") },
-		notLogged: "a pass that changed, marked and failed nothing, and how long any pass took",
+		notLogged: "how long a pass took, and a pass that changed, marked and failed nothing, unless it finished the sweep, waited for a process or counted the rows left",
 	},
 	{
 		job:       "search coverage counts",
@@ -323,7 +321,7 @@ var boundaryWorkers = []boundaryWorker{
 		logs: func(msg, _ string) bool {
 			return strings.Contains(msg, "segments") && strings.Contains(msg, "search index")
 		},
-		notLogged: "a join that took 5 s or less, a poll that joined nothing, and the job's early return where the database ranks without bm25 indexes",
+		notLogged: "a step of 5 s or less, whether it joined segments or not, a poll that took no step, and the job's early return where the database ranks without bm25 indexes",
 	},
 }
 
@@ -338,10 +336,14 @@ func readBoundaryLog(path string, from, to time.Time) boundaryLog {
 		l.Workers[i] = workerLog{Job: w.job, NotLogged: w.notLogged}
 	}
 	err := l.scan(path, from, to)
-	if err != nil {
-		l.Error = err.Error()
-	}
 	jobs := l.jobsAt(from)
+	var unstarted error
+	if jobs == nil {
+		unstarted = fmt.Errorf("%s holds no %q line from before the window, so which jobs had started is unknown", path, dispatchJobsLine)
+	}
+	if why := errors.Join(err, unstarted); why != nil {
+		l.Error = why.Error()
+	}
 	for i := range l.Workers {
 		w := &l.Workers[i]
 		if jobs != nil {

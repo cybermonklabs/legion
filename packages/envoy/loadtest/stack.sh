@@ -896,7 +896,7 @@ build_boundary_helper() {
   rm -f -- "$dir/main.go"
   rmdir -- "$dir"
   pools=$(cd -- "$tree" && {
-    grep -HnE 'Pool\.|Leases' internal/dispatch/embedqueue/report.go
+    grep -HnE 'Pool\.|\.Leases' internal/dispatch/embedqueue/report.go
     grep -HnE 'Pool\.BeginTx' internal/dispatch/embedqueue/coverage.go
   } 2>/dev/null) || true
   jq -n --arg commit "$commit" --arg source_sha "$(sha256_of "$BOUNDARY_HELPER")" --arg binary_sha "$binary_sha" \
@@ -904,7 +904,8 @@ build_boundary_helper() {
     'def orNull: if . == "" then null else . end;
      {dispatch_commit: $commit, source_sha256: $source_sha, binary_sha256: ($binary_sha | orNull), go_version: ($go | orNull),
       coverage_report_pools: ($pools | orNull | if . then split("\n") | map(gsub("\\s+"; " ")) else . end),
-      error: ($error | orNull)}' >"$out.json"
+      error: ($error | orNull)}
+     + if $pools == "" then {coverage_report_pools_error: "the measured source names no pool where the harness looks for it"} else {} end' >"$out.json"
 }
 
 check_pg_bindir() {

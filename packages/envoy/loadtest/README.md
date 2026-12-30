@@ -756,22 +756,22 @@ For a series, set `LOADTEST_BOUNDARY_STATE=1` rather than pass the flag, since t
 Each run may take 80 s, and the start's is over before the window ends, so in a window shorter than 80 s it has less.
 The first three quarters of that time are for the reads, and the rest for closing connections, since pgx can wait 15 s for a query it cancelled.
 A program that outlives its time is killed, and both of its readings are unknown.
+In a window of a minute or less, the rest is under 15 s, so one read that runs out of time can cost the other its answer.
 The start's reading runs inside the window and holds one snapshot while it counts, so compare the step only with steps that have the switch too.
 
 | `boundary_state` | What it holds |
 | --- | --- |
 | `dispatch_commit` | The commit of the Dispatch under test, from `bin/envoy-dispatch.json`. |
-| `helper` | The program's record, `bin/boundary-state.json`: the commit it was built from, the sha256 of its source and of its binary, and its Go version. `loadgen` uses the program only when the commit is the Dispatch under test's and the binary has that sha256. `coverage_report_pools` quotes the lines of that commit's source where the search coverage report takes a connection or its lease: they are read from the source, not observed in the run. |
+| `helper` | The program's record, `bin/boundary-state.json`: the commit it was built from, the sha256 of its source and of its binary, and its Go version. `loadgen` uses the program only when the commit is the Dispatch under test's and the binary has that sha256. `coverage_report_pools` quotes the lines of that commit's source where the search coverage report takes a connection or its lease: they are read from the source, not observed in the run, and `coverage_report_pools_error` says when none was found. |
 | `dispatch_process` | `DISPATCH_ROLES` and `DISPATCH_VERSION_PASS` in the running Dispatch's environment. `set: false` is a variable Dispatch was started without. No other variable is recorded. |
 | `start`, `end` | `due_at`, the boundary, with the time the reading started and finished. `bm25.indexes` has each bm25 index's `levels`, its segments at each level, and `needs_compaction`, whether pg_textsearch has segments of it to join. `version_rows.left` is the number of rows the version pass would still change, counted by `versions.Left` in one read-only snapshot taken at `snapshot_at`. |
 | `log.boots` | Each start of Dispatch in `dispatch.log`, with its roles and the jobs it started. |
-| `log.workers` | For the version pass, the search coverage counts, the search coverage report and the search index compaction: `started`, whether the Dispatch that ran at the window's start had started the job, and `lines`, the worker's log lines in the window with their fields, such as a recount's `elapsed_ms`. `not_logged` names the work that Dispatch does without a line. |
-| `log.dropped_lines` | The log lines Dispatch counted as dropped in the window (`metrics.log_dropped`). |
+| `log.workers` | For the version pass, the search coverage counts, the search coverage report and the search index compaction: `started`, whether the Dispatch that ran at the window's start had started the job, and `lines`, the worker's log lines in the window with their fields, such as a recount's `elapsed_ms`. `not_logged` names the work that Dispatch does without a line. The compaction logs each step over 5 s, so the line's `levels_before` and `levels` say whether that step joined any. |
 
 A value that was not read is `null`, never 0, and an `error` beside it says why.
 `started` and the settings say what was switched on, not that it did any work.
 An empty `lines` says that the log was read whole and holds no line of that worker in the window.
-It is no proof that the worker did nothing: read it with `not_logged` and `dropped_lines`.
+It is no proof that the worker did nothing: read it with `not_logged`.
 
 ## The listener restart
 

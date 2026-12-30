@@ -698,10 +698,13 @@ case_boundary_helper() (
   [ ! -e "$tree/cmd/zz-loadtest-boundary" ] || fail 'the build left the helper in the measured tree'
 
   build=fails
+  rm -- "$tree/internal/dispatch/embedqueue/report.go" "$tree/internal/dispatch/embedqueue/coverage.go"
   LOADTEST_BOUNDARY_STATE=1 build_boundary_helper measured "$tree"
   [ ! -e "$helper" ] || fail 'a build that failed left the earlier helper'
   jq -e '.binary_sha256 == null and (.error | contains("undefined: versions.Left"))' "$helper.json" >/dev/null ||
     fail "the record does not hold the build's error: $(<"$helper.json")"
+  jq -e '.coverage_report_pools == null and .coverage_report_pools_error != null' "$helper.json" >/dev/null ||
+    fail "the record gives no reason for the pools it did not find: $(<"$helper.json")"
 
   : >"$trace"
   printf 'earlier\n' >"$helper"
