@@ -182,6 +182,7 @@ tool_harness_test(
         ".github/scripts/ci-build-and-test.sh",
         ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-larger-parts.py",
         ".github/scripts/ci-oom-kills.sh",
         ".github/scripts/main-cache-parts.py",
         ".github/scripts/main_cache_parts_test.py",
@@ -192,6 +193,25 @@ tool_harness_test(
         "git",
         "pyyaml",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_larger_parts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_larger_parts_test",
+    ],
+    data = [
+        ".github/scripts/ci-larger-parts.py",
+        ".github/scripts/ci_larger_parts_test.py",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/main-cache.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
 )
 
 # keep
@@ -335,6 +355,7 @@ _CI_REQUIRED_PARTS = [
         args = [".github/scripts"] + suites,
         data = [
             ".github/changelog-packages",
+            ".github/scripts/ci-larger-parts.py",
             ".github/scripts/ci-merge.py",
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-required.py",
