@@ -154,12 +154,14 @@ function refusalCode(error: unknown): string | undefined {
 
 export function useNodeActs({
   issueKey,
+  login,
   treeNow,
   forget,
   onTextRefused,
   onUndone,
 }: {
   readonly issueKey: string;
+  readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
   readonly onTextRefused?: (session: EditSession, text: string) => void;
@@ -467,7 +469,7 @@ export function useNodeActs({
             };
       hold(rows, true);
       api
-        .send(request, { key: crypto.randomUUID() })
+        .send(request, { key: crypto.randomUUID(), login })
         .then(
           () => note(rows, undefined),
           (error: unknown) => note(rows, refusalWords(error, TREE_WORDS.notes.refused))
@@ -477,7 +479,7 @@ export function useNodeActs({
           void readAgain();
         });
     },
-    [hold, note, readAgain]
+    [hold, login, note, readAgain]
   );
 
   const undo = useCallback(() => {

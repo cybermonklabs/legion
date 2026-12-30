@@ -1073,7 +1073,8 @@ async function lineFrom(
   });
 }
 
-const respondsToOf = (key: string) => readLines(KEY).find((line) => line.key === key)?.respondsTo;
+const respondsToOf = (key: string) =>
+  readLines(READER.id, KEY).find((line) => line.key === key)?.respondsTo;
 
 test("Enter on a post opens the reply at the post's own level, right after it and what stands under it, and Tab moves a second reply one level under the post", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };

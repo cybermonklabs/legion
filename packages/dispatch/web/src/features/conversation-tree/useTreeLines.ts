@@ -1,6 +1,9 @@
+import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
+import { useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, type WriteRequest } from "../../api/client";
+import { ApiError, api, isUnauthorized, type WriteRequest } from "../../api/client";
+import { askSignInAgain } from "../../api/query-client";
 import type { AssembledTree } from "./assemble";
 import {
   afterAddress,
@@ -54,6 +57,13 @@ export interface TreeLines {
   drop(keys: readonly string[]): void;
 }
 
+function isNotTheirSignIn(error: unknown): boolean {
+  return (
+    isUnauthorized(error) ||
+    (error instanceof ApiError && error.status === 409 && error.code === DISPATCH_LOGIN_CHANGED)
+  );
+}
+
 function refusedOutright(error: unknown): boolean {
   return (
     error instanceof ApiError &&
@@ -67,21 +77,25 @@ function refusedOutright(error: unknown): boolean {
 
 export function useTreeLines({
   issueKey,
+  login,
   treeNow,
   readAgain,
   onCreated,
 }: {
   readonly issueKey: string;
+  readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
 }): TreeLines {
-  const [lines, setLines] = useState<readonly Line[]>(() => readLines(issueKey));
+  const [lines, setLines] = useState<readonly Line[]>(() => readLines(login, issueKey));
   const [live, setLive] = useState<string | null>(() => {
-    const unsaved = readLines(issueKey).filter((line) => line.stored === undefined);
+    const unsaved = readLines(login, issueKey).filter((line) => line.stored === undefined);
     return unsaved.at(-1)?.key ?? null;
   });
   const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
+  const client = useQueryClient();
+  const left = useRef(false);
   const linesNow = useRef(lines);
   const flying = useRef(new Set<string>());
   const again = useRef(new Set<string>());
@@ -90,13 +104,14 @@ export function useTreeLines({
 
   const commit = useCallback(
     (change: (before: readonly Line[]) => readonly Line[]) => {
-      const after = change(linesNow.current);
-      if (after === linesNow.current) return;
+      const before = left.current ? readLines(login, issueKey) : linesNow.current;
+      const after = change(before);
+      if (after === before) return;
       linesNow.current = after;
-      keepLines(issueKey, after);
+      keepLines(login, issueKey, after);
       setLines(after);
     },
-    [issueKey]
+    [issueKey, login]
   );
 
   const patch = useCallback(
@@ -188,10 +203,12 @@ export function useTreeLines({
         sentText = line.text;
       }
       flight(key, true);
+      let ended: "stored" | "failed" | "not theirs" = "failed";
       api
-        .send(request, { key: writeKey })
+        .send(request, { key: writeKey, login })
         .then(
           (answer) => {
+            ended = "stored";
             retries.current.delete(key);
             if (creating) {
               const stored = storedFrom(line.kind, answer);
@@ -203,6 +220,11 @@ export function useTreeLines({
             readAgain();
           },
           (error: unknown) => {
+            if (isNotTheirSignIn(error)) {
+              ended = "not theirs";
+              void askSignInAgain(client);
+              return;
+            }
             const outright = refusedOutright(error);
             patch(key, (held) => ({
               failed: refusalWords(error, TREE_WORDS.notes.unsaved),
@@ -217,12 +239,14 @@ export function useTreeLines({
         )
         .finally(() => {
           flight(key, false);
+          const askedAgain = again.current.delete(key);
           const held = lineOf(key);
-          if (held === undefined) return;
-          if (again.current.delete(key)) {
+          if (held === undefined || ended === "not theirs") return;
+          if (askedAgain) {
             save(key);
             return;
           }
+          if (ended === "failed") return;
           if (held.stored !== undefined && held.kind === "post" && held.text !== held.savedText) {
             save(key);
           }
@@ -236,7 +260,19 @@ export function useTreeLines({
           }
         });
     },
-    [flight, issueKey, lineOf, live, onCreated, parentRowOf, patch, readAgain, treeNow]
+    [
+      client,
+      flight,
+      issueKey,
+      lineOf,
+      live,
+      login,
+      onCreated,
+      parentRowOf,
+      patch,
+      readAgain,
+      treeNow,
+    ]
   );
 
   const saveNow = useRef(save);
@@ -250,7 +286,9 @@ export function useTreeLines({
 
   useEffect(() => {
     const held = { pauses: pauses.current, retries: retries.current };
+    left.current = false;
     return () => {
+      left.current = true;
       for (const timer of held.pauses.values()) window.clearTimeout(timer);
       for (const retry of held.retries.values()) window.clearTimeout(retry.timer);
     };
