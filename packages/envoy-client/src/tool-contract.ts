@@ -215,8 +215,9 @@ export const envoyToolSpecs = [
   {
     name: "envoy_subscribe",
     description:
-      "Subscribe this session to Envoy topics. Read warnings and refusals. A registered topic receives nothing until a stream captures it. " +
-      "On a returned `registrationError`, the session retries registration for topics it still follows. A project refusal removes only the refused topics. " +
+      "Subscribe this session to Envoy topics. The result lists the topics as `added`, `already` followed, or `refused` with a reason. Read the refusals and `warnings`. " +
+      "A registered topic receives nothing until a stream captures it. " +
+      "On a returned `registration_error`, the session retries registration for topics it still follows. A project refusal removes only the refused topics. " +
       "If registration throws in an Oh My Pi task subagent, the tool drops its new follows. " +
       "A thrown error does not confirm a follow. " +
       "A local follow is not proof of registration. " +
@@ -231,7 +232,9 @@ export const envoyToolSpecs = [
     description:
       "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
       "Removing `<subject>.>` also removes `<subject>`, unless you subscribed to `<subject>` by its own name. " +
-      "Omit `topics` to remove all subscriptions you can remove. The result lists subscriptions held by another plugin as `kept`.",
+      "Omit `topics` to remove all subscriptions you can remove. " +
+      "The result lists the topics as `removed` or `kept`. The session's own inbox and the topics of its role are `kept`. " +
+      "On a returned `registration_error`, the removal is saved and the session retries it.",
     arguments: (schema) => ({ topics: schema.array(schema.string()).optional() }),
     operation: EnvoyToolOperation.unsubscribe,
   },

@@ -460,7 +460,7 @@ describe("consumer delivery", () => {
     registry.refusing = true;
     const answer = await session.unfollow(topics);
     registry.refusing = false;
-    expect(answer?.details).toMatchObject({ registrationError: expect.any(String) });
+    expect(answer?.details).toMatchObject({ registration_error: expect.any(String) });
     return answer;
   }
 

@@ -374,13 +374,13 @@ describe("a topic that the agent asked for by its own name", () => {
         for (const topic of order) await first.follow(topic);
 
         const second = await restarted(first, `${label}-second`);
-        expect((await second.unfollow(WIDE)).details).toEqual({ removed: [WIDE] });
+        expect((await second.unfollow(WIDE)).details).toEqual({ removed: [WIDE], kept: [] });
         expect(second.released).toEqual([[WIDE]]);
         expect(second.leftAtListener).toEqual([[RECORDED_AGENT, TOPIC]]);
 
         const third = await restarted(second, `${label}-third`);
         expect(await cardsFor(third, 1, `${label} kept`)).toBe(1);
-        expect((await third.unfollow(TOPIC)).details).toEqual({ removed: [TOPIC] });
+        expect((await third.unfollow(TOPIC)).details).toEqual({ removed: [TOPIC], kept: [] });
         expect(third.released).toEqual([[TOPIC]]);
 
         const fourth = await restarted(third, `${label}-fourth`);
@@ -395,7 +395,7 @@ describe("a topic that the agent asked for by its own name", () => {
       const first = await bootRecordedHost("asked-wide", new ConfirmedJournal());
       await first.follow(WIDE);
       const second = await restarted(first, "asked-wide-second");
-      expect((await second.unfollow(WIDE)).details).toEqual({ removed: [TOPIC, WIDE] });
+      expect((await second.unfollow(WIDE)).details).toEqual({ removed: [TOPIC, WIDE], kept: [] });
       expect(second.released).toEqual([[TOPIC, WIDE]]);
       expect(second.leftAtListener).toEqual([[RECORDED_AGENT]]);
       expect(await cardsFor(second, 1, "asked for the wide form")).toBe(0);
@@ -429,7 +429,7 @@ describe("a topic that the agent asked for by its own name", () => {
 
         const second = await restarted(first, `${label}-second`);
         await second.follow(WIDE);
-        expect((await second.unfollow(WIDE)).details).toEqual({ removed: [...endedNext] });
+        expect((await second.unfollow(WIDE)).details).toEqual({ removed: [...endedNext], kept: [] });
       })()
   );
 
@@ -454,7 +454,7 @@ describe("a topic that the agent asked for by its own name", () => {
       ]);
       const second = await bootRecordedHost("asked-older-second", journal);
       expect(second.listed(TOPIC)).toBe(true);
-      expect((await second.unfollow(WIDE)).details).toEqual({ removed: [TOPIC, WIDE] });
+      expect((await second.unfollow(WIDE)).details).toEqual({ removed: [TOPIC, WIDE], kept: [] });
     })
   );
 
@@ -470,7 +470,7 @@ describe("a topic that the agent asked for by its own name", () => {
         "asked-fork",
         new ConfirmedJournal(JSON.parse(rows.replaceAll(RECORDED_SESSION, "ses_parent")))
       );
-      expect((await fork.unfollow(WIDE)).details).toEqual({ removed: [WIDE] });
+      expect((await fork.unfollow(WIDE)).details).toEqual({ removed: [WIDE], kept: [] });
       expect(await cardsFor(fork, 1, "in the fork")).toBe(1);
     })
   );

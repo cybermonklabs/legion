@@ -279,7 +279,10 @@ test("a short pull request follow restored from the replay file can be removed b
   const session = await startOn(optionsOn, directory, registry)
   try {
     expect(session.topics()).toEqual([DIRECT, FULL_PR, `${FULL_PR}.>`])
-    expect(await session.unfollow([`${FULL_PR}.>`])).toEqual({ removed: [FULL_PR, `${FULL_PR}.>`] })
+    expect(await session.unfollow([`${FULL_PR}.>`])).toEqual({
+      removed: [FULL_PR, `${FULL_PR}.>`],
+      kept: [],
+    })
     expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
   } finally {
     await session.shutdown()
@@ -295,7 +298,10 @@ test("unsubscribe all does not release the inbox or a role saved under a short n
   const registry = registryClient()
   const session = await startOn(optionsOn, directory, registry)
   try {
-    expect(await session.unfollow(undefined)).toEqual({ removed: ["notifications.team.deploys"] })
+    expect(await session.unfollow(undefined)).toEqual({
+      removed: ["notifications.team.deploys"],
+      kept: [DIRECT],
+    })
     expect(session.topics()).toEqual([DIRECT])
     expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
   } finally {
@@ -375,7 +381,7 @@ it.each(
         await executeEnvoyTool(runtime, "envoy_unsubscribe", {
           topics: [`agent.${SESSION}`, "role.release-captain", "github.acme.widgets.pr.8.>"],
         }),
-      ).toEqual({ removed: [], kept: [] })
+      ).toEqual({ removed: [], kept: [DIRECT] })
       expect(registry.releases).toEqual([])
       registry.refusing = outcome === "restart" || outcome === "heartbeat" || competing
       const topics = [`${outcome === "succeeds" ? SHORT_PR : FULL_PR}.>`]
@@ -383,7 +389,7 @@ it.each(
       expect(registry.releases).toEqual([firstWire])
       expect(first.topics()).toEqual(followedAfterRemoval)
       if (registry.refusing) {
-        expect(result).toHaveProperty("registrationError")
+        expect(result).toHaveProperty("registration_error")
         expect(result).toMatchObject({ removed: saved ? [FULL_PR, `${FULL_PR}.>`] : [], kept: [] })
         expect(registry.topicsOf(SESSION)).toEqual(rawRow)
         const state = await followsOf(optionsOn, directory)
@@ -443,7 +449,7 @@ test("a short registry key without a replay-file follow is not adopted", async (
   const session = await startOn(optionsOn, scratchState(), registry)
   try {
     expect(session.topics()).toEqual([DIRECT])
-    expect(await session.unfollow(undefined)).toEqual({ removed: [] })
+    expect(await session.unfollow(undefined)).toEqual({ removed: [], kept: [DIRECT] })
     expect(registry.releases).toEqual([])
     expect(registry.topicsOf(SESSION)).toEqual([DIRECT, `${SHORT_PR}.>`])
   } finally {
@@ -520,7 +526,7 @@ async function unfollowRefused(
   registry.refusing = true
   const answer = await session.unfollow(topics)
   registry.refusing = false
-  expect(answer.registrationError).toBe("the listener is down")
+  expect(answer.registration_error).toBe("the listener is down")
 }
 
 test("a restart releases a topic the person unfollowed whose release failed, and does not follow it again", async (optionsOn) => {

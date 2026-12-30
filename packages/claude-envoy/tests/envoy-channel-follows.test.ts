@@ -551,7 +551,8 @@ test.each([
       refuse(true)
       expect(await session.unfollow([WIDE])).toEqual({
         removed: [WIDE],
-        registrationError: expect.any(String),
+        kept: [],
+        registration_error: expect.any(String),
       })
       refuse(false)
     })
@@ -561,7 +562,7 @@ test.each([
       expect(session.topics()).toEqual([DIRECT, TEAM])
       expect(listed()).toEqual([DIRECT, TEAM])
       expect(await post(4)).toEqual({ answer: "done", shown: 1 })
-      expect(await session.unfollow([TEAM])).toEqual({ removed: [TEAM] })
+      expect(await session.unfollow([TEAM])).toEqual({ removed: [TEAM], kept: [] })
     })
     expect(released.slice(2)).toEqual([[TEAM]])
     await run(async ({ session, post }) => {
@@ -577,7 +578,7 @@ testOnBothPaths(
     const { listed, released, run } = followingSession(optionsOn)
     await run(({ session }) => session.follow([WIDE]))
     await run(async ({ session, post }) => {
-      expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE] })
+      expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE], kept: [] })
       expect(released).toEqual([[TEAM, WIDE]])
       expect(listed()).toEqual([DIRECT])
       expect(session.topics()).toEqual([DIRECT])
@@ -590,14 +591,14 @@ test("without records, a topic's own name holds while the process runs, and no f
   const { directory, listed, released, run } = followingSession(optionsWithoutRecords)
   await run(async ({ session, post }) => {
     await session.follow([TEAM, WIDE])
-    expect(await session.unfollow([WIDE])).toEqual({ removed: [WIDE] })
+    expect(await session.unfollow([WIDE])).toEqual({ removed: [WIDE], kept: [] })
     expect(listed()).toEqual([DIRECT, TEAM])
     expect(await post(4)).toEqual({ answer: "done", shown: 1 })
     await session.follow([WIDE])
   })
   expect(await readFile(replayStateFile(directory, SESSION), "utf8")).not.toContain('"asked"')
   await run(async ({ session }) => {
-    expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE] })
+    expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE], kept: [] })
   })
   expect(released).toEqual([[WIDE], [TEAM, WIDE]])
 })
@@ -620,7 +621,7 @@ test.each([
     })
     await run(async ({ session }) => {
       await session.follow([WIDE])
-      expect(await session.unfollow([WIDE])).toEqual({ removed: [...endedNext] })
+      expect(await session.unfollow([WIDE])).toEqual({ removed: [...endedNext], kept: [] })
     })
   },
 )
@@ -642,6 +643,6 @@ test("a topic that a build without names removed and followed again goes with it
   await withoutNames([TEAM, WIDE], [])
   await run(async ({ session }) => {
     expect(session.topics()).toEqual([DIRECT, TEAM, WIDE])
-    expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE] })
+    expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE], kept: [] })
   })
 })

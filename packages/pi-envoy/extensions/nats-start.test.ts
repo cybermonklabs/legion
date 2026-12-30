@@ -381,7 +381,7 @@ describe("envoy OMP extension", () => {
               "the follow",
               subscribe.execute("", { topics: ["team.relay-lost"] })
             );
-            expect(String(followed.details.registrationError)).toContain(reason);
+            expect(String(followed.details.registration_error)).toContain(reason);
             for (const part of Object.values(told())) {
               expect(part).toHaveLength(1);
               expect(part[0]).toContain(reason);
@@ -534,7 +534,7 @@ describe("envoy OMP extension", () => {
         stillOn(ownRow, `following ${topic}`);
         const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
         if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-        return String((await subscribe.execute("", { topics: [topic] })).details.registrationError);
+        return String((await subscribe.execute("", { topics: [topic] })).details.registration_error);
       },
       stop: async () => {
         stopSink();

@@ -128,6 +128,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
   An unsubscribe request names only topics that the session no longer follows, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
 
+- `src/host/follow-answers.ts` builds the answers of `envoy_subscribe` and `envoy_unsubscribe`, and decides when a session refuses them, so an agent reads the same on each host.
+  `test/follow-answers-conformance.ts` holds one table of cases for a session with its messages on, with them off, and while it stops.
+  The tests of Oh My Pi, Claude Code and Codex each run the whole table, so a host that leaves a case out fails.
+  Oh My Pi also writes the answer as text, and adds `saved: false` where the session's file does not hold the change yet.
+  Claude Code's fallback server uses the same builders without `registration_error`: it keeps no follows and tries nothing again, so a registration that fails there undoes the change and throws.
+
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, stays registered with its saved end: a post stored before the end still shows, and a later one is answered `done` without showing.
   In the Claude Code and Codex plugins a controller's private lane is the exception: only the holder of its role may read it, so the next registration leaves it out, and a post that the session had not received by then neither shows there nor counts as handled there.
   The client releases no ended topic by itself, since it cannot know that nothing is owed any more: a later message can arrive while an earlier one was lost on its way and comes again, and the listener names no message below which everything has come.

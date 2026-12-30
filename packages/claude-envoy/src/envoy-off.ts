@@ -1,3 +1,10 @@
+import { legacyAgentSubject } from "@legion/contracts"
+import {
+  type FollowTool,
+  followRefusal,
+  unsubscribeAnswer,
+} from "@legion/envoy-client/host/follow-answers"
+import { expandSubscriptionTopics } from "@legion/envoy-client/transport"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -12,21 +19,34 @@ export function inboundOffChannelSession(options: {
 }): ChannelSession {
   const { identity, stateDirectory, why } = options
   let shutDown = false
+  let heldRole: string | undefined
   const stopping = (): boolean => shutDown || options.stopping()
+  const refusal = (tool: FollowTool): string | undefined =>
+    followRefusal(tool, { stopping: stopping(), off: why })
   return {
     delivery: { enqueue: async () => false, inbox: () => [] },
     topics: () => [],
     role: () => "not known",
     async follow() {
-      throw new Error(`inbound messages are off for this session: ${why}`)
+      throw new Error(refusal("envoy_subscribe"))
     },
-    unfollow: async () => ({ removed: [] }),
+    async unfollow(topics) {
+      const refused = refusal("envoy_unsubscribe")
+      if (refused !== undefined) throw new Error(refused)
+      return unsubscribeAnswer({
+        named: topics === undefined ? undefined : expandSubscriptionTopics(topics),
+        removed: [],
+        inbox: legacyAgentSubject(identity.id),
+        role: heldRole,
+      })
+    },
     onRoleRegained: () => undefined,
     capabilitiesChanged: () => undefined,
     observe: () => undefined,
     messageOf: () => undefined,
     async rememberRole(role) {
       if (stopping()) return
+      heldRole = role
       await writePersistedRole(roleStateFile(stateDirectory, identity.id), {
         session_id: identity.id,
         role,

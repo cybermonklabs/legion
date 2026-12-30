@@ -21,6 +21,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -346,6 +347,7 @@ interface HeldRequest {
 interface ToolAnswer {
   readonly id?: number
   readonly result?: { readonly content: readonly { readonly text?: string }[] }
+  readonly error?: { readonly message: string }
 }
 
 interface CodexFixtureRemoval {
@@ -376,6 +378,7 @@ export function codexConversations() {
     thread: string,
     options: {
       readonly follows?: readonly string[]
+      readonly listener?: FollowListener
       readonly managed?: boolean
       readonly podSession?: string
     } = {},
@@ -435,7 +438,10 @@ export function codexConversations() {
         if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
           releases.push(`${request.method} ${pathname}`)
         }
+        if (request.method === "DELETE") await options.listener?.leave()
         if (pathname === "/v1/interests/unsubscribe") {
+          const failure = options.listener?.failure()
+          if (failure !== undefined) return failure
           const topics = read.body["topics"] as string[]
           const row = listedFor(read.body["session_id"] as string)
           for (const topic of topics) row.delete(topic)
@@ -459,6 +465,8 @@ export function codexConversations() {
           const asking = read.body["session_id"] as string
           const delivery = read.body["delivery"] as DeliveryRequest
           const topics = read.body["topics"] as string[]
+          const failure = options.listener?.failure(topics)
+          if (failure !== undefined) return failure
           const instance = read.body["client_instance_id"] as string
           registrations.push({ instance, topics, delivery })
           for (const topic of topics) listedFor(asking).add(topic)
@@ -475,6 +483,7 @@ export function codexConversations() {
             ...interest,
             session_id: asking,
             topics: read.body["topics"],
+            ...options.listener?.warnings(asking),
             delivery: {
               ...consumerDelivery(asking),
               ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
@@ -699,27 +708,34 @@ exit "$(cat "$call/exit")"
         if (child.exitCode !== null || child.signalCode !== null) {
           throw new Error("the Codex Envoy server exited while starting")
         }
+        if (launch.env?.["ENVOY_NATS_URL"] === "") return true
         return (subscribed() && registrations.length > before) || takesNoMail()
       })
     }
 
     let calls = 0
+    const callOnce = async (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+    ): Promise<ToolAnswer> => {
+      if (server === undefined) throw new Error("no Codex Envoy server runs")
+      calls += 1
+      const call = { jsonrpc: "2.0", id: calls, method: "tools/call" }
+      server.stdin.write(`${JSON.stringify({ ...call, params: { name, arguments: args } })}\n`)
+      await server.stdin.flush()
+      return await waitUntil(`the answer of ${name}`, () =>
+        completeLines(stdout?.text() ?? "")
+          .map((line): ToolAnswer => JSON.parse(line))
+          .find(({ id }) => id === call.id),
+      )
+    }
     const callTool = async (
       name: string,
       args: Readonly<Record<string, unknown>>,
     ): Promise<string> => {
       for (;;) {
-        if (server === undefined) throw new Error("no Codex Envoy server runs")
-        calls += 1
-        const call = { jsonrpc: "2.0", id: calls, method: "tools/call" }
-        server.stdin.write(`${JSON.stringify({ ...call, params: { name, arguments: args } })}\n`)
-        await server.stdin.flush()
-        const answer = await waitUntil(`the answer of ${name}`, () =>
-          completeLines(stdout?.text() ?? "")
-            .map((line): ToolAnswer => JSON.parse(line))
-            .find(({ id }) => id === call.id),
-        )
-        if (answer.result !== undefined) return answer.result.content[0]?.text ?? ""
+        const { result } = await callOnce(name, args)
+        if (result !== undefined) return result.content[0]?.text ?? ""
       }
     }
 
@@ -1089,7 +1105,10 @@ exit "$(cat "$call/exit")"
       waiting,
       postToolUse,
       prompt,
+      callOnce,
       callTool,
+      terminate: (): void => server?.kill("SIGTERM"),
+      listed: (): readonly string[] => [...listedFor(session())],
       managedRole,
       completions,
       recorded,
