@@ -98,6 +98,7 @@ func IssueProject(ctx context.Context, q store.Queryer, key string) (project str
 }
 
 func listedIssueProject(ctx context.Context, q store.Queryer, key, listed string) (project string, private bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
 		project, private, err = ScanProjectKey(q.QueryRow(ctx, `
 			select i.project_key, p.visibility = 'private'

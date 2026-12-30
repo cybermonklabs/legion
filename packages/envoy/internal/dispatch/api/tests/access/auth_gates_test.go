@@ -327,7 +327,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a session's read of an issue's workflow", Gate: "api.readWorkflowPeopleFor", Status: http.StatusOK, Send: asDaemon(http.MethodGet, workflow+"/workflow", nil)},
 		{What: "a person's plan whose task needs an issue they cannot see", Gate: "refs.issueNeedTargets", Status: http.StatusBadRequest, Send: asPerson(http.MethodPost, issue+"/artifacts",
 			map[string]any{"name": "plan.md", "content": ":::plan_task{#after role=\"implementer\" needs=\"dispatch://" + hidden.Issue + "\"}\nUse its result.\n:::\n"})},
-		{What: "a daemon's repeat of an admission whose receipt names events", Gate: "api.(*server).visibleAdmissionEventIDs", Status: http.StatusOK, Send: admit},
+		{What: "a daemon's repeat of an admission whose receipt names events", Gate: "core.(*Server).seenWriteEvents", Status: http.StatusOK, Send: admit},
 		{What: "a controller's check of whether it may make an issue P0", Gate: "core.readProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPost, "/api/v2/me/capability-checks",
 			map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"priority": 0, "actor": apitest.NamedSession(apitest.BrokerTestSession)}})},
 		{What: "a person's search for related work, an issue left out", Gate: "api.(*server).requireProjectIssue", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v1/projects/"+own.Key+"/related",
