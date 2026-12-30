@@ -211,7 +211,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
@@ -331,6 +331,7 @@ type answerer struct {
 	refusalWork                 func()
 	drops                       *drops
 	dropped, refusals, failures *tally
+	shortTokens                 *tally
 	sessions                    *refusedSessions
 	hub                         *hubClock
 }
@@ -413,7 +414,11 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	default:
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, a.protected, a.level, req, a.deps.now(), decision, refused)
+	now := a.deps.now()
+	user, refused := admit(a.account, a.protected, a.level, req, now, decision, refused, a.deps.loginDraw())
+	if refused == nil && decision.Drawn && decision.Expires.Sub(now) < 2*time.Minute {
+		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })
+	}
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -472,10 +477,15 @@ const userLife = natsgrant.CalloutUserLife
 
 const unnamedTimeReserve = 2 * time.Minute
 
-func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
+// loginEnd counts what is left by the auth service's clock and adds it to the hub's time of the request,
+// since the hub's clock ends the login. draw is nil for a login that gets all that is left.
+func loginEnd(issued, now, expires time.Time, draw func() float64) (time.Time, bool) {
 	left := min(userLife, expires.Sub(now))
 	if issued.IsZero() {
 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+	}
+	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+		left = shortest + time.Duration(draw()*float64(left-shortest))
 	}
 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 }
@@ -484,7 +494,7 @@ func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgran
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
 
-func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, now time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, now time.Time, decision Decision, refused *Refusal, draw func() float64) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
@@ -495,7 +505,10 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires, live := loginEnd(req.IssuedAt, now, decision.Expires)
+	if !decision.Drawn {
+		draw = nil
+	}
+	expires, live := loginEnd(req.IssuedAt, now, decision.Expires, draw)
 	if !live {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
