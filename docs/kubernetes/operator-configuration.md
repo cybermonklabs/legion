@@ -526,7 +526,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues normally run the project's `default_steps`.
-  The owner of a `default` issue can edit only the text of a running task; other `register_plan` calls and `stop_task` are answered `409 PLAN_NOT_TAKEN`.
+  The owner of a `default` issue can edit only the text of a running task; any other `register_plan` call is answered `409 PLAN_REFUSED` with Dispatch's reason, "the recorded plan experiment allows only the default work task's text to change", and `stop_task` is answered `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work.
   If that would drop unmerged work, it keeps the plan instead.
   The `plan-not-taken` notice explains the choice.
