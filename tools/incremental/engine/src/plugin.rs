@@ -157,7 +157,21 @@ pub trait Plugin {
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
     fn clock(&mut self, _clock: &Clock) {}
+    /// Whether it takes the digests of the files that recorders read in this run ([`Plugin::read_in_run`]). For one that does
+    /// not, the engine keeps no such list and makes no such call.
+    fn asks_read_in_run(&self) -> bool {
+        false
+    }
+    /// Only where it asks ([`Plugin::asks_read_in_run`]): the digests of the files that recorders read in this run, each by
+    /// its path with the stamp that the file had, which the engine adds to as they come ([`Event::Stamps`]). It comes once,
+    /// before anything starts. It holds within this run alone: it is empty at the start of each run, and nothing in it comes
+    /// from the store or from what the engine read itself. A recorder that a unit starts with it ([`crate::start::Watch`])
+    /// reads such a file again only where its stamp moved.
+    fn read_in_run(&mut self, _read: ReadInRun) {}
 }
+
+/// The digests that recorders read in this run, which the engine shares with a plug-in that asks ([`Plugin::read_in_run`]).
+pub type ReadInRun = Arc<Mutex<Stamps>>;
 
 /// A unit that ran and that the next run starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

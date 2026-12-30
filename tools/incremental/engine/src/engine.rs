@@ -10,7 +10,7 @@ use crate::message::{
     Part, PutAnswer, Question, Ran, ToPut, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Event, Plugin, Program, StartsLater, WithoutRun};
+use crate::plugin::{Event, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
@@ -32,6 +32,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::PoisonError;
 use std::time::{Duration, Instant, SystemTime};
 
 #[path = "used.rs"]
@@ -219,6 +220,9 @@ pub struct Engine<'a> {
     struck: BTreeSet<String>,
     /// With whom each unit that runs in this run raced, in this run and by its last record ([`Gap::Raced`]).
     raced: HashMap<String, BTreeSet<String>>,
+    /// The digests that recorders read in this run, shared with a plug-in that asks ([`Plugin::read_in_run`]). `None` for
+    /// one that does not: then the engine keeps no such list.
+    read_in_run: Option<ReadInRun>,
 }
 
 /// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
@@ -549,6 +553,11 @@ impl<'a> Engine<'a> {
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
         store.clean(world.root())?;
+        let read_in_run = plugin.as_deref_mut().filter(|plugin| plugin.asks_read_in_run()).map(|plugin| {
+            let read = ReadInRun::default();
+            plugin.read_in_run(read.clone());
+            read
+        });
         Ok(Self {
             world,
             store,
@@ -611,6 +620,7 @@ impl<'a> Engine<'a> {
             races: Races::default(),
             struck: BTreeSet::new(),
             raced: HashMap::new(),
+            read_in_run,
         })
     }
 
@@ -804,6 +814,9 @@ impl<'a> Engine<'a> {
         self.struck.clear();
         self.raced.clear();
         self.wrote_first = Some(HashMap::new());
+        if let Some(read) = &self.read_in_run {
+            read.lock().unwrap_or_else(PoisonError::into_inner).files.clear();
+        }
     }
 
     /// Ends the run, and says once of each unit that ran in it and stays, though its record is not used, what the next run does
@@ -3592,7 +3605,14 @@ impl<'a> Engine<'a> {
                     self.facts.push(told);
                 }
             }
-            Event::Stamps(stamps) => self.world.learn(stamps),
+            Event::Stamps(stamps) => {
+                if let Some(read) = &self.read_in_run {
+                    let digests = stamps.files.iter().filter(|(_, known)| known.content.is_some());
+                    let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
+                    read.files.extend(digests.map(|(path, known)| (path.clone(), known.clone())));
+                }
+                self.world.learn(stamps);
+            }
             Event::Shared(name, asked) => {
                 let asked = asked.into_iter().map(|one| self.told(one)).collect::<Result<_>>()?;
                 if self.shared.insert(name.clone(), asked).is_some() {

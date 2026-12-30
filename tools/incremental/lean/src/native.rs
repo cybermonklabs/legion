@@ -17,7 +17,7 @@ use crate::toolchain::{Stamp, stamp_of};
 use incremental::message::{Answer, Asked, Output, Question};
 use incremental::place::Below;
 use incremental::start::{Started, Watch, recorder};
-use incremental::world::{Object, content};
+use incremental::world::{Object, Stamps, content};
 use incremental::{Error, Result};
 use serde::Deserialize;
 use serde_json::json;
@@ -27,8 +27,8 @@ use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 /// Goes up with each change of what a step's identity holds. At "2" a path of the project or of the toolchain stood in
@@ -648,8 +648,10 @@ type Ran = (Option<Watched>, Result<Option<String>>, String);
 /// The step runs under the general recorder, which sees what it reads: nothing here works out what its tool may read. The
 /// tool also writes its own list of what it read (`-MD`, `--dependency-file`), which is only a cross-check of the record
 /// ([`Linked::listed`]). Where the recorder can not start, the step runs all the same, and says why nobody saw it: then
-/// nothing of it is kept, and the next run does it again.
-pub fn run(project: &Project, step: &Step, paths: Paths) -> Result<Linked> {
+/// nothing of it is kept, and the next run does it again. `read_in_run` has the digests of the files that the steps before
+/// read in this run ([`incremental::plugin::Plugin::read_in_run`]): the recorder reads such a file again only where its
+/// stamp moved.
+pub fn run(project: &Project, step: &Step, paths: Paths, read_in_run: &Mutex<Stamps>) -> Result<Linked> {
     let start = Instant::now();
     let tools = tools(project)?;
     let took = |start: Instant| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -686,11 +688,19 @@ pub fn run(project: &Project, step: &Step, paths: Paths) -> Result<Linked> {
         Made::ModuleLib | Made::LibraryLib => vec![format!("-Wl,--dependency-file={}", named(project, &dep, paths))],
     };
     let mut missing = Vec::new();
-    let (mut watched, mut ended, mut said) = started(project, tools, &[args.clone(), listing].concat(), &mut missing);
+    let listing = [args.clone(), listing].concat();
+    // What earlier steps of this run read, as it is when the tool starts. A test hears which files that names.
+    let given = || {
+        let given = read_in_run.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let paths = || given.files.keys().map(|path| format!("{}\n", path.display())).collect();
+        crate::hold::tell(&format!("given to {}", step.name), paths);
+        given
+    };
+    let (mut watched, mut ended, mut said) = started(project, tools, &listing, given(), &mut missing);
     let mut listed = std::fs::read_to_string(&dep).ok().map(|text| reads::depfile(&text));
     // A linker that can not write the list: then there is no cross-check, and the record decides as everywhere.
     if matches!(ended, Ok(Some(_))) && step.made != Made::Object && said.contains("dependency-file") {
-        (watched, ended, said) = started(project, tools, &args, &mut missing);
+        (watched, ended, said) = started(project, tools, &args, given(), &mut missing);
         listed = None;
     }
     let _ = std::fs::remove_file(&dep);
@@ -721,9 +731,10 @@ pub fn run(project: &Project, step: &Step, paths: Paths) -> Result<Linked> {
     Ok(Linked { failed: None, outputs, asked, missing, listed, given, watched, took_ms: took(start) })
 }
 
-/// Starts the tool of a step under the recorder, with what it writes to its errors in its output, and waits for it. Where
-/// the recorder can not start, it says so in `missing` and the step runs without one: then nothing of it is kept.
-fn started(project: &Project, tools: &Tools, args: &[String], missing: &mut Vec<String>) -> Ran {
+/// Starts the tool of a step under the recorder, with what it writes to its errors in its output, and waits for it. The
+/// recorder takes the digests `given` for files with the same stamp. Where the recorder can not start, it says so in
+/// `missing` and the step runs without one: then nothing of it is kept.
+fn started(project: &Project, tools: &Tools, args: &[String], given: Stamps, missing: &mut Vec<String>) -> Ran {
     let mut command = vec![OsString::from(&tools.cc)];
     command.extend(args.iter().map(OsString::from));
     // Where the step writes: the places of the project. What it asked about a path there and then wrote there itself is
@@ -733,6 +744,7 @@ fn started(project: &Project, tools: &Tools, args: &[String], missing: &mut Vec<
         given: tools.env.iter().map(|(name, _)| name.clone()).collect(),
         environment: Some(tools.env.iter().map(|(name, value)| (name.clone(), OsString::from(value))).collect()),
         results,
+        stamps: given,
         unmarked: true,
         errors_into_output: true,
         ..Watch::default()
