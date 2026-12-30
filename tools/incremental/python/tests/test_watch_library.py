@@ -21,11 +21,10 @@ import sys
 import textwrap
 from collections.abc import Iterator
 
+import machine
 import pytest
 
 from incremental_watch import _library
-
-import machine
 
 CRATE = pathlib.Path(__file__).parent.parent
 PROGRAMS = CRATE / "tests/programs"
@@ -118,7 +117,7 @@ def arm32(out: pathlib.Path) -> pathlib.Path:
 def starts(program: pathlib.Path) -> bool:
     """Whether the kernel starts the program: one of 32 bits, where the processor has no mode for it, it does not."""
     try:
-        subprocess.run([program], capture_output=True, timeout=60)
+        subprocess.run([program], capture_output=True, timeout=60, check=False)
     except OSError:
         return False
     return True
@@ -2319,11 +2318,13 @@ def test_what_arm64_has_not_is_named_alike_in_c_and_in_python():
     of programs/machine.h, and the rows of cells.c under `#if BEFORE_2_17`."""
     header = (PROGRAMS / "machine.h").read_text()
     assert (
-        sorted(set(re.findall(r"^#define SYS_(\w+) -1$", header, re.M)) ^ machine.NOT_ON_ARM64)
+        sorted(
+            set(re.findall(r"^#define SYS_(\w+) -1$", header, re.MULTILINE)) ^ machine.NOT_ON_ARM64
+        )
         == []
     )
     text = (PROGRAMS / "cells.c").read_text()
-    blocks = re.findall(r"^#if BEFORE_2_17\n(.*?)^#endif", text, re.M | re.S)
+    blocks = re.findall(r"^#if BEFORE_2_17\n(.*?)^#endif", text, re.MULTILINE | re.DOTALL)
     assert (
         sorted(
             {function for block in blocks for _, function, _, _ in ROW.findall(block)}

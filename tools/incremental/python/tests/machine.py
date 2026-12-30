@@ -1,8 +1,11 @@
 """What the tests of the C library take from the machine that they run on: the flags that build watch/watch.c, and the
-calls of the tests that the machine's kernel or C library does not have."""
+calls of the tests that the machine's kernel or C library does not have, or that this process may not make."""
 
 from __future__ import annotations
 
+import ctypes
+import functools
+import os
 import pathlib
 import platform
 import shlex
@@ -32,11 +35,31 @@ NOT_ON_ARM64 = frozenset(
 BEFORE_2_17 = frozenset(
     "old_realpath old_posix_spawn old_posix_spawnp old_nftw old_nftw64 __secure_getenv".split()
 )
+# The number of io_uring_setup, the same on x86-64 and on arm64.
+IO_URING_SETUP = 425
+
+
+@functools.cache
+def ring_refused() -> str | None:
+    """Why this process may not make an io_uring, or None where it may. A seccomp filter of a container, or the sysctl
+    kernel.io_uring_disabled, refuses io_uring_setup whatever the machine."""
+    syscall = ctypes.CDLL(None, use_errno=True).syscall
+    syscall.argtypes, syscall.restype = (
+        [ctypes.c_long, ctypes.c_long, ctypes.c_void_p],
+        ctypes.c_long,
+    )
+    fd = syscall(IO_URING_SETUP, 1, ctypes.create_string_buffer(120))  # 120: struct io_uring_params
+    if fd >= 0:
+        os.close(fd)
+        return None
+    return f"this process may not call io_uring_setup: {os.strerror(ctypes.get_errno())}"
 
 
 def missing(call: str, machine: str = MACHINE) -> str | None:
-    """Why the machine has no `call`, as the tests name one (`syscall-open`, `old_realpath-buffer`, `stat`), or None
-    where it has it."""
+    """Why the machine has no `call`, as the tests name one (`syscall-open`, `old_realpath-buffer`, `stat`), or this
+    process may not make it; None where it has it."""
+    if call == "syscall-io_uring_setup":
+        return ring_refused()
     if machine != "aarch64":
         return None
     function, _, variant = call.partition("-")

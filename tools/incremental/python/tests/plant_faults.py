@@ -10,9 +10,8 @@ import sys
 import time
 import xml.etree.ElementTree as ElementTree
 
-from leave_out import SOURCE, TESTS, build, failed, pytest
-
 import machine
+from leave_out import SOURCE, TESTS, build, failed, pytest
 
 PROGRAMS = TESTS.with_name("test_watch_programs.py")
 
@@ -649,15 +648,28 @@ FAULTS = {
     ),
     "dlopen on arm64 goes on to the real one from its own return address": (
         '"    br x16\\n"\n        "1:  mov x0, x9\\n"',
-        '"    hint #25\\n    stp x29, x30, [sp, #-16]!\\n    blr x16\\n    ldp x29, x30, [sp], #16\\n    hint #29\\n'
-        '    ret\\n"\n        "1:  mov x0, x9\\n"',
+        (
+            '"    hint #25\\n    stp x29, x30, [sp, #-16]!\\n    blr x16\\n    ldp x29, x30, [sp], #16\\n    hint #29\\n'
+            '    ret\\n"\n        "1:  mov x0, x9\\n"'
+        ),
         "runpath_and_origin",
     ),
     "dlsym on arm64 goes on to the real one from its own return address": (
         '"    ldr x16, [x16, #:got_lo12:dlsym]\\n"\n        "    br x16\\n"',
-        '"    ldr x16, [x16, #:got_lo12:dlsym]\\n"\n        "    hint #25\\n    stp x29, x30, [sp, #-16]!\\n'
-        '    blr x16\\n    ldp x29, x30, [sp], #16\\n    hint #29\\n    ret\\n"',
+        (
+            '"    ldr x16, [x16, #:got_lo12:dlsym]\\n"\n        "    hint #25\\n    stp x29, x30, [sp, #-16]!\\n'
+            '    blr x16\\n    ldp x29, x30, [sp], #16\\n    hint #29\\n    ret\\n"'
+        ),
         "go_into_the_tables_of_loaded_libraries",
+    ),
+    "an open takes 512 bytes more of the stack": (
+        "const void *from) {\n    return opened_as(answer, answer, flags, dir, path, from);\n}",
+        (
+            "const void *from) {\n    volatile char more[512];\n    more[0] = 0;\n"
+            "    long got = opened_as(answer, answer, flags, dir, path, from);\n"
+            "    more[1] = (char)got;\n    return got;\n}"
+        ),
+        "small_signal_stack",
     ),
     "syscall() on x86-64 makes clone from a frame of its own": (
         '"    cmpq $56, %rdi\\n"',
