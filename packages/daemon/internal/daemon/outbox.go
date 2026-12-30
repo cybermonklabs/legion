@@ -3231,7 +3231,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				if stopped == payload.Role {
 					r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
 						"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
-					return r.owedRowDropped(ctx, issue.Key, payload)
 				}
 			}
 			first := !found && childArchitectFirstStart(issue, payload)
