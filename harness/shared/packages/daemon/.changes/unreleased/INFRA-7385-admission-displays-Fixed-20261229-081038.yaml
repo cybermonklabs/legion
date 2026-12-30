@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  `legion state` names the committed revision of Dispatch's project order instead of saying that
+  the rank is not read yet. An issue that Dispatch refuses a slot for an unfinished `blocked_by`
+  link is named again under `admission.blocked`, with each blocker Dispatch shows the daemon.
+  Dispatch's own answer still decides alone whether the issue takes a slot.
+time: 2026-12-29T08:10:38Z
+custom:
+    Issue: INFRA-7385

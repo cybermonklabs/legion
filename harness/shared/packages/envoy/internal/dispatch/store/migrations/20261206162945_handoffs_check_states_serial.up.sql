@@ -1,0 +1,6 @@
+-- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:54edcec5be7d23ff8c5a17e5de7e0f18d59ff72a5b0852933b1344ea1f11140b
+-- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:992f079e2dba400a96ac18ae682bc0cb036176636bf37e193db7f66eaf1872ec
+-- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:864e10d31ac544981ceede2783ec2479cfcaa80e52d4c44eb4b57b33fea38707
+-- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:fdd65e65cb187d32195214be405a828b1e77597280a80b157f7ab050f4629bec
+alter table handoffs add column check_states_serial bigint;
+alter table handoffs add constraint handoffs_check_states_serial_check check (check_states_serial >= 0) not valid;

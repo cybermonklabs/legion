@@ -1,0 +1,14 @@
+["TestAccessSyncMakesTheDatabaseAndReloadsUsersOnlyWhenNeeded"]	300
+["TestBackupUsersXMLHoldsTheLoginAndItsProfile"]	300
+["TestConfigXMLOverridesTheImagesConfig"]	300
+["TestEnsembleConfigXMLListsTheEnsembleAndNoKeeperOfItsOwn"]	300
+["TestKeeperConfigXMLNamesEveryMemberAndTakesItsIDFromTheEnvironment"]	300
+["TestKeeperWaitCommandWaitsForAMemberInTheQuorum"]	300
+["TestReaderEnvRefusesAURLItCannotJoin"]	300
+["TestTheBackupLoginWritesUnderThePrefixAlone"]	300
+["TestTheBackupsFilesMatchTheirGoldens"]	300
+["TestTheEnsemblesFilesMatchTheirGoldens"]	300
+["TestTheReaderRunsTelemetrysNkeyConfiguration"]	300
+["TestTheServersFilesMatchTheirGoldens"]	300
+["TestUsersXMLHoldsEachLoginsDigestAndGrants"]	300
+["TestUsersXMLLimitsDefaultToLoopback"]	300

@@ -1,0 +1,13 @@
+# nats-layout-legion-whole: CLIENTS imports notifications.legion.> whole, beside its lanes one by one, so a CLIENTS identity's own publish on notifications.legion.p1.undeclared, under notifications.legion. but on no lane, is stored.
+# package: ./infra/core/
+# must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/undeclared-legion-lane
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -518,6 +518,7 @@
+ 				bus.LegionReportSubject("*"),
+ 				contracts.LegionWorkerSubject("*"),
+ 			)
++			families = append(families, subject)
+ 		default:
+ 			families = append(families, subject)
+ 		}

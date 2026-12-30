@@ -1,0 +1,407 @@
+package githubrate
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestGitHubQuotaConcurrentResetWindows(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	q := NewQuotaObserver(slog.New(slog.NewJSONHandler(io.Discard, nil)), func() time.Time { return now })
+	first, second := now.Add(10*time.Minute), now.Add(11*time.Minute)
+	answer := func(installation, path string, status, used int, reset time.Time) {
+		t.Helper()
+		h := make(http.Header)
+		h.Set("X-RateLimit-Resource", "core")
+		h.Set("X-RateLimit-Limit", "100")
+		h.Set("X-RateLimit-Used", strconv.Itoa(used))
+		h.Set("X-RateLimit-Remaining", strconv.Itoa(100-used))
+		h.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		q.ObserveResponse(installation, path, &http.Response{StatusCode: status, Header: h, Body: http.NoBody})
+	}
+	answer("101", "/repos/fixture/rate_limit", http.StatusOK, 82, first)
+	answer("101", "/repos/fixture/rate_limit", http.StatusOK, 70, second)
+	answer("202", "/repos/fixture/rate_limit", http.StatusOK, 3, first)
+	answer("101", "/rate_limit", http.StatusOK, 100, first)
+	answer("101", "/repos/fixture/rate_limit", http.StatusNotModified, 100, first)
+	answer("", "/repos/fixture/rate_limit", http.StatusForbidden, 100, first)
+
+	snapshot := q.Snapshot()
+	type windowKey struct {
+		installation string
+		reset        time.Time
+	}
+	got := make(map[windowKey]int)
+	for _, row := range snapshot.Windows {
+		got[windowKey{row.Installation, row.Reset}] = row.Used
+	}
+	if len(snapshot.Windows) != 3 {
+		t.Errorf("got %d windows, want three: %+v", len(snapshot.Windows), snapshot.Windows)
+	}
+	for _, row := range []struct {
+		installation string
+		reset        time.Time
+		used         int
+	}{
+		{"101", first.UTC(), 82}, {"101", second.UTC(), 70}, {"202", first.UTC(), 3},
+	} {
+		key := windowKey{row.installation, row.reset}
+		if got[key] != row.used {
+			t.Errorf("installation %s, reset %v: used = %d, want %d", row.installation, row.reset, got[key], row.used)
+		}
+	}
+	if len(snapshot.Refusals) != 1 || snapshot.Refusals[0].Installation != "" || snapshot.Refusals[0].Class != "primary" {
+		t.Errorf("refusals = %+v, want one actual primary with no invented installation", snapshot.Refusals)
+	}
+}
+
+func TestHTTPQuotaRequiresAnAffirmativeGitHubRefusal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body, retryAfter string
+		kind                   LimitKind
+		inspected              bool
+	}{
+		{"permission that quotes a name", `{"message":"Resource not accessible by integration for 'rate limit docs'."}`, "", NoLimit, true},
+		{"incidental secondary wording", `{"message":"Resource not accessible by integration for 'secondary rate limit'."}`, "", NoLimit, true},
+		{"documentation is not a message", `{"message":"Resource not accessible by integration","documentation_url":"https://example.test/secondary rate limit"}`, "", NoLimit, true},
+		{"primary wording without a header", `{"message":"API rate limit exceeded for installation ID 101."}`, "", SecondaryLimit, true},
+		{"provider secondary wording", `{"message":"You have exceeded a secondary rate limit."}`, "", SecondaryLimit, true},
+		{"duplicate messages", `{"message":"You have exceeded a secondary rate limit.","message":"Resource not accessible by integration"}`, "", NoLimit, false},
+		{"malformed reply keeps retry header", `{"message":"You have exceeded a secondary rate limit."`, "30", SecondaryLimit, false},
+		{"non-numeric retry header is not proof", `{"message":"Resource not accessible by integration."}`, "no retry", NoLimit, true},
+		{"negative retry header is not proof", `{"message":"Resource not accessible by integration."}`, "-30", NoLimit, true},
+		{"HTTP-date retry header survives invalid body", `{"message":`, "Wed, 21 Oct 2015 07:28:00 GMT", SecondaryLimit, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"X-Ratelimit-Remaining": {"20"}},
+				Body:       io.NopCloser(strings.NewReader(row.body)),
+			}
+			if row.retryAfter != "" {
+				response.Header.Set("Retry-After", row.retryAfter)
+			}
+			count := 0
+			ObserveHTTPQuotaResponse("101", "/repos/acme/widgets", response, time.Now(), func(answer QuotaResponse, inspected bool) {
+				count++
+				if answer.Kind != row.kind || inspected != row.inspected {
+					t.Errorf("receipt = (%v, inspected=%t), want (%v, inspected=%t)", answer.Kind, inspected, row.kind, row.inspected)
+				}
+			})
+			body, err := io.ReadAll(response.Body)
+			if closeErr := response.Body.Close(); err != nil || closeErr != nil || string(body) != row.body {
+				t.Fatalf("body changed: got %q, read error %v, close error %v", body, err, closeErr)
+			}
+			if count != 1 {
+				t.Fatalf("observed %d replies, want one", count)
+			}
+		})
+	}
+}
+
+func TestCountedQuotaDoesNotPublishLegacyPacingAsARefusal(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const body = `{"message":"Resource not accessible by integration for 'rate limit docs'."}`
+	url := refusingServer(t, http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"20"}}, body)
+	counter := NewCounterWithClock(func() time.Time { return now })
+	quota := counter.EnableQuotaObservation()
+	counter.Register("fixture", "101")
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"/repos/acme/widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer fixture")
+	response, err := counter.Transport(url, nil).RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(response.Body)
+	if closeErr := response.Body.Close(); err != nil || closeErr != nil || string(got) != body {
+		t.Fatalf("body changed: got %q, read error %v, close error %v", got, err, closeErr)
+	}
+	if until := counter.SecondaryUntil("101"); !until.Equal(now.Add(time.Minute)) {
+		t.Errorf("legacy hold = %s, want %s", until, now.Add(time.Minute))
+	}
+	if got := quota.Snapshot().Refusals; len(got) != 0 {
+		t.Errorf("permission reply appeared as a quota refusal: %v", got)
+	}
+}
+
+// Every answer the counter observes names its source, refused or not, so a reader can serve the
+// source's refusal count at 0 before its first refusal; a query's answer that names no resource is
+// GraphQL's.
+func TestAnAnsweredCallNamesItsSourceWithNoRefusal(t *testing.T) {
+	t.Parallel()
+	url := refusingServer(t, http.StatusOK, http.Header{}, `{"data":{"viewer":{"login":"fixture"}}}`)
+	counter := NewCounter()
+	quota := counter.EnableQuotaObservation()
+	counter.Register("fixture", "101")
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		path := "/repos/acme/widgets"
+		if method == http.MethodPost {
+			path = "/graphql"
+		}
+		request, err := http.NewRequestWithContext(t.Context(), method, url+path, strings.NewReader(`{"query":"{viewer{login}}"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer fixture")
+		response, err := counter.Transport(url, nil).RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+	}
+	snapshot := quota.Snapshot()
+	slices.SortFunc(snapshot.Sources, func(a, b QuotaSource) int { return strings.Compare(a.Resource, b.Resource) })
+	if want := []QuotaSource{{Installation: "101", Resource: GraphQL}, {Installation: "101", Resource: "unknown"}}; !reflect.DeepEqual(snapshot.Sources, want) || len(snapshot.Refusals) != 0 {
+		t.Errorf("sources = %+v and refusals = %+v, want %+v and none", snapshot.Sources, snapshot.Refusals, want)
+	}
+}
+
+// A call signed with the App's JSON Web Token has no installation, so its refusal is observed
+// under the App's key (AppKey) and the App, and each refusal adds to the count of its source and
+// class.
+func TestAnAppJWTRefusalIsObservedUnderTheApp(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_900_000_000, 0)
+	const body = `{"message":"API rate limit exceeded for app ID 4242."}`
+	url := refusingServer(t, http.StatusForbidden, http.Header{
+		"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Used": {"5000"},
+		"X-Ratelimit-Limit": {"5000"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(time.Hour).Unix(), 10)},
+	}, body)
+	counter := NewCounterWithClock(func() time.Time { return now })
+	quota := counter.EnableQuotaObservation()
+	counter.RegisterApp("app-jwt")
+	for range 2 {
+		request, err := http.NewRequestWithContext(WithApp(t.Context(), "4242"), http.MethodGet, url+"/app/installations", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer app-jwt")
+		response, err := counter.Transport(url, nil).RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(response.Body)
+		if closeErr := response.Body.Close(); err != nil || closeErr != nil || string(got) != body {
+			t.Fatalf("body changed: got %q, read error %v, close error %v", got, err, closeErr)
+		}
+	}
+	want := []QuotaRefusal{{QuotaSource: QuotaSource{Installation: "app-4242", Resource: Core, App: "4242"}, Class: "primary", At: now, Count: 2}}
+	snapshot := quota.Snapshot()
+	if !reflect.DeepEqual(snapshot.Refusals, want) {
+		t.Errorf("refusals = %+v, want %+v", snapshot.Refusals, want)
+	}
+	if len(snapshot.Windows) != 0 {
+		t.Errorf("windows = %+v, want none: the App's key names no installation's budget", snapshot.Windows)
+	}
+}
+
+// A process that keeps no observer, such as the secrets broker, writes for each answer GitHub
+// answered 403 or 429 (LogRefusal) the lines the observer writes for it by the refusal rule, with
+// the App where it names one, and nothing for any other answer; an answer whose body it did not
+// read whole is classed by its headers alone and named a gap.
+func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_900_000_000, 0)
+	untimed := &slog.HandlerOptions{ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey && len(groups) == 0 {
+			return slog.Attr{}
+		}
+		return a
+	}}
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	const primary = `{"message":"API rate limit exceeded for installation ID 7."}`
+	padded := `{"message":"You have exceeded a secondary rate limit.","documentation_url":"` + strings.Repeat("a", limitPeek) + `"}`
+	spent := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"0"}}
+	for _, row := range []struct {
+		name         string
+		installation string
+		status       int
+		header       http.Header
+		body         string
+		cut          bool
+		class        string
+		lines        []string
+	}{
+		{"a secondary 403", AppKey("7"), http.StatusForbidden, http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}},
+			secondary, false, "secondary", []string{QuotaRefusalMsg}},
+		{"a secondary 403 whose body was cut off", AppKey("7"), http.StatusForbidden, http.Header{"X-Ratelimit-Resource": {"core"}}, secondary, true,
+			"unclassified", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
+		{"a secondary 403 with Retry-After past the inspection limit", AppKey("7"), http.StatusForbidden, http.Header{"Retry-After": {"60"}}, padded, false,
+			"secondary", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
+		{"a primary 403", "101", http.StatusForbidden, spent, primary, false, "primary", []string{QuotaRefusalMsg}},
+		{"a headerless primary 403 of a credential the process cannot name", "", http.StatusForbidden, http.Header{}, primary, false, "primary", []string{QuotaRefusalMsg}},
+		{"a primary 403 whose body was cut off", AppKey("7"), http.StatusForbidden, spent, primary, true, "primary", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
+		{"a primary 429 whose body is no JSON", AppKey("7"), http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}}, "not json", false,
+			"primary", []string{QuotaRefusalMsg}},
+		{"a permission's 403 with no request remaining", AppKey("7"), http.StatusForbidden, spent, `{"message":"Resource not accessible by integration"}`, false, "", nil},
+		{"a 200", AppKey("7"), http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `[]`, false, "", nil},
+	} {
+		var logged, named, observed bytes.Buffer
+		LogRefusal(slog.New(slog.NewJSONHandler(&logged, untimed)), row.installation, "", "/app/installations", row.status, row.header, []byte(row.body), !row.cut, now)
+		LogRefusal(slog.New(slog.NewJSONHandler(&named, untimed)), row.installation, "4242", "/app/installations", row.status, row.header, []byte(row.body), !row.cut, now)
+		NewQuotaObserver(slog.New(slog.NewJSONHandler(&observed, untimed)), func() time.Time { return now }).
+			ObserveResponse(row.installation, "/app/installations", &http.Response{StatusCode: row.status, Header: row.header, Body: snapshotBody([]byte(row.body), !row.cut)})
+		wantInstallation := cmp.Or(row.installation, UnknownInstallation)
+		var messages []string
+		for line := range strings.Lines(named.String()) {
+			var written struct {
+				Msg          string `json:"msg"`
+				Installation string `json:"installation"`
+				App          string `json:"app"`
+				Class        string `json:"class"`
+			}
+			if err := json.Unmarshal([]byte(line), &written); err != nil || written.Installation != wantInstallation || written.App != "4242" {
+				t.Errorf("%s: LogRefusal wrote %q (%v), want a JSON line naming installation %s and app 4242", row.name, line, err, wantInstallation)
+			}
+			if written.Msg == QuotaRefusalMsg && written.Class != row.class {
+				t.Errorf("%s: the refusal line names class %q, want %q", row.name, written.Class, row.class)
+			}
+			messages = append(messages, written.Msg)
+		}
+		var observedLines strings.Builder
+		for line := range strings.Lines(observed.String()) {
+			if !strings.Contains(line, `"msg":"`+QuotaSeenMsg+`"`) {
+				observedLines.WriteString(line)
+			}
+		}
+		if !slices.Equal(messages, row.lines) || logged.String() != observedLines.String() {
+			t.Errorf("%s: LogRefusal wrote\n%s\nwant the lines %v, as the observer writes them:\n%s", row.name, logged.String(), row.lines, observedLines.String())
+		}
+	}
+}
+
+// TestTheObserverWritesASeenLinePerSourceAndHour: the first answer the observer sees from a source
+// in a clock hour writes github_quota_seen, naming the credential, the App and the resource, so a
+// reader can tell a credential's hour with no refusal from an hour this process never saw it; a
+// second answer in that hour writes none, and the next hour's first writes one again.
+func TestTheObserverWritesASeenLinePerSourceAndHour(t *testing.T) {
+	t.Parallel()
+	hour := time.Unix(1_900_000_000, 0).Truncate(time.Hour)
+	now := hour.Add(10 * time.Minute)
+	url := refusingServer(t, http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `{}`)
+	counter := NewCounterWithClock(func() time.Time { return now })
+	var logged bytes.Buffer
+	counter.quota.Store(NewQuotaObserver(slog.New(slog.NewJSONHandler(&logged, nil)), func() time.Time { return now }))
+	counter.RegisterInstallation("ghs_first", "101", "4242")
+	client := &http.Client{Transport: counter.Transport(url, nil)}
+	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
+	now = hour.Add(50 * time.Minute)
+	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
+	call(t, client, url+"/repos/acme/widgets", "Bearer a-persons-token", "outbox")
+	now = hour.Add(70 * time.Minute)
+	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
+	type seen struct {
+		Installation, App, Resource string
+		At                          int64 `json:"observed_timestamp_seconds"`
+	}
+	var got []seen
+	for line := range strings.Lines(logged.String()) {
+		var written struct {
+			Msg string `json:"msg"`
+			seen
+		}
+		if err := json.Unmarshal([]byte(line), &written); err != nil {
+			t.Fatalf("the observer wrote %q: %v", line, err)
+		}
+		if written.Msg == QuotaSeenMsg {
+			got = append(got, written.seen)
+		}
+	}
+	want := []seen{
+		{"101", "4242", Core, hour.Add(10 * time.Minute).Unix()},
+		{UnknownInstallation, "", Core, hour.Add(50 * time.Minute).Unix()},
+		{"101", "4242", Core, hour.Add(70 * time.Minute).Unix()},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("seen lines = %+v, want %+v", got, want)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(24680, 0).UTC()
+	accounting := make(chan struct{})
+	var clockMu sync.Mutex
+	var readsUntilAccounting int
+	counter := NewCounterWithClock(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		if readsUntilAccounting > 0 {
+			readsUntilAccounting--
+			if readsUntilAccounting == 0 {
+				close(accounting)
+			}
+		}
+		return now
+	})
+	quota := counter.EnableQuotaObservation()
+	counter.Register("fixture-first", "101")
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/fixture/repo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer fixture-first")
+	header := make(http.Header)
+	header.Set("X-RateLimit-Resource", "core")
+	header.Set("X-RateLimit-Limit", "100")
+	header.Set("X-RateLimit-Used", "25")
+	header.Set("X-RateLimit-Remaining", "75")
+	header.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Minute).Unix(), 10))
+	transport := counter.CountingTransport("", nativeTransport(func(*http.Request) (*http.Response, error) {
+		clockMu.Lock()
+		readsUntilAccounting = 2
+		clockMu.Unlock()
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
+	}))
+
+	replied := make(chan error, 1)
+	func() {
+		quota.mu.Lock()
+		defer quota.mu.Unlock()
+		go func() {
+			_, err := transport.RoundTrip(request)
+			replied <- err
+		}()
+		testwait.Receive(t, "response reaching the accounting clock", accounting)
+		registered := make(chan struct{})
+		go func() {
+			counter.Register("fixture-second", "202")
+			close(registered)
+		}()
+		testwait.Receive(t, "registering another token while quota observation is blocked", registered)
+		select {
+		case err := <-replied:
+			t.Fatalf("response returned before the quota lock was released: %v", err)
+		default:
+		}
+	}()
+	if err := testwait.Receive(t, "response after releasing the quota lock", replied); err != nil {
+		t.Fatal(err)
+	}
+	windows := quota.Snapshot().Windows
+	if len(windows) != 1 || windows[0].Installation != "101" || windows[0].Used != 25 {
+		t.Fatalf("window after releasing the quota lock = %+v, want installation 101 with 25 used", windows)
+	}
+}

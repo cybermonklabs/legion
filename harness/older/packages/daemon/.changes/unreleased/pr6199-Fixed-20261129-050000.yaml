@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    A person's approval of a document no longer fails its preparation on an issue with a long
+    history. Before, the daemon read the issue's whole Dispatch detail for each such approval, to
+    decide whether the approval queues a parked labelled root. The detail carries each version of
+    each document of the issue: on one issue it was 9.7 MB and took 11 s, past the Dispatch
+    client's 10 s bound for one request, so each approval of that issue failed until the intake
+    gave the event up, and an approval of a parked root that large could not queue it. The daemon
+    now reads the listing of the project's parked labelled issues
+    (`GET /api/v1/issues?project=<project>&label=legion&status=backlog&status=icebox`), whose rows
+    hold the status, the parent, the labels and the primary document and none of an issue's
+    documents, asks or children. An issue that listing holds no row of is not parked or carries no
+    label, so its approval queues nothing, as before.
+time: 2026-11-29T05:00:00Z
+custom:
+    Issue: pr6199

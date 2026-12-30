@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/components/schemas/MarkV2"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "state"
+  ],
+  "type": "object"
+}

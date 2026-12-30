@@ -1,0 +1,14 @@
+# nats-census-drops-mappings: the account graph drops the account's mappings.
+# package: ./natscensus/
+# must fail: TestTheCensusReturnsLiveExportsAndMappings
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -598,7 +598,7 @@
+ 	if err != nil {
+ 		return AccountGraph{}, fmt.Errorf("natscensus: the mappings of %q on %q: %w", account, server, err)
+ 	}
+-	return AccountGraph{Server: server, Account: account, Imports: detail.Imports, Exports: detail.Exports, Mappings: mappings}, nil
++	return AccountGraph{Server: server, Account: account, Imports: detail.Imports, Exports: detail.Exports, Mappings: mappings[:0]}, nil
+ }
+ 
+ func decodeMappings(raw json.RawMessage) ([]Mapping, error) {

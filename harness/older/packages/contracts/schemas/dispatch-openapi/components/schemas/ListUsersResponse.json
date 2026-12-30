@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "users": {
+      "items": {
+        "$ref": "#/components/schemas/DispatchUser"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "users"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,36 @@
+kind: Fixed
+body: |-
+  A pull request of a fork's parent that Dispatch learns from the fork's commit is now kept under
+  the parent's own repository and read on a timer, where the App is installed on no repository of
+  the parent. Before, the read-through keyed it under the fork, where no webhook can update it and
+  the one repair read got 404: 16 pull requests of `can1357/oh-my-pi` were stored under
+  `cybermonklabs/oh-my-pi`, 7 of them merged upstream on 4-9 Dec still read open, and the CI
+  reconcile read them 77 times in 4 hours. The read-through now stores such a row under the
+  parent, with the new column `pull_request_heads.read_via` naming the fork, attributes it against
+  the fork by its branch and commits alone (never by the title or body, which the parent's
+  maintainers edit) and reads its commit trailers from the parent. A pull request is taken as the
+  parent's only where its repository is the one GitHub names as the fork's parent; a pull request
+  of another fork whose head is on the fork's branch is stored nowhere (`dispatch delivery: a
+  commit's pull request is of a repository neither its own nor its parent`). The delivery
+  reconcile reads each open such row once an hour with the fork's installation token (caller kind
+  `parent_pull_requests`, log line `dispatch delivery: parent pull requests pass`), and the head
+  pass leaves those rows to it; a read that fails is read again an hour on rather than at every
+  pass, and a renamed fork keeps the row's issue. While every live process serves one build, it
+  moves to the parent's key each row the release before keyed under the fork whose head a guard
+  read shows lives in the fork and whose url names the fork's parent (`dispatch delivery: a
+  parent's pull request moved to its own repository`; a row that is no parent's is named once at
+  WARN; a move that fails is logged and noted, holds back no other row and does not fail the
+  pass). It checks a row once, when a write owes the check: a trigger of `pull_request_heads`
+  owes it at each write that keys a row under one repository with the url of another, into the
+  new table `pull_request_moves_owed`, and the migration owes it for each such row stored before
+  it, so a pass over rows no write changed reads none of them. Once the App is
+  installed on the parent, the parent's first event clears the row's `read_via`. A pass recorded
+  at the fork's commit still stands at such a pull request, whose basis now names the parent's
+  repository, also where a pod of the release before recorded it during the roll (naming the
+  parent as its commit's repository), and the check states settler reads its row by its own key.
+  A parent's pull request read through a fork no longer adds the parent to its project's
+  repositories by its attribution alone (an issue that links the parent still lists it).
+  `DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY` replaces the hour in an end-to-end test.
+time: 2026-12-18T08:05:49Z
+custom:
+  Issue: INFRA-3663

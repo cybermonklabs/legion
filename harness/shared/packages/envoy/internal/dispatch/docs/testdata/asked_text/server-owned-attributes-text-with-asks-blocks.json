@@ -1,0 +1,190 @@
+{
+	"Markdown": "# Decisions\n\nIntro paragraph holds edited words.\n\n:::ask{#ask-transport urgency=\"high\" multiple=\"false\"}\nWhich transport should we expose for the first release?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n\n:::ask{#ask-region urgency=\"med\" multiple=\"true\"}\nWhich regions should host the service?\n\n- East: Close to most users\n- West: Close to the team\n:::\n\nClosing paragraph holds words.\n",
+	"Kept": "# Decisions\n\nIntro paragraph holds edited words.\n\n:::ask{#ask-transport urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-01-02T03:04:05Z\"}\nWhich transport should we expose for the first release?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n\n:::ask{#ask-region urgency=\"med\" multiple=\"true\" state=\"open\"}\nWhich regions should host the service?\n\n- East: Close to most users\n- West: Close to the team\n:::\n\nClosing paragraph holds words.\n",
+	"Token": "sha256:40af50824d0802f6af84ef31365cb489f412da37b42a2a0dafda753af05f4ce1",
+	"Blocks": [
+		{
+			"id": "blk-1",
+			"type": "heading",
+			"from": 0,
+			"to": 11,
+			"token": "sha256:923a72603676c02b7cba4f3089b41f3e3d39241faa43daf7d4d1a66087346d14",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "blk-2",
+			"type": "paragraph",
+			"from": 13,
+			"to": 48,
+			"token": "sha256:20f4ba95867e6a16facd011442e9b19490eb9429f545cc27e9f4f17fc946baa7",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "ask-transport",
+			"type": "ask",
+			"from": 50,
+			"to": 226,
+			"token": "sha256:ccd37061558db099d25809872fe6922156c35ca4c7c801e23900a5c9f84eb4da",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			},
+			"attributes": [
+				{
+					"name": "urgency",
+					"value": "high",
+					"kind": "enum"
+				},
+				{
+					"name": "multiple",
+					"value": "false",
+					"kind": "bool"
+				}
+			]
+		},
+		{
+			"id": "blk-3",
+			"type": "paragraph",
+			"from": 105,
+			"to": 160,
+			"token": "sha256:743e140bc097424ed74146a07bde92a97c03c8eac820578e0e06e58e49b76dfc",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "blk-4",
+			"type": "bullet_list",
+			"from": 162,
+			"to": 222,
+			"token": "sha256:df480e61bfc9222b27f6e09110f6460619f4f4731d429977e5ce718132e8daaa",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "blk-6",
+			"type": "paragraph",
+			"from": 164,
+			"to": 199,
+			"token": "sha256:37f3dc982cf1d7be318ccb70b61cdbc86eba6cde95c591a5f9bdffc6640bb3ef",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "blk-8",
+			"type": "paragraph",
+			"from": 202,
+			"to": 222,
+			"token": "sha256:9bddb6eb2f46d1d2c6a4ebf1ded26ab697a9478a7aa2bc70909c33d4056fe1aa",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "ask-region",
+			"type": "ask",
+			"from": 228,
+			"to": 375,
+			"token": "sha256:311c82e8f1b7c30c60dd7484f864b0c2ad45bc46a3b4df7b95c9f5b6c6957528",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			},
+			"attributes": [
+				{
+					"name": "urgency",
+					"value": "med",
+					"kind": "enum"
+				},
+				{
+					"name": "multiple",
+					"value": "true",
+					"kind": "bool"
+				}
+			]
+		},
+		{
+			"id": "blk-9",
+			"type": "paragraph",
+			"from": 278,
+			"to": 316,
+			"token": "sha256:176c06cee7a8813821cf2a227d1da08b0799ddcf7fcc9d0e2829c6ab52f81d8d",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "blk-10",
+			"type": "bullet_list",
+			"from": 318,
+			"to": 371,
+			"token": "sha256:b0d9818a747e025d898c1caf3081453a5a11dc6b1e36900326329489ae556da6",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "blk-12",
+			"type": "paragraph",
+			"from": 320,
+			"to": 345,
+			"token": "sha256:74bdf7512c0a31ee113e22ba8a6f3fe74503f00f8e43cd841f7c9e9c18de4c28",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "blk-14",
+			"type": "paragraph",
+			"from": 348,
+			"to": 371,
+			"token": "sha256:e6ec3ea36451dff812432c5a579a75587bc710c339e50d57bd6ebba732b1c501",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		},
+		{
+			"id": "blk-15",
+			"type": "paragraph",
+			"from": 377,
+			"to": 407,
+			"token": "sha256:10a2c83a00b550e4caf09c4bd49ed54fa35a61569b215970b223ba212ab1a426",
+			"references": {
+				"comments": 0,
+				"asks": 0
+			}
+		}
+	],
+	"Asks": [
+		{
+			"block_id": "ask-transport",
+			"state": "answered",
+			"answered_by": "alice",
+			"answered_at": "2026-01-02T03:04:05Z",
+			"selected": [
+				"REST"
+			],
+			"answer": "Ship REST first; streaming can wait."
+		},
+		{
+			"block_id": "ask-region",
+			"state": "open"
+		}
+	]
+}

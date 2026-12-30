@@ -1,0 +1,376 @@
+package projectaccess
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+const (
+	keepTimeout     = time.Second
+	keptReadTimeout = time.Second
+)
+
+const keptLogEvery = time.Minute
+
+const KeptFullMessage = "broker: Dispatch could not be asked what kind of member a person is; serving them as the full member Dispatch last answered"
+
+const KeptStaleMessage = "broker: the member kind Dispatch last answered is older than the broker's serving bound; refusing while Dispatch cannot be asked"
+
+const KeptStaleProjectMessage = "broker: the project answer Dispatch last gave is older than the broker's serving bound; refusing while Dispatch cannot be asked"
+
+const keepFailedMessage = "broker: Dispatch's answer for a person could not be kept; while Dispatch cannot be asked they are answered from the answer kept before it, and refused where this one is not full or holds them"
+
+var errKeepsNothing = errors.New("projectaccess: this client keeps no answer of Dispatch's (Keep)")
+
+var errNotKeptYet = errors.New("projectaccess: no write has kept Dispatch's answer that holds the person yet")
+
+type Keeper interface {
+	KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error
+	KeptMemberKind(ctx context.Context, person string) (member store.MemberKind, found bool, err error)
+	PersonStanding(ctx context.Context, person string) (standing store.Standing, found bool, err error)
+	KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding) error
+	KeptProjectStanding(ctx context.Context, person, project string) (standing store.ProjectStanding, found bool, err error)
+}
+
+type keeping struct {
+	keeper           Keeper
+	log              *slog.Logger
+	kindUnchecked    *metrics.Counter
+	projectUnchecked *metrics.Counter
+	unkept           map[string]unkeptKind
+	unkeptHeld       map[string]cachedPerson
+	unkeptProjects   map[accessKey]time.Time
+	unkeptExists     map[string]time.Time
+	unkeptPrivate    map[string]time.Time
+	kindNoted        map[string]keptNote
+	projectNoted     map[accessKey]keptNote
+}
+
+type unkeptKind struct {
+	kind string
+	asOf time.Time
+}
+
+type keptNote struct {
+	kept string
+	at   time.Time
+}
+
+func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registry) {
+	if log == nil {
+		log = slog.Default()
+	}
+	kept := &keeping{
+		keeper:         keeper,
+		log:            log,
+		unkept:         map[string]unkeptKind{},
+		unkeptHeld:     map[string]cachedPerson{},
+		unkeptProjects: map[accessKey]time.Time{},
+		unkeptExists:   map[string]time.Time{},
+		unkeptPrivate:  map[string]time.Time{},
+		kindNoted:      map[string]keptNote{},
+		projectNoted:   map[accessKey]keptNote{},
+	}
+	if registry != nil {
+		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
+			"Member-kind reads the broker answered from the kind it kept for the person because Dispatch could not be asked, at most one a minute per person, by that kind: full, served; restricted, none, unreadable or stale (older than the serving bound), refused.")
+		kept.projectUnchecked = registry.NewCounter("broker_project_visibility_unchecked_total",
+			"Project reads of the request machine's person rule the broker answered from the answer it kept for the person and project because Dispatch could not be asked, at most one a minute per person and project, by that answer: public, visible or missing, served; not_visible, none, unreadable or stale (older than the serving bound), refused.")
+	}
+	c.kept = kept
+}
+
+func noted[K comparable](c *Client, notes map[K]keptNote, key K, kept string) bool {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if last, ok := notes[key]; ok && last.kept == kept && now.Sub(last.at) < keptLogEvery {
+		return false
+	}
+	if len(notes) >= maxCached {
+		for other, note := range notes {
+			if now.Sub(note.at) >= keptLogEvery {
+				delete(notes, other)
+			}
+		}
+	}
+	notes[key] = keptNote{kept: kept, at: now}
+	return true
+}
+
+const (
+	keptFull       = MemberFull
+	keptRestricted = MemberRestricted
+	keptNone       = "none"
+	keptUnreadable = "unreadable"
+	keptStale      = "stale"
+)
+
+func (c *Client) keptAnswerExpired(at time.Time) bool {
+	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
+}
+
+func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
+	cancel()
+	c.mu.Lock()
+	unkept, remembered := c.kept.unkept[person]
+	c.mu.Unlock()
+	var kept string
+	switch {
+	case remembered && (readErr != nil || !found || !unkept.asOf.Before(member.AsOf)):
+		member, kept = store.MemberKind{Kind: unkept.kind, AsOf: unkept.asOf}, keptLabel(unkept.kind)
+	case readErr != nil:
+		kept = keptUnreadable
+	case !found:
+		kept = keptNone
+	default:
+		kept = keptLabel(member.Kind)
+	}
+	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
+		kept = keptStale
+	}
+	if noted(c, c.kept.kindNoted, person, kept) {
+		c.kept.kindUnchecked.Inc([2]string{"kept", kept})
+		switch kept {
+		case keptFull:
+			c.kept.log.Warn(KeptFullMessage, "person", person, "as_of", member.AsOf.UTC().Format(time.RFC3339Nano), "error", cause)
+		case keptStale:
+			c.kept.log.Warn(KeptStaleMessage, "person", person, "as_of", member.AsOf.UTC().Format(time.RFC3339Nano),
+				"age", c.now().Sub(member.AsOf).Round(time.Second).String(), "error", cause)
+		}
+	}
+	switch {
+	case kept == keptFull:
+		return MemberFull, nil
+	case kept == keptStale:
+		return "", fmt.Errorf("%w; the member kind kept for %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, person, KeptAnswerTTL)
+	case readErr != nil && kept == keptUnreadable:
+		return "", fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, readErr)
+	}
+	return "", fmt.Errorf("%w; the member kind kept for %s is %s, and only a kept full is served while Dispatch cannot be asked", cause, person, kept)
+}
+
+func keptLabel(kind string) string {
+	switch kind {
+	case MemberFull, MemberRestricted:
+		return kind
+	case MemberNone, "":
+		return keptNone
+	}
+	return keptUnreadable
+}
+
+func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPerson) {
+	if c.kept == nil || answer.asOf.IsZero() {
+		return
+	}
+	if err := c.writePerson(ctx, person, answer); err != nil {
+		c.kept.log.Warn(keepFailedMessage, "person", person, "member_kind", answer.kind, "as_of", answer.asOf.UTC().Format(time.RFC3339Nano), "error", err)
+	}
+}
+
+func (c *Client) writePerson(ctx context.Context, person string, answer cachedPerson) error {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
+	err := c.kept.keeper.KeepPersonAnswer(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer))
+	cancel()
+	c.mu.Lock()
+	c.kept.settleLocked(person, answer, err)
+	c.mu.Unlock()
+	return err
+}
+
+func deadline(answer cachedPerson) *time.Time {
+	if answer.held == nil || *answer.held || answer.until.IsZero() {
+		return nil
+	}
+	until := answer.until
+	return &until
+}
+
+func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
+	switch remembered, ok := k.unkept[person]; {
+	case err == nil && ok && !remembered.asOf.After(answer.asOf):
+		delete(k.unkept, person)
+	case err != nil && answer.kind != MemberFull && (!ok || answer.asOf.After(remembered.asOf)):
+		k.unkept[person] = unkeptKind{kind: answer.kind, asOf: answer.asOf}
+	}
+	if answer.held == nil {
+		return
+	}
+	switch remembered, ok := k.unkeptHeld[person]; {
+	case err != nil && *answer.held && (!ok || answer.asOf.After(remembered.asOf)):
+		k.unkeptHeld[person] = answer
+	case ok && (answer.asOf.After(remembered.asOf) || err == nil && answer.asOf.Equal(remembered.asOf)):
+		delete(k.unkeptHeld, person)
+	}
+}
+
+func (c *Client) keepHeldAgain(ctx context.Context, person string) error {
+	if c.kept == nil {
+		return errKeepsNothing
+	}
+	c.mu.Lock()
+	answer, remembered := c.kept.unkeptHeld[person]
+	c.mu.Unlock()
+	if !remembered {
+		return nil
+	}
+	return c.writePerson(ctx, person, answer)
+}
+
+type KeptStanding struct {
+	store.Standing
+	Unkept error
+}
+
+func (c *Client) KeptHold(ctx context.Context, person string) (standing KeptStanding, found bool, err error) {
+	if c.kept == nil {
+		return KeptStanding{}, false, errKeepsNothing
+	}
+	person = record.CanonicalLogin(person)
+	writeErr := c.keepHeldAgain(ctx, person)
+	row, found, readErr := c.kept.keeper.PersonStanding(ctx, person)
+	c.mu.Lock()
+	unkept, remembered := c.kept.unkeptHeld[person]
+	c.mu.Unlock()
+	switch {
+	case remembered && (readErr != nil || !found || !unkept.asOf.Before(row.AsOf)):
+		if writeErr == nil {
+			writeErr = errNotKeptYet
+		}
+		return KeptStanding{Standing: store.Standing{Held: true, AsOf: unkept.asOf}, Unkept: writeErr}, true, nil
+	case readErr != nil:
+		return KeptStanding{}, false, readErr
+	}
+	return KeptStanding{Standing: row}, found, nil
+}
+
+const KeptProjectMessage = "broker: Dispatch could not be asked whether a person may see a project; serving on the answer it last gave"
+
+const keepProjectFailedMessage = "broker: Dispatch's answer of whether a person may see a project could not be kept; while Dispatch cannot be asked it is answered from the answer kept before it, and refused where this one hides the project"
+
+const (
+	keptPublic     = VisibilityPublic
+	keptVisible    = "visible"
+	keptMissing    = "missing"
+	keptNotVisible = "not_visible"
+)
+
+type orKeptKey struct{}
+
+func OrKept(ctx context.Context) context.Context {
+	return context.WithValue(ctx, orKeptKey{}, true)
+}
+
+func orKept(ctx context.Context) bool {
+	marked, _ := ctx.Value(orKeptKey{}).(bool)
+	return marked
+}
+
+func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, missing bool, asked time.Time) {
+	if c.kept == nil {
+		return
+	}
+	standing := store.ProjectStanding{Visibility: answer.Visibility, Visible: answer.Visible, AskedAt: asked}
+	if missing {
+		standing.Visibility, standing.Visible = "", false
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
+	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing)
+	cancel()
+	c.mu.Lock()
+	switch remembered, ok := c.kept.unkeptProjects[key]; {
+	case err == nil && ok && !remembered.After(asked):
+		delete(c.kept.unkeptProjects, key)
+	case err != nil && !missing && !standing.Visible && (!ok || asked.After(remembered)):
+		c.kept.unkeptProjects[key] = asked
+	}
+	switch remembered, ok := c.kept.unkeptExists[key.project]; {
+	case err == nil && ok && !remembered.After(asked):
+		delete(c.kept.unkeptExists, key.project)
+	case err != nil && !missing && (!ok || asked.After(remembered)):
+		c.kept.unkeptExists[key.project] = asked
+	}
+	switch remembered, ok := c.kept.unkeptPrivate[key.project]; {
+	case err == nil && ok && !remembered.After(asked) && (missing || standing.Visibility == VisibilityPrivate):
+		delete(c.kept.unkeptPrivate, key.project)
+	case err != nil && !missing && standing.Visibility == VisibilityPrivate && (!ok || asked.After(remembered)):
+		c.kept.unkeptPrivate[key.project] = asked
+	}
+	c.mu.Unlock()
+	if err != nil {
+		c.kept.log.Warn(keepProjectFailedMessage, "person", key.person, "project", key.project, "visible", standing.Visible && !missing,
+			"asked_at", asked.UTC().Format(time.RFC3339Nano), "error", err)
+	}
+}
+
+func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (Answer, error) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	standing, found, readErr := c.kept.keeper.KeptProjectStanding(readCtx, key.person, key.project)
+	cancel()
+	c.mu.Lock()
+	unkept, remembered := c.kept.unkeptProjects[key]
+	exists, existsUnkept := c.kept.unkeptExists[key.project]
+	private, privateUnkept := c.kept.unkeptPrivate[key.project]
+	c.mu.Unlock()
+	var kept string
+	switch {
+	case remembered && (readErr != nil || !found || !unkept.Before(standing.AskedAt)):
+		kept = keptNotVisible
+	case readErr != nil:
+		kept = keptUnreadable
+	case !found:
+		kept = keptNone
+	case standing.Visibility == "" && existsUnkept && !exists.Before(standing.AskedAt):
+		kept = keptNone
+	case standing.Visibility == "":
+		kept = keptMissing
+	case standing.Visibility == VisibilityPublic && privateUnkept && !private.Before(standing.AskedAt):
+		kept = keptNone
+	case !standing.Visible:
+		kept = keptNotVisible
+	case standing.Visibility == VisibilityPublic:
+		kept = keptPublic
+	case standing.Visibility == VisibilityPrivate:
+		kept = keptVisible
+	default:
+		kept = keptUnreadable
+	}
+	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
+		kept = keptStale
+	}
+	if noted(c, c.kept.projectNoted, key, kept) {
+		c.kept.projectUnchecked.Inc([2]string{"kept", kept})
+		switch kept {
+		case keptPublic, keptVisible, keptMissing:
+			c.kept.log.Warn(KeptProjectMessage, "person", key.person, "project", key.project, "kept", kept,
+				"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano), "error", cause)
+		case keptStale:
+			c.kept.log.Warn(KeptStaleProjectMessage, "person", key.person, "project", key.project,
+				"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano),
+				"age", c.now().Sub(standing.AskedAt).Round(time.Second).String(), "error", cause)
+		}
+	}
+	switch kept {
+	case keptPublic, keptVisible:
+		return Answer{Project: key.project, Visibility: standing.Visibility, Person: key.person, Visible: true}, nil
+	case keptMissing:
+		return Answer{}, &ProjectNotFoundError{Project: key.project}
+	case keptStale:
+		return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, key.person, key.project, KeptAnswerTTL)
+	case keptUnreadable:
+		if readErr != nil {
+			return Answer{}, fmt.Errorf("%w; the answer kept for %s and project %s could not be read either: %v", cause, key.person, key.project, readErr)
+		}
+	}
+	return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is %s, and only one that shows the project is served while Dispatch cannot be asked", cause, key.person, key.project, kept)
+}

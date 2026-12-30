@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Shorten shipped skills and task-agent instructions by removing repeated guidance
+  without changing skill invocation or agent responsibilities.
+time: 2026-12-23T00:25:36Z
+custom:
+  Issue: INFRA-6331

@@ -1,0 +1,1449 @@
+package embedqueue
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type countingTrigger struct {
+	table, name string
+	row         bool
+	events      []string
+	columns     []string
+}
+
+func (trigger countingTrigger) String() string {
+	level := "statement"
+	if trigger.row {
+		level = "row"
+	}
+	events := strings.Join(trigger.events, " or ")
+	if len(trigger.columns) > 0 {
+		events += " (update of " + strings.Join(trigger.columns, ", ") + ")"
+	}
+	return fmt.Sprintf("%s on %s: after %s, for each %s", trigger.name, trigger.table, events, level)
+}
+
+var countingTriggers = []countingTrigger{
+	{"embeddings", "search_coverage_embeddings_insert", false, []string{"insert"}, nil},
+	{"embeddings", "search_coverage_embeddings_update", false, []string{"update"}, nil},
+	{"embeddings", "search_coverage_embeddings_delete", false, []string{"delete"}, nil},
+	{"embeddings", "search_coverage_embeddings_truncate", false, []string{"truncate"}, nil},
+	{"components", "search_coverage_components_insert", false, []string{"insert"}, nil},
+	{"components", "search_coverage_components_delete", false, []string{"delete"}, nil},
+	{"components", "search_coverage_components_truncate", false, []string{"truncate"}, nil},
+	{"artifact_versions", "search_coverage_artifact_versions_insert", false, []string{"insert"}, nil},
+	{"artifact_versions", "search_coverage_artifact_versions_delete", false, []string{"delete"}, nil},
+	{"artifact_versions", "search_coverage_artifact_versions_rows", true, []string{"insert", "update", "delete"}, []string{"markdown"}},
+	{"artifact_versions", "search_coverage_artifact_versions_truncate", false, []string{"truncate"}, nil},
+	{"check_results", "search_coverage_check_results_insert", false, []string{"insert"}, nil},
+	{"check_results", "search_coverage_check_results_delete", false, []string{"delete"}, nil},
+	{"check_results", "search_coverage_check_results_truncate", false, []string{"truncate"}, nil},
+	{"handoffs", "search_coverage_handoffs_insert", false, []string{"insert"}, nil},
+	{"handoffs", "search_coverage_handoffs_delete", false, []string{"delete"}, nil},
+	{"handoffs", "search_coverage_handoffs_truncate", false, []string{"truncate"}, nil},
+	{"issues", "search_coverage_issues_rows", true, []string{"insert", "update", "delete"}, []string{"created_at", "title"}},
+	{"issues", "search_coverage_issues_truncate", false, []string{"truncate"}, nil},
+	{"artifacts", "search_coverage_artifacts_rows", true, []string{"insert", "update", "delete"}, []string{"is_primary", "issue_key"}},
+	{"artifacts", "search_coverage_artifacts_truncate", false, []string{"truncate"}, nil},
+	{"search_coverage_issues", "search_coverage_issue_classes", true, []string{"insert", "update", "delete"}, nil},
+}
+
+const (
+	triggerTypeRow      = 1 << 0
+	triggerTypeBefore   = 1 << 1
+	triggerTypeInsert   = 1 << 2
+	triggerTypeDelete   = 1 << 3
+	triggerTypeUpdate   = 1 << 4
+	triggerTypeTruncate = 1 << 5
+	triggerTypeInstead  = 1 << 6
+)
+
+type installedCountingTrigger struct {
+	countingTrigger
+	timing  string
+	enabled string
+}
+
+func installedCountingTriggers(t *testing.T, database *store.Store) map[string]installedCountingTrigger {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select c.relname::text, t.tgname::text, t.tgtype::int, t.tgenabled::text,
+		       array(select a.attname::text from pg_attribute a
+		              where a.attrelid = t.tgrelid and a.attnum = any(t.tgattr::int2[])
+		              order by a.attname)
+		  from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		 where not t.tgisinternal and t.tgname like 'search\_coverage\_%'`)
+	if err != nil {
+		t.Fatalf("read the counting triggers: %v", err)
+	}
+	installed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (installedCountingTrigger, error) {
+		var trigger installedCountingTrigger
+		var tgtype int
+		if err := row.Scan(&trigger.table, &trigger.name, &tgtype, &trigger.enabled, &trigger.columns); err != nil {
+			return trigger, err
+		}
+		trigger.row = tgtype&triggerTypeRow != 0
+		switch {
+		case tgtype&triggerTypeInstead != 0:
+			trigger.timing = "instead of"
+		case tgtype&triggerTypeBefore != 0:
+			trigger.timing = "before"
+		default:
+			trigger.timing = "after"
+		}
+		for _, event := range []struct {
+			bit  int
+			name string
+		}{{triggerTypeInsert, "insert"}, {triggerTypeUpdate, "update"}, {triggerTypeDelete, "delete"}, {triggerTypeTruncate, "truncate"}} {
+			if tgtype&event.bit != 0 {
+				trigger.events = append(trigger.events, event.name)
+			}
+		}
+		if len(trigger.columns) == 0 {
+			trigger.columns = nil
+		}
+		return trigger, nil
+	})
+	if err != nil {
+		t.Fatalf("scan the counting triggers: %v", err)
+	}
+	byName := map[string]installedCountingTrigger{}
+	for _, trigger := range installed {
+		byName[trigger.table+"."+trigger.name] = trigger
+	}
+	return byName
+}
+
+func countingTriggersDiffer(installed map[string]installedCountingTrigger) []string {
+	var differences []string
+	listed := map[string]bool{}
+	for _, want := range countingTriggers {
+		key := want.table + "." + want.name
+		listed[key] = true
+		got, found := installed[key]
+		switch {
+		case !found:
+			differences = append(differences, "missing: "+want.String())
+		case got.timing != "after" || got.row != want.row || !slices.Equal(got.events, want.events) || !slices.Equal(got.columns, want.columns):
+			differences = append(differences, fmt.Sprintf("%s is %s (%s), want %s", key, got.countingTrigger, got.timing, want))
+		case got.enabled != "O":
+			differences = append(differences, fmt.Sprintf("%s has tgenabled %q, want 'O': it must fire in the ordinary mode", key, got.enabled))
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(installed)) {
+		if !listed[key] {
+			differences = append(differences, "not in countingTriggers: "+installed[key].countingTrigger.String())
+		}
+	}
+	return differences
+}
+
+func TestEveryCountedTableCarriesItsCountingTrigger(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if differences := countingTriggersDiffer(installedCountingTriggers(t, database)); len(differences) > 0 {
+		t.Fatalf("on a fresh database the counting triggers differ from the %d listed:\n%s",
+			len(countingTriggers), strings.Join(differences, "\n"))
+	}
+
+	var tables []string
+	for _, trigger := range countingTriggers {
+		if !slices.Contains(tables, trigger.table) {
+			tables = append(tables, trigger.table)
+		}
+	}
+	for _, table := range tables {
+		withTableTriggersOff(t, database, table, func(querier) {})
+	}
+	if differences := countingTriggersDiffer(installedCountingTriggers(t, database)); len(differences) > 0 {
+		t.Fatalf("after withTableTriggersOff on %s the counting triggers differ from the %d listed:\n%s",
+			strings.Join(tables, ", "), len(countingTriggers), strings.Join(differences, "\n"))
+	}
+}
+
+func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const key, title, spec = "TWO-1", "The title A writes", "## Summary\n\nThe spec B writes."
+	seedIssue(t, database, "TWO", key, " ")
+	document := seedSpec(t, database.Pool, "TWO", key, "\t")
+	var version string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifact_versions where artifact_id = $1`, document).Scan(&version); err != nil {
+		t.Fatalf("read the spec's version: %v", err)
+	}
+	updateRow(t, database.Pool, "issue", key,
+		`embedding = $3::vector, model = $4, embedded_at = now(),
+		 embedded_hash = encode(sha256(convert_to(issue_embedding_text($5, $6), 'UTF8')), 'hex')`,
+		embed.Literal(oneVector()), configuredIdentity, title, spec)
+	recountCounts(t, database)
+	requireMainsAnswer(t, database, "before the writes")
+
+	a, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin A: %v", err)
+	}
+	defer func() { _ = a.Rollback(ctx) }()
+	b, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin B: %v", err)
+	}
+	defer func() { _ = b.Rollback(ctx) }()
+	var bPID uint32
+	if err := b.QueryRow(ctx, `select pg_backend_pid()`).Scan(&bPID); err != nil {
+		t.Fatalf("read B's backend: %v", err)
+	}
+	mustExec(t, a, `update issues set title = $2 where key = $1`, key, title)
+	rewritten := make(chan error, 1)
+	go func() {
+		_, err := b.Exec(ctx, `update artifact_versions set markdown = $2 where id = $1`, version, spec)
+		rewritten <- err
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, a, bPID, rewritten); early {
+		t.Fatalf("B's rewrite of the spec ended (%v) before A committed: it never waited on A", err)
+	}
+	if err := a.Commit(ctx); err != nil {
+		t.Fatalf("commit A: %v", err)
+	}
+	if err := testwait.Receive(t, "B's rewrite of the spec to end once A committed", rewritten); err != nil {
+		t.Fatalf("B's rewrite of the spec: %v", err)
+	}
+	if err := b.Commit(ctx); err != nil {
+		t.Fatalf("commit B: %v", err)
+	}
+	requireMainsAnswer(t, database, "after A and B committed")
+}
+
+var countedTables = []string{"embedding_queue", "embeddings", "issues", "artifacts", "artifact_versions", "components", "check_results", "handoffs"}
+
+const writeTally = `
+	select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del) filter (where relname = any($1::text[])), 0)::bigint,
+	       coalesce(sum(n_tup_ins) filter (where relname = 'search_upkeep_marks'), 0)::bigint
+	from pg_stat_xact_user_tables where schemaname = 'public'`
+
+func requireMarksBounded(t *testing.T, write string, marks, changed int64) {
+	t.Helper()
+	if marks > 2*changed {
+		t.Errorf("%s inserted %d marks for %d changed rows, more than twice as many", write, marks, changed)
+	}
+}
+
+func requireWriteKept(t *testing.T, database *store.Store, write string, run func(tx pgx.Tx) (uncounted int64)) int64 {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("%s: begin its transaction: %v", write, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tally := func() (changed, marks int64) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, writeTally, countedTables).Scan(&changed, &marks); err != nil {
+			t.Fatalf("%s: read what it wrote: %v", write, err)
+		}
+		return changed, marks
+	}
+	changedBefore, marksBefore := tally()
+	uncounted := run(tx)
+	changed, marks := tally()
+	changed, marks = changed-changedBefore, marks-marksBefore
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("%s: commit: %v", write, err)
+	}
+	requireMarksBounded(t, write, marks, changed+uncounted)
+	requireHeadAnswer(t, database, "after "+write)
+	return marks
+}
+
+// documentOf is a document's markdown made of blocks, each (id, type, text), one blank line apart,
+// and the blocks with their places in it, as the version write's parser reports them.
+func documentOf(blocks ...[3]string) (string, []pmdoc.BlockOffset) {
+	var markdown strings.Builder
+	parsed := make([]pmdoc.BlockOffset, 0, len(blocks))
+	for _, block := range blocks {
+		if markdown.Len() > 0 {
+			markdown.WriteString("\n\n")
+		}
+		from := markdown.Len()
+		markdown.WriteString(block[2])
+		parsed = append(parsed, pmdoc.BlockOffset{ID: block[0], Type: block[1], From: from, To: markdown.Len()})
+	}
+	return markdown.String(), parsed
+}
+
+func TestEveryWriteKeepsTheCounts(t *testing.T) {
+	t.Parallel()
+	for _, dropped := range []bool{false, true} {
+		for _, running := range []bool{false, true} {
+			t.Run(fmt.Sprintf("dropped=%t/worker=%t", dropped, running), func(t *testing.T) {
+				testEveryWriteKeepsTheCounts(t, dropped, running)
+			})
+		}
+	}
+}
+
+func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	q := database.Pool
+	states := seedEveryCoverageState(t, database)
+	const project = "EVRY"
+	for _, issue := range [][2]string{
+		{"EVRY-2", "An issue a primary document moves to"},
+		{"EVRY-3", "An issue whose delete cascades to its result and its handoff"},
+		{"EVRY-4", "An issue whose result its document's delete cascades to"},
+		{"EVRY-BLANK", " "},
+	} {
+		seedIssue(t, database, project, issue[0], issue[1])
+	}
+	updateRow(t, q, "issue", "EVRY-BLANK", `dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $3`, configuredIdentity)
+	projectDocument := func(slug string) string {
+		t.Helper()
+		var id string
+		if err := q.QueryRow(ctx, `
+			insert into artifacts (project_key, slug, name, kind, created_by, ref_key)
+			values ($1, $2, $2 || '.md', 'doc', '{"kind":"user","id":"alice"}', $1 || '/' || $2)
+			returning id::text`, project, slug).Scan(&id); err != nil {
+			t.Fatalf("seed the project document %s: %v", slug, err)
+		}
+		return id
+	}
+	notes, checked := projectDocument("notes"), projectDocument("checked")
+	var other string
+	if err := q.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('EVRY-2', $1, 'other', 'other.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text`, project).Scan(&other); err != nil {
+		t.Fatalf("seed EVRY-2's other document: %v", err)
+	}
+	insertResult := func(q querier, issue, artifact string) {
+		t.Helper()
+		mustExec(t, q, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+				check_version, check_sha256, role, commit_sha, verdict, actor)
+			values ($1, $1, $2::uuid, 'k1', 1, 'a-check-sha', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}'::jsonb)`,
+			issue, artifact)
+	}
+	insertResult(q, "EVRY-4", checked)
+	seedComponentsArchitecture(t, q, project, 906)
+	insertComponent(t, q, project, "old-a", 906)
+	insertComponent(t, q, project, "old-b", 906)
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'A title restored with its trigger off' where key = $1`, states.titleRestored)
+	})
+	mustExec(t, q, `insert into embeddings (kind,id,text_snapshot,content_hash)
+		values ('comment','every-write-comment','A whole-text row the block index retires','legacy')`)
+	wake := make(chan struct{}, 1)
+	start := headCoverageWorker(t, database, wake)
+	stop := start()
+	waitForHeadCoverage(t, database)
+	if dropped {
+		stop()
+		mustExec(t, q, kepttriggers.DropSQL)
+		if running {
+			stop = start()
+		}
+	}
+	if !running {
+		stop()
+	}
+	requireHeadAnswer(t, database, "after activation")
+
+	checkWrite := func(name string, run func(pgx.Tx) int64) int64 {
+		marks := requireWriteKept(t, database, name, run)
+		if running {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+			waitForHeadCoverage(t, database)
+		}
+		return marks
+	}
+
+	checkWrite("an issue's insert", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `insert into issues (key, project_key, number, title, created_by, rank)
+			values ('EVRY-1', $1, 100, 'An issue every write keeps', '{"kind":"user","id":"alice"}', 'A')`, project)
+		return 0
+	})
+	checkWrite("an issue's row embedded at its text, as commitEmbeddings commits it", func(tx pgx.Tx) int64 {
+		saveHeadIssueVector(t, tx, "EVRY-1", configuredIdentity)
+		return 0
+	})
+	checkWrite("a title edit", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update issues set title = 'An issue every write keeps, edited' where key = 'EVRY-1'`)
+		return 0
+	})
+	checkWrite("a created_at change", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update issues set created_at = now() - interval '2 hours' where key = 'EVRY-1'`)
+		return 0
+	})
+
+	var spec string
+	checkWrite("a primary document's insert", func(tx pgx.Tx) int64 {
+		if err := tx.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('EVRY-1', $1, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+			returning id::text`, project).Scan(&spec); err != nil {
+			t.Fatalf("insert EVRY-1's primary document: %v", err)
+		}
+		return 0
+	})
+	checkWrite("a new primary version", func(tx pgx.Tx) int64 {
+		addVersion(t, tx, spec, 1, "## Summary\n\nThe spec every write keeps.\n")
+		return 0
+	})
+	checkWrite("a primary version's markdown changed in place", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update artifact_versions set markdown = '## Summary\n\nThe spec, changed in place.\n' where artifact_id = $1 and number = 1`, spec)
+		return 0
+	})
+	checkWrite("a version of a document that is not primary", func(tx pgx.Tx) int64 {
+		addVersion(t, tx, other, 1, "Notes on EVRY-2, which are not its spec.")
+		return 0
+	})
+	checkWrite("an update of is_primary", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update artifacts set is_primary = false where id = $1`, spec)
+		return 0
+	})
+	checkWrite("an update of issue_key", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update artifacts set issue_key = 'EVRY-2', is_primary = true where id = $1`, spec)
+		return 0
+	})
+	checkWrite("a primary document's removal, its versions first, in the statements a build before the deleted mark removes a document with", func(tx pgx.Tx) int64 {
+		for _, table := range []string{"artifact_versions", "doc_updates", "doc_snapshots", "doc_checkpoints", "document_search",
+			"doc_compaction_owed", "search_term_queue", "user_threads"} {
+			mustExec(t, tx, `delete from `+table+` where artifact_id = $1`, spec)
+		}
+		mustExec(t, tx, `delete from artifacts where id = $1`, spec)
+		return 0
+	})
+
+	twoSections, twoSectionsBlocks := documentOf(
+		[3]string{"h1", "heading", "# Survey"}, [3]string{"p1", "paragraph", "The first section's paragraph."},
+		[3]string{"h2", "heading", "# Findings"}, [3]string{"p2", "paragraph", "The second section's paragraph."})
+	rewritten, rewrittenBlocks := documentOf(
+		[3]string{"h1", "heading", "# Survey"}, [3]string{"p1", "paragraph", "The first section's paragraph, rewritten."},
+		[3]string{"h2", "heading", "# Findings"}, [3]string{"p2", "paragraph", "The second section's paragraph."})
+	oneSection, oneSectionBlocks := documentOf(
+		[3]string{"h1", "heading", "# Survey"}, [3]string{"p1", "paragraph", "The first section's paragraph, rewritten."})
+	for _, write := range []struct {
+		name, markdown string
+		blocks         []pmdoc.BlockOffset
+	}{
+		{"a document's windows inserted (refs.WriteDocumentWindows)", twoSections, twoSectionsBlocks},
+		{"a document's window rewritten (refs.WriteDocumentWindows)", rewritten, rewrittenBlocks},
+		{"a document's window dropped (refs.WriteDocumentWindows)", oneSection, oneSectionBlocks},
+	} {
+		checkWrite(write.name, func(tx pgx.Tx) int64 {
+			if err := refs.WriteDocumentWindows(ctx, tx, notes, write.markdown, write.blocks); err != nil {
+				t.Fatalf("%s: %v", write.name, err)
+			}
+			return 0
+		})
+	}
+	checkWrite("a window whose text becomes blank", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `select embedding_windows_enqueue('comment_block','comment_block/oracle','[{"suffix":"current","text":" ","covers":["b1"]}]')`)
+		return 0
+	})
+	checkWrite("the delete of a whole-text row (docs/block_index.go)", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `delete from embeddings where kind = 'comment' and id = 'every-write-comment'`)
+		return 0
+	})
+	checkWrite("a delete of an issue's row", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `delete from embeddings where kind = 'issue' and id = 'EVRY-1'`)
+		return 0
+	})
+	queueIssue := func(tx pgx.Tx, key string) {
+		mustExec(t, tx, `insert into embedding_queue (kind,id,text_snapshot,content_hash)
+			select 'issue', key, body, `+contentHash("body")+`
+			from (select key, issue_embedding_text(title, issue_embedding_spec(key)) as body
+				from issues where key = $1) s on conflict (kind,id) do nothing`, key)
+	}
+	checkWrite("an issue enqueued again", func(tx pgx.Tx) int64 {
+		queueIssue(tx, "EVRY-1")
+		return 0
+	})
+	checkWrite("an embedding result stored", func(tx pgx.Tx) int64 {
+		saveHeadIssueVector(t, tx, "EVRY-1", configuredIdentity)
+		return 0
+	})
+	checkWrite("a title edit that makes an issue wait", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update issues set title = 'An issue a primary document moved to, edited' where key = 'EVRY-2'`)
+		return 0
+	})
+	checkWrite("settling blank queued text", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `delete from embedding_queue where text_snapshot !~ '[^[:space:]]'`)
+		return 0
+	})
+	if marks := checkWrite("a retry changes only queue retry fields", func(tx pgx.Tx) int64 {
+		queueIssue(tx, "EVRY-2")
+		mustExec(t, tx, `update embedding_queue set attempt_count = attempt_count + 1,
+			next_attempt_at = now() + interval '5 seconds' where kind='issue' and id='EVRY-2'`)
+		return 0
+	}); marks > 1 {
+		t.Errorf("queue fixture and its retry wrote %d marks, want at most the fixture's mark", marks)
+	}
+	checkWrite("an issue dies after the model refuses its current text", func(tx pgx.Tx) int64 {
+		queueIssue(tx, "EVRY-2")
+		mustExec(t, tx, `update embedding_queue set dead=true, dead_model=$1 where kind='issue' and id='EVRY-2'`, configuredIdentity)
+		return 0
+	})
+	checkWrite("a foreign dead issue is readmitted", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update embedding_queue set dead=false, dead_model=null where kind='issue' and id='EVRY-2'`)
+		return 0
+	})
+	checkWrite("a foreign vector is cleared and its text waits", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update embeddings set embedding=null, embedded_hash=null, model=null
+			where kind='document_block' and id='document_block/oracle#foreign'`)
+		mustExec(t, tx, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
+			select kind,id,text_snapshot,content_hash,pending_since from embeddings
+			where kind='document_block' and id='document_block/oracle#foreign'
+			on conflict (kind,id) do nothing`)
+		return 0
+	})
+
+	checkWrite("the seed's vector writes (cmd/dispatch-seed)", func(tx pgx.Tx) int64 {
+		literal := embed.Literal(oneVector())
+		mustExec(t, tx, `
+			update embeddings e
+			   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
+			       embedded_at = $2, pending_since = $2
+			  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
+			 where e.kind = v.kind and e.id = v.id`, configuredIdentity, time.Now(),
+			[]string{"document_block", "message_block"}, []string{"document_block/oracle#pending", "message_block/oracle#pending"},
+			[]string{literal, literal})
+		mustExec(t, tx, `delete from embedding_queue q using embeddings e
+			where e.kind = q.kind and e.id = q.id and e.embedded_hash = q.content_hash
+			and (q.kind,q.id) in (('document_block','document_block/oracle#pending'),('message_block','message_block/oracle#pending'))`)
+		return 0
+	})
+
+	checkWrite("a source's re-import, delete then insert (architecture/importer.go)", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `delete from components where project_key = $1 and source_id = 1`, project)
+		for _, id := range []string{"new-a", "new-b", "new-c"} {
+			insertComponent(t, tx, project, id, 906)
+		}
+		return 0
+	})
+	checkWrite("a result's insert", func(tx pgx.Tx) int64 {
+		insertResult(tx, "EVRY-3", notes)
+		return 0
+	})
+	checkWrite("a handoff's insert", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `insert into handoffs (issue_key, phase, version, body, author)
+			values ('EVRY-3', 'implement', 1, '{}', '{"kind":"user","id":"alice"}'::jsonb)`)
+		return 0
+	})
+	checkWrite("an issue's delete, which cascades to its result and its handoff", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `delete from issues where key = 'EVRY-3'`)
+		return 0
+	})
+	checkWrite("a document's delete, which cascades to a result through check_artifact_id", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `delete from artifacts where id = $1`, checked)
+		return 0
+	})
+	checkWrite("route_roster's upsert", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, '[{"session_id":"s-one"},{"session_id":"s-two"},{"session_id":"s-three"}]'::jsonb, now(), now() + interval '5 seconds')
+			on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
+			  sent_at = excluded.sent_at, expires_at = excluded.expires_at`)
+		return 0
+	})
+
+	checkWrite("every waiting issue embedded, so that the next edit's issue waits alone", func(tx pgx.Tx) int64 {
+		rows, err := tx.Query(ctx, `select key from issues where issue_embedding_text(title, issue_embedding_spec(key)) ~ '[^[:space:]]' order by key`)
+		if err != nil {
+			t.Fatalf("list the issues with text: %v", err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("list the issues with text: %v", err)
+		}
+		for _, key := range keys {
+			saveHeadIssueVector(t, tx, key, configuredIdentity)
+		}
+		return 0
+	})
+	checkWrite("a title edit three hours old, of the one issue that waits", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update issues set title = 'The one issue that waits', created_at = now() - interval '5 hours' where key = 'EVRY-2'`)
+		mustExec(t, tx, `update search_upkeep_marks set written_at = now() - interval '3 hours' where source = 'issue_text' and key = 'EVRY-2'`)
+		return 0
+	})
+	if age := readHeadCoverage(t, database, configuredIdentity).Kinds.Issue; age.Lacking != 1 || age.OldestLackingSeconds == nil || *age.OldestLackingSeconds < 3*60*60 {
+		t.Errorf("one issue waits since an edit three hours ago, and the report says %+v", age)
+	}
+
+	checkWrite("a stored window old enough to win the age probe before truncation", func(tx pgx.Tx) int64 {
+		headWindowVector(t, tx, "before-truncate#1", configuredIdentity, "very old stored text", "2025-01-01")
+		return 0
+	})
+
+	checkWrite("a truncate of embeddings", func(tx pgx.Tx) int64 {
+		var rows int64
+		if err := tx.QueryRow(ctx, `select count(*) from embeddings`).Scan(&rows); err != nil {
+			t.Fatalf("count embeddings' rows: %v", err)
+		}
+		mustExec(t, tx, `truncate embeddings`)
+		return rows
+	})
+	written := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	checkWrite("a new queued window after the truncate", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `select embedding_windows_enqueue('document_block','after-truncate','[{"suffix":"1","text":"new text","covers":["b1"]}]')`)
+		mustExec(t, tx, `update embedding_queue set pending_since=$1 where id='after-truncate#1'`, written)
+		return 0
+	})
+	deps, hold := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
+	defer releaseTestQueue(t, hold)
+	queued, scanErr := coverageItems(ctx, q, `select kind,id,content_hash from embedding_queue where id='after-truncate#1'`)
+	if scanErr != nil || len(queued) != 1 {
+		t.Fatalf("read new window: %v, %v", queued, scanErr)
+	}
+	if n, _, err := storeQueued(ctx, deps, queued, []string{embed.Literal(oneVector())}, false); err != nil || n != 1 {
+		t.Fatalf("store the new window: %d, %v", n, err)
+	}
+	requireHeadAge(t, database, written, foreignIdentity, func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock })
+	requireHeadAnswer(t, database, "after the new window store")
+	_, err := q.Exec(ctx, `truncate embedding_queue`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+		t.Fatalf("truncate embedding_queue returned %v, want SQLSTATE 55000", err)
+	}
+	requireHeadAnswer(t, database, "after the refused queue truncate")
+	if running {
+		waitForHeadCoverage(t, database)
+		requireHeadAnswer(t, database, "after upkeep drained")
+	}
+}
+
+func TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff(t *testing.T) {
+	t.Parallel()
+	for _, configured := range []struct{ name, identity string }{
+		{"an embedder configured", configuredIdentity},
+		{"no embedder", ""},
+	} {
+		t.Run(configured.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			q := database.Pool
+			states := seedEveryCoverageState(t, database)
+			const project = "OFFT"
+			seedIssue(t, database, project, "OFFT-1", "An issue whose result and handoff are written with their triggers off")
+			seedComponentsArchitecture(t, q, project, 907)
+			var document string
+			if err := q.QueryRow(ctx, `
+				insert into artifacts (project_key, slug, name, kind, created_by, ref_key)
+				values ($1, 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}', $1 || '/notes')
+				returning id::text`, project).Scan(&document); err != nil {
+				t.Fatalf("seed the project document: %v", err)
+			}
+			recountCounts(t, database)
+			if configured.identity != "" {
+				drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configured.identity)})
+			}
+
+			withTableTriggersOff(t, database, "issues", func(q querier) {
+				mustExec(t, q, `update issues set title = 'A title written with its trigger off' where key = $1`, states.titleEdited)
+			})
+			withTableTriggersOff(t, database, "artifact_versions", func(q querier) {
+				mustExec(t, q, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 2`,
+					states.specRestoredDocument, "## Summary\n\nThe latest version, written in place with its triggers off.\n")
+				addVersion(t, q, document, 1, "A version written with its table's triggers off.")
+			})
+			withTableTriggersOff(t, database, "embeddings", func(q querier) {
+				enqueueWindow(t, q, "document_block", "document_block/off", "b1", "A window written with its table's triggers off", "b1")
+				mustExec(t, q, `delete from embeddings where kind = 'comment_block' and id = 'comment_block/oracle#current'`)
+			})
+			withTableTriggersOff(t, database, "components", func(q querier) {
+				insertComponent(t, q, project, "written-with-its-triggers-off", 907)
+			})
+			withTableTriggersOff(t, database, "check_results", func(q querier) {
+				mustExec(t, q, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+						check_version, check_sha256, role, commit_sha, verdict, actor)
+					values ('OFFT-1', 'OFFT-1', $1::uuid, 'k1', 1, 'a-check-sha', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}'::jsonb)`,
+					document)
+			})
+			withTableTriggersOff(t, database, "handoffs", func(q querier) {
+				mustExec(t, q, `insert into handoffs (issue_key, phase, version, body, author)
+					values ('OFFT-1', 'implement', 1, '{}', '{"kind":"user","id":"alice"}'::jsonb)`)
+			})
+			withTableTriggersOff(t, database, "issues", func(q querier) {
+				mustExec(t, q, `insert into issues (key, project_key, number, title, created_by, rank)
+					values ('OFFT-2', $1, 100, 'An issue written with its triggers off', '{"kind":"user","id":"alice"}', 'A')`, project)
+			})
+
+			report, err := Coverage(ctx, database, configured.identity)
+			if err != nil {
+				t.Fatalf("Coverage before the recount: %v", err)
+			}
+			var components int64
+			if err := q.QueryRow(ctx, `select count(*) from components`).Scan(&components); err != nil {
+				t.Fatalf("count the components: %v", err)
+			}
+			if kept := notIndexedCountsOf(t, report)["component"]; kept != components-1 {
+				t.Fatalf("before the recount the counts hold %d components of the table's %d, want one fewer: the component written with its triggers off fired a trigger", kept, components)
+			}
+
+			if err := (CountsDeps{Store: database}).recount(ctx); err != nil {
+				t.Fatalf("recount: %v", err)
+			}
+			requireMainsAnswerFor(t, database, "after one recount", configured.identity)
+		})
+	}
+}
+
+func TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	q := database.Pool
+	const project = "RNDR"
+	seedIssue(t, database, project, "RNDR-1", "An issue whose primary document has two versions")
+	twoVersions := seedSpec(t, q, project, "RNDR-1", "## Summary\n\nThe first version.\n")
+	addVersion(t, q, twoVersions, 2, "## Summary\n\nThe latest version.\n")
+	seedIssue(t, database, project, "RNDR-2", "An issue whose primary document has one version")
+	seedSpec(t, q, project, "RNDR-2", "## Summary\n\nIts one version.\n")
+	seedIssue(t, database, project, "RNDR-3", "An issue whose primary document has no version")
+	mustExec(t, q, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('RNDR-3', $1, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')`, project)
+	seedIssue(t, database, project, "RNDR-4", "An issue whose one document is not its primary one")
+	var notes string
+	if err := q.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('RNDR-4', $1, 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text`, project).Scan(&notes); err != nil {
+		t.Fatalf("seed RNDR-4's document: %v", err)
+	}
+	addVersion(t, q, notes, 1, "Notes, not the spec.")
+	seedIssue(t, database, project, "RNDR-5", "An issue with no document")
+	seedIssue(t, database, project, "RNDR-6", "An issue the queue holds no row of")
+	mustExec(t, q, `delete from embeddings where kind = 'issue' and id = 'RNDR-6'`)
+
+	stale := func() (keys, differences []string) {
+		t.Helper()
+		rows, err := q.Query(ctx, staleIssueKeys, "", coverageStatementRows)
+		if err != nil {
+			t.Fatalf("find the stale issues: %v", err)
+		}
+		if keys, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatalf("read the stale issues: %v", err)
+		}
+		rows, err = q.Query(ctx, `
+			select i.key, coalesce(s.inputs, '(no state row)'), search_coverage_issue_inputs(`+issueSource+`, i.created_at, e.id, e.xmin)
+			from `+issueSourceFrom+`
+			left join search_coverage_issues s on s.key = i.key
+			where i.key = any($1) order by i.key`, keys)
+		if err != nil {
+			t.Fatalf("read the stale issues' inputs: %v", err)
+		}
+		differences, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+			var key, recorded, rendered string
+			err := row.Scan(&key, &recorded, &rendered)
+			return fmt.Sprintf("%s: its state row records %q, staleIssueKeys renders %q", key, recorded, rendered), err
+		})
+		if err != nil {
+			t.Fatalf("read the stale issues' inputs: %v", err)
+		}
+		return keys, differences
+	}
+
+	recordOnce(t, database)
+	recountCounts(t, database)
+	if keys, differences := stale(); len(keys) > 0 {
+		t.Fatalf("after the recount staleIssueKeys answers %d issues, want none: search_coverage_issue_refresh and issueSourceFrom with issueSource render their inputs apart:\n%s",
+			len(keys), strings.Join(differences, "\n"))
+	}
+
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'A title written with its trigger off' where key = 'RNDR-1'`)
+	})
+	if keys, differences := stale(); !slices.Equal(keys, []string{"RNDR-1"}) {
+		t.Fatalf("after RNDR-1's title was written with its table's triggers off staleIssueKeys answers %v, want RNDR-1 alone:\n%s",
+			keys, strings.Join(differences, "\n"))
+	}
+}
+
+func fractions(values ...float64) func() float64 {
+	var mu sync.Mutex
+	next := 0
+	return func() float64 {
+		mu.Lock()
+		defer mu.Unlock()
+		value := values[next%len(values)]
+		next++
+		return value
+	}
+}
+
+type clockedLine struct {
+	at      time.Time
+	level   slog.Level
+	message string
+	attrs   map[string]slog.Value
+}
+
+type clockedLog struct {
+	clock          *clocktest.Fake
+	recountStarted func(at time.Time)
+	mu             sync.Mutex
+	lines          []clockedLine
+}
+
+func (l *clockedLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l *clockedLog) Handle(_ context.Context, record slog.Record) error {
+	at := l.clock.Now()
+	l.mu.Lock()
+	l.lines = append(l.lines, clockedLine{at, record.Level, record.Message, attrsOf(record)})
+	l.mu.Unlock()
+	if record.Message == recountStartedLine && l.recountStarted != nil {
+		l.recountStarted(at)
+	}
+	return nil
+}
+
+func (l *clockedLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *clockedLog) WithGroup(string) slog.Handler      { return l }
+
+func (l *clockedLog) logged(message string) []clockedLine {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var matched []clockedLine
+	for _, line := range l.lines {
+		if line.message == message {
+			matched = append(matched, line)
+		}
+	}
+	return matched
+}
+
+const (
+	recountStartedLine = "dispatch embedqueue: coverage counts recount started"
+	recountedLine      = "dispatch embedqueue: coverage counts recounted"
+	recountFailedLine  = "dispatch embedqueue: coverage counts recount failed; it runs again later"
+	foldFailedLine     = "dispatch embedqueue: coverage counts fold failed; it runs again at the next period"
+)
+
+type clockedStatements struct {
+	clock *clocktest.Fake
+	mu    sync.Mutex
+	sent  []clockedStatement
+}
+
+type clockedStatement struct {
+	at  time.Time
+	sql string
+}
+
+func (c *clockedStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	at := c.clock.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent = append(c.sent, clockedStatement{at, data.SQL})
+	return ctx
+}
+
+func (c *clockedStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *clockedStatements) of(sql string) []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var at []time.Time
+	for _, sent := range c.sent {
+		if sent.sql == sql {
+			at = append(at, sent.at)
+		}
+	}
+	return at
+}
+
+func servingNow() <-chan struct{} {
+	serving := make(chan struct{})
+	close(serving)
+	return serving
+}
+
+type clockAdvancer struct {
+	fake *clocktest.Fake
+	sql  string
+	span time.Duration
+}
+
+func (a clockAdvancer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == a.sql {
+		a.fake.Advance(a.span)
+	}
+	return ctx
+}
+
+func (clockAdvancer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type countsEvent struct {
+	recount bool
+	at      time.Time
+	wait    time.Duration
+}
+
+type countsLoop struct {
+	fake   *clocktest.Fake
+	ctx    context.Context
+	cancel context.CancelFunc
+	events chan countsEvent
+	resume chan struct{}
+	done   chan struct{}
+}
+
+func newCountsLoop(fake *clocktest.Fake) *countsLoop {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &countsLoop{fake: fake, ctx: ctx, cancel: cancel,
+		events: make(chan countsEvent, 1), resume: make(chan struct{}), done: make(chan struct{})}
+}
+
+func (l *countsLoop) start(t *testing.T, deps CountsDeps) {
+	t.Helper()
+	deps.Serving, deps.Clock = servingNow(), l.fake
+	deps.waiting = func(until time.Time) {
+		l.report(countsEvent{at: until})
+		select {
+		case <-l.resume:
+		case <-l.ctx.Done():
+		}
+	}
+	go func() {
+		defer close(l.done)
+		RunCounts(l.ctx, deps)
+	}()
+	t.Cleanup(func() { l.stop(t) })
+}
+
+func (l *countsLoop) recountStarted(at time.Time) {
+	l.report(countsEvent{recount: true, at: at})
+}
+
+func (l *countsLoop) report(event countsEvent) {
+	select {
+	case l.events <- event:
+	case <-l.ctx.Done():
+	}
+}
+
+func (l *countsLoop) next(t *testing.T) countsEvent {
+	t.Helper()
+	event := testwait.Receive(t, "the counts loop's next wait or recount", l.events)
+	if !event.recount {
+		event.wait = max(event.at.Sub(l.fake.Now()), 0)
+	}
+	return event
+}
+
+func (l *countsLoop) armed(t *testing.T, until time.Time) (ahead bool) {
+	t.Helper()
+	ahead = until.After(l.fake.Now())
+	l.resume <- struct{}{}
+	if ahead {
+		l.fake.AwaitArmedAt(t, "the counts loop's wait", until)
+	}
+	return ahead
+}
+
+func (l *countsLoop) release(t *testing.T, until time.Time) {
+	t.Helper()
+	if l.armed(t, until) {
+		l.fake.Set(until)
+	}
+}
+
+func (l *countsLoop) stop(t *testing.T) {
+	t.Helper()
+	l.cancel()
+	testwait.Receive(t, "the counts loop to return once its context ended", l.done)
+}
+
+func runCountsUntilStopped(t *testing.T, deps CountsDeps, fake *clocktest.Fake, next func(index int) (stop bool)) []time.Duration {
+	t.Helper()
+	loop := newCountsLoop(fake)
+	loop.start(t, deps)
+	var waits []time.Duration
+	for index := 0; ; index++ {
+		event := loop.next(t)
+		if event.recount {
+			t.Fatalf("the counts loop reported a recount, which only a test's own drive reads (clockedLog.recountStarted)")
+		}
+		waits = append(waits, event.wait)
+		if next(index) {
+			loop.armed(t, event.at)
+			loop.stop(t)
+			return waits
+		}
+		loop.release(t, event.at)
+	}
+}
+
+func seedComponentsArchitecture(t *testing.T, q querier, project string, snapshot int) {
+	t.Helper()
+	mustExec(t, q, `insert into projects (key, name, default_assignee) values ($1, 'Test', 'alice') on conflict (key) do nothing`, project)
+	mustExec(t, q, `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+		values ($1, 1, 'live/arch', 'main', 1, '{"kind":"system","id":"test"}')`, project)
+	mustExec(t, q, `insert into architecture_snapshots (id, project_key, commit, files) values ($2, $1, 'c1', '{}')`, project, snapshot)
+}
+
+func insertComponent(t *testing.T, q querier, project, id string, snapshot int) {
+	t.Helper()
+	mustExec(t, q, `insert into components (project_key, id, title, prose, snapshot_id, source_id) values ($1, $2, $2, '', $3, 1)`,
+		project, id, snapshot)
+}
+
+func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
+	t.Parallel()
+	for _, timeout := range []time.Duration{20 * time.Second, 59 * time.Second, time.Minute, 5 * time.Minute} {
+		interval, jitter := recountSchedule(timeout)
+		if interval+jitter+timeout > 11*time.Minute {
+			t.Errorf("T %v: the interval %v plus the jitter %v plus T pass 11 minutes", timeout, interval, jitter)
+		}
+		for range 10000 {
+			if gap := recountGap(rand.Float64, timeout); gap < interval || gap > interval+jitter {
+				t.Fatalf("T %v: a recount starts %v after the one before, want %v to %v", timeout, gap, interval, interval+jitter)
+			}
+		}
+	}
+
+	t.Run("the loop's own gaps", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		seedIssue(t, database, "GAPS", "GAPS-1", "An issue the recounts count")
+		interval, jitter := recountSchedule(coverageRecountTimeout)
+		drawn := []float64{0, 0.999, 0.5}
+		fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
+		const recountTakes = time.Minute
+		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, clockAdvancer{fake, staleIssueKeys, recountTakes}, nil)}
+		log := &clockedLog{clock: fake}
+		runCountsUntilStopped(t, CountsDeps{Store: traced, Logger: slog.New(log), recountRandom: fractions(drawn...)}, fake,
+			func(int) bool { return len(log.logged(recountStartedLine)) >= 4 })
+		started := log.logged(recountStartedLine)
+		for k := 1; k < len(started); k++ {
+			want := interval + time.Duration(drawn[(k-1)%len(drawn)]*float64(jitter))
+			if gap := started[k].at.Sub(started[k-1].at); gap != want {
+				t.Errorf("recount %d started %v after the one before, want %v: 11 minutes less T (%v) after the one before started",
+					k+1, gap, want, coverageRecountTimeout)
+			}
+		}
+	})
+
+	for _, withEmbedder := range []bool{false, true} {
+		name := "no embedder"
+		if withEmbedder {
+			name = "an embedder"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			const titled = "ORCL-1"
+			seedIssue(t, database, "ORCL", titled, "A title written again with its trigger off")
+			embedRowAs(t, database.Pool, "issue", titled, configuredIdentity)
+			seedIssue(t, database, "ORCL", "ORCL-2", "An issue waiting for its first vector")
+			enqueueWindow(t, database.Pool, "document_block", "document_block/loop", "b1", "A window waiting for its first vector", "b1")
+			seedComponentsArchitecture(t, database.Pool, "ORCL", 902)
+			records := &logtest.Recorder{}
+			if withEmbedder {
+				runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)})
+			}
+			written := -1
+			runCountsUntilStopped(t, CountsDeps{Store: database, Logger: slog.New(records)}, clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)), func(int) bool {
+				if written < 0 {
+					if len(passRecords(records, slog.LevelInfo, recountedLine)) == 0 {
+						return false
+					}
+					withTableTriggersOff(t, database, "components", func(q querier) {
+						insertComponent(t, q, "ORCL", "written-with-its-triggers-off", 902)
+					})
+					withTableTriggersOff(t, database, "issues", func(q querier) {
+						mustExec(t, q, `update issues set title = 'A title written with its trigger off' where key = $1`, titled)
+					})
+					written = len(records.Records())
+					return false
+				}
+				after := records.Records()[written:]
+				for position, record := range after {
+					if record.Message == recountStartedLine {
+						return slices.ContainsFunc(after[position:], func(record slog.Record) bool { return record.Message == recountedLine })
+					}
+				}
+				return false
+			})
+			requireMainsAnswer(t, database, "after the recount that followed the writes with their triggers off")
+		})
+	}
+}
+
+type liveWrites struct {
+	suffix                       string
+	embedWindow, deleteWindow    [2]string
+	editIssue, embedIssue        string
+	deleteIssue, deleteComponent string
+}
+
+func (w liveWrites) write(t *testing.T, q querier) {
+	t.Helper()
+	enqueueWindow(t, q, "document_block", "document_block/live", w.suffix, "A window a live writer wrote", "b1")
+	embedRowAs(t, q, w.embedWindow[0], w.embedWindow[1], configuredIdentity)
+	mustExec(t, q, `delete from embeddings where kind = $1 and id = $2`, w.deleteWindow[0], w.deleteWindow[1])
+	mustExec(t, q, `insert into issues (key, project_key, number, title, created_by, rank)
+		select 'LIVE-' || $1 || '-' || n, 'LIVE', 100 * n + $1::int, 'An issue a live writer wrote', '{"kind":"user","id":"alice"}', 'A'
+		from (values (1), (2)) written (n)`, w.suffix)
+	mustExec(t, q, `update issues set title = 'A title a live writer edited ' || $2 where key = $1`, w.editIssue, w.suffix)
+	embedRowAs(t, q, "issue", w.embedIssue, configuredIdentity)
+	mustExec(t, q, `delete from issues where key = $1`, w.deleteIssue)
+	insertComponent(t, q, "LIVE", "live-"+w.suffix, 903)
+	insertComponent(t, q, "LIVE", "live-"+w.suffix+"-b", 903)
+	mustExec(t, q, `delete from components where project_key = 'LIVE' and id = $1`, w.deleteComponent)
+}
+
+var countsHolds = []struct{ group, kind string }{
+	{"the issue group", issueKind},
+	{"the window group", "document_block"},
+	{"a not-indexed group", "component"},
+}
+
+func requireCountsBesideLiveWrites(t *testing.T, empty bool, run func(CountsDeps, context.Context) error) {
+	t.Helper()
+	for _, held := range countsHolds {
+		t.Run("held in "+held.group, func(t *testing.T) {
+			t.Parallel()
+			requireCountsBesideLiveWritesHeld(t, empty, run, held.kind)
+		})
+	}
+}
+
+func requireCountsBesideLiveWritesHeld(t *testing.T, empty bool, run func(CountsDeps, context.Context) error, kind string) {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEveryCoverageState(t, database)
+	seedComponentsArchitecture(t, database.Pool, "LIVE", 903)
+	for _, suffix := range []string{"0", "00"} {
+		mustExec(t, database.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
+			values ('LIVE-' || $1, 'LIVE', length($1), 'An issue a live writer deletes', '{"kind":"user","id":"alice"}', 'A')`, suffix)
+		insertComponent(t, database.Pool, "LIVE", "live-"+suffix, 903)
+	}
+	if !empty {
+		recountCounts(t, database)
+	}
+	first := liveWrites{suffix: "1", embedWindow: [2]string{"document_block", "document_block/oracle#pending"},
+		deleteWindow: [2]string{"comment_block", "comment_block/oracle#current"},
+		editIssue:    "ORCL-1", embedIssue: "ORCL-13", deleteIssue: "LIVE-0", deleteComponent: "live-0"}
+	second := liveWrites{suffix: "2", embedWindow: [2]string{"message_block", "message_block/oracle#pending"},
+		deleteWindow: [2]string{"ask_part", "ask_part/oracle#current"},
+		editIssue:    "ORCL-2", embedIssue: "ORCL-12", deleteIssue: "LIVE-00", deleteComponent: "live-00"}
+
+	begin := func(what string) pgx.Tx {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin %s: %v", what, err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		return tx
+	}
+	writer := begin("the first writer")
+	first.write(t, writer)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the first writer: %v", err)
+	}
+	open := begin("the second writer")
+	second.write(t, open)
+	hold := begin("the hold on a base row")
+	if empty {
+		mustExec(t, hold, `insert into search_coverage_counts (kind, model, matched, dead, items) values ($1, '', false, false, 0)`, kind)
+	} else {
+		tag, err := hold.Exec(ctx, `select 1 from search_coverage_counts where kind = $1 and model = '' and not matched and not dead for update`, kind)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("hold the base row of %s's live unmatched class: %v (rows %d)", kind, err, tag.RowsAffected())
+		}
+	}
+
+	ran := make(chan error, 1)
+	go func() { ran <- run(CountsDeps{Store: database}, ctx) }()
+	storetest.WaitForLockWaiters(t, hold, 1)
+	committed := make(chan error, 1)
+	go func() { committed <- open.Commit(ctx) }()
+	if err := testwait.Receive(t, "the second writer's commit, which waits on neither the statement nor the hold", committed); err != nil {
+		t.Fatalf("commit the second writer: %v", err)
+	}
+	select {
+	case err := <-ran:
+		t.Fatalf("the statement ended (%v) while the hold still stood", err)
+	default:
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatalf("end the hold: %v", err)
+	}
+	if err := testwait.Receive(t, "the statement to end once the hold ended", ran); err != nil {
+		t.Fatalf("the statement beside the live writes: %v", err)
+	}
+	foldCounts(t, database)
+	requireMainsAnswer(t, database, "after the next fold")
+	if _, err := Coverage(ctx, database, configuredIdentity); err != nil {
+		t.Errorf("Coverage after the next fold: %v", err)
+	}
+}
+
+func TestARecountBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
+	t.Parallel()
+	requireCountsBesideLiveWrites(t, false, CountsDeps.recount)
+}
+
+func TestAFirstRecountBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
+	t.Parallel()
+	requireCountsBesideLiveWrites(t, true, CountsDeps.recount)
+}
+
+func TestAFoldBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
+	t.Parallel()
+	requireCountsBesideLiveWrites(t, false, CountsDeps.fold)
+}
+
+const countsLockWaits = `
+	select coalesce(array_agg(pid) filter (where not granted), '{}'),
+	       coalesce(array_agg(blocker) filter (where not granted), '{}'),
+	       count(*) filter (where granted)
+	from (select l.pid, l.granted, (pg_blocking_pids(l.pid))[1] as blocker
+	      from pg_locks l
+	      where l.locktype = 'advisory' and l.objsubid = 1
+	        and l.database = (select oid from pg_database where datname = current_database())
+	        and l.objid::bigint = (hashtext('search-coverage-counts')::bigint & 4294967295)) counted`
+
+func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
+	t.Parallel()
+	ops := map[string]func(CountsDeps, context.Context) error{"fold": CountsDeps.fold, "recount": CountsDeps.recount}
+	for _, order := range [][2]string{{"recount", "fold"}, {"fold", "recount"}} {
+		t.Run("the "+order[1]+" waits for the "+order[0], func(t *testing.T) {
+			ctx := context.Background()
+			database := storetest.Open(t)
+			seedEveryCoverageState(t, database)
+			seedComponentsArchitecture(t, database.Pool, "TURN", 904)
+			recountCounts(t, database)
+			insertComponent(t, database.Pool, "TURN", "turns", 904)
+			hold, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the hold: %v", err)
+			}
+			t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
+			mustExec(t, hold, `select 1 from search_coverage_counts where kind = 'component' for update`)
+
+			ended := make(chan error, 2)
+			go func() { ended <- ops[order[0]](CountsDeps{Store: database}, ctx) }()
+			storetest.WaitForLockWaiters(t, hold, 1)
+			var waiting, blockers []int32
+			var holders int
+			if err := database.Pool.QueryRow(ctx, countsLockWaits).Scan(&waiting, &blockers, &holders); err != nil || holders != 1 || len(waiting) != 0 {
+				t.Fatalf("while the %s is held, the counts lock is held by %d sessions and waited for by %v (%v), want held by it alone",
+					order[0], holders, waiting, err)
+			}
+			var holderPID int32
+			if err := database.Pool.QueryRow(ctx, `select pid from pg_locks where locktype = 'advisory' and granted
+				and database = (select oid from pg_database where datname = current_database())`).Scan(&holderPID); err != nil {
+				t.Fatalf("read the counts lock's holder: %v", err)
+			}
+			go func() { ended <- ops[order[1]](CountsDeps{Store: database}, ctx) }()
+			testwait.Until(t, "the "+order[1]+" waiting for the counts lock (the waiting backends last read)", func() ([]int32, bool) {
+				if err := database.Pool.QueryRow(ctx, countsLockWaits).Scan(&waiting, &blockers, &holders); err != nil {
+					t.Fatalf("read the counts lock's waiters: %v", err)
+				}
+				return waiting, len(waiting) == 1
+			})
+			if blockers[0] != holderPID {
+				t.Errorf("the %s waits for the counts lock on backend %d, want the %s's backend %d", order[1], blockers[0], order[0], holderPID)
+			}
+			if err := hold.Rollback(ctx); err != nil {
+				t.Fatalf("end the hold: %v", err)
+			}
+			for range 2 {
+				if err := testwait.Receive(t, "the fold and the recount to end once the hold ended", ended); err != nil {
+					t.Fatalf("a fold or a recount: %v", err)
+				}
+			}
+			if err := database.Pool.QueryRow(ctx, countsLockWaits).Scan(&waiting, &blockers, &holders); err != nil || holders != 0 || len(waiting) != 0 {
+				t.Errorf("after both transactions ended the counts lock is held by %d sessions and waited for by %v (%v), want none",
+					holders, waiting, err)
+			}
+			requireMainsAnswer(t, database, "after the fold and the recount")
+		})
+	}
+}
+
+func TestTheFoldRunsEveryTenSecondsPlusItsJitter(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "FOLD", "FOLD-1", "An issue the folds count")
+	drawn := []float64{0, 0.25, 0.5, 0.75, 0.999}
+	start := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	statements := &clockedStatements{clock: fake}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	runCountsUntilStopped(t, CountsDeps{Store: traced, foldRandom: fractions(drawn...)}, fake,
+		func(int) bool { return len(statements.of(foldDeltas)) >= 6 })
+
+	folds := statements.of(foldDeltas)
+	if len(folds) < 6 {
+		t.Fatalf("the loop folded %d times, want 6", len(folds))
+	}
+	gap := func(k int) time.Duration {
+		return 10*time.Second + time.Duration(drawn[k%len(drawn)]*float64(time.Second))
+	}
+	if first := folds[0].Sub(start); first != gap(0) {
+		t.Errorf("the first fold started %v after the first run, want %v", first, gap(0))
+	}
+	for k := 1; k < len(folds); k++ {
+		if got := folds[k].Sub(folds[k-1]); got != gap(k) {
+			t.Errorf("fold %d started %v after the one before, want %v", k+1, got, gap(k))
+		}
+	}
+}
+
+func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEveryCoverageState(t, database)
+	seedComponentsArchitecture(t, database.Pool, "FAIL", 905)
+	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
+	statements := &clockedStatements{clock: fake}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	records := &logtest.Recorder{}
+	runCountsUntilStopped(t, CountsDeps{Store: traced, Logger: slog.New(records)}, fake, func(index int) bool {
+		switch index {
+		case 1:
+			insertComponent(t, database.Pool, "FAIL", "folded", 905)
+			mustExec(t, database.Pool, `alter table search_coverage_counts add constraint fold_refused check (kind <> 'component') not valid`)
+		case 2:
+			if failed := passRecords(records, slog.LevelError, foldFailedLine); len(failed) != 1 {
+				t.Errorf("the first fold logged %d ERROR lines, want 1: %v", len(failed), records.Records())
+			}
+			mustExec(t, database.Pool, `alter table search_coverage_counts drop constraint fold_refused`)
+		}
+		return index == 3
+	})
+
+	if folds := statements.of(foldDeltas); len(folds) != 2 {
+		t.Fatalf("the loop sent %d folds, want the failed one and the next", len(folds))
+	}
+	if failed := passRecords(records, slog.LevelError, foldFailedLine); len(failed) != 1 {
+		t.Errorf("the loop logged %d failed folds, want 1", len(failed))
+	}
+	var unfolded int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from search_coverage_deltas`).Scan(&unfolded); err != nil || unfolded != 0 {
+		t.Errorf("after the next fold %d delta rows wait (%v), want the fold to have caught up", unfolded, err)
+	}
+	requireMainsAnswer(t, database, "after the fold that caught up")
+}
+
+const backoffWaitsThroughTheCapTwice = 8
+
+func requireBackoffWaits(t *testing.T, waits []time.Duration, drawn []float64) {
+	t.Helper()
+	if len(waits) < backoffWaitsThroughTheCapTwice {
+		t.Fatalf("%d waits to read, want at least %d: through the 10 minute bound twice", len(waits), backoffWaitsThroughTheCapTwice)
+	}
+	bound := 10 * time.Second
+	for k, wait := range waits {
+		if bound > 10*time.Minute {
+			t.Fatalf("wait %d: the bound passed 10 minutes", k+1)
+		}
+		if want := time.Duration(drawn[k%len(drawn)] * float64(bound)); wait != want {
+			t.Errorf("wait %d is %v, want %v of its bound %v, %v", k+1, wait, drawn[k%len(drawn)], bound, want)
+		}
+		bound = min(2*bound, 10*time.Minute)
+	}
+}
+
+func TestAFailedRecountBacksOffExponentiallyWithFullJitter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssue(t, database, "BACK", "BACK-1", "An issue the recounts count")
+	drawn := []float64{0.5, 0.25, 0.75}
+	const failures = backoffWaitsThroughTheCapTwice
+	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
+	statements := &clockedStatements{clock: fake}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold: %v", err)
+	}
+	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
+	mustExec(t, hold, `lock table search_coverage_issues in access exclusive mode`)
+	loop := newCountsLoop(fake)
+	log := &clockedLog{clock: fake, recountStarted: loop.recountStarted}
+	loop.start(t, CountsDeps{Store: traced, Logger: slog.New(log), backoffRandom: fractions(drawn...)})
+	for held := true; ; {
+		event := loop.next(t)
+		if event.recount {
+			if held {
+				storetest.WaitForLockWaiters(t, hold, 1)
+				deadline := event.at.Add(coverageRecountTimeout)
+				fake.AwaitArmedAt(t, "the recount's bound", deadline)
+				fake.Set(deadline)
+			}
+			continue
+		}
+		if held && len(log.logged(recountFailedLine)) == failures {
+			if err := hold.Rollback(ctx); err != nil {
+				t.Fatalf("end the hold: %v", err)
+			}
+			held = false
+		}
+		if len(log.logged(recountStartedLine)) == failures+2 {
+			loop.armed(t, event.at)
+			loop.stop(t)
+			break
+		}
+		loop.release(t, event.at)
+	}
+
+	started, failed := log.logged(recountStartedLine), log.logged(recountFailedLine)
+	if len(started) != failures+2 || len(failed) != failures || len(log.logged(recountedLine)) < 1 {
+		t.Fatalf("the loop started %d recounts, %d of them failed and %d ended, want %d of which the first %d failed",
+			len(started), len(failed), len(log.logged(recountedLine)), failures+2, failures)
+	}
+	var waits []time.Duration
+	for k := range failures {
+		if failed[k].level != slog.LevelError {
+			t.Errorf("failure %d is logged at %v, want ERROR", k+1, failed[k].level)
+		}
+		if ended := failed[k].at.Sub(started[k].at); ended != coverageRecountTimeout {
+			t.Errorf("failure %d ended %v after its recount started, want at its bound, %v", k+1, ended, coverageRecountTimeout)
+		}
+		waits = append(waits, started[k+1].at.Sub(failed[k].at))
+	}
+	requireBackoffWaits(t, waits, drawn)
+	if interval, jitter := recountSchedule(coverageRecountTimeout); jitter != 0 || started[failures+1].at.Sub(started[failures].at) != interval {
+		t.Errorf("the recount after the one that ended started %v after it, want its interval, %v (jitter %v)",
+			started[failures+1].at.Sub(started[failures].at), interval, jitter)
+	}
+	if folds := statements.of(foldDeltas); len(folds) == 0 {
+		t.Error("the loop folded nothing while the recount backed off")
+	}
+}

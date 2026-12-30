@@ -1,0 +1,8 @@
+["TestAMigrationCommittingDuringAReadIsReadWholeOrNotAtAll"]	300
+["TestANewerSchemaStoreInstallsAtTheBuiltVersion"]	300
+["TestANewerSupertagThatIsNoBlockTypeKeepsTheDecodeStrict"]	300
+["TestEveryStoreNameStaysOffTheBaseAttributes"]	300
+["TestEverySupertagHasATypedStruct"]	300
+["TestNoAttributeNodeStoresItsValuesUnderABaseAttribute"]	300
+["TestStoreTypesInReadsAStoreANewerBuildMigrated"]	300
+["TestTheInstalledSchemaIsOneAtomicValue"]	300

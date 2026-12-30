@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    `agentloop.Call` limits the tools a model may call from a message on without changing the request's `tools` array, so the provider's prompt cache holds: `CallRequest.ToolChanges` lists each limit, and `Model.ToolChanges` says whether the model takes Anthropic's mid-conversation tool changes (a system message of `tool_removal` and `tool_addition` blocks under the `inline-tools-2026-09-15` beta) or OpenAI's allowed tools. A model with neither takes a limit of no tool or one tool as its tool choice, and any other limit is `agentloop.ErrToolChangeUnsupported` before any request. A forced choice of one tool on a model that refuses forced tool use (Claude Opus 5.5 among them) is now sent with every tool and the others withdrawn, where it used to offer that tool alone.
+time: 2026-12-20T20:31:12Z
+custom:
+    Issue: INFRA-9156

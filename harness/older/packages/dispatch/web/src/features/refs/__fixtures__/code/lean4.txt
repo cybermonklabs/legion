@@ -1,0 +1,44 @@
+-- Double a natural number.
+def twice1 (x : Nat) : Nat := x + x
+theorem twice1_zero : twice1 0 = 0 := by
+  rfl
+#check (fun x : Nat => twice1 x)
+#eval twice1 1
+example (x : Nat) : x + 0 = x := by
+  simp
+
+-- Double a natural number.
+def twice2 (x : Nat) : Nat := x + x
+theorem twice2_zero : twice2 0 = 0 := by
+  rfl
+#check (fun x : Nat => twice2 x)
+#eval twice2 2
+example (x : Nat) : x + 0 = x := by
+  simp
+
+-- Double a natural number.
+def twice3 (x : Nat) : Nat := x + x
+theorem twice3_zero : twice3 0 = 0 := by
+  rfl
+#check (fun x : Nat => twice3 x)
+#eval twice3 3
+example (x : Nat) : x + 0 = x := by
+  simp
+
+-- Double a natural number.
+def twice4 (x : Nat) : Nat := x + x
+theorem twice4_zero : twice4 0 = 0 := by
+  rfl
+#check (fun x : Nat => twice4 x)
+#eval twice4 4
+example (x : Nat) : x + 0 = x := by
+  simp
+
+-- Double a natural number.
+def twice5 (x : Nat) : Nat := x + x
+theorem twice5_zero : twice5 0 = 0 := by
+  rfl
+#check (fun x : Nat => twice5 x)
+#eval twice5 5
+example (x : Nat) : x + 0 = x := by
+  simp

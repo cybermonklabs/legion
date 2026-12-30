@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `projects.<KEY>.review_on_github` selects what the reviewer submits on GitHub.
+  `approve`, the default, submits an approval or a request for changes.
+  `comment` submits a comment, and the merger asks the reviewer for no approval.
+  In both modes the reviewer reports a pass or fail for the reviewed revision to Dispatch.
+time: 2026-12-16T09:09:23Z
+custom:
+    Issue: INFRA-4192

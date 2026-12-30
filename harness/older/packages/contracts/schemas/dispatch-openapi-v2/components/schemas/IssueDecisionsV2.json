@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "document": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/Decision"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "open_questions": {
+      "items": {
+        "$ref": "#/components/schemas/AskV2"
+      },
+      "type": "array"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset",
+    "document"
+  ],
+  "type": "object"
+}

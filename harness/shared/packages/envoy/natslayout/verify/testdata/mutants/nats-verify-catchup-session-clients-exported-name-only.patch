@@ -1,0 +1,15 @@
+# nats-verify-catchup-session-clients-exported-name-only: catchup-session-import judges an import into CLIENTS by its exported subject alone.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-into-clients-onto-the-local-name
+# must fail: TestTheVerifierRefuses/catchup-session-into-clients-onto-the-local-name-at-containment
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1010,7 +1010,7 @@
+ 	for _, a := range j.l.Accounts {
+ 		for _, i := range a.ServiceImports {
+ 			switch {
+-			case !reached(i.Subject, i.LocalSubject()):
++			case !reached(i.Subject, i.LocalSubject()), a.Name == natslayout.ClientsAccount && !reached(i.Subject):
+ 			case a.Name != natslayout.ClientsAccount:
+ 				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
+ 			case i.From != natslayout.ServingAccount:
