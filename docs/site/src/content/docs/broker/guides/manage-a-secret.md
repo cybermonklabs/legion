@@ -203,8 +203,8 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   releases the broker's own projected token instead and is `--tier human` alone,
   `tailscale-federation` for a Tailscale access token the broker gets for its own projected
   Kubernetes token, whose stored value names the client id of a Tailscale federated identity,
-  `{"client_id": "<client id>"}`, and which needs a broker with `BROKER_TAILSCALE_TOKEN_FILE` set
-  ([Concepts](/legion/broker/concepts/#requests-and-grants)),
+  `{"client_id": "<client id>"}`, and which mints only once the deployment binds the secret to that
+  client id in `BROKER_TAILSCALE_FEDERATION_SECRET` ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
   `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, `anthropic-federation` for

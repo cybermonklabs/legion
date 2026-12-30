@@ -41,8 +41,11 @@ The secrets broker gives a Tailscale access token for a secret of the type `tail
 - The stored value is `{"client_id": "<client id>"}`, the client id of a Tailscale federated
   identity. It holds no credential.
 - `BROKER_TAILSCALE_TOKEN_FILE` names the projected Kubernetes token of the broker's pod. For each
-  release the broker reads that file and trades the token at Tailscale. While the setting is unset,
-  the broker refuses each such release.
+  release the broker reads that file and trades the token at Tailscale once, with no second attempt.
+- `BROKER_TAILSCALE_FEDERATION_SECRET` binds the one stored secret of the type to the one client id
+  it may name. The broker compares both before it reads the file, so another secret with the same
+  client id mints nothing. The two settings are set together. While both are unset, the broker
+  refuses each such release.
 - The release is the bare access token. A profile whose source is such a secret, with no `proxy`,
   hands it over under the profile's own name.
 - A values answer carries two times: `expires_at` is the end of the grant, and `value_expires_at`

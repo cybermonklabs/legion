@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,7 +18,11 @@ import (
 // https://tailscale.com/docs/features/workload-identity-federation#token-exchange-api
 const tailscaleTokenURL = "https://api.tailscale.com/api/v2/oauth/token-exchange"
 
+// TailscaleBinding is the one stored secret that may name a client ID, and that ID.
+type TailscaleBinding struct{ Secret, ClientID string }
+
 type TailscaleFederation struct {
+	Binding   TailscaleBinding
 	TokenFile string
 	TokenURL  string
 	HTTP      *http.Client
@@ -46,8 +51,8 @@ func (m TailscaleFederation) Mint(ctx context.Context, req MintRequest) (Minted,
 		now = m.Now
 	}
 	asked := now()
-	// Each mint until the file is rotated presents this same token, so a second attempt may too.
-	payload, err := mintCall(m.Retry.start(req.Type), redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Tailscale", http.StatusOK, mintResponseLimit, true, nil)
+	// Tailscale does not document whether it takes one projected token twice.
+	payload, err := mintCall(m.Retry.startOnce(req.Type), redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Tailscale", http.StatusOK, mintResponseLimit, false, nil)
 	if err != nil {
 		return Minted{}, err
 	}
@@ -61,8 +66,17 @@ func (m TailscaleFederation) Mint(ctx context.Context, req MintRequest) (Minted,
 	if answer.AccessToken == "" {
 		return Minted{}, fmt.Errorf("%w: Tailscale answered no access token", ErrMintUpstream)
 	}
+	if strings.TrimSpace(answer.AccessToken) != answer.AccessToken {
+		return Minted{}, fmt.Errorf("%w: Tailscale answered an access token with white space around it", ErrMintUpstream)
+	}
+	if strings.Contains(answer.AccessToken, token) {
+		return Minted{}, fmt.Errorf("%w: Tailscale answered the broker's own projected token as the access token", ErrMintUpstream)
+	}
 	if answer.ExpiresIn <= 0 {
 		return Minted{}, fmt.Errorf("%w: Tailscale answered a token with no lifetime", ErrMintUpstream)
+	}
+	if answer.ExpiresIn > int64(math.MaxInt64/time.Second) {
+		return Minted{}, fmt.Errorf("%w: Tailscale answered a token with a lifetime past what the broker can count", ErrMintUpstream)
 	}
 	return Minted{Value: answer.AccessToken, Expires: asked.Add(time.Duration(answer.ExpiresIn) * time.Second)}, nil
 }
@@ -74,8 +88,17 @@ func (m TailscaleFederation) Metadata(_ context.Context, req MintRequest) (Metad
 
 func (m TailscaleFederation) identity(req MintRequest) (TailscaleFederationValue, error) {
 	if m.TokenFile == "" {
-		return TailscaleFederationValue{}, fmt.Errorf("%w: secret %s: the broker mints a Tailscale token only while BROKER_TAILSCALE_TOKEN_FILE names its projected token", ErrMintRefused, req.named())
+		return TailscaleFederationValue{}, fmt.Errorf("%w: secret %s: the broker mints a Tailscale token only while BROKER_TAILSCALE_TOKEN_FILE and BROKER_TAILSCALE_FEDERATION_SECRET are set", ErrMintRefused, req.named())
 	}
 	parsed, err := ParseValue(typeTailscaleFederation, req.Value)
-	return parsed.TailscaleFederation, err
+	if err != nil {
+		return TailscaleFederationValue{}, err
+	}
+	if req.Source != m.Binding.Secret {
+		return TailscaleFederationValue{}, fmt.Errorf("%w: secret %s: the deployment binds no Tailscale client id to %s", ErrMintNotBound, req.named(), req.Source)
+	}
+	if parsed.TailscaleFederation.ClientID != m.Binding.ClientID {
+		return TailscaleFederationValue{}, fmt.Errorf("%w: secret %s: the deployment binds %s to the Tailscale client id %s, which its stored value does not name", ErrMintNotBound, req.named(), req.Source, m.Binding.ClientID)
+	}
+	return parsed.TailscaleFederation, nil
 }

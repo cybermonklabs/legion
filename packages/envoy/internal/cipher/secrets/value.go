@@ -324,6 +324,10 @@ var (
 // https://tailscale.com/docs/reference/key-prefixes
 const tailscaleKeyPrefix = "tskey-"
 
+func ValidTailscaleClientID(id string) bool {
+	return tailscaleClientID.MatchString(id) && !strings.HasPrefix(id, tailscaleKeyPrefix)
+}
+
 func parseTailscaleFederation(value string) (TailscaleFederationValue, error) {
 	var secret tailscaleFederationSecret
 	if json.Unmarshal([]byte(value), &secret) != nil {
@@ -332,7 +336,7 @@ func parseTailscaleFederation(value string) (TailscaleFederationValue, error) {
 	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), tailscaleFederationRule); why != "" {
 		return TailscaleFederationValue{}, fmt.Errorf("%w: Tailscale federation secret holds client_id alone, as written, and once: %s", ErrMintStoredValue, why)
 	}
-	if !tailscaleClientID.MatchString(secret.ClientID) || strings.HasPrefix(secret.ClientID, tailscaleKeyPrefix) {
+	if !ValidTailscaleClientID(secret.ClientID) {
 		return TailscaleFederationValue{}, fmt.Errorf("%w: Tailscale federation secret must name its federated identity's client id, which is no tskey- key, in client_id", ErrMintStoredValue)
 	}
 	return TailscaleFederationValue{ClientID: secret.ClientID}, nil

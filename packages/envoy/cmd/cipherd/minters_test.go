@@ -78,7 +78,10 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
 		},
 		&secrets.AnthropicFederation{},
-		secrets.TailscaleFederation{TokenFile: projected, TokenURL: tailscale.URL},
+		secrets.TailscaleFederation{
+			Binding:   secrets.TailscaleBinding{Secret: "TAILNET_READ_TOKEN", ClientID: "exampleCNTRL-exampleCNTRL"},
+			TokenFile: projected, TokenURL: tailscale.URL,
+		},
 		&secrets.SlackLogin{},
 		&secrets.UserData{
 			IAMBaseURL: iam.URL, STSURL: google.URL, HTTP: iam.Client(),
@@ -110,7 +113,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	if err != nil || minted.Value != "google-access-token" {
 		t.Fatalf("userdata minter = %q, %v; want the exchange's downscoped token", minted.Value, err)
 	}
-	minted, err = minters[policy.TypeTailscaleFederation].Mint(context.Background(), secrets.MintRequest{Value: policytest.TypeValue(policy.TypeTailscaleFederation)})
+	minted, err = minters[policy.TypeTailscaleFederation].Mint(context.Background(), secrets.MintRequest{Name: "TAILNET_READ_TOKEN", Source: "TAILNET_READ_TOKEN", Value: `{"client_id":"exampleCNTRL-exampleCNTRL"}`})
 	if err != nil || minted.Value != "tailscale-access-token" {
 		t.Fatalf("tailscale-federation minter = %q, %v; want the exchange's access token", minted.Value, err)
 	}

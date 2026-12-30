@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
@@ -352,6 +353,52 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 		_, err := Load(env(e))
 		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_KMS_APP_SECRETS ") || !strings.Contains(err.Error(), strconv.Quote(entry)) {
 			t.Errorf("Load(BROKER_KMS_APP_SECRETS with %q) = %v, want a refusal naming the setting and the entry", entry, err)
+		}
+	}
+}
+
+func TestTheTailscaleBindingIsOnePairSetWithItsTokenFile(t *testing.T) {
+	const (
+		binding, file = "BROKER_TAILSCALE_FEDERATION_SECRET", "BROKER_TAILSCALE_TOKEN_FILE"
+		secret        = "TAILNET_READ_TOKEN"
+		client        = "exampleCNTRL-exampleCNTRL"
+	)
+	load := func(pair, tokenFile string) (Config, error) {
+		e := validEnv()
+		e[binding], e[file] = pair, tokenFile
+		return Load(env(e))
+	}
+	if cfg, err := load("", ""); err != nil || cfg.TailscaleFederationSecret != (secrets.TailscaleBinding{}) || cfg.TailscaleTokenFile != "" {
+		t.Fatalf("Load with neither setting = %+v, %q, %v; want no binding, no file and no refusal", cfg.TailscaleFederationSecret, cfg.TailscaleTokenFile, err)
+	}
+	for _, name := range []string{secret, "tailnet.read"} {
+		cfg, err := load(" "+name+"="+client+"\n", "/run/tailscale/token")
+		if want := (secrets.TailscaleBinding{Secret: name, ClientID: client}); err != nil || cfg.TailscaleFederationSecret != want {
+			t.Fatalf("Load with %s = %+v, %v; want %+v", name, cfg.TailscaleFederationSecret, err, want)
+		}
+	}
+	for _, alone := range []struct{ pair, file, missing string }{
+		{secret + "=" + client, "", file},
+		{"", "/run/tailscale/token", binding},
+	} {
+		if _, err := load(alone.pair, alone.file); err == nil || !strings.Contains(err.Error(), alone.missing+" is not") {
+			t.Errorf("Load with %q and the token file %q = %v; want a refusal that names the missing %s", alone.pair, alone.file, err, alone.missing)
+		}
+	}
+	const key = "tskey-client-" + "canary"
+	for _, pair := range []string{
+		secret,
+		"=" + client,
+		secret + "=",
+		"agent-secrets-tailnet-read-token=" + client,
+		secret + "=" + client + " OTHER_TOKEN=" + client,
+		secret + "=" + client + "," + client,
+		secret + "=" + key,
+		key,
+	} {
+		_, err := load(pair, "/run/tailscale/token")
+		if err == nil || !strings.HasPrefix(err.Error(), binding+" ") || strings.Contains(err.Error(), key) {
+			t.Errorf("Load with %q = %v; want a refusal that names the setting and quotes no key", pair, err)
 		}
 	}
 }

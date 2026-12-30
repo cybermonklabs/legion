@@ -504,8 +504,10 @@ type grantValuesResponse struct {
 	// Each granted name's value, read fresh from the secret store.
 	Values map[string]string `json:"values"`
 	// For each name in "values" whose value the broker minted, when that value stops working,
-	// where the broker knows it. It is not the grant's "expires_at": a value read before the
-	// grant ends works until its own time here. Absent when no value has one.
+	// where the broker knows it. For a github-installations secret it is when the broker stops
+	// serving the stored token, 20 minutes before that token ends. It is not the grant's
+	// "expires_at": a value read before the grant ends works until its own time here. Absent when
+	// no value has one.
 	ValueExpiresAt map[string]time.Time `json:"value_expires_at,omitempty"`
 	// For each GitHub profile whose permissions this release cut to what an installation holds,
 	// by profile name and then account, every entry the cut left out: "<permission>" for a

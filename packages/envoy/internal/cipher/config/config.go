@@ -659,8 +659,22 @@ type Config struct {
 	// mint, so a rotated token is used without a restart, and not at boot. Unset (the default),
 	// every such mint is refused; an unreadable file, or one that holds no JSON Web Token, refuses
 	// that mint. Give the projection the audience of the federated identity the secret names, by
-	// default api.tailscale.com/<client id>: Tailscale refuses a token of any other audience.
+	// default api.tailscale.com/<client id>: Tailscale refuses a token of any other audience. Set it
+	// with BROKER_TAILSCALE_FEDERATION_SECRET or not at all: the start is refused with one alone.
 	TailscaleTokenFile string
+	// BROKER_TAILSCALE_FEDERATION_SECRET: the one tailscale-federation agent secret the broker mints
+	// for and the one client id that secret may name, as one <SECRET NAME>=<client id> pair, such as
+	// TAILNET_READ_TOKEN=exampleCNTRL-exampleCNTRL. The name is the stored secret's agent-secret
+	// name, uppercase or dotted, not its store id or its slug, and never a profile's: a profile of
+	// the bound secret mints under its source's binding. A client id is no secret, so a stored value
+	// alone choosing it would let whoever may create an agent secret have the broker mint that
+	// identity's token for a secret of their own. A mint happens only where this pair and the stored
+	// value agree; any other is refused with secrets.ErrMintNotBound, logged class=binding, before
+	// the broker reads the token file or asks Tailscale. The pair is one because the projected token
+	// has the audience of one identity. A pair whose secret the store does not hold refuses nothing
+	// at the start. Unset (the default), every such mint is refused. Set it with
+	// BROKER_TAILSCALE_TOKEN_FILE or not at all: the start is refused with one alone.
+	TailscaleFederationSecret secrets.TailscaleBinding
 	// BROKER_AZURE_ISSUER: the issuer of the cluster's ServiceAccount tokens, for example
 	// https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher.
 	// An azure-login secret other than the one BROKER_AZURE_LOGIN_SECRET names, or a profile of
@@ -1952,6 +1966,23 @@ func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 		bindings[name] = version
 	}
 	return bindings, nil
+}
+
+func parseTailscaleFederationSecret(setting, value string) (secrets.TailscaleBinding, error) {
+	if value == "" {
+		return secrets.TailscaleBinding{}, nil
+	}
+	name, clientID, ok := strings.Cut(value, "=")
+	if !ok {
+		return secrets.TailscaleBinding{}, fmt.Errorf("%s must be one <SECRET NAME>=<client id> pair, such as TAILNET_READ_TOKEN=exampleCNTRL-exampleCNTRL", setting)
+	}
+	if _, err := policy.NameToSlug(name); err != nil {
+		return secrets.TailscaleBinding{}, fmt.Errorf("%s names the secret %q, which is %w: write the stored secret's name as a session would ask for it, such as TAILNET_READ_TOKEN, not its store id or its slug", setting, name, err)
+	}
+	if !secrets.ValidTailscaleClientID(clientID) {
+		return secrets.TailscaleBinding{}, fmt.Errorf("%s must bind %s to the client id of one Tailscale federated identity, letters, digits and '-', and no tskey- key", setting, name)
+	}
+	return secrets.TailscaleBinding{Secret: name, ClientID: clientID}, nil
 }
 
 func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) error {
@@ -3322,6 +3353,15 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
+	}
+	if cfg.TailscaleFederationSecret, err = parseTailscaleFederationSecret("BROKER_TAILSCALE_FEDERATION_SECRET", strings.TrimSpace(getenv("BROKER_TAILSCALE_FEDERATION_SECRET"))); err != nil {
+		return Config{}, err
+	}
+	switch bound := cfg.TailscaleFederationSecret.Secret != ""; {
+	case bound && cfg.TailscaleTokenFile == "":
+		return Config{}, errors.New("BROKER_TAILSCALE_FEDERATION_SECRET is set and BROKER_TAILSCALE_TOKEN_FILE is not: the broker trades its own projected ServiceAccount token from that file for the bound secret's Tailscale token, so set both or neither")
+	case !bound && cfg.TailscaleTokenFile != "":
+		return Config{}, errors.New("BROKER_TAILSCALE_TOKEN_FILE is set and BROKER_TAILSCALE_FEDERATION_SECRET is not: that pair names the one secret the broker trades the file's token for, so set both or neither")
 	}
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
 		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")

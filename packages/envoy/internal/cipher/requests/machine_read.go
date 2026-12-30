@@ -172,8 +172,8 @@ func (m *Machine) noteLapsedApprover(grantID, recordID, at string, granted []req
 type Release struct {
 	Values  map[string]string
 	Expires *time.Time
-	// ValueExpires is when each minted value of Values stops working, for each whose minter knows.
-	// The grant's end (Expires) revokes no value already released.
+	// ValueExpires is the end each minted value's minter gives it (secrets.Minted.Expires), for each
+	// whose minter knows. The grant's end (Expires) revokes no value already released.
 	ValueExpires  map[string]time.Time
 	Airlock       *AirlockRelease                // nil when no granted name is behind the airlock
 	GitHubLeftOut map[string]map[string][]string // nil when no cut left anything out

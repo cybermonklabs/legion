@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 
 const (
 	tailnetName     = "TAILNET_READ"
+	tailnetSource   = "TAILNET_READ_TOKEN"
 	tailnetClient   = "exampleCNTRL-exampleCNTRL"
 	tailnetValue    = `{"client_id": "` + tailnetClient + `"}`
 	tailnetLifetime = 3600
@@ -51,12 +53,12 @@ func newTailnetExchange(t *testing.T, tokens map[string]string) *tailnetExchange
 	return e
 }
 
-func TestTheTailscaleMinterTakesItsFileAndExchangeFromTheSettings(t *testing.T) {
+func TestTheTailscaleMinterTakesItsBindingFileAndExchangeFromTheSettings(t *testing.T) {
 	t.Parallel()
 	projected := secretstest.UnsignedJWT([]byte(`{}`))
 	exchange := newTailnetExchange(t, map[string]string{projected: "tskey-api-" + "minted"})
 	secretFile := signInClientSecretFile(t)
-	mint := func(file string) (secrets.Minted, error) {
+	mint := func(file, binding, source string) (secrets.Minted, error) {
 		t.Helper()
 		cfg, err := config.Load(func(name string) string {
 			return map[string]string{
@@ -70,6 +72,7 @@ func TestTheTailscaleMinterTakesItsFileAndExchangeFromTheSettings(t *testing.T) 
 				"BROKER_SIGNIN_CLIENT_SECRET_FILE":        secretFile,
 				"BROKER_SIGNIN_DOMAIN":                    ciphertest.SignInDomain,
 				"BROKER_TAILSCALE_TOKEN_FILE":             file,
+				"BROKER_TAILSCALE_FEDERATION_SECRET":      binding,
 				"BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL": exchange.URL,
 			}[name]
 		})
@@ -78,14 +81,18 @@ func TestTheTailscaleMinterTakesItsFileAndExchangeFromTheSettings(t *testing.T) 
 		}
 		m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		return m.Minters[policy.TypeTailscaleFederation].Mint(t.Context(), secrets.MintRequest{
-			Name: tailnetName, Source: tailnetName, Type: policy.TypeTailscaleFederation, Value: tailnetValue,
+			Name: tailnetName, Source: source, Type: policy.TypeTailscaleFederation, Value: tailnetValue,
 		})
 	}
-	if minted, err := mint(writeTempFile(t, "token", []byte(projected))); err != nil || minted.Value != "tskey-api-"+"minted" {
+	file, binding := writeTempFile(t, "token", []byte(projected)), tailnetSource+"="+tailnetClient
+	if minted, err := mint(file, binding, tailnetSource); err != nil || minted.Value != "tskey-api-"+"minted" {
 		t.Fatalf("the minter answered a value of %d bytes, %v; want the exchange's token", len(minted.Value), err)
 	}
-	if minted, err := mint(""); err == nil || minted.Value != "" || !strings.Contains(err.Error(), "BROKER_TAILSCALE_TOKEN_FILE") {
-		t.Fatalf("with no token file the minter answered a value of %d bytes, %v; want a refusal that names the setting", len(minted.Value), err)
+	if minted, err := mint(file, binding, "OTHER_TAILNET_TOKEN"); !errors.Is(err, secrets.ErrMintNotBound) || minted.Value != "" {
+		t.Fatalf("for a secret the setting does not name the minter answered a value of %d bytes, %v; want ErrMintNotBound", len(minted.Value), err)
+	}
+	if minted, err := mint("", "", tailnetSource); err == nil || minted.Value != "" || !strings.Contains(err.Error(), "BROKER_TAILSCALE_TOKEN_FILE") {
+		t.Fatalf("with neither setting the minter answered a value of %d bytes, %v; want a refusal that names the setting", len(minted.Value), err)
 	}
 }
 
@@ -124,7 +131,7 @@ func startTailnetBroker(t *testing.T, settings ...string) tailnetBroker {
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
-		"BROKER_PROFILES_FILE=" + profilesFile(t, `{"profiles": [{"name": "`+tailnetName+`", "source": "TAILNET_READ_TOKEN"}]}`),
+		"BROKER_PROFILES_FILE=" + profilesFile(t, `{"profiles": [{"name": "`+tailnetName+`", "source": "`+tailnetSource+`"}]}`),
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudience,
 		"BROKER_SERVICE_LOGINS=" + service + "=" + login + " " + otherService + "=" + otherLogin,
@@ -170,7 +177,7 @@ func TestTheBrokerTradesItsProjectedTokenForATailscaleToken(t *testing.T) {
 	tokens := map[string]string{first: "tskey-api-" + "for-the-first", second: "tskey-api-" + "for-the-second"}
 	exchange := newTailnetExchange(t, tokens)
 	tokenFile := writeTempFile(t, "token", []byte(first))
-	broker := startTailnetBroker(t, "BROKER_TAILSCALE_TOKEN_FILE="+tokenFile, "BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL="+exchange.URL)
+	broker := startTailnetBroker(t, "BROKER_TAILSCALE_TOKEN_FILE="+tokenFile, "BROKER_TAILSCALE_FEDERATION_SECRET="+tailnetSource+"="+tailnetClient, "BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL="+exchange.URL)
 
 	if refused := broker.Ask(broker.unlisted, tailnetName); refused.State != "denied" || refused.GrantID != nil {
 		t.Fatalf("the unlisted service's request = %+v, want denied", refused)

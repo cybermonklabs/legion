@@ -1980,12 +1980,17 @@ The broker evaluates every name
   [Tailscale federated identity](https://tailscale.com/docs/features/workload-identity-federation),
   `{"client_id": "<client id>"}`, and holds nothing else: a value with another field, and a client
   id that is a Tailscale key (`tskey-…`), is refused. For each release the broker reads its own
-  projected Kubernetes token from the file `BROKER_TAILSCALE_TOKEN_FILE` names, trades it at
-  Tailscale's `POST /api/v2/oauth/token-exchange`, and returns the bare access token. The federated
+  projected Kubernetes token from the file `BROKER_TAILSCALE_TOKEN_FILE` names, trades it once at
+  Tailscale's `POST /api/v2/oauth/token-exchange`, and returns the bare access token. The deployment
+  chooses the client id, not the value: `BROKER_TAILSCALE_FEDERATION_SECRET` binds the one secret of
+  the type to it by the secret's name, and any other secret, or another client id in the bound one,
+  mints nothing. The federated
   identity at Tailscale decides which tokens it admits and what the access token can do. The type
   goes behind no kind, so its secret and each profile of it carry no `proxy` and no `allow`.
   The values answer names, in `value_expires_at`, when each value that the broker minted and handed
   over stops working, where the broker knows it; the member is absent when no value has such a time.
+  For a `github-installations` secret it names the time from which the broker hands the stored token
+  over no more, 20 minutes before that token ends.
   `expires_at` beside it is still the grant's end, and either can come first. `agent-secrets` writes
   one line on stderr for each: `agent-secrets: the value of NAME expires at <time>`. The broker
   reads the stored value for each release, as it reads any secret, and mints from
@@ -1997,9 +2002,9 @@ The broker evaluates every name
   hour, so a client
   keeps the release until its `expires_at`, or until the value's `value_expires_at` where that is
   earlier, rather than asking again for each use. A deleted type
-  secret stops releasing as any deleted secret does. A call to GitHub, Google or Tailscale that
+  secret stops releasing as any deleted secret does. A call to GitHub or Google that
   answers a 5xx or a rate limit, or gets no answer, is attempted up to three times within the release
-  ([the mint retry](/legion/broker/operate/#the-mint-retry)). A release GitHub, Google or
+  ([the mint retry](/legion/broker/operate/#the-mint-retry)); a Tailscale exchange is sent once. A release GitHub, Google or
   Tailscale refuses, such as a Google login that needs a new sign-in, is refused `MINT_FAILED` with
   the upstream's
   HTTP status code, Google's `invalid_rapt` or `rapt_required` subtype (any other is named

@@ -1472,7 +1472,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 			TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 			Retry:         retry,
 		},
-		secrets.TailscaleFederation{TokenFile: cfg.TailscaleTokenFile, TokenURL: cfg.AirlockTestTailscaleTokenURL, Retry: retry},
+		secrets.TailscaleFederation{Binding: cfg.TailscaleFederationSecret, TokenFile: cfg.TailscaleTokenFile, TokenURL: cfg.AirlockTestTailscaleTokenURL, Retry: retry},
 		slackLogin,
 		&secrets.UserData{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry})
 	m := &requests.Machine{

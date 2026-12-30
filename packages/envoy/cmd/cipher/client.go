@@ -419,7 +419,7 @@ func (c *client) CancelRequest(ctx context.Context, signer Signer, id string) er
 // that account does not hold, which its token leaves out: "<permission>" or
 // "<permission>:<level>"; nil when nothing was left out. Airlock is how to reach the values this
 // release did not hand over, nil when every granted name was handed over — which is every
-// release of a broker with no rules file. ValueExpiresAt is when each minted value stops working,
+// release of a broker with no rules file. ValueExpiresAt is the end the broker gives each minted value,
 // which ExpiresAt, the grant's end, does not say; nil when the broker named none.
 type GrantValues struct {
 	Values         map[string]string              `json:"values"`
