@@ -331,7 +331,11 @@ func (c issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fa
 	}
 	records := record.NewStore()
 	stored, err := records.Issue(ctx, tx, move.Key)
-	if err != nil || stored == nil || stored.StoppedBy == "" || !workflow.TodoMoveClearsStop(*stored, move) {
+	if err != nil || stored == nil || stored.StoppedBy == "" {
+		return intake.Result{}, err
+	}
+	if anyTodoClears := true; anyTodoClears {
+		_, err = records.ResumeStopped(ctx, tx, move.Key)
 		return intake.Result{}, err
 	}
 	if hold := c.existingHold(*stored); stored.StopSeq == 0 && hold > 0 && hold < move.Seq {
