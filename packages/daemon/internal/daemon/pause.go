@@ -231,14 +231,19 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		return r.endPauseStop(ctx, row, issue, held, token, store.PauseStopFailed, "the daemon supervises no claim of the role")
 	}
 	defer release()
-	if c, stoppable := claimToStop(machine); !stoppable {
+	c, stoppable := claimToStop(machine)
+	if !stoppable {
 		return r.pauseStopAnswered(ctx, row, held, c)
 	}
+	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	err = machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, Pause: held.ID})
 	switch {
 	case err == nil:
 		ended := machine.View().Claim
 		r.resumeAfterALateEnd(ctx, held.ID, ended)
+		if running {
+			r.owedStopLine(ctx, row, held, ended)
+		}
 		return r.pauseStopAnswered(ctx, row, held, ended)
 	case errors.Is(err, supervise.ErrPauseEnded):
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
@@ -249,6 +254,25 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	default:
 		return fmt.Errorf("stop claim %s for pause %d: %w", token, held.ID, err)
 	}
+}
+
+// owedStopLine logs the stop line of a running process, a booting one among them, whose end owes its claim a launch
+// at the pause's end. The claim's end transaction already ended the stop with that owed launch
+// (store.OwePauseLaunchTx), so endPauseStop finds no open stop to end and log: the line comes here, once that
+// transaction has committed. A stop that drops only a parked launch, with no process running, logs no line.
+func (r *outbox) owedStopLine(ctx context.Context, row record.OutboxRow, held store.Pause, c supervise.Claim) {
+	stopped, err := r.trees.StoppedByAPause(ctx, c.Token)
+	if err != nil {
+		r.log.Warn("outbox pause stop could not read whether the claim's end ended its stop; it logs no stop line for that end",
+			"row", row.ID, "issue", c.Issue, "claim", string(c.Token), "pause", held.ID, "error", err)
+		return
+	}
+	if stopped != held.ID {
+		return
+	}
+	r.log.Info("outbox pause stop ended its stop row", "row", row.ID, "issue", c.Issue, "claim", string(c.Token),
+		"pause", held.ID, "end", string(store.PauseStopStopped),
+		"why", "the pause ended the claim's running process and owes the claim its launch at the pause's end")
 }
 
 func (r *outbox) pauseStopEnded(row record.OutboxRow, issue string, role claim.Role, pause int64) {
