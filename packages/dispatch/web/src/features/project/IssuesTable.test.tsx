@@ -1671,7 +1671,7 @@ test("the status strip keeps each of its lines' heights while the rest of the is
       text: "",
     };
     expect(legendReserve()).toEqual(reserve);
-    expect(counts.className).toContain("truncate");
+    expect(counts.closest("p")?.className).toContain("truncate");
     expect(screen.getByText("Filters and sorts wait for every issue.").className).toContain(
       "truncate"
     );
