@@ -78,8 +78,9 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 }
 
 // MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
-// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
-// A call GitHub answered without acting on it, as for bad credentials or a rate limit, answers a
+// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, its connection was not made,
+// or the proxy says that it did not forward the call. A call GitHub answered without acting on
+// it, as for bad credentials, a missing permission or a rate limit, answers a
 // *mergebot.MergeNotApplied.
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
@@ -87,7 +88,7 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
-	if notSent(err) {
+	if neverForwarded(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	return request, call.mergeFailure(err)
@@ -102,15 +103,12 @@ func proxyRefusedBeforeForwarding(err error) bool {
 
 func notSent(err error) bool {
 	var status *githubapp.StatusError
-	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
-		return true
-	}
-	var tunnel *brokertokens.TunnelRefused
-	if errors.As(err, &tunnel) {
-		return true
-	}
+	return errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired || neverForwarded(err)
+}
+
+func neverForwarded(err error) bool {
 	var op *net.OpError
-	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
+	return proxyRefusedBeforeForwarding(err) || errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
 // StackMerge reads the request with the plain land profile: a read needs no workflows write.
@@ -212,7 +210,7 @@ func (c grantCall) mergeFailure(err error) error {
 	case !errors.As(err, &status) || status.Status < http.StatusBadRequest || status.Status >= http.StatusInternalServerError ||
 		status.Status == http.StatusProxyAuthRequired:
 		return c.failure(err)
-	case status.Status == http.StatusUnauthorized || status.Status == http.StatusTooManyRequests:
+	case status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden || status.Status == http.StatusTooManyRequests:
 		return &mergebot.MergeNotApplied{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
 	}
 	return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}

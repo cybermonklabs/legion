@@ -40,6 +40,7 @@ type landing struct {
 	s      Staging
 	merged map[string]bool
 	now    time.Time
+	branch string
 }
 
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
@@ -101,6 +102,7 @@ func (l *landing) step(ctx context.Context) error {
 	if !judged || seen.evaluation.InputFingerprint == "" || seen.snapshot.DefaultBranch == "" {
 		return nil
 	}
+	l.branch = seen.snapshot.DefaultBranch
 	for range len(l.s.Members) + 1 {
 		err := l.mergeUnits(ctx, mode, seen)
 		if !errors.Is(err, errMemberLeft) {
@@ -205,7 +207,7 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	var last time.Time
 	wait := time.Duration(0)
 	for _, a := range merges {
-		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" ||
+		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" || a.FailurePlan.CallEndedAt == nil &&
 			!a.directPending() && !a.StackCall && a.Request == "" && a.FailurePlan.Reason != mergeCallNotSent && a.FailurePlan.Reason != mergeCallNotApplied {
 			continue
 		}
@@ -291,6 +293,9 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits, directTrailers)
 	if err != nil {
 		return unitOpen, "", nil, err
+	}
+	if reason == "" && l.branch != "" && pulls[0].Merged && pulls[0].Base != "" && pulls[0].Base != l.branch {
+		reason = fmt.Sprintf("#%d merged into %s, not %s", unit[0].Number, pulls[0].Base, l.branch)
 	}
 	if reason != "" {
 		switch {
@@ -794,15 +799,19 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
 	}
 	found, err := l.settle(ctx)
-	if err != nil || len(found.refused) == 0 {
+	if err != nil || found.waiting {
 		return false, "", err
 	}
-	return false, "", memberLeft(l.leaveRefused(ctx, found.refused))
+	i := slices.IndexFunc(found.refused, func(a MergeAction) bool { return a.ID == id })
+	if i < 0 {
+		return false, "", nil
+	}
+	return false, "", memberLeft(l.leaveRefused(ctx, found.refused[i:i+1]))
 }
 
 func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error {
 	for _, a := range refused {
-		i := slices.IndexFunc(a.Layers, func(layer MergeLayer) bool { return !layer.ObservedMerged && layer.Commit == "" })
+		i := refusedLayer(a.Layers)
 		if a.Staging != l.s.ID || i < 0 {
 			continue
 		}
@@ -817,6 +826,17 @@ func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error
 	return nil
 }
 
+// refusedLayer is the layer that leaves for a merge GitHub refused. Where a lower layer merged,
+// GitHub stopped at the first layer that did not; where none merged, the answer names no layer,
+// so the layer the call named leaves, and a refusal of a layer below shows on the next call.
+func refusedLayer(layers []MergeLayer) int {
+	merged := func(layer MergeLayer) bool { return layer.ObservedMerged || layer.Commit != "" }
+	if !slices.ContainsFunc(layers, merged) {
+		return len(layers) - 1
+	}
+	return slices.IndexFunc(layers, func(layer MergeLayer) bool { return !merged(layer) })
+}
+
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
@@ -829,6 +849,11 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	var notApplied *MergeNotApplied
 	if !errors.As(err, &refusal) && !errors.As(err, &notSent) && !errors.As(err, &notApplied) {
 		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", err)
+	}
+	if refusal == nil {
+		if markErr := l.store.MarkStackCall(ctx, id, false); markErr != nil {
+			return false, "", markErr
+		}
 	}
 	merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if readErr != nil {
@@ -849,10 +874,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	case state == unitStopped:
 		return false, "", nil
 	}
-	if notSent != nil || notApplied != nil {
-		if markErr := l.store.MarkStackCall(ctx, id, false); markErr != nil {
-			return false, "", markErr
-		}
+	if refusal == nil {
 		reason, detail := mergeCallNotSent, ""
 		if notSent != nil {
 			detail = notSent.Reason
@@ -869,10 +891,16 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
 		return false, "", revokeErr
 	}
+	if merges, readErr = l.store.Merges(ctx, l.s.Repo, l.s.ID); readErr != nil {
+		return false, "", readErr
+	}
+	if err := l.leaveRefused(ctx, slices.DeleteFunc(merges, func(a MergeAction) bool { return a.ID != id })); err != nil {
+		return false, "", err
+	}
 	if state == unitPartial {
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack of #%d merged only in part, up to %s; its other layers go back for another test", unit[len(unit)-1].Number, commit))
 	}
-	return false, "", memberLeft(l.leave(ctx, unit[0], unit[0].Head, LeftRefused, refusal.Reason, nil))
+	return false, "", errMemberLeft
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {

@@ -761,9 +761,11 @@ first staging is therefore built at land's N.
 ### A merge found done
 
 Before it merges a unit, the bot reads whether the unit's pull requests merged already. A unit
-counts as the bot's own merge when every layer merged at its tested head and each squash commit
-has one parent: for the first layer any commit, since `main` may have moved under the merge, and
-for each later layer the commit of the layer below. This covers a merge whose answer the bot lost, and a merge GitHub's
+counts as the bot's own merge when every layer merged at its tested head into the default branch
+and each squash commit has one parent: for the first layer any commit, since `main` may have moved
+under the merge, and for each later layer the commit of the layer below. A pull request that GitHub
+shows merged into another branch is no merge of the bot's: its row records the refusal and the
+landing stops. This covers a merge whose answer the bot lost, and a merge GitHub's
 auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
 request that is merged already, and the bot then applies the same rule. The journal confirms the
 unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
@@ -785,16 +787,20 @@ The landing then stops after the departure, and the lower layer stays merged.
 
 A member leaves the landing, with the stack layers above it, when its head, state or base changed,
 when it is read not ready, when it no longer merges cleanly into `main`, and when GitHub refuses
-its merge for a reason of its own (a 4xx answer that is not a 401, a 429, a rate limit or the
-airlock proxy's 407) or fails its stack merge: that departure is `refused`, with GitHub's reason as its
-test, and keeps no head out
-of a later group. The bot sets `merge-bot` back to failure on each such head where it posted
-success, and the other members merge on the default branch as it is then. The staging ends as
-landed once every member merged or left, and each departure gets its one comment.
+its merge for a reason of its own (a 4xx answer that is not a 401, a 403, a 429, a rate limit or
+the airlock proxy's 407) or fails its stack merge: that departure is `refused`, with GitHub's reason
+as its test, and keeps no head out of a later group. GitHub's answer to a stack call names no
+layer. Where no layer merged, the layer that the call named, the top, leaves; the layers below it
+are called again, so a refusal that belongs to a lower layer shows on that call, and that layer
+leaves with the layers above it. Where lower layers merged, GitHub stopped at the first layer that
+did not, and that layer leaves with the layers above it. The bot sets `merge-bot` back to failure
+on each such head where it posted success, and the other members merge on the default branch as
+it is then. The staging ends as landed once every member merged or left, and each departure gets
+its one comment.
 
 On a GitHub fault, a call whose answer was lost, a call GitHub answered without acting on it (a
-401, a 429 or a rate limit), or a call that never reached GitHub, such as one the airlock proxy
-refused, the bot first reads whether the merge happened
+401, a 403, a 429 or a rate limit), or a call that never reached GitHub, such as one the airlock
+proxy refused before it forwarded the call, the bot first reads whether the merge happened
 and starts no other merge until it knows. A unit that did not merge is called again after a wait:
 15 seconds after the first such call, then twice as long after each later one, up to 16 minutes.
 The bot measures each wait from the database time at which the failed call returned, which its
@@ -802,9 +808,10 @@ journal stores, against the database clock of the step, and sets no timer. A cal
 reached GitHub posts no detail of the proxy on the head; the bot logs it.
 
 A stack that merged only in part, a squash with wrong trailers and a stack merge in doubt still
-stop the landing. The bot records the reason, waits while GitHub still runs a stack merge of the
-landing, sets `merge-bot` back to failure on each head where it posted success and that did not
-merge, and discards the staging. Members that merged stay merged.
+stop the landing. Where GitHub refused the rest of a stack that merged in part, the first unmerged
+layer first leaves as `refused`, with the layers above it. The bot records the reason, waits while
+GitHub still runs a stack merge of the landing, sets `merge-bot` back to failure on each head where
+it posted success and that did not merge, and discards the staging. Members that merged stay merged.
 Each failure names why the pull request did not merge, and says that it waits to be tested again
 in a later group, before which no success stands on its head.
 
@@ -815,7 +822,8 @@ way before it posts the failure, those heads count as merged.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any
-merge it finds against the tested head and the recorded parent.
+merge it finds against the tested head and the default branch, as [a merge found
+done](#a-merge-found-done) says.
 
 If the bot cannot read a stack merge result because it has no recorded request, it reads the
 layers and their commits. If the whole unit merged at its tested heads on the recorded commit

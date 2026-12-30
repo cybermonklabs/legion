@@ -31,7 +31,7 @@ type MergeNotSent struct{ Reason string }
 func (e *MergeNotSent) Error() string { return "the merge call did not reach GitHub: " + e.Reason }
 
 // MergeNotApplied means GitHub answered the merge call without acting on it, as for bad
-// credentials or a rate limit.
+// credentials, a missing permission or a rate limit.
 type MergeNotApplied struct{ Reason string }
 
 func (e *MergeNotApplied) Error() string { return "GitHub did not act on the merge call: " + e.Reason }
