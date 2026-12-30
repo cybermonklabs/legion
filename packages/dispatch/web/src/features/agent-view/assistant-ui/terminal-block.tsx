@@ -56,7 +56,7 @@ const findCsiEnd = (line: string, start: number) => {
 
 const findStringEnd = (line: string, start: number, bell: boolean) => {
   for (let index = start; index < line.length; index += 1) {
-    if (bell && line[index] === "\u0007") return index + 1;
+    if (line[index] === "\u009c" || (bell && line[index] === "\u0007")) return index + 1;
     if (line[index] === "\u001b" && line[index + 1] === "\\") {
       return index + 2;
     }

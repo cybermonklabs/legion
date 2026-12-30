@@ -200,6 +200,41 @@ test("a command's dimmed output keeps the output's ink at full strength, and its
   }
 });
 
+test("a command's output keeps the words of a terminal link and the text after it, whichever way the link ends", async () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(6_000);
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const link = (open: string, end: string) =>
+      `${open}8;;https://example.org${end}report${open}8;;${end} after`;
+    draw([
+      callFrame(1, [BASH]),
+      resultFrame(2, {
+        endedAt: 3_000,
+        isError: false,
+        output: [
+          link("\u001b]", "\u0007"),
+          link("\u001b]", "\u001b\\"),
+          link("\u001b]", "\u009c"),
+          link("\u009d", "\u009c"),
+        ].join("\n"),
+        status: "completed",
+        toolCallId: "bash-1",
+      }),
+    ]);
+    const row = screen.getByTestId("agent-tool-call");
+    await user.click(within(row).getByTestId("agent-tool-header"));
+    expect(within(row).getByTestId("agent-terminal-output").textContent?.split("\n")).toEqual([
+      "report after",
+      "report after",
+      "report after",
+      "report after",
+    ]);
+  } finally {
+    realClock();
+  }
+});
+
 const EDIT: CallPart = {
   argsText: JSON.stringify({ input: `*** Update File: src/parser.ts ${RAW_ONLY}` }),
   kind: "edit",
