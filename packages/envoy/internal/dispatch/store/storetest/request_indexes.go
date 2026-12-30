@@ -277,7 +277,9 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	began := time.Now()
 	report, err := judgeProcessStatements(statements, bound)
 	if err == nil && report.tooOld {
-		fmt.Fprintf(w, "storetest: the request index check judges none of the %d statements sent as %s: PostgreSQL %s is older than 18.7 and keeps index searches that production loses\n",
+		fmt.Fprintf(w, "storetest: the request index check judges none of the %d statements sent as %s: PostgreSQL %s is older than 18.7, "+
+			"the first that drops an index condition which applies a leaky function to a value of an outer query under a policy (CVE-2026-116327); "+
+			"an older server keeps the condition, so it keeps index searches that production loses and hides the loss\n",
 			len(statements), store.RequestRole, report.server)
 		return true
 	}
