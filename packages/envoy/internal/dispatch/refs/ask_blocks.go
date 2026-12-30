@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -131,14 +132,14 @@ type AskText struct {
 }
 
 // AskIndexedText is what each of ask's own indexes reads of its text, which held - whether a
-// document block holds the ask (AskBlockHeld) - decides, so a mention has one source:
+// document block holds the ask (AskBlockHeldSQL) - decides, so a mention has one source:
 //
 //   - An ask no block holds - `dispatch ask`, POST /api/v1/issues/{key}/asks - is read whole:
 //     its refs rows are the references of its question, and its part pairs (ask_block_refs) the
 //     references of each part's own text.
 //   - An ask a document block holds indexes its answer alone. The document's version scan and
 //     its block index own the question and the options, which the block writes: an edit of such
-//     an ask writes its text into the document (api's writeAskEdit through docs.SetAskBlockText),
+//     an ask writes its text into the document (docs.SetAskBlockText),
 //     so the ask's row is a copy of the block. So its refs rows are nothing, and of its parts only
 //     the answer pairs links, from the answer's own written words (model.AskAnswer.Text): the
 //     labels an answer selects are option labels, which the block's option lines already hold.
@@ -152,12 +153,10 @@ type AskText struct {
 // references the ask's row holds, and nothing else.
 //
 // Every writer of an ask's edges reads its text through this, and each one answers held where it
-// has the ask: a writer that read the ask from the database asks the block index (AskBlockHeld),
+// has the ask: a writer that read the ask from the database asks the block index (AskBlockHeldSQL),
 // and one that holds the document's tree with the block in it - settlement, whose version index
 // may write that block after it - takes the ask's own block_id, since the tree is what the index
-// will record. The writers are the document service's (planAskReferences,
-// planEditedAskReferences, planAskQuestionAfterParts and the part index under them), the routes'
-// (api's queueNewAskReferences and writeAskEdit), the drain's repair of an owed ask
+// will record. The writers are asks' own functions (asks' planParts), the drain's repair of an owed ask
 // (planAskIfOwed), and, in SQL, the rebuild's read of an ask's text (sourceRead).
 func AskIndexedText(ask model.Ask, held bool) AskText {
 	indexed := AskText{Question: ask.Question, block: held}
@@ -170,23 +169,11 @@ func AskIndexedText(ask model.Ask, held bool) AskText {
 	return indexed
 }
 
-// AskBlockType is the type a document's block index records an ask block under
-// (document_blocks.type), the one kind of block that holds an ask's question.
-const AskBlockType = "ask"
-
-// AskBlockHeldSQL is AskBlockHeld in SQL over the asks row aliased alias: it names a block its
-// document's block index holds as an ask block (AskBlockType). A writer that already reads the
-// ask's row selects it as a column of that read, so the answer costs no statement of its own.
-func AskBlockHeldSQL(alias string) string {
-	return alias + `.block_id is not null and exists (
-		select 1 from document_blocks held
-		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
-		  and held.type = '` + AskBlockType + `')`
-}
-
-// AskBlockHeld reports whether a document block holds ask, for a writer of the ask's own edges
-// that read the ask from the database: it names a block (model.Ask.BlockID) that its document's
-// block index still holds as an ask block.
+// AskBlockHeldSQL answers, over the asks row aliased alias, whether a document block holds the
+// ask, for a writer of the ask's own edges: the row names a block that its document's block index
+// holds under a type that waits on a person (pmdoc.WaitingTypes). A writer that reads the ask's row
+// selects it as a column of that read, and builds the statement for each read: the types are those
+// of the block schema in use at the call.
 //
 // Why the document's block index decides it, rather than the ask's own row. A block leaves its
 // document in several ways the row records differently or not at all: settlement retracts an open
@@ -195,23 +182,16 @@ func AskBlockHeldSQL(alias string) string {
 // document's block index (document_blocks), which the same version's index writes beside the
 // block's own edges (block_refs): so the ask reads its question exactly while no block of the
 // document indexes it, and a block that comes back takes the question back. A change of that index
-// owes each ask whose block it adds or drops a new index. The block must be an ask block
-// (AskBlockType): an id a block of another type carries holds no ask's question, and the same test
-// runs here, in SQL (AskBlockHeldSQL) and in the trigger.
+// owes each ask whose block it adds or drops a new index. The block must be of a waiting type: an
+// id that a block of another type carries holds no ask's question, and the trigger tests the same.
 //
 // It answers no reader: it tells a writer a fact of that index, not what anyone may see, so it
-// binds no visibility predicate (visibility_census_test.go's readsWithoutAViewer).
-func AskBlockHeld(ctx context.Context, q store.Queryer, ask model.Ask) (bool, error) {
-	if ask.BlockID == nil || ask.BlockArtifactID == nil {
-		return false, nil
-	}
-	held := false
-	if err := q.QueryRow(ctx, `select exists (
-		select 1 from document_blocks where artifact_id = $1::uuid and block_id = $2 and type = $3)
-	`, *ask.BlockArtifactID, *ask.BlockID, AskBlockType).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether the document of ask %s holds its block: %w", ask.ID, err)
-	}
-	return held, nil
+// binds no visibility predicate.
+func AskBlockHeldSQL(alias string) string {
+	return alias + `.block_id is not null and exists (
+		select 1 from document_blocks held
+		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
+		  and held.type = any (string_to_array('` + strings.Join(pmdoc.WaitingTypes(), ",") + `', ',')))`
 }
 
 // PartLinks is the text the links of part, one of the ask's parts (AskParts), are read from: the
@@ -264,8 +244,8 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 		if len(located) == 0 {
 			continue
 		}
-		node := []model.ArtifactBlock{{ID: ids[index], From: 0, To: len(part.Text)}}
-		pairs = append(pairs, blockPairs(node, located, nil)...)
+		node := []pmdoc.BlockOffset{{ID: ids[index], From: 0, To: len(part.Text)}}
+		pairs = append(pairs, blockPairs(everyBlock(node), located, nil)...)
 	}
 	return pairs
 }
@@ -368,11 +348,13 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 // written, the block a document holds the ask as, and whether its document's block index still
 // holds that block, which decide what each of the ask's own indexes reads of that text
 // (AskIndexedText).
-var askPartColumns = `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
-	AskBlockHeldSQL("a")
+func askPartColumns() string {
+	return `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
+		AskBlockHeldSQL("a")
+}
 
 // askRead is an ask as a plan of its parts reads it: the ask, the time its row was last written,
-// and whether its document's block index holds its block (AskBlockHeld). One value, so that
+// and whether its document's block index holds its block (AskBlockHeldSQL). One value, so that
 // "held" and "the ask is there" are never two booleans a caller can swap.
 type askRead struct {
 	ask       model.Ask
@@ -406,7 +388,7 @@ func scanAskForParts(row pgx.Row, askID string, extra ...any) (askRead, error) {
 // is gone.
 func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRead, found bool, err error) {
 	read, err = scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns+` from asks a where a.id = $1::uuid
+		select `+askPartColumns()+` from asks a where a.id = $1::uuid
 	`, askID), askID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -431,7 +413,7 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	var sum *string
 	var author []byte
 	scanned, err := scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
+		select `+askPartColumns()+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
 		from asks a left join ask_block_state s on s.ask_id = a.id
 		where a.id = $1::uuid
 	`, askID), askID, &stated, &owed, &sum, &author)

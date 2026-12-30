@@ -222,3 +222,27 @@ func TestCarryAcrossACutBlock(t *testing.T) {
 	})
 	testrepo.GoBuildVet(t, dir)
 }
+
+func TestCarryAcrossDoclessWholeBlocks(t *testing.T) {
+	t.Parallel()
+	const (
+		src = "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n\n" +
+			"var (\n\tC = 3\n\tD = 4\n)\n\nvar (\n\tE = 5\n\tF = 6\n)\n"
+		tab = "model_asks.go A\nmodel_tasks.go B\nmodel_asks.go C\nmodel_asks.go D\nmodel_tasks.go E\nmodel_tasks.go F\n"
+	)
+	dir := testrepo.Init(t, map[string]string{modelFile: src})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	documented := strings.NewReplacer("var (\n\tC", "// The ask codes.\nvar (\n\tC", "var (\n\tE", "// The task codes.\nvar (\n\tE").Replace(src)
+	testrepo.Commit(t, dir, map[string]string{modelFile: documented}, nil, "main documents the whole blocks")
+	commitMove(t, dir, tab)
+
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{modelFile: strings.Replace(src, "C = 3", "C = 30", 1)}, nil, "the branch edits an undocumented block")
+	carryClean(t, dir)
+	carried(t, dir, map[string]string{
+		modelFile: "package model\n\nvar (\n//carry:part model_asks.go\n//carry:part model_tasks.go\n)\n\n" +
+			"//carry:part model_asks.go\n\n//carry:part model_tasks.go\n",
+		"pkg/model/model_asks.go":  "package model\n\nvar (\n\tA = 1\n)\n\n// The ask codes.\nvar (\n\tC = 30\n\tD = 4\n)\n",
+		"pkg/model/model_tasks.go": "package model\n\nvar (\n\tB = 2\n)\n\n// The task codes.\nvar (\n\tE = 5\n\tF = 6\n)\n",
+	})
+}

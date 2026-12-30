@@ -98,10 +98,7 @@ async function listCrossBuild(
   return titles;
 }
 
-async function listDashboardShards(
-  total: number,
-  assignmentFile: string
-): Promise<Selection[]> {
+async function listDashboardShards(total: number, assignmentFile: string): Promise<Selection[]> {
   await list("regular dashboard shards", [`--shard=1/${total}`], {
     DISPATCH_E2E_DASHBOARD_SHARD: "1",
     DISPATCH_E2E_SHARD_ASSIGNMENT_FILE: assignmentFile,

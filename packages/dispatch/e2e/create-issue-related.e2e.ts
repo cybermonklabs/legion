@@ -48,6 +48,7 @@ async function openCreateDialog(
   await page.keyboard.press("c");
   const dialog = page.getByRole("dialog", { name: "Create issue" });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Project CORE\b/u })).toBeVisible();
   const title = dialog.getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
   return { dialog, related: dialog.getByRole("region", { name: "Related items" }), title };
