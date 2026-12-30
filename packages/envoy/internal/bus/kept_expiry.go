@@ -133,6 +133,8 @@ func ParseKeepFor(raw string) (time.Duration, bool) {
 
 const KeptExpiredSubjectPrefix = KeptTopicPrefix + "expired."
 
+// KeptExpiredSubject names the lane of the notices that a kept message of role expired, or that lane
+// of every role for role ">".
 func KeptExpiredSubject(role string) string {
 	return KeptExpiredSubjectPrefix + role
 }
