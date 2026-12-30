@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's web app draws the signs of its controls as shapes, so they show on a device whose fonts
+  have no symbol characters. Before, such a device showed an empty box or nothing in their place. The
+  signs are the grip, Open beside and Open agents of the agent workspace, Done and Agreed in the
+  Inbox, the tick of a More menu item and of a list's chosen row, the live link beside an agent, the
+  remove mark of a chosen agent, the arrow of Epic actions, the Shift key in a menu's key hint, the
+  outline handle beside a document block, the tick of a completed background job, the warning of a
+  route that cannot be reached and the mark of a handoff.
+time: 2026-12-30T02:04:11Z
+custom:
+  Issue: INFRA-6758
