@@ -1,0 +1,15 @@
+# service-end-pane-ends-with-its-registrar: the token of a pane ends with the account that registered the pane.
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/a_Google_account
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -685,7 +685,8 @@
+ 		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
+ 			return "", refused
+ 		}
+-		session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
++		_, registrar, _ := strings.Cut(claims.Principal, ":")
++		session.Origin = oauthstore.Origin{Account: registrar, Issued: 1}
+ 	case tokenTypeAccessToken:
+ 		approver, _ := subjectToken["sub"].(string)
+ 		kind, refused := p.approverKind(ctx, approver)

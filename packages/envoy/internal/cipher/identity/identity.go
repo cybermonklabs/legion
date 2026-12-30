@@ -116,6 +116,7 @@ type Subject struct {
 type Subjects interface {
 	ReadSubject(subject string) Subject
 	PodPrincipal(account string) string
+	MachinePrincipal(account string) string
 }
 
 type AccountClaims struct {
