@@ -765,7 +765,10 @@ run and ordered members. The same rule applies when the bot settles the journal 
 If only the lowest layers merged at their tested heads on that commit chain, they count as the
 bot's merges and keep their checks. The landing stops and the unmerged layers go back for another
 test. A merge at another head does not count as the bot's: that member leaves with a `not_ready`
-departure that names it, and the other members merge on.
+departure that names it, and the other members merge on. When an upper stack layer leaves after a
+lower layer merged, by such a departure or because GitHub failed the stack call after another actor
+merged the lower layer, the bot cannot count the lower squash as a merge of the unit that is left.
+The landing then stops after the departure, and the lower layer stays merged.
 
 ### Departures, retries and the `merge-bot` failure
 

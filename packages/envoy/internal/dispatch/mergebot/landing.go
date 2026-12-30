@@ -1060,6 +1060,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			a.RefusedKind, a.Refused = RefusedStackMergeFailed, failed
 		}
 		if stop := a.landingStop(); stop != "" {
+			a.Layers = layers
 			found.refused, reason = append(found.refused, a), stop
 		}
 		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)

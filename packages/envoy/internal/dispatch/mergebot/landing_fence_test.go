@@ -266,7 +266,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		t.Parallel()
 		r, g := newLandingRig(t, 2, 3)
 		r.b.Stagings = intentErrs{landingStore: r.s, asked: new(int), at: 3}
-		r.landSteps(t, g, 2)
+		r.landSteps(t, g, 1)
 		if merges := g.merges(); !slices.Contains(g.posts(), "post #2 head-2 success") || g.check("head-2") != "failure" || g.check("head-3") == "success" ||
 			!slices.Equal(merges, []string{"merge #1 head-1"}) {
 			t.Fatalf("after the step, head-2's merge-bot = %q and head-3's = %q, want no success on an unmerged head; posts=%v merges=%v",
@@ -290,7 +290,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			g.autoMerge[2] = true
 			next := sweptProcess(t, r, g)
 			r.b.Writes = answeredMerge{landingGitHub: g, stackErr: tc.err, then: windowTakesTheLease(t, r)}
-			r.landSteps(t, g, 2)
+			r.landSteps(t, g, 1)
 			if g.check("head-3") != "success" {
 				t.Fatalf("setup: the former holder took head-3's success back itself: calls=%v", g.calls)
 			}
@@ -321,11 +321,16 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			g.refuse[2] = "Pull Request is not mergeable"
 			next := sweptProcess(t, r, g)
 			r.b.Stagings = moves.store(r.s, windowTakesTheLease(t, r))
-			r.landSteps(t, g, 2)
-			next.landSteps(t, g, 1)
-			if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge #2 head-2"}) || g.check("head-2") != "failure" ||
-				!strings.Contains(failure, "GitHub refused the merge of #2") {
-				t.Fatalf("merges = %v, want no second call for #2; head-2 merge-bot = %q; landing failure = %q", merges, g.check("head-2"), failure)
+			r.landSteps(t, g, 1)
+			if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #2 head-2"}) || g.check("head-3") == "success" {
+				t.Fatalf("the process that lost the lease merged %v and left head-3 %q, want no merge after #2's refusal", merges, g.check("head-3"))
+			}
+			next.b.Now = afterTheLastSend
+			next.landSteps(t, g, 2)
+			calls := slices.DeleteFunc(g.merges(), func(m string) bool { return m != "merge #2 head-2" })
+			if d := departures(t, r, r.first(t).ID)[2]; len(calls) != 1 || g.check("head-2") != "failure" || d.reason != mergebot.LeftRefused ||
+				!strings.Contains(d.test, "Pull Request is not mergeable") || !landed(t, r) {
+				t.Fatalf("merges = %v, want one call for #2; head-2 merge-bot = %q; #2 departure %+v; staging=%+v", g.merges(), g.check("head-2"), d, r.first(t))
 			}
 		})
 		t.Run("GitHub fails a stack merge and the lease moves "+moves.when, func(t *testing.T) {
@@ -339,11 +344,16 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			g.mu.Unlock()
 			r.b.Stagings = moves.store(r.s, windowTakesTheLease(t, r))
 			r.landSteps(t, g, 1)
+			if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge-async #3 head-3"}) || g.check("head-4") == "success" {
+				t.Fatalf("the process that lost the lease merged %v and left head-4 %q, want no merge after the failed stack", merges, g.check("head-4"))
+			}
 			next.landSteps(t, g, 1)
-			if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge-async #3 head-3"}) ||
-				g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(failure, "GitHub failed the stack merge of #3") {
-				t.Fatalf("merges = %v, want no second call for the stack; merge-bot of head-2 = %q and of head-3 = %q; landing failure = %q",
-					merges, g.check("head-2"), g.check("head-3"), failure)
+			calls := slices.DeleteFunc(g.merges(), func(m string) bool { return m != "merge-async #3 head-3" })
+			d := departures(t, r, r.first(t).ID)
+			if len(calls) != 1 || g.check("head-2") != "failure" || g.check("head-3") != "failure" || d[2].reason != mergebot.LeftRefused ||
+				!strings.Contains(d[2].test, "GitHub failed the stack merge of #3") || d[3].reason != mergebot.LeftLayerBelow {
+				t.Fatalf("merges = %v, want one call for the stack; merge-bot of head-2 = %q and of head-3 = %q; departures %+v",
+					g.merges(), g.check("head-2"), g.check("head-3"), d)
 			}
 		})
 	}
@@ -389,8 +399,9 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 				t.Fatalf("setup: head-2 merge-bot = %q, want the late success: calls=%v", c, g.calls)
 			}
 			next.step(t)
-			if c := g.check("head-2"); c != "failure" {
-				t.Fatalf("head-2 did not merge, and after the holder's next pass its merge-bot = %q, want failure: calls=%v logs=%s", c, g.calls, next.logs.String())
+			late, back, merge := slices.Index(g.calls, "post #2 head-2 success"), slices.Index(g.calls, "post #2 head-2 failure"), slices.Index(g.calls, "merge #2 head-2")
+			if back < late || merge >= 0 && merge < back || landing == "ended" && (merge >= 0 || g.check("head-2") != "failure") {
+				t.Fatalf("the holder's next pass did not take the late success on head-2 back before any merge of #2: calls=%v logs=%s", g.calls, next.logs.String())
 			}
 			if !g.pulls[1].merged || slices.Contains(g.calls, "post #1 head-1 failure") || g.check("head-1") != "success" {
 				t.Fatalf("head-1 merged %t and its merge-bot = %q, want merged with its success kept: calls=%v", g.pulls[1].merged, g.check("head-1"), g.calls)

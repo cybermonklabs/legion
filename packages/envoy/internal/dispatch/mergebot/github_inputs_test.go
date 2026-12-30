@@ -180,11 +180,13 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 			}
 			run := &p.GitHubReadiness.HeadChecks.Contexts[index]
 			run.State, run.Conclusion = tc.state, tc.conclusion
-			r.readiness.Evaluation.Admissions = nil
+			r.readiness.Evaluation.Admissions = slices.DeleteFunc(r.readiness.Evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == p.Number })
 			r.step(t)
-			if len(g.merges()) != 0 || g.check(p.Head) == "success" || !named.MatchString(landingFailure(t, r)) {
-				t.Fatalf("landing on same-head %s regression: merges=%v, check=%q, failure=%q",
-					tc.check, g.merges(), g.check(p.Head), landingFailure(t, r))
+			d := departures(t, r, r.first(t).ID)[p.Number]
+			if slices.ContainsFunc(g.merges(), func(m string) bool { return strings.HasSuffix(m, " "+p.Head) }) || g.check(p.Head) == "success" ||
+				d.reason != mergebot.LeftNotReady || !named.MatchString(d.test) || len(g.merges()) != 3 || !landed(t, r) {
+				t.Fatalf("landing on same-head %s regression: merges=%v, check=%q, #%d departure=%+v, failure=%q; want #%d gone and the others merged",
+					tc.check, g.merges(), g.check(p.Head), p.Number, d, landingFailure(t, r), p.Number)
 			}
 			for _, after := range []bool{false, true} {
 				name := "before_success"
@@ -613,8 +615,9 @@ func TestLandingWaitsWhenTheIssuesCIResultFailsAtSend(t *testing.T) {
 			}
 			assertLandingWaitsAtPublisher(t, r, g, tc.after, func() { record.Head(failed) })
 			r.step(t)
-			if failure := landingFailure(t, r); len(g.merges()) != 0 || !strings.Contains(failure, string(mergebot.LeftOutIssueResultsNotPassed)) {
-				t.Fatalf("the next read did not refuse the failed result: failure=%q calls=%v", failure, g.calls)
+			if d := departures(t, r, r.first(t).ID)[1]; len(g.merges()) != 0 || d.reason != mergebot.LeftNotReady ||
+				!strings.Contains(d.test, string(mergebot.LeftOutIssueResultsNotPassed)) {
+				t.Fatalf("the next read did not take #1 out for the failed result: departure=%+v failure=%q calls=%v", d, landingFailure(t, r), g.calls)
 			}
 		})
 	}

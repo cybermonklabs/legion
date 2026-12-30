@@ -262,9 +262,10 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 		r.step(t)
 		r.step(t)
 		d := departures(t, r, r.first(t).ID)[3]
-		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || !landed(t, r) ||
+		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || landed(t, r) || landingFailure(t, r) == "" ||
 			d.reason != mergebot.LeftRefused || !strings.Contains(d.test, "Merge conflict") {
-			t.Fatalf("failures on merged heads %v; head-3 %q; #3 departure %+v; staging=%+v", got, g.check("head-3"), d, r.first(t))
+			t.Fatalf("failures on merged heads %v; head-3 %q; #3 departure %+v; failure %q; staging=%+v; want #3 refused and a stop on #2's squash that no call of the bot made",
+				got, g.check("head-3"), d, landingFailure(t, r), r.first(t))
 		}
 	})
 	t.Run("a stack call that resolves merged", func(t *testing.T) {
@@ -418,9 +419,9 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 			if change == "head" {
 				r.landSteps(t, g, 1)
 				d := departures(t, r, r.first(t).ID)[3]
-				if d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, "at another head than head-3") || !landed(t, r) ||
-					!slices.Contains(g.merges(), "merge #4 head-4") || g.check("head-2") != "success" {
-					t.Fatalf("#3 merged at another head: departure %+v, head-2 %q, merges %v, staging=%+v; want #3 gone, #2 counted and #4 merged",
+				if d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, "at another head than head-3") || landed(t, r) || !discarded(t, r) ||
+					slices.Contains(g.merges(), "merge #4 head-4") || g.check("head-2") != "success" {
+					t.Fatalf("#3 merged at another head: departure %+v, head-2 %q, merges %v, staging=%+v; want #3 gone, the stack's lower squash kept and the landing stopped",
 						d, g.check("head-2"), g.merges(), r.first(t))
 				}
 				return

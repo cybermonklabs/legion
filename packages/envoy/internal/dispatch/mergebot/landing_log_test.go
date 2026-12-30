@@ -16,7 +16,7 @@ func TestMergeBotLandingLogsEachFailureWithItsReason(t *testing.T) {
 	scanner := bufio.NewScanner(strings.NewReader(r.logs.String()))
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.Contains(line, "level=WARN") && strings.Contains(line, "staging="+staging) && strings.Contains(line, "GitHub may still run a stack merge") && strings.Contains(line, "repo="+stagingRepo) {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "staging="+staging) && strings.Contains(line, "the stack merge of #3 has no recorded request") && strings.Contains(line, "repo="+stagingRepo) {
 			lines = append(lines, line)
 		}
 	}
