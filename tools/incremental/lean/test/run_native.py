@@ -45,7 +45,11 @@ these alone, which is how they are run with an older `leanplug`: each case that 
 
 After them come an edit that is taken back, so that outputs are put back over those of the edit, two directories that
 share one store, as two checkouts of one person do, and case 46 of the engine's contract, a path that leaves the
-project: a header or a library beside the project, which another checkout has as another file.
+project: a header or a library beside the project, which another checkout has as another file. Of the two directories,
+`cc-pwd` has a C compiler, a script, that puts how long the path of its directory is into the object: there the step
+runs in the second directory with the same files too. Each native step runs under the recorder, so the script's own
+reads are in its record, and with nothing changed its steps are kept. The last case: no native step's tool listed a file
+as read that the recorder did not see it read, in any run.
 
 In cases 3, 4, 5 and 7 nothing takes a file away, so no unit may be restored there. The modules of `Fast/Deep/` and of
 `Fast/Deep/More/`, some with the `module` header, make native steps that write into a directory and the one above it while
@@ -88,6 +92,8 @@ USE = ("Use.lean", "def name : String := Fast.fastName 3\n", "def name : String 
 FLAG = ("lakefile.toml", "precompileModules = true\n", 'precompileModules = true\nmoreLeancArgs = ["-ffinite-math-only"]\n')
 # the native files that case 6 takes away, in the build directory, by the unit that makes each
 TAKEN = {"Fast.A:c.o": "ir/Fast/A.c.o.export", "Fast.B:dynlib": "lib/lean/native_Fast_B.so", "Fast:shared": "lib/libnative_Fast.so"}
+# what `leanplug` says where a step's tool listed a file as read (`-MD`, `--dependency-file`) and the record lacks it
+UNSEEN = "and the recorder did not see it read"
 # the line of `plug.rs` that the control leaves out: a module compile asks for the native code that it loads
 CONTROL_LINE = "        ran.asked.extend(loads.into_iter().map(Input::asked));\n"
 
@@ -173,6 +179,8 @@ class Builds:
         )
         # variables of one project's builds, beside those
         self.extra = {}
+        # how often `leanplug` ran, and each line where a step's tool listed a file that the recorder did not see it read
+        self.runs, self.unseen = 0, []
 
     def start(self):
         shutil.rmtree(self.work, ignore_errors=True)
@@ -204,7 +212,11 @@ class Builds:
         took = time.monotonic() - began
         if done.returncode < 0 or check and done.returncode != 0:
             sys.exit(f"{command[0]} ended with {done.returncode}: see {log}")
-        return log.read_text(), took
+        text = log.read_text()
+        if pathlib.Path(command[0]).name == "leanplug":
+            self.runs += 1
+            self.unseen += [f"{log.name}: {line}" for line in text.splitlines() if UNSEEN in line]
+        return text, took
 
     def begin(self, command, log, tree, who):
         """Starts a command there and gives the process, for a trial that kills it."""
@@ -406,7 +418,8 @@ READS = {
     ]),
     "script": ({"LEAN_CC": "@TREE@/tool/cc-flags"}, [
         ("the C compiler, a script, takes other flags from tool/flags", ["D:c.o", "X"], [], ("tool/flags", "-DNUMBER=4\n")),
-        ("nothing changed: the steps of D, and X that loads their code, run again", ["D:c.o", "X"], [], None, "script"),
+        # the recorder sees the script read tool/flags, so nothing that changed nothing runs
+        ("nothing changed: the steps of D, and X that loads their code, are kept", [], ["D:c.o", "X"], None),
     ]),
     "include": ({}, [
         ("native/other.h changes, which no compile includes", [], ["D:c.o", "D:shared", "X"],
@@ -452,6 +465,26 @@ READS = {
         ("the C compiler is put back: the object of D is made by it again", ["D:c.o", "X"], [],
          ("sh", "rm -f tool/cc.swap && cp tool/cc.orig tool/cc.new && mv tool/cc.new tool/cc && "
                 "cp tool/cc.next.orig tool/cc.next")),
+    ]),
+    # A file that no argument names and the tool's own list leaves out: the assembler takes it in (`.incbin`), a linker
+    # script names a library that the linker searches for, or a thin archive names its member. `lake build` keeps each.
+    "incbin": ({}, [
+        ("native/data.bin changes, which the assembler takes in through .incbin of native/shim.h", ["D:c.o", "X"], [],
+         ("native/data.bin", "4")),
+        ("native/data.bin is written again with the same bytes", [], ["D:c.o", "X"],
+         ("sh", SAME_BYTES.format("native/data.bin"))),
+    ]),
+    "script-search": ({}, [
+        ("libbar.a appears in native/a, where the linker looks first for -lbar of the script native/b/libfoo.so",
+         ["D:shared", "X"], [],
+         ("sh", 'sed "s/n + 3/n + 4/" native/foo.c > native/a/foo.c && cc -fPIC -c -o native/a/foo.o native/a/foo.c && '
+                'ar rcsD native/a/libbar.a native/a/foo.o')),
+    ]),
+    "thin": ({}, [
+        ("native/foo.o, a member of the thin archive native/libfoo.a, is made from other code; the archive stays the same",
+         ["D:shared", "X"], [],
+         [("native/foo.c", "n + 3", "n + 4"),
+          ("sh", "cc -fPIC -c -o native/foo.new.o native/foo.c && mv native/foo.new.o native/foo.o")]),
     ]),
 }
 
@@ -550,11 +583,34 @@ def taken_back(builds, cases, number):
     cases.say(number, "import: an edit taken back, and all as from nothing, the setup file of what came back too", holds)
     builds.drop(ours, lake, source)
     return number + 1
+# A C compiler that tells each compile of a `.c` file how long the path of the directory where it runs is: then the object
+# holds where its checkout is, and no text of that place.
+CC_PWD = """#!/bin/sh
+for arg in "$@"; do
+	case "$arg" in
+	*.c) exec cc -DNUMBER=$(pwd | wc -c) "$@" ;;
+	esac
+done
+exec cc "$@"
+"""
 # The projects of `reads/` whose native code reads a file that an argument of the library names: the change that makes
-# that file another one in the second checkout, and the units that have to run there.
+# that file another one in the second checkout (`change`), and the units that have to run there (`runs`). A project can
+# lie in another directory of `reads/` (`of`), with an edit of its lakefile (`lakefile`), have variables for its builds
+# (`env`, with `@WORK@` for the work directory) and files that lie there (`files`). Where a step's output holds where its
+# checkout is (`bound`, and `why`), the units of `runs` have to run in the second checkout with the same files too.
 CHECKOUTS = {
-    "include": ([("native/shim.h", "n + 3", "n + 4")], ["D:c.o", "X"]),
-    "link-static": ([("native/foo.c", "n + 3", "n + 4"), ("sh", "sh setup.sh")], ["D:shared", "X"]),
+    "include": {"change": [("native/shim.h", "n + 3", "n + 4")], "runs": ["D:c.o", "X"]},
+    "link-static": {"change": [("native/foo.c", "n + 3", "n + 4"), ("sh", "sh setup.sh")], "runs": ["D:shared", "X"]},
+    "cc-pwd": {"of": "script", "env": {"LEAN_CC": "@WORK@/tool-cc-pwd/cc"}, "files": {"tool-cc-pwd/cc": CC_PWD},
+               "runs": ["D:c.o", "X"], "bound": True,
+               "why": "the C compiler, a script, puts how long the path of its directory is into the object"},
+    # gcc writes the directory of the compile into the debug sections as it is, and the look at the output finds it
+    "g": {"of": "include", "lakefile": ("lakefile.toml", "moreLeancArgs = [", 'moreLeancArgs = ["-g", '),
+          "runs": ["D:c.o", "X"], "bound": True, "why": "-g puts the directory of the compile into the object"},
+    # the same, in compressed sections, where no look at the output finds it: an argument that hides it binds the step
+    "gz": {"of": "include", "lakefile": ("lakefile.toml", "moreLeancArgs = [", 'moreLeancArgs = ["-g", "-gz", '),
+           "runs": ["D:c.o", "X"], "bound": True,
+           "why": "-g -gz puts the directory of the compile into compressed sections of the object"},
 }
 
 
@@ -567,14 +623,24 @@ def checkouts(builds, cases, number, cache=False):
     With `cache`, Lake's artifact cache is on and warm: `lake build` ran in the first directory with the cache that the
     second one gets, which is where `lake build` itself hands the second directory the first one's object and library.
     Only the directory with another file is held then, the one where Lake is wrong."""
-    for project, (change, must_run) in CHECKOUTS.items():
-        for differs in (True,) if cache else (False, True):
-            builds.extra = {"LAKE_ARTIFACT_CACHE": "true", "LAKE_RESTORE_ARTIFACTS": "true"} if cache else {}
+    for project, how in CHECKOUTS.items():
+        change, must_run, bound = how.get("change"), how["runs"], how.get("bound", False)
+        if cache and bound:
+            continue
+        for differs in (True,) if cache else (False,) if bound else (False, True):
+            for name, text in how.get("files", {}).items():
+                (builds.work / name).parent.mkdir(parents=True, exist_ok=True)
+                (builds.work / name).write_text(text)
+                (builds.work / name).chmod(0o755)
+            variables = {name: value.replace("@WORK@", str(builds.work)) for name, value in how.get("env", {}).items()}
+            builds.extra = variables | ({"LAKE_ARTIFACT_CACHE": "true", "LAKE_RESTORE_ARTIFACTS": "true"} if cache else {})
             source, ours, lake = f"source-{project}", f"ours-{number}", f"lake-{number}"
             first = {who: f"first-{who}" for who in (ours, lake)}
             shutil.rmtree(builds.work / source, ignore_errors=True)
-            shutil.copytree(HERE / "reads" / project, builds.work / source, symlinks=True,
+            shutil.copytree(HERE / "reads" / how.get("of", project), builds.work / source, symlinks=True,
                             ignore=shutil.ignore_patterns(".lake"))
+            if "lakefile" in how:
+                builds.edit(how["lakefile"], source)
             if (builds.work / source / "setup.sh").exists():
                 change_trees(builds, ("once", "sh setup.sh"), [source], builds.work)
             for who in (ours, lake):
@@ -606,12 +672,24 @@ def checkouts(builds, cases, number, cache=False):
                 title = "another directory and the same store, with another file for the tool to read"
                 if cache:
                     title += ", and Lake's artifact cache on and warm"
+            elif bound:
+                runs = [unit for unit in must_run if unit not in units]
+                for unit in runs:
+                    print(f"   {unit} did not run in the second directory, though its output holds where its checkout is")
+                if len(str(builds.work / first[ours])) == len(str(builds.tree)):
+                    print("   UNKNOWN: the paths of both directories are of one length, so their objects are the same")
+                    holds = None
+                else:
+                    holds = None if same is None else same and not runs
+                title = f"another directory and the same store, with the same files, where {how['why']}: the step runs there"
             else:
                 holds = None if same is None else same and not units
                 title = "another directory and the same store, with the same files: every unit is kept or put back"
             cases.say(number, f"{project}: {title}", holds)
             number += 1
             builds.drop(ours, lake, source, *first.values())
+            for name in how.get("files", {}):
+                (builds.work / name).unlink(missing_ok=True)
     builds.extra = {}
     return number
 
@@ -648,7 +726,7 @@ BESIDE = {
     # question is of this checkout and each answers it with its own file
     "beside-isystem": {"files": {"sys/shim.h": SHIM}, "runs": C_O},
     # the place of the project is in what the compile makes (how long `ROOT` is) and is no text of it, so a look for
-    # that place in the output finds nothing. The identity of the C compiler holds the arguments as they are, with
+    # that place in the output finds nothing. The identity of the step holds its arguments as they are, with
     # `-DROOT=<whole path>` among them, so the two checkouts have two identities and neither takes the other's object.
     # Both trials do the same here, since nothing lies beside this project.
     "place-in-code": {"files": {}, "runs": C_O, "at": "@TREE@", "whole": True, "runs_anyway": True},
@@ -810,6 +888,17 @@ def killed_setup(builds, cases, number):
     return number + 1
 
 
+def cross_checked(builds, cases, number):
+    """The tool of each native step lists what it read, and `leanplug` says where the step's record lacks a file of that
+    list. No run may say so. A test that ran `leanplug` not at all says nothing."""
+    for line in builds.unseen[:20]:
+        print(f"   {line[:400]}")
+    holds = None if builds.runs == 0 else not builds.unseen
+    title = f"in {builds.runs} runs of leanplug, no step's tool listed a file that the recorder did not see it read"
+    cases.say(number, title, holds)
+    return number + 1
+
+
 def make_control(repo, rev, out):
     """Builds `leanplug` from the sources of `rev`, without the line that says what native code a module compile loads."""
     src = out / "src"
@@ -847,6 +936,7 @@ def main():
         last = checkouts(builds, cases, last)
         last = beside(builds, cases, last)
         last = checkouts(builds, cases, last, cache=True)
+        last = cross_checked(builds, cases, last)
         good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - FIRST_READ
         print(f"all: {cases.verdicts}")
         return 0 if good else 1
@@ -979,6 +1069,7 @@ def main():
     last = beside(builds, cases, last)
     last = checkouts(builds, cases, last, cache=True)
     last = killed_setup(builds, cases, last)
+    last = cross_checked(builds, cases, last)
     good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")
     return 0 if good else 1
