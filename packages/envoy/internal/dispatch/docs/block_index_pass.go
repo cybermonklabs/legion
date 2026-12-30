@@ -417,7 +417,7 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, pass *prepared
 	}
 	rendered.planned = &planned
 	result.outcome = batchLast
-	result.event, result.writes, err = s.indexPreparedPass(ctx, tx, pass, rendered)
+	result.event, result.writes, err = s.indexPreparedPass(ctx, tx, pass, rendered, unindexed)
 	if errors.Is(err, refs.ErrTextAgesMoved) {
 		return batchResult{outcome: batchOvertaken}, nil
 	}
@@ -463,7 +463,7 @@ func (s *Service) writeEarlyBatch(ctx context.Context, tx pgx.Tx, pass *prepared
 			return nil
 		}
 	}
-	return s.statePass(ctx, tx, pass, indexing.Stated(), stamp)
+	return s.statePass(ctx, tx, pass, indexing.Stated(), stamp, false)
 }
 
 func (p *preparedPass) rendered(publicationSeq *int64) renderedVersion {

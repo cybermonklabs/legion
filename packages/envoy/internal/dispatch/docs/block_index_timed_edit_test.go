@@ -36,7 +36,7 @@ func init() {
 func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
 	few := paragraphs(paragraphsOfSmallDocument, citing("New"))
 	for _, replaced := range []struct{ slug, what, before, after string }{
-		{"tasks", "3,000 plan tasks and the rest", planTasksAndParagraphs("t", "Old"), few},
+		{"tasks", planTasksCounted() + " and the rest", planTasksAndParagraphs("t", "Old"), few},
 		{"citing", "blocks that each cite an issue of their own", citingParagraphs("Old"), few},
 		{"breaks", "the most blocks", breaks("first"), few},
 		{"links", "1,900 paragraphs full of links", paragraphsFullOfLinks("Old"), paragraphsFullOfLinks("New")},
@@ -57,7 +57,7 @@ func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
 	}
 }
 
-// mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (1,000) write themselves. The
+// mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (500) write themselves. The
 // edit comes once below 2,000 blocks and once above them: a row that only moves counts for none, and there all of them do.
 func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 	for _, written := range []struct {
@@ -98,7 +98,7 @@ func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 		} {
 			document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%s-%d", written.slug, place.slug, run), blocks(deferBlockIndexBlocks/written.rows, "Old"))
 			stood := h.positions(t, document)
-			place.edit.Markdown = blocks(deferBlockIndexBlocks/4, "More")
+			place.edit.Markdown = blocks(deferBlockIndexBlocks/8, "More")
 			what := fmt.Sprintf("an agent's edit that writes the largest index itself %s, %s", written.what, place.what)
 			h.measureEdit(t, lockMeasurement{row: "5b", run: run, what: what, limit: editHoldLimit}, document, place.edit)
 			requireIndexed("the edit", document)

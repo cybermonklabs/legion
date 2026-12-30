@@ -52,8 +52,14 @@ func TestAWriteThatLeavesItsIndexOwesTheStatesOfItsChecks(t *testing.T) {
 
 	testserver.ReconcileBlockIndexPass(t, (*api.ServerDepsForTest(rig.Served)))
 	apitest.RequireIndexedAt(t, rig.Database, rig.Verification, 2)
+	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks == 0 {
+		t.Error("the index pass owed no settle of the issue's states, want one with no further write")
+	}
 	if events := settleBy(t, rig, rig.Settler); len(events) != 0 {
 		t.Errorf("the settle after the index pass published %v, want nothing", apitest.EventLines(events))
+	}
+	if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1"); !held || row.State != "no" {
+		t.Errorf("after the index pass, the state of k1 is %+v (held %t), want no", row, held)
 	}
 }
 

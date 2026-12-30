@@ -673,6 +673,7 @@ type ArtifactReview struct {
 
 // ReferencesPublishedEventPayload records a late index's publication position separately from
 // the event that recorded its document version. It has no event owner and never notifies.
+// The pass that completes an index that a write left appends one even where it publishes no link.
 type ReferencesPublishedEventPayload struct {
 	ArtifactID     string `json:"artifact_id"`
 	Version        int    `json:"version"`

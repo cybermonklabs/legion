@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -371,6 +372,27 @@ func differingLines(want, got []string) string {
 	return "\nmissing:\n  " + strings.Join(missing, "\n  ") + "\nextra:\n  " + strings.Join(extra, "\n  ")
 }
 
+// requireOwedNamed holds coverage and the tree to naming documents, and no other, as behind.
+func (r *batchedIssues) requireOwedNamed(answers []*httptest.ResponseRecorder, when string, documents ...string) {
+	r.t.Helper()
+	for at, read := range blockIndexReads {
+		if at == planReadAt {
+			continue
+		}
+		var named []string
+		if owed := apitest.DecodeBody[struct {
+			IndexOwed *displaymodel.IndexOwed `json:"index_owed"`
+		}](r.t, answers[at]).IndexOwed; owed != nil {
+			for _, document := range owed.Documents {
+				named = append(named, document.ArtifactID)
+			}
+		}
+		if !slices.Equal(named, documents) {
+			r.t.Errorf("%s, %s names %v as behind in the block index, want %v: %s", when, read.name, named, documents, answers[at].Body.String())
+		}
+	}
+}
+
 // indexAndCompare kills the pass over the subject's document after each commit, and reads what then
 // stands, as each reader between two commits finds it.
 func (r *batchedIssues) indexAndCompare(name string, version int) {
@@ -385,6 +407,7 @@ func (r *batchedIssues) indexAndCompare(name string, version int) {
 		t.Fatalf("the Plan while version %d of %s owes its index: status=%d, Retry-After=%q, body=%s; want 409 BLOCK_INDEX_OWED with a Retry-After",
 			version, name, plan.Code, plan.Header().Get("Retry-After"), plan.Body.String())
 	}
+	r.requireOwedNamed(before, fmt.Sprintf("before the pass over version %d of %s", version, name), document)
 
 	commits := 0
 	for passes := 1; ; passes++ {
@@ -429,6 +452,7 @@ func (r *batchedIssues) indexAndCompare(name string, version int) {
 	apitest.RequireIndexedAt(t, r.database, document, version)
 
 	after, twin := r.read(subject), r.read(r.twin)
+	r.requireOwedNamed(after, fmt.Sprintf("after the last commit for version %d of %s", version, name))
 	for at, read := range blockIndexReads {
 		if twin[at].Code != http.StatusOK {
 			t.Fatalf("%s of the twin, which owes no index: status=%d body=%s", read.name, twin[at].Code, twin[at].Body.String())

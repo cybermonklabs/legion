@@ -70,6 +70,7 @@ go_test(
         "id_prefix_test.go",
         "idle_transaction_test.go",
         "implicit_producer_merge_test.go",
+        "index_owed_test.go",
         "index_retirement_hooks_test.go",
         "index_retirement_test.go",
         "insert_in_typed_block_test.go",

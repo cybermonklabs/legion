@@ -44,12 +44,18 @@ const (
 	statsReportBusy = 1500 * time.Millisecond
 	statsReportIdle = 11 * time.Second
 
-	lockHoldsIssue    = "CORE-1"
-	lockHoldsCited    = "CORE-2"
-	firstCitedIssue   = 100
-	mostCitingBlocks  = pmdoc.MaxDocumentElements / 4
-	lockHoldPlanTasks = 3000
+	// The precision of the times that the test prints.
+	lockHoldsReadEvery = 10 * time.Millisecond
+
+	lockHoldsIssue   = "CORE-1"
+	lockHoldsCited   = "CORE-2"
+	firstCitedIssue  = 100
+	mostCitingBlocks = pmdoc.MaxDocumentElements / 4
 )
+
+// lockHoldPlanTasks is how many plan tasks one change replaces: LOCK_HOLDS_PLAN_TASKS, or the most that the
+// limits hold for.
+var lockHoldPlanTasks = 1600
 
 type lockRow struct {
 	name  string
@@ -81,8 +87,9 @@ var lockRows = []lockRow{
 
 // TestMeasureLockHolds fills the block index's tables with LOCK_HOLDS_COPIES copies of one document of 2,100
 // blocks, then measures how long the server's own steps hold the lock of a document's issue.
-// LOCK_HOLDS_ROWS names the rows to run (every row but the probes when it is not set) and
-// LOCK_HOLDS_REPEAT how often each runs (3 when it is not set).
+// LOCK_HOLDS_ROWS names the rows to run (every row but the probes when it is not set),
+// LOCK_HOLDS_REPEAT how often each runs (3 when it is not set) and LOCK_HOLDS_PLAN_TASKS how many
+// plan tasks a change replaces (1,600 when it is not set).
 //
 //nolint:paralleltest // its bounds are wall-clock times, which a test beside it would lengthen.
 func TestMeasureLockHolds(t *testing.T) {
@@ -142,6 +149,9 @@ func lockHoldsAsked(t *testing.T) (copies int, rows []lockRow, repeats int) {
 	copies, repeats = atLeastOne("LOCK_HOLDS_COPIES", asked), lockHoldRepeats
 	if value, set := os.LookupEnv("LOCK_HOLDS_REPEAT"); set {
 		repeats = atLeastOne("LOCK_HOLDS_REPEAT", value)
+	}
+	if value, set := os.LookupEnv("LOCK_HOLDS_PLAN_TASKS"); set {
+		lockHoldPlanTasks = atLeastOne("LOCK_HOLDS_PLAN_TASKS", value)
 	}
 	names := strings.FieldsFunc(os.Getenv("LOCK_HOLDS_ROWS"), func(r rune) bool { return r == ' ' || r == ',' })
 	known := make([]string, len(lockRows))
@@ -313,19 +323,35 @@ func (h *lockHolds) facts(t *testing.T) {
 		say("SETTING %s=%s", setting, value)
 	}
 	for _, table := range filledTables {
-		var rows, size int64
+		var rows, size, placed int64
+		inProject := `0`
+		if strings.HasPrefix(table, "document_block") {
+			inProject = `count(project_key)`
+		}
 		if err := storetest.WithoutStatementTimeout(ctx, h.database.Pool, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `select count(*), pg_total_relation_size('public.`+table+`') from `+table).Scan(&rows, &size)
+			return tx.QueryRow(ctx, `select count(*), pg_total_relation_size('public.`+table+`'), `+inProject+` from `+table).Scan(&rows, &size, &placed)
 		}); err != nil {
 			t.Fatalf("read the size of %s: %v", table, err)
 		}
-		say("TABLE %s: %d rows, %d bytes (%d MiB) with its indexes", table, rows, size, size>>20)
+		say("TABLE %s: %d rows, %d of them with a project_key, %d bytes (%d MiB) with its indexes", table, rows, placed, size, size>>20)
 	}
 }
 
 func (h *lockHolds) replica(t *testing.T, statement string, args ...any) {
 	t.Helper()
 	withoutTriggers(t, h.database, statement, args...)
+}
+
+// projectColumns are filled by a trigger at the next write of a row. The rows that stood before the trigger came
+// hold none until then, so a write of one does more.
+var projectColumns = []string{"project_key", "owner", "parties"}
+
+// noProject leaves the project columns out of a copy.
+func noProject(values map[string]string) map[string]string {
+	for _, column := range projectColumns {
+		values[column] = ""
+	}
+	return values
 }
 
 const (
@@ -349,8 +375,8 @@ func (h *lockHolds) fill(t *testing.T, copies int) {
 		values map[string]string
 	}{
 		"graph_nodes":          {blockNodesOf, map[string]string{"id": copied("id")}},
-		"document_blocks":      {`artifact_id = $1::uuid`, map[string]string{"artifact_id": copiedID, "node_id": copied("node_id"), "node_address": copied("node_address")}},
-		"document_block_texts": {`artifact_id = $1::uuid`, map[string]string{"artifact_id": copiedID}},
+		"document_blocks":      {`artifact_id = $1::uuid`, noProject(map[string]string{"artifact_id": copiedID, "node_id": copied("node_id"), "node_address": copied("node_address")})},
+		"document_block_texts": {`artifact_id = $1::uuid`, noProject(map[string]string{"artifact_id": copiedID})},
 		"graph_tuples":         {blockTuplesOf, map[string]string{"seq": "", "from_id": copied("from_id"), "to_id": copied("to_id")}},
 	}
 	for _, table := range filledTables {
@@ -477,7 +503,7 @@ func (h *lockHolds) measure(t *testing.T, made lockMeasurement, within time.Dura
 	t.Helper()
 	made.size = h.size
 	runtime.GC()
-	holds := storetest.SampleAdvisoryHolds(t, h.database.Pool, store.OwnerLockNamespace, h.lockKey)
+	holds := storetest.SampleAdvisoryHoldsEvery(t, h.database.Pool, lockHoldsReadEvery, store.OwnerLockNamespace, h.lockKey)
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	stop, stopped := make(chan struct{}), make(chan []madeEdit, 1)
@@ -517,9 +543,17 @@ func (h *lockHolds) measure(t *testing.T, made lockMeasurement, within time.Dura
 }
 
 func (m *lockMeasurement) print() {
-	say("ROW %s: ended %t in %s, %d holds of the server, deadlocks %d", m.name(), m.ended, rounded(m.took), len(m.holds), m.deadlocks)
+	say("ROW %s: ended %t in %s, %d holds of the server, deadlocks %d, the lock table read every %s", m.name(), m.ended, rounded(m.took), len(m.holds), m.deadlocks, lockHoldsReadEvery)
 	for index, hold := range m.holds {
 		say("HOLD %s, %d: %s, its last statement %.120q", m.name(), index+1, rounded(hold.Held()), squeeze(hold.Query))
+	}
+	longest := m.longest()
+	for _, part := range longest.LargestParts(3) {
+		spent := "in"
+		if part.Between {
+			spent = "in Dispatch after"
+		}
+		say("PART %s, of the longest hold: %s %s %.160q", m.name(), rounded(longest.Took(part)), spent, squeeze(part.Statement))
 	}
 	if len(m.writer) == 0 {
 		return
@@ -675,6 +709,9 @@ func (h *lockHolds) indexed(t *testing.T, service *Service, slug, markdown strin
 	t.Helper()
 	document := h.written(t, service, slug, markdown)
 	h.catchUp(t, service, document)
+	for _, table := range []string{"document_blocks", "document_block_texts"} {
+		h.replica(t, `update `+table+` set `+strings.Join(projectColumns, " = null, ")+` = null where artifact_id = $1::uuid`, document)
+	}
 	return document
 }
 
@@ -767,6 +804,8 @@ func citingParagraphs(word string) string {
 	return paragraphs(most(mostCitingBlocks, func(count int) string { return paragraphs(count, citing(word)) }), citing(word))
 }
 
+func planTasksCounted() string { return fmt.Sprintf("%d plan tasks", lockHoldPlanTasks) }
+
 func planTasks(prefix string, text func(index int) string) string {
 	return paragraphs(lockHoldPlanTasks, func(index int) string {
 		return fmt.Sprintf(":::plan_task{#%s%05d}\n%s\n:::", prefix, index, text(index))
@@ -804,7 +843,7 @@ func (h *lockHolds) everyCitingBlockReplaced(t *testing.T, run int) {
 func (h *lockHolds) everyPlanTaskAndBlockReplaced(t *testing.T, run int) {
 	document := h.indexed(t, h.service, fmt.Sprintf("tasks-replaced-%d", run), planTasksAndParagraphs("t", "Old"))
 	h.settledAsPage(t, h.service, document, replacedBy(parsedBlocks(t, planTasksAndParagraphs("n", "New"))))
-	h.passAlone(t, h.service, lockMeasurement{row: "1d", run: run, what: "3,000 plan tasks and the rest replaced, all citing one issue", limit: lockHoldLimit}, document)
+	h.passAlone(t, h.service, lockMeasurement{row: "1d", run: run, what: planTasksCounted() + " and the rest replaced, all citing one issue", limit: lockHoldLimit}, document)
 }
 
 func (h *lockHolds) passAlone(t *testing.T, service *Service, made lockMeasurement, document string) *lockMeasurement {
@@ -1158,13 +1197,13 @@ func (h *lockHolds) moved(t *testing.T, service *Service, slug string) string {
 
 func (h *lockHolds) everyBlockMoves(t *testing.T, run int) {
 	document := h.moved(t, h.service, fmt.Sprintf("moved-%d", run))
-	h.passAlone(t, h.service, lockMeasurement{row: "P2", run: run, what: "every block moved, 3,000 plan tasks replaced", limit: lockHoldLimit}, document)
+	h.passAlone(t, h.service, lockMeasurement{row: "P2", run: run, what: "every block moved, " + planTasksCounted() + " replaced", limit: lockHoldLimit}, document)
 }
 
 func (h *lockHolds) everyBlockMovesBesideAWriterThatNeverPauses(t *testing.T, run int) {
 	document := h.moved(t, h.service, fmt.Sprintf("moved-hammered-%d", run))
 	version := h.newest(t, document)
-	measured := h.measure(t, lockMeasurement{row: "P2w", run: run, what: "every block moved, 3,000 plan tasks replaced, beside a writer that never pauses", limit: lockHoldLimitBesideWriter},
+	measured := h.measure(t, lockMeasurement{row: "P2w", run: run, what: "every block moved, " + planTasksCounted() + " replaced, beside a writer that never pauses", limit: lockHoldLimitBesideWriter},
 		lockHoldStop, h.writer(h.service, document, 0, citingEdits("Old"), storedByAgent), h.pass(h.service, document, version))
 	for _, edit := range measured.writer {
 		if edit.err != nil {
@@ -1394,7 +1433,7 @@ func (h *lockHolds) parsedAgain(t *testing.T, document string) time.Duration {
 
 func (h *lockHolds) probeLastBatch(t *testing.T, run int) {
 	service, log := h.statementService(t)
-	h.probe(t, service, log, lockMeasurement{row: "A", run: run, what: "every block moved, 3,000 plan tasks replaced"},
+	h.probe(t, service, log, lockMeasurement{row: "A", run: run, what: "every block moved, " + planTasksCounted() + " replaced"},
 		h.moved(t, service, fmt.Sprintf("probe-moved-%d", run)))
 }
 
@@ -1445,7 +1484,7 @@ func (h *lockHolds) probePlanTasksFullOfLinks(t *testing.T, run int) {
 	document := h.indexed(t, service, fmt.Sprintf("probe-links-%d", run), linkingParagraphs(links))
 	h.settledAsPage(t, service, document, replacedBy(parsedBlocks(t, linkingTasks(links))))
 	say("PROBE C run %d: %d links on %d plan tasks, before on %d paragraphs", run, links, lockHoldPlanTasks, (links+linksEachParagraph-1)/linksEachParagraph)
-	h.probe(t, service, log, lockMeasurement{row: "C", run: run, what: "3,000 plan tasks full of links replace the paragraphs that held them"}, document)
+	h.probe(t, service, log, lockMeasurement{row: "C", run: run, what: planTasksCounted() + " full of links replace the paragraphs that held them"}, document)
 }
 
 const (

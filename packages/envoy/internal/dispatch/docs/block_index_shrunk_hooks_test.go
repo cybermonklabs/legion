@@ -21,7 +21,7 @@ const shrunkBlocks = 12
 func newLargeDocument(t *testing.T, slug, markdown string) *batchedDocument {
 	t.Helper()
 	database, service := batchService(t)
-	service.blockIndexBound = 3
+	service.blockIndexBound = 5
 	d := newBatchedDocument(t, database, service, slug, markdown)
 	if indexed, err := d.run(context.Background(), time.Minute); err != nil || !indexed {
 		t.Fatalf("the first pass answered indexed=%t (%v)", indexed, err)

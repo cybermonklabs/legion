@@ -918,13 +918,15 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 		markdown: markdown, blocks: blocks, tree: versionTree(s.logger, artifactID, markdown, blocks, tree),
 	}
 	publicationSeq := graphstore.LatestEvent
-	published, _, err := s.indexPreparedPass(ctx, tx, pass, pass.rendered(&publicationSeq))
+	published, _, err := s.indexPreparedPass(ctx, tx, pass, pass.rendered(&publicationSeq), true)
 	return published, err
 }
 
-// indexPreparedPass writes all that is left of the pass, and answers the event that publishes its
-// new links, whose ID is 0 where each has a position, and the number of its writes.
-func (s *Service) indexPreparedPass(ctx context.Context, tx pgx.Tx, pass *preparedPass, rendered renderedVersion) (published model.Event, writes int, err error) {
+// indexPreparedPass writes all that is left of the pass, and answers its event and the number of
+// its writes. The event publishes the new links of the pass. Where each link has a position, the
+// pass has an event only if completes says that the index stood behind the text: an open page
+// loads its reads of the index again at that event.
+func (s *Service) indexPreparedPass(ctx context.Context, tx pgx.Tx, pass *preparedPass, rendered renderedVersion, completes bool) (published model.Event, writes int, err error) {
 	index, err := s.indexRenderedVersion(ctx, tx, rendered)
 	if err != nil {
 		return model.Event{}, 0, err
@@ -945,26 +947,28 @@ func (s *Service) indexPreparedPass(ctx context.Context, tx pgx.Tx, pass *prepar
 			return nil
 		}
 	}
-	published, err = s.statePass(ctx, tx, pass, index.stated, stamp)
+	published, err = s.statePass(ctx, tx, pass, index.stated, stamp, completes)
 	return published, index.writes, err
 }
 
 // statePass states what the pass wrote in tx under the event of its version. Where stamp is given,
 // links of the pass have no position: statePass appends the event that publishes them, answers that
-// event, and stamp gives them its position.
-func (s *Service) statePass(ctx context.Context, tx pgx.Tx, pass *preparedPass, stated graphstore.Uncaused, stamp writequeue.Step) (published model.Event, err error) {
+// event, and stamp gives them its position. completes asks for the event without a link too.
+func (s *Service) statePass(ctx context.Context, tx pgx.Tx, pass *preparedPass, stated graphstore.Uncaused, stamp writequeue.Step, completes bool) (published model.Event, err error) {
 	payload := model.ReferencesPublishedEventPayload{ArtifactID: pass.artifactID, Version: pass.version}
 	if pass.eventID != graphstore.NoEvent {
 		payload.VersionEventID = &pass.eventID
 	}
 	err = write(ctx, tx, func(b *store.WriteBatch) error {
-		if stamp != nil {
+		if stamp != nil || completes {
 			if err := s.events.QueueAppend(b, model.Event{
 				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
 				Payload: payload,
 			}, func(event model.Event) { published = event }); err != nil {
 				return err
 			}
+		}
+		if stamp != nil {
 			if err := stamp(b); err != nil {
 				return err
 			}

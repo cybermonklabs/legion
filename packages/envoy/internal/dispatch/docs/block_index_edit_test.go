@@ -37,8 +37,8 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 		}{
 			{name: "of a large document whose index is owed", bound: 2, indexed: true, uploaded: true, leaves: true},
 			{name: "of a large document whose index is complete", bound: 2, indexed: true},
-			// Its edit writes the three blocks, and may write half the bound.
-			{name: "of a small document whose index is owed", bound: 5},
+			// Its edit writes the three blocks, and may write a quarter of the bound.
+			{name: "of a small document whose index is owed", bound: 9},
 		} {
 			t.Run(edit.name+" "+test.name, func(t *testing.T) {
 				t.Parallel()
