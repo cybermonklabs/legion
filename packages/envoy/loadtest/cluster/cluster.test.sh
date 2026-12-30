@@ -803,8 +803,9 @@ flags_name_dir() {
 }
 # graph_walkable_fake SCRIPT: loadgen graph-walkable on the DSN the runner composes, SCRIPT that
 # call's script, which goes into graph-runs. As loadgen reads its -stall-log through the wait, the
-# fake waits up to 10 s for that file to hold a line and records what it holds then, "<stall-log>:
-# <its first line>", into graph-stall-logs. It writes its -out file in the runner and gives up as
+# fake waits up to 10 s for that file to hold a line, or with FAKE_STALL_LINES=N up to 60 s for it to
+# hold N, and records what it holds then, "<stall-log>: <its first line>", into graph-stall-logs. It
+# writes its -out file in the runner and gives up as
 # loadgen does: exit 1 (gave_up stalled, walkable_at null) for the step FAKE_GRAPH_COLD's wait
 # before its replay and for the prewarm step FAKE_GRAPH_COLD_PREWARM's wait after its ready time,
 # exit 3 (gave_up late) for the step FAKE_GRAPH_LATE's and exit 4 (gave_up stall-log) for the step
@@ -814,7 +815,7 @@ flags_name_dir() {
 # FAKE_GRAPH_TAKES=SECONDS, each wait moves FAKE_DIR/clock, where a test keeps one, on by SECONDS
 # before it answers, as the fake sleep moves it (one writer at a time, the new second renamed in).
 graph_walkable_fake() {
-  local c=$1 graph_out stall kind
+  local c=$1 graph_out stall kind looks=100
   printf '%s\n' "$c" >>"$FAKE_DIR/graph-runs"
   graph_out=${c##* -out }
   graph_out=${graph_out%%[[:space:]]*}
@@ -822,7 +823,8 @@ graph_walkable_fake() {
   stall=${c##* -stall-log }
   stall=${stall%%[[:space:]]*}
   if [ "$stall" != "$c" ]; then
-    for _ in $(seq 100); do
+    [ -z "${FAKE_STALL_LINES:-}" ] || looks=600
+    for _ in $(seq "$looks"); do
       [ ! -s "$FAKE_DIR/runner$stall" ] || (($(wc -l <"$FAKE_DIR/runner$stall") < ${FAKE_STALL_LINES:-1})) || break
       read -r -t 0.1 <>"$FAKE_DIR/sample-hold" || :
     done
@@ -2736,11 +2738,13 @@ case $verb in
       # how its next follows go, one a line and each used once: "N stall" gives the log's first N lines
       # and the start of the next, then nothing until it is killed; "N cut" gives them and ends. A
       # follow with no such line gives the whole log and ends once the listing holds the pod no more.
-      # With no livelog the log is FAKE_DIR/followlog.POD, else the lines of its meaning-vector
-      # prewarm, one in each build's words, among its other lines, and a follow ends once it is printed.
+      # With no livelog the log is FAKE_DIR/followlog.POD, ten of its lines to a second, else the lines
+      # of its meaning-vector prewarm, one in each build's words, among its other lines, and a follow
+      # ends once it is printed. The call becomes the awk that prints the log wherever nothing follows
+      # the print, so that a kill of the call ends its lines, as it does kubectl's.
       *" -c envoy-dispatch -f "* | *" -c envoy-dispatch --tail=1 --timestamps "* | *" -c envoy-dispatch --since-time="*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
-        live=$FAKE_DIR/livelog.$pod since="" tail=0 times=false follows=false most=0 how=""
+        live=$FAKE_DIR/livelog.$pod since="" tail=0 times=false follows=false most=0 how="" per_second=1
         for a in "$@"; do
           case $a in
             -f) follows=true ;;
@@ -2754,22 +2758,25 @@ case $verb in
           sed -i 1d "$live.follows"
         fi
         if [ -f "$live" ]; then
-          cat -- "$live"
+          exec {log_fd}<"$live"
         elif [ -f "$FAKE_DIR/followlog.$pod" ]; then
-          cat -- "$FAKE_DIR/followlog.$pod"
+          exec {log_fd}<"$FAKE_DIR/followlog.$pod"
+          per_second=10
         else
-          printf '%s\n' 'time=2026-12-22T10:00:00Z level=INFO msg="http: GET /readyz 200"' \
+          exec {log_fd}< <(printf '%s\n' 'time=2026-12-22T10:00:00Z level=INFO msg="http: GET /readyz 200"' \
             'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meaning vector partitions"' \
             'time=2026-12-22T10:00:02Z level=INFO msg="outbox: published 12"' \
-            'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"'
-        fi | awk -v live="$([ ! -f "$live" ] || echo 1)" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v most="$most" '
-          !live { $0 = sprintf("2026-12-22T10:%02d:%02d.000000000Z ", NR / 60, NR % 60) $0 }
+            'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"')
+        fi
+        log_lines=(awk -v live="$([ ! -f "$live" ] || echo 1)" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v most="$most" -v per="$per_second" '
+          !live { second = int(NR / per); $0 = sprintf("2026-12-22T10:%02d:%02d.%09dZ ", second / 60, second % 60, NR % per) $0 }
           substr($0, 1, 19) < since { next }
           { line = times == "true" ? $0 : substr($0, index($0, " ") + 1) }
           most && NR > most { printf "%s", substr(line, 1, 60); exit }
           !tail { print line }
-          END { if (tail) print line }'
-        if ! "$follows" || [ "$how" = cut ] || [ ! -f "$live" ]; then exit 0; fi
+          END { if (tail) print line }')
+        if ! "$follows" || [ "$how" = cut ] || [ ! -f "$live" ]; then exec "${log_lines[@]}" <&"$log_fd"; fi
+        "${log_lines[@]}" <&"$log_fd"
         while [ "$how" = stall ] || grep -qF "\"$pod\"" "$FAKE_DIR/pods.role.dispatch.json"; do
           [ -d "$FAKE_DIR" ] || break
           read -r -t 0.1 || :

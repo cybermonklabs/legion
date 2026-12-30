@@ -68,6 +68,7 @@ func testSeedCopyJobs(st *campaignState) []string {
 // and neither from a dump's prefix; starts one carrier for each of their Jobs; and voids no copy for
 // the seed's snapshot, weeks before the restores, since no snapshot bounds a seed's copies.
 func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	manifest, start := testSeedStart(t, tc)
 	if err := tc.run(start...); err != nil {
@@ -120,6 +121,7 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 // delivery reconcile's attribution pass, so the start also refuses a seed whose -up-args give no
 // --github-fake or whose -replay-args give no --merges-per-day.
 func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		start func(tc *testCampaign, seedStart []string) []string
@@ -143,6 +145,7 @@ func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
 		}, "--merges-per-day"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			_, seedStart := testSeedStart(t, tc)
 			err := tc.run(c.start(tc, seedStart)...)
@@ -161,6 +164,7 @@ func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
 // seed's parts again first; a carrier that failed stops nothing by itself, and its error is posted
 // beside the failure of its copy's Job.
 func TestCampaignStartsAnUnfinishedSeedCarrierAgainOnResume(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails"}})
 	_, start := testSeedStart(t, tc)
 	tc.tools.carryErr = map[string]string{"*": "seed-carry: the restore pod restore-q8x4m never wrote /work/seed/waiting within 1h0m0s"}

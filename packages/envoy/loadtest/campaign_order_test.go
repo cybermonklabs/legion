@@ -138,6 +138,7 @@ func TestCampaignJudgesARunOnceItsJudgesInputIsFetched(t *testing.T) {
 }
 
 func TestCampaignFirstGateDecisionTable(t *testing.T) {
+	t.Parallel()
 	now := testCampaignSnapshot.Add(6 * time.Hour)
 	missed := false
 	for _, test := range []struct {
@@ -170,6 +171,7 @@ func TestCampaignFirstGateDecisionTable(t *testing.T) {
 		{name: "no automatic flag keeps manual hold", kind: "review", verdict: "pass", manual: true, holds: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			blocked := []string{}
 			if test.blocked {
 				blocked = append(blocked, "alone-32")
@@ -201,6 +203,7 @@ func TestCampaignFirstGateDecisionTable(t *testing.T) {
 }
 
 func TestCampaignFirstReviewKeepsItsTimes(t *testing.T) {
+	t.Parallel()
 	now := testCampaignSnapshot.Add(6 * time.Hour)
 	at := func(d time.Duration) string { return stampUTC(now.Add(d)) }
 	const reference = "dispatch://example/comment/repair"
@@ -231,6 +234,7 @@ func TestCampaignFirstReviewKeepsItsTimes(t *testing.T) {
 			flags: map[string]string{"first-defect": reference, "first-review": at(5 * time.Hour)}, refused: at(-time.Hour)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			g := test.gate
 			if g.Kind == "" {
 				g.Kind = firstGateReview
@@ -281,6 +285,7 @@ func testTimeAt(from time.Time, d time.Duration) *time.Time {
 }
 
 func TestCampaignMovesACountedChecksHostToItsNamedFallback(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"n4-48/first": {"job-fails"}})
 	err := tc.run(append(slices.Clone(tc.start), "-first-alone", "n4-48", "-first-auto", "-one-recall-check", "-recall-host", "n4-48,alone-32", "-no-controls")...)
 	st := tc.stateNow()
@@ -302,8 +307,10 @@ func TestCampaignMovesACountedChecksHostToItsNamedFallback(t *testing.T) {
 }
 
 func TestCampaignAutomaticallyReleasesItsFirstDerivedRunAtTheCutoffAndAfterResume(t *testing.T) {
+	t.Parallel()
 	for _, resume := range []bool{false, true} {
 		t.Run(map[bool]string{false: "continuous", true: "resumed after cutoff"}[resume], func(t *testing.T) {
+			t.Parallel()
 			outcome := "fail"
 			if resume {
 				outcome = "slow"
@@ -373,8 +380,10 @@ func TestCampaignAutomaticallyReleasesItsFirstDerivedRunAtTheCutoffAndAfterResum
 }
 
 func TestCampaignFirstRunReleasesOnItsActualWindowVerdict(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"", "void-cpu", "flat", "job-fails", "files-lost"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"n4-48/first": {outcome}})
 			kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, fetched: func(name, dir string) {
 				if job := tc.cluster.jobs[name]; outcome == "files-lost" && job.shape == "n4-48" {
@@ -423,6 +432,7 @@ func TestCampaignFirstRunReleasesOnItsActualWindowVerdict(t *testing.T) {
 }
 
 func TestCampaignFirstCutoffUsesActualFreshnessAndDeletion(t *testing.T) {
+	t.Parallel()
 	now := testCampaignSnapshot.Add(6 * time.Hour)
 	for _, test := range []struct {
 		name           string
@@ -435,6 +445,7 @@ func TestCampaignFirstCutoffUsesActualFreshnessAndDeletion(t *testing.T) {
 		{name: "host evidence before deletion", ready: -time.Hour, deleted: 10 * time.Hour, want: time.Hour + 12*time.Minute, recall: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			spec := campaignPlannedRun{Shape: "other", Kind: shapeKindFirst}
 			cp := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Job: "copy", Ready: testTimeAt(now, test.ready)}
@@ -460,6 +471,7 @@ func TestCampaignFirstCutoffUsesActualFreshnessAndDeletion(t *testing.T) {
 }
 
 func TestCampaignRepairReviewKeepsUnfitRunsOnTheirExistingCopies(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Shape == "n4-48" && j.State == jobCreating })
@@ -496,6 +508,7 @@ func TestCampaignRepairReviewKeepsUnfitRunsOnTheirExistingCopies(t *testing.T) {
 }
 
 func TestCampaignFirstReviewKeepsAnInvalidCopyHeld(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"search-build-failed"}})
 	err := tc.run(append(slices.Clone(tc.start), "-first-alone", "n4-48", "-first-auto")...)
 	var exit exitStatusError
@@ -515,6 +528,7 @@ func TestCampaignFirstReviewKeepsAnInvalidCopyHeld(t *testing.T) {
 }
 
 func TestCampaignWithoutFirstAutoKeepsAJudgedRunWaitingForItsRecallFix(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cp := &campaignCopy{Key: tableCopyPrepared, Instance: "example-copy", Recall: &campaignCopyRecall{
 		Held: shapeRecallInvalid, FixWaits: "dispatch://example/comment/fix", File: filepath.Join(dir, "recall.json"),
@@ -532,6 +546,7 @@ func TestCampaignWithoutFirstAutoKeepsAJudgedRunWaitingForItsRecallFix(t *testin
 }
 
 func TestCampaignFirstGateBelongsToItsDump(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name           string
 		kind           string
@@ -543,6 +558,7 @@ func TestCampaignFirstGateBelongsToItsDump(t *testing.T) {
 		{name: "common defect survives a new dump", kind: firstGateDefect, counted: true, holds: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			tc.cluster.crashWhen = func(st *campaignState) bool {
 				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Shape == "n4-48" && j.State == jobCreating })
@@ -598,6 +614,7 @@ func TestCampaignFirstGateBelongsToItsDump(t *testing.T) {
 }
 
 func TestCampaignFirstReviewLetsExpiredCopiesMoveToTheNextDump(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"n4-48/first": {"fail"}})
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Shape == "n4-48" && j.State == jobCreating })
@@ -641,6 +658,7 @@ func TestCampaignFirstReviewLetsExpiredCopiesMoveToTheNextDump(t *testing.T) {
 }
 
 func TestCampaignDoesNotCarryTheStartsCutoffPastAnUnmadeFirstGate(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails"}})
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare && j.Dump == 1 })
