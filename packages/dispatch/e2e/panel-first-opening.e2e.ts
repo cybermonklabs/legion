@@ -274,7 +274,7 @@ for (const [by, open] of [
     try {
       const page = await context.newPage();
       const panels = await holdPanels(page);
-      await page.goto("/projects/CORE/issues");
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
       await expect(page.getByText("First opening row")).toBeVisible();
       await panels.asked;
       const search = statusSearch(page);
@@ -314,7 +314,7 @@ test("words that an input method is writing as the panels' script comes are fini
   try {
     const page = await context.newPage();
     const panels = await holdPanels(page);
-    await page.goto("/projects/CORE/issues");
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
     await expect(page.getByText("First opening row")).toBeVisible();
     await panels.asked;
     await statusFunnel(page).click();
@@ -361,7 +361,7 @@ for (const [how, answer] of [
     try {
       const page = await context.newPage();
       await answer(page);
-      await openSpec(page, issue.key, "takes a lease");
+      await openSpec(page, issue.key, "takes a lease", { waitUntil: "commit" });
       const words = documentEditor(page).getByText("takes a lease");
       await page.setViewportSize({ height: 200, width: 1440 });
       await words.scrollIntoViewIfNeeded();
