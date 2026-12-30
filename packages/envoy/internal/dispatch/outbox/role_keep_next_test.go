@@ -634,6 +634,7 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	}
 }
 
+// Not parallel: the damaged expiry read captures the default logger.
 func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	ctx := context.Background()
 	server, rig := newRoleRigOfItsOwnServer(t)
@@ -656,9 +657,7 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	keptLanes{client: client}.keep(t, "expiry-after", "1")
 	rig.flipStored(t, server, notice.Data)
 
-	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); !failed {
-		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
-	}
+	checkUnreadableExpiryPass(t, ctx, outbox)
 	if rows := expiryRows(t, rig.database, older.ID, role); len(rows) != 1 {
 		t.Fatalf("with the newest notice unreadable role %s's older one left %+v, want its one record", role, rows)
 	}
@@ -668,5 +667,34 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	}
 	if rows := expiryRows(t, rig.database, newer.ID, unread); len(rows) != 1 {
 		t.Fatalf("role %s's notice, once whole again, left %+v, want its one record", unread, rows)
+	}
+}
+
+func checkUnreadableExpiryPass(t *testing.T, ctx context.Context, outbox *Outbox) {
+	t.Helper()
+	var logged logtest.Recorder
+	restore := logtest.Swap(t, &logged)
+	_, failed := outbox.readKeptExpiries(ctx, unfenced{})
+	restore()
+	if !failed {
+		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
+	}
+	var reasons []error
+	for _, record := range logged.Records() {
+		if record.Level != slog.LevelError || record.Message != "dispatch outbox: read the expiry notices" {
+			continue
+		}
+		var reason error
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key != "error" {
+				return true
+			}
+			reason, _ = attr.Value.Any().(error)
+			return false
+		})
+		reasons = append(reasons, reason)
+	}
+	if len(reasons) != 1 || !errors.Is(reasons[0], bus.ErrUnreadableSubject) {
+		t.Errorf("the outbox ended the damaged expiry pass with %v, want one bus.ErrUnreadableSubject", reasons)
 	}
 }

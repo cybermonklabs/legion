@@ -1042,6 +1042,11 @@ func newV2PageScope(t *testing.T, database *store.Store, issues map[string]apite
 	return scope
 }
 
+func (p v2StatementPlan) Counts(at int) bool {
+	above := p.nodes[at].Parent
+	return above >= 0 && p.nodes[above].Type == "Aggregate"
+}
+
 func (s v2PageScope) Hold(t *testing.T, target string, form v2PageForm, plan v2StatementPlan) {
 	t.Helper()
 	type tally struct{ read, rounding float64 }
@@ -1067,7 +1072,7 @@ func (s v2PageScope) Hold(t *testing.T, target string, form v2PageForm, plan v2S
 		switch {
 		case summary && slices.Contains(v2PageTestedAdvances, term):
 			add(&tested)
-		case relation.name == "asks" && (node.Alias == "board_ask" || strings.HasPrefix(node.Alias, "board_ask_")):
+		case relation.name == "asks" && !plan.Counts(at):
 			add(&asked)
 		case summary:
 			counted := relations[relation.name]

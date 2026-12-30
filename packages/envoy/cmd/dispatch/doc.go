@@ -700,16 +700,18 @@
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
 //     retarget moves (planRetarget), the lenses whose kind a write states (lockLenses) and a lens
-//     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows and owed
-//     asks (lockBlockIndexRow, lockOwedAsks).
+//     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows
+//     (lockBlockIndexRow).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
 //     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,
 //     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
-//     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
-//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
+//     statement_timeout and 1 s lock_timeout (lockCursorRow), and the fill's cursor table lock that
+//     the seed's rewrite of a stored question's opening takes (RewriteAskOpenedVersion). In
+//     cmd/dispatch-seed: the release before's term statistics row lock
+//     (lockSearchTermTotalsBeforeSnapshots).
 //   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
 //     working runs and a person's runs, which claims, creates and renewals take
 //     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,

@@ -1,5 +1,8 @@
+import importlib.util
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +20,118 @@ def load_tests(loader, tests, pattern):
     if not separate:
         return tests
     return unittest.TestSuite(case for suite in tests for case in suite if case.id().rpartition('.')[0] not in separate)
+
+
+def github_number(value):
+    if value is None or isinstance(value, (bool, int, float)):
+        return float(value or 0)
+    if isinstance(value, str):
+        try:
+            return float(value) if value.strip() else 0.0
+        except ValueError:
+            return math.nan
+    return math.nan
+
+
+def github_truthy(value):
+    if isinstance(value, float) and math.isnan(value):
+        return False
+    return value not in (None, False, 0, '')
+
+
+def github_unwrap(expression):
+    expression = expression.strip()
+    if expression.startswith('${{') and expression.endswith('}}'):
+        expression = expression[3:-2]
+    return expression
+
+
+def github_value(expression, context, status=None):
+    expression = github_unwrap(expression)
+    tokens = re.findall(r"==|!=|&&|\|\||[()!]|'[^']*'|[\w.-]+", expression)
+    if re.sub(r'\s', '', ''.join(tokens)) != re.sub(r'\s', '', expression):
+        raise ValueError(f'unsupported expression: {expression}')
+    position = 0
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take():
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def operand():
+        token = take()
+        if token == '!':
+            return not github_truthy(operand())
+        if token == '(':
+            value = either()
+            if take() != ')':
+                raise ValueError(f'unbalanced expression: {expression}')
+            return value
+        if token.startswith("'"):
+            return token[1:-1]
+        if token in ('true', 'false', 'null'):
+            return {'true': True, 'false': False, 'null': None}[token]
+        if peek() == '(':
+            take()
+            if take() != ')':
+                raise ValueError(f'unsupported call in expression: {expression}')
+            return status[token]
+        value = context
+        for part in token.split('.'):
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    def equal(left, right):
+        if isinstance(left, str) and isinstance(right, str):
+            return left.lower() == right.lower()
+        if type(left) is type(right):
+            return left == right
+        return github_number(left) == github_number(right)
+
+    def comparison():
+        left = operand()
+        while peek() in ('==', '!='):
+            negate = take() == '!='
+            left = equal(left, operand()) != negate
+        return left
+
+    def both():
+        value = comparison()
+        while peek() == '&&':
+            take()
+            right = comparison()
+            value = right if github_truthy(value) else value
+        return value
+
+    def either():
+        value = both()
+        while peek() == '||':
+            take()
+            right = both()
+            value = value if github_truthy(value) else right
+        return value
+
+    result = either()
+    if position != len(tokens):
+        raise ValueError(f'trailing tokens in expression: {expression}')
+    return result
+
+
+def github_if(expression, context, results=(), cancelled=False):
+    status = {
+        'always': True,
+        'cancelled': cancelled,
+        'failure': not cancelled and 'failure' in results,
+        'success': not cancelled and all(result == 'success' for result in results),
+    }
+    expression = github_unwrap(expression)
+    if not re.search(r'\b(?:always|cancelled|failure|success)\s*\(', expression):
+        expression = f'success() && ({expression})'
+    return github_truthy(github_value(expression, context, status))
+
 
 
 class RequiredFixture(unittest.TestCase):
@@ -38,12 +153,19 @@ case "$*" in
     *'attr(size,'*)
         cat results
         case "$*" in
-            *'//bazel/go:check_go_work_sum'*)
+            *'//bazel/go:check_go_'*)
+                guard=${*#*'//bazel/go:'}
+                guard=${guard%%[ )]*}
                 pattern=${*#*'attr(size, "'}
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
-                    printf '\n%s\n' '{"type":"RULE","rule":{"name":"//bazel/go:check_go_work_sum","ruleClass":"sh_test"}}'
+                    printf '\n{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard"
                 fi
+                ;;
+        esac
+        case "$*" in
+            *'kind("^workspace_gazelle_test rule$", //:*)'*'attr(size, "^small$"'*)
+                if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
                 ;;
         esac
         ;;
@@ -53,7 +175,9 @@ esac
 exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        self.write('.github/scripts/ci-required.py', SCRIPT.read_text())
+        selector = SCRIPT.read_text().replace(
+            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//scripts:known_failure',", 1)
+        self.write('.github/scripts/ci-required.py', selector)
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
@@ -143,15 +267,15 @@ source file //scripts:BUILD
 source file //pkg:BUILD.bazel
 source file //pkg/nested:BUILD
 source file //scripts:BUILD
-sh_test rule //scripts:sub_architect_test
-sh_test rule //scripts:sub_architect_test_extra
+sh_test rule //scripts:known_failure
+sh_test rule //scripts:known_failure_extra
 sh_test rule //pkg/nested:unit_shard_2
 sh_test rule //:root_test
 sh_test rule //pkg/nested:unit
 ''')
         self.assertEqual(['//:root_test', '//pkg/nested:unit', '//pkg/nested:unit_shard_2',
-                          '//scripts:sub_architect_test_extra'], result.stdout.splitlines())
-        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+                          '//scripts:known_failure_extra'], result.stdout.splitlines())
+        self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertNotIn('bun_test_e2e_guide_links', result.stderr)
         query = (self.root / 'query').read_text()
         self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
@@ -159,6 +283,64 @@ sh_test rule //pkg/nested:unit
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
+
+    def test_package_build_file_selects_gazelle(self):
+        gazelle_labels = ['//:gazelle_test', '//:renamed_gazelle_check']
+        self.write('gazelle', '\n'.join(json.dumps({
+            'type': 'RULE',
+            'rule': {'name': label, 'ruleClass': 'workspace_gazelle_test'},
+        }) for label in gazelle_labels))
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        self.assertEqual(gazelle_labels, self.select(head, rows).stdout.splitlines())
+        self.assertEqual([], self.select(head, rows, mode=('larger',)).stdout.splitlines())
+        self.assertNotIn('workspace_gazelle_test', (self.root / 'query').read_text())
+
+    def test_a_change_gazelle_reads_beyond_build_files_selects_gazelle(self):
+        self.write('gazelle', json.dumps({'type': 'RULE', 'rule': {'name': '//:gazelle_test', 'ruleClass': 'workspace_gazelle_test'}}))
+        self.write('pkg/lib.go', 'package pkg\n\nimport "fmt"\n')
+        self.write('pkg/README.md')
+        self.write('pkg/testdata/fixture.go', 'package fixture\n')
+        self.write('gen/testdata/wrapped/BUILD.bazel')
+        self.write('gen/testdata/wrapped/case_test.go', 'package wrapped\n')
+        self.write('patches/gazelle-order-importpaths.patch')
+        base = self.base = self.commit()
+        cases = (
+            ('pkg/lib.go', 'package pkg\n\nimport "strings"\n', '//pkg:BUILD.bazel', True),
+            ('pkg/go.sum', '', '//pkg:BUILD.bazel', True),
+            ('pkg/static/page.html', '', '//pkg:BUILD.bazel', True),
+            ('pkg/old', None, '//pkg:BUILD.bazel', True),
+            ('gen/testdata/wrapped/case_test.go', 'package wrapped\n\nimport "testing"\n',
+             '//gen/testdata/wrapped:BUILD.bazel', True),
+            ('patches/gazelle-order-importpaths.patch', 'changed', '//:BUILD.bazel', True),
+            ('pkg/README.md', 'changed', '//pkg:BUILD.bazel', False),
+            ('pkg/testdata/fixture.go', 'package fixture\n\nimport "os"\n', '//pkg:BUILD.bazel', False),
+            ('pkg/nested/notes.md', '', '//pkg/nested:BUILD', False),
+            ('scripts/notes.md', '', '//scripts:BUILD', False),
+        )
+        heads = []
+        for path, data, _, _ in cases:
+            self.git('checkout', '-q', '--detach', base)
+            if data is None:
+                (self.root / path).unlink()
+            else:
+                self.write(path, data)
+            heads.append(self.commit())
+        for (path, _, build, selected), head in zip(cases, heads):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                package = build.partition(':')[0]
+                workspace = self.comparison(f'source file {build}\n')
+                result = self.select(head, f'source file {build}\nsh_test rule {package}:unit\n')
+                query = (self.root / 'query').read_text()
+                larger = self.select(head, f'source file {build}\n', mode=('larger',))
+                self.git('worktree', 'remove', '--force', str(workspace))
+                self.assertEqual(['//:gazelle_test'] * selected + [f'{package}:unit'], result.stdout.splitlines())
+                self.assertEqual(selected, 'workspace_gazelle_test' in query)
+                self.assertEqual('', larger.stdout)
 
     def test_fence_inputs_select_only_the_model_from_its_package(self):
         root = 'packages/envoy/internal/dispatch'
@@ -499,8 +681,11 @@ class NativeVetTest(RequiredFixture):
 
 class WorkspaceInputsTest(RequiredFixture):
     def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
-        inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
-                  'packages/daemon/docker/worker.Dockerfile')
+        # go.work comes last: once it is deleted, a root go.mod selects the guard of the one module.
+        inputs = ('go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
+                  'packages/daemon/docker/worker.Dockerfile', 'go.work')
+        self.write('go.work')
+        self.base = self.commit()
         guard = '//bazel/go:check_go_work_sum'
         rows = 'source file //:BUILD.bazel\n'
         comparison = self.comparison(rows)
@@ -530,6 +715,112 @@ class WorkspaceInputsTest(RequiredFixture):
                         self.assertNotIn('//...', query)
                     self.git('-C', str(comparison), 'checkout', '-q', '--detach', head)
                     self.base = head
+
+
+class RootModuleTest(RequiredFixture):
+    VETS = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
+            '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live',
+            '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+    NATIVE = ['scripts/nats-census', 'scripts/nats-census', 'tools', 'tools']
+    MODULES = ('packages/daemon', 'packages/envoy', 'packages/envoy/infra', 'scripts/nats-census', 'tools')
+    ROWS = 'source file //:BUILD.bazel\n'
+    SCRIPTS = 'source file //scripts:BUILD\n'
+
+    def setUp(self):
+        super().setUp()
+        for module in self.MODULES:
+            self.write(f'{module}/go.mod')
+            self.write(f'{module}/main.go')
+        self.write('go.work')
+        for path in ('docs/testdata/one.go', 'scripts/e2e/lib/auth.go',
+                     'packages/envoy-client/test/fixtures/ci-report/case.go',
+                     'packages/pi-legion/scripts/skill-scenarios/one/main.go'):
+            self.write(path)
+        self.base = self.commit()
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
+
+    def fold(self):
+        for path in ('go.work', *(f'{module}/go.mod' for module in self.MODULES)):
+            (self.root / path).unlink()
+        self.write('go.mod')
+        self.write('go.sum')
+
+    def folded(self):
+        self.fold()
+        self.base = self.commit()
+
+    def native_vets(self, log):
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [line.split(' ')[0].removeprefix(f'{self.root}/') for line in lines]
+
+    def selected(self, head, rows):
+        self.comparison(rows)
+        log = self.stub_go()
+        return self.select(head, rows).stdout.splitlines(), self.native_vets(log)
+
+    def test_the_pull_request_that_folds_the_modules_vets_each_tree(self):
+        self.fold()
+        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
+                         self.selected(self.commit(), self.ROWS + self.SCRIPTS))
+
+    def test_a_dependency_change_vets_every_tree_of_the_root_module(self):
+        self.folded()
+        self.write('go.sum', 'raised')
+        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
+                         self.selected(self.commit(), self.ROWS))
+
+    def test_a_change_vets_only_its_own_tree_of_the_root_module(self):
+        self.folded()
+        comparison = self.comparison(self.ROWS)
+        log = self.stub_go()
+        for path, labels, calls in (('tools/main.go', [], ['tools', 'tools']),
+                                    ('packages/envoy/main.go', self.VETS[4:], []),
+                                    ('scripts/nats-census/main.go', [], ['scripts/nats-census', 'scripts/nats-census']),
+                                    ('scripts/e2e/lib/auth.go', [], []),
+                                    ('docs/folder.go/README.md', [], [])):
+            with self.subTest(path=path):
+                self.base = self.git('rev-parse', 'HEAD')
+                self.git('-C', str(comparison), 'checkout', '-q', '--detach', self.base)
+                self.write(path, 'changed')
+                self.git('add', path)
+                self.git('commit', '-qm', 'fixture')
+                rows = self.SCRIPTS if path.startswith('scripts/') else self.ROWS
+                self.results(rows, path=comparison / 'results')
+                log.write_text('')
+                result = self.select(self.git('rev-parse', 'HEAD'), rows)
+                self.assertEqual(labels, result.stdout.splitlines())
+                self.assertEqual(calls, self.native_vets(log))
+
+    def refuse_new_modules(self):
+        comparison = self.comparison(self.ROWS)
+        log = self.stub_go()
+        for module, rows in (('scripts', self.SCRIPTS), ('docs', self.ROWS)):
+            with self.subTest(module=module):
+                self.write(f'{module}/go.mod')
+                self.git('add', f'{module}/go.mod')
+                self.git('commit', '-qm', 'fixture')
+                self.results(rows, path=comparison / 'results')
+                result = self.select(self.git('rev-parse', 'HEAD'), rows, fails=True)
+                self.assertIn(f'{module!r} needs vet coverage in the base selector first', result.stderr)
+                self.assertFalse(log.exists())
+            self.git('reset', '-q', '--hard', self.base)
+
+    def test_a_new_module_of_the_workspace_cannot_hide_the_trees_below_it(self):
+        self.refuse_new_modules()
+
+    def test_a_new_module_cannot_take_trees_out_of_the_root_module(self):
+        self.folded()
+        self.refuse_new_modules()
+
+    def test_a_new_go_tree_of_the_root_module_needs_vet_coverage_first(self):
+        self.folded()
+        self.write('dispatch/main.go')
+        head = self.commit()
+        self.comparison(self.ROWS)
+        log = self.stub_go()
+        result = self.select(head, self.ROWS, fails=True)
+        self.assertIn('needs vet coverage in the base selector first: dispatch/main.go', result.stderr)
+        self.assertFalse(log.exists())
 
 
 class SelectionGuardTest(RequiredFixture):
@@ -611,12 +902,12 @@ sh_test rule //pkg/new:moved
         self.write('scripts/BUILD', 'changed')
         head = self.commit()
         build = 'source file //scripts:BUILD\n'
-        rows = build + 'sh_test rule //scripts:sub_architect_test\nsh_test rule //scripts:manual\n'
+        rows = build + 'sh_test rule //scripts:known_failure\nsh_test rule //scripts:manual\n'
         tags = {'//scripts:manual': ['manual']}
         self.comparison(rows, tags)
         result = self.select(head, rows, tags=tags)
         self.assertEqual('', result.stdout)
-        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+        self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertEqual('', self.select(head, build).stdout)
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):
@@ -779,13 +1070,15 @@ sh_test rule //pkg/new:moved
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
         self.assertEqual(['pull_request'], list(full[True]))
-        self.assertEqual({'types': ['opened', 'reopened', 'ready_for_review']}, full[True]['pull_request'])
-        self.assertNotIn('synchronize', full[True]['pull_request']['types'])
+        self.assertEqual({'types': ['opened', 'ready_for_review', 'labeled']}, full[True]['pull_request'])
         self.assertIn('synchronize', required[True]['pull_request']['types'])
-        self.assertEqual(['larger'], list(full['jobs']))
+        self.assertEqual(['earlier-run', 'larger'], list(full['jobs']))
+        finder = full['jobs']['earlier-run']
+        self.assertEqual(['python3 .github/scripts/full-ci-earlier-run.py'],
+                         [step['run'] for step in finder['steps'] if 'run' in step])
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])
-        self.assertEqual('github.event.pull_request.draft == false', larger['if'])
+        self.assertEqual('earlier-run', larger['needs'])
         self.assertEqual('./.github/workflows/ci.yaml', larger['uses'])
         self.assertEqual({'selection': 'larger'}, larger['with'])
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
@@ -797,13 +1090,98 @@ sh_test rule //pkg/new:moved
             self.assertIn('$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}', step['run'])
         self.assertIn("github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required')",
                       job['env']['LEGION_PACKAGE_TESTS'])
-        inventory, = [step for step in job['steps'] if step.get('name', '').startswith('Check test inventory')]
+
+    def test_one_required_job_of_a_pull_request_checks_the_test_inventory(self):
+        self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
+        self.assertNotIn('LEGION_PACKAGE_PART', jobs['ci']['env'])
+        self.assertEqual('${{ matrix.part }}', jobs['package-part']['env']['LEGION_PACKAGE_PART'])
+        inventory, = [step for step in jobs['ci']['steps'] if step.get('id') == 'inventory']
         self.assertNotIn('if', inventory)
-        for mode in ('required', 'larger'):
+        parts = '["web","other"]'
+        for mode, planned, part, checks in [('required', '', None, True), ('required', parts, 'web', True),
+                                            ('required', parts, None, False), ('required', parts, 'other', False),
+                                            ('larger', '', None, False), ('larger', parts, 'web', False)]:
+            env = dict(self.env, GITHUB_WORKSPACE=str(self.root), LEGION_PACKAGE_TESTS=mode, LEGION_PACKAGE_PARTS=planned)
+            for name in ('LEGION_BASE_SHA', 'LEGION_PACKAGE_PART'):
+                env.pop(name, None)
+            if part is not None:
+                env['LEGION_PACKAGE_PART'] = part
             result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
-                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
+                                    env=env)
+            with self.subTest(mode=mode, parts=planned, part=part):
+                if checks:
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn('Missing CI comparison base', result.stderr)
+                    self.assertNotIn('checks the test inventory', result.stdout)
+                else:
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertIn('The first required job checks the test inventory.', result.stdout)
+
+    def test_full_ci_starts_on_a_ready_head_or_the_full_ci_label_alone(self):
+        full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
+        finder, larger = full['jobs']['earlier-run'], full['jobs']['larger']
+        ready, draft = {'draft': False}, {'draft': True}
+        for event, starts in [
+            ({'action': 'opened', 'pull_request': ready}, True),
+            ({'action': 'ready_for_review', 'pull_request': ready}, True),
+            ({'action': 'labeled', 'label': {'name': 'full-ci'}, 'pull_request': ready}, True),
+            ({'action': 'labeled', 'label': {'name': 'documentation'}, 'pull_request': ready}, False),
+            ({'action': 'labeled', 'label': {'name': 'merge-window:held'}, 'pull_request': ready}, False),
+            ({'action': 'labeled', 'label': {'name': 'full-ci'}, 'pull_request': draft}, False),
+            ({'action': 'opened', 'pull_request': draft}, False),
+        ]:
+            with self.subTest(event=event):
+                self.assertEqual(starts, github_if(finder['if'], {'github': {'event': event}}))
+        for result, output, cancelled, starts in [
+            ('success', 'false', False, False),
+            ('success', 'true', False, True),
+            ('success', '', False, True),
+            ('success', None, False, True),
+            ('failure', None, False, True),
+            ('cancelled', None, False, True),
+            ('skipped', None, False, False),
+            ('success', 'true', True, False),
+            ('failure', None, True, False),
+        ]:
+            with self.subTest(result=result, output=output, cancelled=cancelled):
+                outputs = {} if output is None else {'run': output}
+                needs = {'needs': {'earlier-run': {'result': result, 'outputs': outputs}}}
+                self.assertEqual(starts, github_if(larger['if'], needs, results=[result], cancelled=cancelled))
+        spec = importlib.util.spec_from_file_location('full_ci_earlier_run', SCRIPT.with_name('full-ci-earlier-run.py'))
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.assertEqual('ci-full.yaml', script.WORKFLOW)
+        self.assertEqual('Find an earlier Full CI run', finder['name'])
+        self.assertEqual(finder['name'], script.FINDER)
+        self.assertEqual(larger['name'], script.CALLER)
+        self.assertEqual(f'./{script.TESTED_WORKFLOW}', larger['uses'])
+        name = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['name']
+        for draft_value, shown in [(False, 'ci'), (True, 'ci (not run)')]:
+            with self.subTest(draft=draft_value):
+                event = {'github': {'event_name': 'pull_request', 'event': {'pull_request': {'draft': draft_value}}}}
+                self.assertEqual(shown, github_value(name, event))
+                if not draft_value:
+                    self.assertEqual('Larger package tests / ci', f"{larger['name']} / {github_value(name, event)}")
+        self.assertEqual('Larger package tests / ci', script.TESTS)
+        self.assertIn(f"github.event.label.name == '{script.LABEL}'", finder['if'])
+
+    def test_the_expression_evaluator_follows_github(self):
+        for expression, value in [
+            ('null == false', True),
+            ("'Full-CI' == 'full-ci'", True),
+            ("'false' == false", False),
+            ("github.missing == ''", True),
+            ('!null', True),
+            ("'ci' && 'x'", 'x'),
+            ("false || 'y'", 'y'),
+        ]:
+            with self.subTest(expression=expression):
+                self.assertEqual(value, github_value(expression, {'github': {}}))
+        self.assertFalse(github_if('true', {}, results=['failure']))
+        self.assertTrue(github_if('${{ failure() }}', {}, results=['success', 'failure']))
+        self.assertTrue(github_if('always()', {}, results=['failure'], cancelled=True))
+        self.assertFalse(github_if('!cancelled()', {}, cancelled=True))
 
     def test_migration_only_change_requires_both_migration_checks(self):
         self.check_migration_selection(change_envoy=False)

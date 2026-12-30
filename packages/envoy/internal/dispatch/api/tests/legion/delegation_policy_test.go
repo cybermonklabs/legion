@@ -109,7 +109,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listenerURL}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "delegation-policy-population"
-	rig.Broker.SaysRaw(token, delegationWireAnswer(t, caller.Jkt, "s1"))
+	rig.Broker.SaysRaw(token, apitest.DelegationWireAnswer(t, caller.Jkt, "s1"))
 	project := testserver.SeedProject(t, rig, "ACME", "Delegated answer inventory")
 	api := &testserver.DelegationAPIRig{BrokerTokenRig: rig, Caller: caller, Token: token, Subject: "s1", Person: "alice", Sends: sends}
 	scene := api.Scene(t, project)
@@ -281,5 +281,20 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 				t.Fatalf("faults = %q; want one naming %s", faults, refused.route)
 			}
 		})
+	}
+}
+
+func TestADelegatedWriteWithTwoForbiddenMembersIsRefusedForTheFirstByName(t *testing.T) {
+	t.Parallel()
+	data := []byte(`{"target":"role:planner","mentions":[],"body":"A note."}`)
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		err := dispatchapi.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: core.DelegationIssueCommentForTest}, members, data)
+		if err == nil || !strings.Contains(err.Error(), `member "mentions" `) {
+			t.Fatalf("the refusal of a delegated comment that sends mentions and target = %v, want it to name mentions", err)
+		}
 	}
 }
