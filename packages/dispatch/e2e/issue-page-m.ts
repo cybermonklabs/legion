@@ -504,9 +504,13 @@ export function daemonOf(project: string) {
   };
 }
 
-export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void> {
+export async function putPlan(
+  key: string,
+  tasks: PlanTaskInput[],
+  artifactId: string = crypto.randomUUID()
+): Promise<void> {
   await putIssuePlanRecord(key, crypto.randomUUID(), {
-    artifact_id: crypto.randomUUID(),
+    artifact_id: artifactId,
     generation: 1,
     source: "owner",
     tasks,
