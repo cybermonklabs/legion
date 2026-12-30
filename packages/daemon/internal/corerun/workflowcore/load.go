@@ -332,7 +332,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
-		t.Forward = forwardOf(pr.ForwardRead)
+		t.Forward = forwardOf(pr.ForwardRead, pr.Base)
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -758,7 +758,7 @@ func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
 	return read
 }
 
-func forwardOf(read *record.ForwardRead) workflow.Forward {
+func forwardOf(read *record.ForwardRead, _ string) workflow.Forward {
 	if read == nil || read.Answer == nil {
 		return workflow.Forward{}
 	}
@@ -767,6 +767,10 @@ func forwardOf(read *record.ForwardRead) workflow.Forward {
 		return workflow.Forward{}
 	}
 	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
+}
+
+func forwardAskOf(*record.ForwardRead, string) workflow.ForwardAsk {
+	return workflow.ForwardAsk{}
 }
 
 func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
