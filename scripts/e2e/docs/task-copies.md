@@ -37,7 +37,7 @@ Run a control with `TASK_COPIES_CONTROL=<name> bash scripts/e2e/task-copies.sh`.
 | `starts-unrecorded` | Remove the observed start head of D. | `UNKNOWN d-starts-from-the-join` with an empty start head. |
 | `no-repair` | Suppress C's merge in D's agent after it receives the correct inputs. | `FAIL join-conflict-repaired` because there was no conflict on C's revision. |
 | `lasts-unrecorded` | Remove the observed final commits of A and C from the repair check. | `UNKNOWN join-conflict-repaired` with no final commit for A. |
-| `implementer-gone` | End D's exact process during its first turn. The daemon starts a new process for the same attempt and session. Because the process ended in the task's turn, the daemon takes the task back and sends it again to the resumed session under D's next launch, before the agent repairs the join. | `FAIL one-pod` because D has two launches. |
+| `implementer-gone` | End D's exact process during its first turn. The daemon starts a new process for the same attempt and session under D's next launch. The resumed session is first sent a relaunch notice that its process died in the task's turn, before the agent repairs the join. | `FAIL one-pod` because D has two launches. |
 | `calls-unread` | Hide the observed runtime calls and launches from the pod check. | `UNKNOWN one-pod` with no observed launches. |
 
 ## Evidence

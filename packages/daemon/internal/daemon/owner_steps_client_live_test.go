@@ -530,14 +530,15 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 				host, issue, again.ID, other.ID, attempt.Report, first.ID)
 		}
 		// Those two retries are answered from the plugin's own report store. From an empty store the
-		// changed report reaches Dispatch, which holds the first report and refuses a second one.
+		// changed report reaches Dispatch, which holds the first report for this launch's submission
+		// and refuses different facts for it (packages/envoy/internal/dispatch/api/workflow_reports.go).
 		input := l.completion(worker, "implemented", "", changed)
 		input["op"] = "handoff_complete"
 		fresh := l.client(worker.worker, "tool", map[string]any{"host": host, "input": input},
 			clientCall{state: filepath.Join(l.home, host+"-empty-report-store")})
-		const held = "the run already holds a report that has not been returned"
-		if fresh.OK || !strings.Contains(fresh.Message, held) {
-			t.Fatalf("the %s tool's changed report from an empty report store %s, want Dispatch's refusal %q", host, fresh, held)
+		const held = "this submission already holds different report facts"
+		if fresh.OK || (fresh.Code != "RUN_REPORT_CONFLICT" && !strings.Contains(fresh.Message, "RUN_REPORT_CONFLICT")) || !strings.Contains(fresh.Message, held) {
+			t.Fatalf("the %s tool's changed report from an empty report store %s, want Dispatch's refusal RUN_REPORT_CONFLICT %q", host, fresh, held)
 		}
 		attempt = attestationAttempt(t, readTypedPlan(t, l.reads, issue), worker.start.Run)
 		if attempt.Report.ID != first.ID || attempt.Report.Facts.Body != body || attempt.Report.Facts.Body == changed {

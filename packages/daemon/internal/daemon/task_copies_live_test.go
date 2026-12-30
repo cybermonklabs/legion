@@ -548,9 +548,9 @@ func (l *taskCopiesLive) implementerGone(w composedWorker) {
 }
 
 // receiveRecovery serves D's replacement process. D's process ended in its task's turn, so the
-// daemon takes the task back from that turn and sends it again to the replacement, under D's next
-// Dispatch launch of the same attempt; no separate recovery notice is owed. That second launch is
-// what the control makes one-pod count.
+// daemon takes the task back from that turn, binds D's next Dispatch launch of the same attempt to
+// the replacement, and first sends the resumed session a relaunch notice that its process died.
+// That second launch is what the control makes one-pod count.
 func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement composedLaunch) {
 	l.t.Helper()
 	r := l.fixture.home
@@ -598,28 +598,18 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 		case shimwire.GetState:
 			stream.answerState(frame.ID, false)
 		case shimwire.Prompt:
-			if frame.TaskLaunch == nil || *frame.TaskLaunch != bound.TaskLaunch || frame.DeliveryID == "" || frame.Message == "" {
-				l.t.Fatalf("D's replacement was not sent its task again under launch %+v: %+v", bound.TaskLaunch, frame)
-			}
-			status, body := r.d.request(http.MethodPost, "/legion/v1/claims/task", claim.TaskDeliveryRequest{
-				BootCaller: claim.BootCaller{BootToken: spec.BootToken}, Generation: spec.Generation,
-				DeliveryID: frame.DeliveryID, TaskLaunch: *frame.TaskLaunch,
-			}, false)
-			var taken api.ClaimTaskResponse
-			if status != http.StatusOK || json.Unmarshal(body, &taken) != nil || taken.DeliveryID != frame.DeliveryID {
-				l.t.Fatalf("D's replacement could not take its task delivery %s: HTTP %d %s", frame.DeliveryID, status, body)
+			if frame.TaskLaunch != nil || !strings.HasPrefix(frame.DeliveryID, "relaunch:") ||
+				!strings.Contains(frame.Message, `the process died: "gone"`) {
+				l.t.Fatalf("D's replacement under launch %+v was not first told that its process died: %+v", bound.TaskLaunch, frame)
 			}
 			stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
 			stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
-			testwait.WithinPolling(l.t, 10*time.Second, testwait.Poll, "D's task turn in its original session", func() bool {
+			testwait.WithinPolling(l.t, 10*time.Second, testwait.Poll, "D's relaunch turn in its original session", func() bool {
 				c := r.d.claim(spec.Claim)
 				return c.Generation == spec.Generation && c.Session == previous.start.Session && c.InTurn
 			})
-			if resumed := read(); resumed.Launch != bound.Launch || resumed.Session != previous.start.Session {
-				l.t.Fatalf("D's launch %d does not record its resumed session %s: %+v", bound.Launch, previous.start.Session, resumed)
-			}
-			l.note("D's session %s was sent its task again (delivery %s, first delivery %s) under launch %d in generation %d after generation %d ended in the task's turn",
-				previous.start.Session, frame.DeliveryID, previous.start.Delivery, bound.Launch, spec.Generation, previous.start.Generation)
+			l.note("D's session %s was told by relaunch notice %s that its process died in the task's turn, in generation %d under launch %d, after generation %d under launch %d ended",
+				previous.start.Session, frame.DeliveryID, spec.Generation, bound.Launch, previous.start.Generation, previous.start.Launch)
 			return
 		}
 	}
