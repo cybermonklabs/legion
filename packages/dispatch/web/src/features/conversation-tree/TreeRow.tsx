@@ -485,7 +485,7 @@ function ActButton({
       aria-busy={pending || undefined}
       aria-disabled={pending || undefined}
       // biome-ignore lint/plugin/literal-style: the approved prototype pads an act 1 px above and below and 9 px beside its words, 5 px beside when the status line is tight
-      className={`shrink-0 cursor-pointer rounded-md border bg-page-paper px-[9px] py-px text-xs leading-5 font-medium whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 group-data-[fit-tight]/fit:px-[5px] ${ACT_LOOK[act]}`}
+      className={`relative inline-flex h-9 shrink-0 cursor-pointer items-center rounded-md border bg-page-paper font-medium whitespace-nowrap md:h-7 px-2 text-xs ${ACT_LOOK[act]}`}
       data-tree-act={act}
       onClick={() => {
         if (!pending) onPress();
@@ -543,7 +543,7 @@ function StatusLine({
           </span>
         )}
         {waits ? (
-          <span className="flex shrink-0 items-center gap-1 group-data-[fit-tight]/fit:gap-0">
+          <span className="flex shrink-0 items-center gap-2">
             <ActButton act="accept" onPress={() => hands.act(row.id, "accept")} pending={pending}>
               {TREE_WORDS.acts.accept}
             </ActButton>
