@@ -96,7 +96,11 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                     let units = ends.iter().filter(|(_, end)| end.is_good()).map(|(unit, _)| unit.as_str());
                     let went = engine.went_up_early(wrote, units);
                     match went {
-                        None if !wrote || looked_again => break ends,
+                        None if !wrote => break ends,
+                        None if looked_again => {
+                            engine.tell_left();
+                            break ends;
+                        }
                         None => match engine.saw_another() {
                             None => break ends,
                             // Once at most: a file that somebody writes all the time would end no run.
