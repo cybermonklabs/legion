@@ -123,7 +123,7 @@ export interface HeadPlaces {
   readonly issue?: HeadIssue;
   readonly kind?: {
     readonly compact: boolean;
-    readonly compactInTightHead: boolean;
+    readonly compactInTightHead: keyof typeof TIGHT_KIND | undefined;
     readonly kind: InboxThreadType;
   };
   readonly mark?: HeadMark;
@@ -148,6 +148,11 @@ const KIND_WORDS: Record<InboxThreadType, string> = {
   question: "Question",
 };
 
+const TIGHT_KIND = {
+  ask: "@max-[22rem]/askhead:sr-only",
+  thread: "@max-[30rem]/askhead:sr-only",
+} as const;
+
 function KindLabel({
   compact,
   compactInTightHead,
@@ -171,7 +176,11 @@ function KindLabel({
       </span>
       <span
         className={
-          compact ? "sr-only" : compactInTightHead ? "@max-[22rem]/askhead:sr-only" : undefined
+          compact
+            ? "sr-only"
+            : compactInTightHead === undefined
+              ? undefined
+              : TIGHT_KIND[compactInTightHead]
         }
         data-ask-kind-word=""
       >
@@ -283,7 +292,7 @@ const SNOOZE_ROOM_LINES = ["Until you", "59 minutes"] as const;
 function SnoozeRoom({ until }: { until: string | null }): ReactNode {
   return (
     <span
-      className={`relative mr-1 grid shrink-0 text-xs md:hidden ${textMutedOnCanvas}`}
+      className={`relative mr-1 grid shrink-0 text-xs @max-[30rem]/askhead:pointer-coarse:-mr-1 md:hidden ${textMutedOnCanvas}`}
       data-head-snooze-room=""
     >
       <span
@@ -410,6 +419,10 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { assign, dismiss, more, snooze } = actions;
   const inIssue = head.issue !== undefined;
   const wrap = head.flow === "wrap";
+  const ofThread =
+    wrap && dismiss !== undefined
+      ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
+      : "";
   const below = inIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : "";
   return (
     <span
@@ -466,7 +479,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1`
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${ofThread}`
             : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
         }
       >

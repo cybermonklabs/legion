@@ -9,7 +9,7 @@ const PANE_STUCK_LINES = "[data-pane-head-line], [data-pane-stuck-line]";
 function stuckHeadRoom(container: HTMLElement): number {
   return Array.from(container.querySelectorAll(PANE_STUCK_LINES)).reduce(
     (room, line) => room + line.getBoundingClientRect().height,
-    0
+    Number.parseFloat(getComputedStyle(container).scrollPaddingTop) || 0
   );
 }
 
