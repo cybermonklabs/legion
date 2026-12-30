@@ -58,6 +58,7 @@ import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { hasPlan, hasSubagents } from "./activity";
 import { sessionCommands, sessionSettingsView } from "./conversation";
 import { interruptWrite } from "./interrupt-write";
+import { LiveAnnouncer, useLiveAnnouncement } from "./live-announcements";
 import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
@@ -211,6 +212,7 @@ export function AgentConversationPage({
     status,
   } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
+  const announcement = useLiveAnnouncement(sessionId, label, { conversation, replays, status });
   const [holdLine, setHoldLine] = useState<LineHold>();
   const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
   const [holdChildLine, setHoldChildLine] = useState<LineHold>();
@@ -706,6 +708,7 @@ export function AgentConversationPage({
           ) : null}
         </div>
       </SubagentOpener.Provider>
+      <LiveAnnouncer {...announcement} />
     </div>
   );
 }

@@ -1,0 +1,210 @@
+import type { AgentStreamSubagentState } from "@legion/contracts";
+import {
+  readAgentStreamToolKind,
+  readAgentStreamToolStatus,
+} from "@legion/contracts/agent-stream-tools";
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+import { SUBAGENT_LOOKS } from "./ActivityLists";
+import { firstWords } from "./ActivityPills";
+import { currentEntry } from "./activity";
+import type { AgentConversation } from "./conversation";
+import { useLiveViews } from "./live-views";
+import type { AgentStreamStatus } from "./useAgentStream";
+
+export const ANNOUNCE_GAP_MS = 1_500;
+
+type EndedState = Extract<AgentStreamSubagentState, "completed" | "failed">;
+
+interface Seen {
+  readonly current: string | undefined;
+  readonly planKnown: boolean;
+  readonly states: ReadonlyMap<string, AgentStreamSubagentState>;
+  readonly subagentsKnown: boolean;
+  readonly turn: AgentConversation["turn"];
+}
+
+interface News {
+  readonly current: string | undefined;
+  readonly ended: ReadonlyMap<string, { readonly state: EndedState; readonly title: string }>;
+  readonly question: boolean;
+  readonly turnEnded: boolean;
+}
+
+export interface Announcement {
+  readonly count: number;
+  readonly text: string;
+}
+
+function seenOf({ plan, subagents, turn }: AgentConversation): Seen {
+  return {
+    current: plan === undefined ? undefined : currentEntry(plan)?.content,
+    planKnown: plan !== undefined,
+    states: new Map(subagents?.subagents.map(({ id, state }) => [id, state])),
+    subagentsKnown: subagents !== undefined,
+    turn,
+  };
+}
+
+function waitingQuestions({ historyMessages, messages, results }: AgentConversation): string[] {
+  return messages.flatMap((message) =>
+    message.role !== "assistant" || historyMessages?.has(message.id) === true
+      ? []
+      : message.parts.flatMap((part) => {
+          if (part.type !== "tool-call" || readAgentStreamToolKind(part.kind) !== "question") {
+            return [];
+          }
+          const status = readAgentStreamToolStatus(part.status) ?? "in_progress";
+          const waits = status === "pending" || status === "in_progress";
+          return waits && results[part.toolCallId] === undefined ? [part.toolCallId] : [];
+        })
+  );
+}
+
+function newsBetween(before: Seen, conversation: AgentConversation, asked: boolean): News {
+  const now = seenOf(conversation);
+  const ended = new Map<string, { state: EndedState; title: string }>();
+  if (before.subagentsKnown) {
+    for (const { id, state, title } of conversation.subagents?.subagents ?? []) {
+      const was = before.states.get(id);
+      if (
+        (state === "completed" || state === "failed") &&
+        was !== "completed" &&
+        was !== "failed" &&
+        was !== "incomplete"
+      ) {
+        ended.set(id, { state, title });
+      }
+    }
+  }
+  const { turn } = before;
+  return {
+    current: before.planKnown && now.current !== before.current ? now.current : undefined,
+    ended,
+    question: asked,
+    turnEnded:
+      turn?.running === true &&
+      now.turn !== undefined &&
+      (!now.turn.running || now.turn.turnId !== turn.turnId),
+  };
+}
+
+function merged(earlier: News | null, later: News): News {
+  if (earlier === null) return later;
+  return {
+    current: later.current ?? earlier.current,
+    ended: new Map([...earlier.ended, ...later.ended]),
+    question: earlier.question || later.question,
+    turnEnded: earlier.turnEnded || later.turnEnded,
+  };
+}
+
+function sentence(words: string): string {
+  return /[.!?…]$/u.test(words) ? words : `${words}.`;
+}
+
+function wordsOf(news: News, lastCurrent: string | undefined): string[] {
+  const words: string[] = [];
+  if (news.question) words.push("The agent is waiting for your answer.");
+  const ended = [...news.ended.values()];
+  if (ended.length > 2) {
+    const tally = (["completed", "failed"] as const)
+      .map((state) => [ended.filter((child) => child.state === state).length, state] as const)
+      .filter(([count]) => count > 0)
+      .map(([count, state]) => `${count} ${SUBAGENT_LOOKS[state].word}`);
+    words.push(`${ended.length} subagents ended: ${tally.join(", ")}.`);
+  } else {
+    for (const { state, title } of ended) {
+      words.push(sentence(`Subagent ${firstWords(title)}: ${SUBAGENT_LOOKS[state].word}`));
+    }
+  }
+  if (news.current !== undefined && news.current !== lastCurrent) {
+    words.push(sentence(`Current to-do: ${firstWords(news.current)}`));
+  }
+  if (news.turnEnded) words.push("The agent's turn ended.");
+  return words;
+}
+
+export function useLiveAnnouncement(
+  sessionId: string,
+  label: string,
+  {
+    conversation,
+    replays,
+    status,
+  }: { conversation: AgentConversation; replays: number; status: AgentStreamStatus }
+): Announcement {
+  const views = useLiveViews();
+  const besideAnother = useSyncExternalStore(
+    views.subscribe,
+    () =>
+      views.state(sessionId) === "live" &&
+      views.mounted().some((id) => id !== sessionId && views.state(id) === "live")
+  );
+  const prefix = besideAnother ? `${label}: ` : "";
+  const [announcement, setAnnouncement] = useState<Announcement>({ count: 0, text: "" });
+  const memory = useRef({
+    asked: new Set<string>(),
+    lastCurrent: undefined as string | undefined,
+    pending: null as News | null,
+    prefix,
+    replays,
+    seen: null as Seen | null,
+    timer: undefined as number | undefined,
+  });
+
+  useEffect(() => {
+    memory.current.prefix = prefix;
+  }, [prefix]);
+
+  useEffect(() => {
+    const held = memory.current;
+    const waiting = waitingQuestions(conversation);
+    const asked = waiting.some((id) => !held.asked.has(id));
+    for (const id of waiting) held.asked.add(id);
+    const before = held.seen;
+    held.seen = seenOf(conversation);
+    if (before === null || status !== "live" || replays !== held.replays) {
+      held.replays = replays;
+      return;
+    }
+    const news = newsBetween(before, conversation, asked);
+    const speak = (said: News): boolean => {
+      const words = wordsOf(said, held.lastCurrent);
+      if (words.length === 0) return false;
+      if (said.current !== undefined) held.lastCurrent = said.current;
+      const text = `${held.prefix}${words.join(" ")}`;
+      setAnnouncement((previous) => ({ count: previous.count + 1, text }));
+      return true;
+    };
+    const pause = (): void => {
+      held.timer = window.setTimeout(() => {
+        const pending = held.pending;
+        held.pending = null;
+        held.timer = undefined;
+        if (pending !== null && speak(pending)) pause();
+      }, ANNOUNCE_GAP_MS);
+    };
+    if (held.timer !== undefined) held.pending = merged(held.pending, news);
+    else if (speak(news)) pause();
+  }, [conversation, replays, status]);
+
+  useEffect(() => {
+    const held = memory.current;
+    return () => {
+      window.clearTimeout(held.timer);
+      held.timer = undefined;
+      held.pending = null;
+    };
+  }, []);
+
+  return announcement;
+}
+
+export function LiveAnnouncer({ count, text }: Announcement): ReactNode {
+  return (
+    <p aria-live="polite" className="sr-only" data-testid="agent-live-announcer" role="status">
+      <span key={count}>{text}</span>
+    </p>
+  );
+}
