@@ -1222,12 +1222,12 @@ request brings one too), once the step is still open after 0.25 seconds (`UNSENT
 its turn ends without an abort. A step that an Escape during a compaction ends sends no request and
 brings no piece, so its rows go on waiting, and the turn's first request is still to come.
 A message that came after the turn began, and before the model's first text, thought or tool call in
-that turn, counts only at a step that begins after this answer: until then an Escape can take its
-row out with the typed prompt. So does one whose row the mod wrote again in that time. An `engine` piece alone is no answer, since a request that the model
-refuses brings one too. If the turn ends without an answer, the message stays open. If the turn's
-only request is answered, the end of the turn counts a message that came before that request: a
-prompt that entered the turn, and from 2.1.326 on a row that stands then, since Claude Code adds a
-row only with a request.
+that turn, counts only at a step that begins after this answer. The same holds for a message whose
+row the mod wrote again in that time. Until then an Escape can take the row out with the typed
+prompt. An `engine` piece alone is no answer, since a request that the model refuses brings one too.
+If the turn ends without an answer, the message stays open. If the turn's only request is answered,
+the end of the turn counts a message that came before that request: a prompt that entered the turn,
+and from 2.1.326 on a row that stands then, since Claude Code adds a row only with a request.
 A Stop cannot tell whether a request went out with a message that was there when a step began. So
 where such a message of a person has not counted yet, the mod lets go of it: with host records its
 person hears that the outcome is not known, and without them the message counts as read.
