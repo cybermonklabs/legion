@@ -927,7 +927,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.
   The end of every login, a service's too, is the hub's time plus the span that the auth service counts, never a time of the auth service's own clock, since the hub's clock ends the login.
 
-- The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
+- A session on `native` has one list of projects at a time (`internal/cipher/sessionlist`), since its mail is copied by that list: with two at once, one program would get mail that it may not see.
+  The hub's login alone stores the list, in the statement that also decides between two first logins; a token request compares and tells.
+
+- The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
 

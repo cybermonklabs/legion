@@ -89,7 +89,12 @@ func newJobSession(t testing.TB, id string, life time.Duration, scope string, pr
 
 func (s *session) request(t testing.TB, nonce string) Request {
 	t.Helper()
-	signed, err := cipherclient.ConnectionProof(s.key, s.token, nonce)
+	return s.requestAt(t, nonce, time.Now())
+}
+
+func (s *session) requestAt(t testing.TB, nonce string, at time.Time) Request {
+	t.Helper()
+	signed, err := cipherclient.ConnectionProofAt(s.key, s.token, nonce, at)
 	require.NoError(t, err)
 	return Request{
 		UserNkey: "UUSER", ServerID: "NSERVER", Nonce: nonce, Token: s.token,
