@@ -19,15 +19,19 @@ const MaxDocumentElements = 65_536
 
 const nodeGuard = 2
 
+// ErrTooManyElements is the refusal of markdown that makes more elements than one write may
+// (MaxDocumentElements), or whose reference-style links, spelled inline, add more bytes than a
+// document may hold (MaxDocumentBytes).
 var ErrTooManyElements = errors.New("document too large to store")
 
 type elementCount struct {
-	limit, made int
-	nodes       int
+	limit, made          int
+	nodes                int
+	linkLimit, linkBytes int
 }
 
 func newElementCount(limit int) elementCount {
-	return elementCount{limit: limit}
+	return elementCount{limit: limit, linkLimit: MaxDisplayLinkBytes}
 }
 
 type parseCount struct {

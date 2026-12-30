@@ -42,8 +42,8 @@ func (m Migration) AppliedChecksum() string {
 	return m.Checksum
 }
 
-// EarlierTexts takes FirstText only for a store that StatementRule holds: under ReplacesRule an edit
-// can change a statement, so a file's first text need not hold the file's statements.
+// EarlierTexts with FirstText records an edited file's first text as applied whichever text ran, also
+// where the edit changed a statement, so that a release that holds only the first text still starts.
 type EarlierTexts struct {
 	FirstText bool
 	Versions  map[int]string
