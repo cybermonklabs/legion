@@ -96,6 +96,42 @@ test("only two fresh presses complete a two-press key", () => {
   expect(runs).toBe(1);
 });
 
+test("holding the second press of a two-press key runs no action of that press alone", () => {
+  const ran: string[] = [];
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <KeymapPersonContext.Provider
+      value={{ login: "alice", personKeys: { "board.next": ["u Shift+L"] }, update: () => {} }}
+    >
+      {children}
+    </KeymapPersonContext.Provider>
+  );
+  const hook = renderHook(
+    () =>
+      useKeymap("global", [
+        { action: "board.next", effect: "moves the reader", run: () => ran.push("next") },
+        { action: "board.move-next", effect: "moves nothing", run: () => ran.push("move-next") },
+      ]),
+    { wrapper }
+  );
+  const press = (key: string, code: string, given: { repeat?: boolean; shiftKey?: boolean }) => {
+    const event = new KeyboardEvent("keydown", { cancelable: true, code, key, ...given });
+    appKeymap.handleKeyDown(event);
+    return event.defaultPrevented;
+  };
+  try {
+    expect(press("u", "KeyU", {})).toBe(true);
+    expect(press("L", "KeyL", { shiftKey: true })).toBe(true);
+    expect(ran).toEqual(["next"]);
+    expect(press("L", "KeyL", { repeat: true, shiftKey: true })).toBe(true);
+    expect(press("L", "KeyL", { repeat: true, shiftKey: true })).toBe(true);
+    expect(ran).toEqual(["next"]);
+    expect(press("L", "KeyL", { shiftKey: true })).toBe(true);
+    expect(ran).toEqual(["next", "move-next"]);
+  } finally {
+    hook.unmount();
+  }
+});
+
 test("rejecting an old shortcut cannot restore a conflicting default", () => {
   const stored = readPersonKeys('{"global.create":["Alt+Enter"],"global.go-inbox":["c"]}');
   expect(keysOfAction("global.create", stored)).toEqual(["c"]);
