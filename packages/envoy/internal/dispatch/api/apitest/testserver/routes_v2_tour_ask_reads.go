@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { AddTourSteps("ask-reads", comparedAlone(askReadTourSteps)) }
+func init() { addTourSteps("ask-reads", comparedAlone(askReadTourSteps)) }
 
 func askReadTourSteps() []TourStep {
 	reads := func(t *testing.T, tour *RouteTour, login string, targets ...string) {

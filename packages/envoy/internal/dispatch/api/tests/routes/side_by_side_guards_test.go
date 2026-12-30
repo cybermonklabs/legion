@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
 
 type guarding struct {
@@ -38,19 +39,19 @@ type sideBySideGuard struct {
 	later  func(t *testing.T, g *guarding)
 }
 
-func declaredBodies(mount callerMount) []*sidebyside.Object {
+func declaredBodies(mount callerMount) []*generate.Object {
 	if mount.socket {
 		return nil
 	}
 	if arms := mount.route.Body.Arms; len(arms) > 0 {
-		var bodies []*sidebyside.Object
+		var bodies []*generate.Object
 		for _, arm := range slices.Sorted(maps.Keys(arms)) {
-			bodies = append(bodies, sidebyside.ObjectOf(reflect.TypeOf(arms[arm])))
+			bodies = append(bodies, generate.ObjectOf(reflect.TypeOf(arms[arm])))
 		}
 		return bodies
 	}
 	if body := core.ApiRouteShapeForTest(mount.route).Request; body != nil {
-		return []*sidebyside.Object{sidebyside.ObjectOf(reflect.TypeOf(body))}
+		return []*generate.Object{generate.ObjectOf(reflect.TypeOf(body))}
 	}
 	return nil
 }
@@ -59,7 +60,7 @@ func (mount callerMount) unversioned() string {
 	return mount.method + " " + strings.TrimPrefix(strings.TrimPrefix(mount.pattern, "/api/v1"), "/api/v2")
 }
 
-func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount callerMount, valid capturedCaller, template sidebyside.Template, build func(t *testing.T) callerBuilt) {
+func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount callerMount, valid capturedCaller, template generate.Template, build func(t *testing.T) callerBuilt) {
 	t.Helper()
 	cannot := func(guard, why string) {
 		rec.cannot(mount.Name(), sidebyside.Unmade{Kind: sidebyside.KindGuard, Detail: guard, Reason: why})
@@ -68,7 +69,7 @@ func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount call
 		cannot("", "a read writes nothing")
 		return
 	}
-	guards := sidebyside.GuardsOf(template, declaredBodies(mount)...)
+	guards := generate.GuardsOf(template, declaredBodies(mount)...)
 	if len(guards) == 0 {
 		cannot("", "it declares no member that names a state its caller read")
 		return
@@ -113,7 +114,7 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount caller
 	if g.last != nil {
 		g.last(t)
 	}
-	g.changes(t, func(valid sidebyside.Template) sidebyside.Template {
+	g.changes(t, func(valid generate.Template) generate.Template {
 		if g.body != nil {
 			encoded, err := json.Marshal(g.body)
 			if err != nil {
@@ -121,8 +122,8 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount caller
 			}
 			valid.Body, valid.Type = encoded, "application/json"
 		}
-		if tag, isTag := members[sidebyside.GuardIfMatch].(string); isTag {
-			valid.Header.Set(sidebyside.GuardIfMatch, tag)
+		if tag, isTag := members[generate.GuardIfMatch].(string); isTag {
+			valid.Header.Set(generate.GuardIfMatch, tag)
 			return valid
 		}
 		return valid.WithMembers(members)
@@ -206,7 +207,7 @@ func TestTheRecorderReadsTheRemainingWriteGuards(t *testing.T) {
 	lines, unmade := recordMounts(t, w, []string{close, review, plans, plansV1, launch, take, deploys, deploysV1, assignments, waits, continuations, approvals, prepared},
 		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
 			if mount.Name() == review {
-				for _, name := range []string{sidebyside.SignInCookie, sidebyside.SignInIAP} {
+				for _, name := range []string{generate.SignInCookie, generate.SignInIAP} {
 					signIn, _ := w.forCaller(t, mount, capturedCaller{id: name})
 					signIn.handler = rec.Handler(signIn.handler, name)
 				}

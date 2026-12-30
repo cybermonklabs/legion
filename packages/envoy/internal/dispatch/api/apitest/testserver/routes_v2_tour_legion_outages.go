@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-func init() { AddTourSteps("legion-outages", legionOutagesTourSteps) }
+func init() { addTourSteps("legion-outages", legionOutagesTourSteps) }
 
 func legionOutagesTourSteps() []TourStep {
 	return []TourStep{

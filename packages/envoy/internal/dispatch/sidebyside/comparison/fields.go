@@ -53,16 +53,16 @@ const (
 	agedByHook  = "the test hook POST /github/_test/age counts it back from its request"
 )
 
-func (c *Context) sameComputed(left, right any) bool {
+func (c *Context) sameComputed(left, right any, why string) bool {
 	l, lok := timeOf(left)
 	r, rok := timeOf(right)
-	return lok && rok && sameForm(left, right) && c.behindRequest(l, r)
+	return lok && rok && c.sameForm(left, right) && c.behindRequest(l, r) && c.take(Rule{Name: "a time that the server or a test hook counts back", Why: why})
 }
 
-func sameForm(left, right any) bool {
+func (c *Context) sameForm(left, right any) bool {
 	l, lok := left.(string)
 	r, rok := right.(string)
-	return lok == rok && (!lok || sameTimeForm(l, r))
+	return lok == rok && (!lok || c.sameTimeForm(l, r))
 }
 
 func timeOf(value any) (time.Time, bool) {

@@ -70,6 +70,15 @@ func TestASealedTokenIsOpenedAndTheTokenItHoldsCompared(t *testing.T) {
 			namedOnly(t, run.Rows(shapes, stored(tc.left), stored(tc.right)), tc.want...)
 		})
 	}
+	t.Run("named as a sealed token", func(t *testing.T) {
+		t.Parallel()
+		run := onePlainRequest()
+		run.SetGitHubTokenKey([]byte(key))
+		namedOnly(t, run.Rows(shapes, stored(seal("a fixed token")), stored(seal("a fixed token"))))
+		if passed := run.Passed(); len(passed) != 1 || passed[0].Place != column {
+			t.Errorf("a token sealed twice is named as %+v, want one field at %q", passed, column)
+		}
+	})
 	t.Run("a minted token that later names another", func(t *testing.T) {
 		t.Parallel()
 		run := onePlainRequest()

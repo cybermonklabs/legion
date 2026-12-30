@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func init() { AddTourSteps("access", accessTourSteps) }
+func init() { addTourSteps("access", accessTourSteps) }
 
 func accessTourSteps() []TourStep {
 	alice := TourPerson("alice")

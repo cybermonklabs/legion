@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func init() { AddTourSteps("steps", stepsTourSteps) }
+func init() { addTourSteps("steps", stepsTourSteps) }
 
 func stepsTourSteps() []TourStep {
 	issueMissing := TourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}

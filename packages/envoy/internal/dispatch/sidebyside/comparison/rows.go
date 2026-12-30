@@ -16,12 +16,13 @@ import (
 // (INSERT, UPDATE, DELETE or TRUNCATE) and the row before and after it. A row that Fold answers keeps the
 // writes it folded.
 type Change struct {
-	Table string         `json:"table"`
-	Op    string         `json:"op"`
-	Old   map[string]any `json:"old,omitempty"`
-	New   map[string]any `json:"new,omitempty"`
-	Xact  string         `json:"xact,omitempty"`
-	steps []Change
+	Table   string         `json:"table"`
+	Op      string         `json:"op"`
+	Old     map[string]any `json:"old,omitempty"`
+	New     map[string]any `json:"new,omitempty"`
+	Xact    string         `json:"xact,omitempty"`
+	steps   []Change
+	cleared clearing
 }
 
 // Table is what the catalog says of a table: its primary key, and each column that holds a sequence's
@@ -262,14 +263,80 @@ func (p *Pairing) differences(c *Context) []Difference {
 			found = append(found, c.unpaired(p.table, p.shape, written, Base))
 			continue
 		}
-		found = append(found, c.columns(p.table, p.shape, written, p.right[p.pair[l]])...)
+		other := p.right[p.pair[l]]
+		found = append(found, c.columns(p.table, p.shape, written, other)...)
+		switch key := rowKey(p.shape, image(written)); {
+		case written.cleared == clearedBeforeItsSave || other.cleared == clearedBeforeItsSave:
+			found = append(found, Difference{Request: c.request, Where: "table " + p.table + " (when it is cleared)", Row: key, Base: written.cleared.String(), Head: other.cleared.String()})
+		case written.cleared != other.cleared:
+			c.note(aSettleMark, p.table, "table "+p.table+" "+key)
+		}
 	}
 	for r, written := range p.right {
 		if !p.paired[r] && (c.acceptRow == nil || !c.acceptRow(p.table, written)) {
 			found = append(found, c.unpaired(p.table, p.shape, written, Head))
 		}
 	}
-	return append(found, p.disordered(c)...)
+	return slices.Concat(found, p.lastStates(c), p.disordered(c))
+}
+
+// lastStates compares what the request leaves of each row that several transactions wrote. Two of them that
+// wrote it in the other order pair with each other, and yet leave it otherwise.
+func (p *Pairing) lastStates(c *Context) []Difference {
+	if len(p.shape.Key) == 0 {
+		return nil
+	}
+	lefts, rights := p.byKey(p.left), p.byKey(p.right)
+	var found []Difference
+	for l, written := range p.left {
+		mine := lefts[identityOf(p.shape.Key, image(written))]
+		r := p.pair[l]
+		if r < 0 || mine[len(mine)-1] != l {
+			continue
+		}
+		theirs := rights[identityOf(p.shape.Key, image(p.right[r]))]
+		last := theirs[len(theirs)-1]
+		if last == r {
+			continue
+		}
+		other := p.right[last]
+		const ending = " at the request's end"
+		place, key := "table "+p.table, rowKey(p.shape, image(written))
+		if (written.Op == "DELETE") != (other.Op == "DELETE") {
+			found = append(found, Difference{Request: c.request, Where: place + ending, Row: key, Base: opWords[written.Op], Head: opWords[other.Op]})
+			continue
+		}
+		changed := map[string]bool{}
+		for _, k := range mine {
+			p.changes(p.left[k], changed)
+		}
+		for _, k := range theirs {
+			p.changes(p.right[k], changed)
+		}
+		li, ri := image(written), image(other)
+		for _, column := range slices.Sorted(maps.Keys(changed)) {
+			if !c.judged(p.table, place+" column "+column+ending, func() bool { return c.sameColumn(p.shape, column, li[column], ri[column]) }) {
+				found = append(found, Difference{Request: c.request, Where: place + " column " + column + ending, Row: key,
+					Base: renderColumn(li, column), Head: renderColumn(ri, column)})
+			}
+		}
+	}
+	return found
+}
+
+func (p *Pairing) byKey(rows []Change) map[string][]int {
+	of := map[string][]int{}
+	for k, written := range rows {
+		key := identityOf(p.shape.Key, image(written))
+		of[key] = append(of[key], k)
+	}
+	return of
+}
+
+func (p *Pairing) changes(written Change, into map[string]bool) {
+	for _, column := range comparedColumns(p.shape, written, written) {
+		into[column] = true
+	}
 }
 
 func (p *Pairing) ownNumber() (string, bool) {
@@ -374,7 +441,12 @@ func (c *Context) sameRow(identity []string, shape Table, l, r Change) bool {
 func (c *Context) score(shape Table, l, r Change) int {
 	c.probing = true
 	defer func() { c.probing = false }()
-	score := len(c.otherKey(shape, l, r))
+	score := 0
+	for _, column := range formerKey(shape, l, r) {
+		if !c.sameColumn(shape, column, l.Old[column], r.Old[column]) {
+			score++
+		}
+	}
 	li, ri := image(l), image(r)
 	for _, column := range comparedColumns(shape, l, r) {
 		if !c.sameColumn(shape, column, li[column], ri[column]) {
@@ -384,11 +456,11 @@ func (c *Context) score(shape Table, l, r Change) int {
 	return score
 }
 
-func (c *Context) otherKey(shape Table, l, r Change) []string {
+func formerKey(shape Table, l, r Change) []string {
 	if l.Op != "UPDATE" || r.Op != "UPDATE" {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(shape.Key), func(column string) bool { return c.sameColumn(shape, column, l.Old[column], r.Old[column]) })
+	return shape.Key
 }
 
 func comparedColumns(shape Table, l, r Change) []string {
@@ -410,9 +482,12 @@ func (c *Context) columns(table string, shape Table, l, r Change) []Difference {
 	if table == EventsTable {
 		place, key = "event "+eventName(li), ""
 	}
-	for _, column := range c.otherKey(shape, l, r) {
-		found = append(found, Difference{Request: c.request, Where: place + " column " + column + " before the update", Row: key,
-			Base: renderColumn(l.Old, column), Head: renderColumn(r.Old, column)})
+	for _, column := range formerKey(shape, l, r) {
+		const former = " before the update"
+		if !c.judged(table, "table "+table+" column "+column+former, func() bool { return c.sameColumn(shape, column, l.Old[column], r.Old[column]) }) {
+			found = append(found, Difference{Request: c.request, Where: place + " column " + column + former, Row: key,
+				Base: renderColumn(l.Old, column), Head: renderColumn(r.Old, column)})
+		}
 	}
 	for _, column := range comparedColumns(shape, l, r) {
 		if c.judged(table, "table "+table+" column "+column, func() bool { return c.sameColumn(shape, column, li[column], ri[column]) }) {
@@ -460,14 +535,15 @@ func (c *Context) sameColumn(shape Table, column string, l, r any) bool {
 	if microsecondColumns[name] != "" {
 		return c.sameMicroseconds(l, r)
 	}
-	if shape.Name == connectionsTable && sealedTokens[column] != "" {
-		return c.sameAny(l, r) && (Render(l) == Render(r) || c.take(aSealedToken))
+	if lt, sealed := l.(sealedToken); sealed {
+		rt, _ := r.(sealedToken)
+		return c.sameAny(lt.held, rt.held) && (lt.sealed == rt.sealed || c.take(aSealedToken))
 	}
 	c.leftOut = leftOutColumnMembers[name]
 	same := c.sameTokenPart(column, l, r) || c.sameAny(l, r)
 	c.leftOut = nil
 	if !same {
-		return computedColumns[name] != "" && c.sameComputed(l, r)
+		return computedColumns[name] != "" && c.sameComputed(l, r, computedColumns[name])
 	}
 	if name == "artifact_versions.markdown" && !c.probing {
 		left, _ := l.(string)

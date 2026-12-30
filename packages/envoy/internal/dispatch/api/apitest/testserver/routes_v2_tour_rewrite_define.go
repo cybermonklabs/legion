@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { AddTourSteps("rewrite-define", rewriteDefineTourSteps) }
+func init() { addTourSteps("rewrite-define", rewriteDefineTourSteps) }
 
 func rewriteDefineTourSteps() []TourStep {
 	alice := TourPerson("alice")

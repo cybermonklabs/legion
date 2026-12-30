@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func init() { AddTourSteps("edit-ops", comparedAlone(editOpTourSteps)) }
+func init() { addTourSteps("edit-ops", comparedAlone(editOpTourSteps)) }
 
 func editOpTourSteps() []TourStep {
 	type operation struct {

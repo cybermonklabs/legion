@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func init() { AddTourSteps("workflow-asks", comparedAlone(workflowAskTourSteps)) }
+func init() { addTourSteps("workflow-asks", comparedAlone(workflowAskTourSteps)) }
 
 func workflowAskTourSteps() []TourStep {
 	alice := TourPerson("alice")

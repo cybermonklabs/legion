@@ -37,6 +37,7 @@ type runLog struct {
 	Stopped         *stoppedWorld
 	Accepted        []int
 	Passed          []comparison.Passed
+	TimeForms       []comparison.TimeForm
 }
 
 type worldCount struct {
@@ -61,6 +62,15 @@ type emptied struct {
 func newRunLog(covered []notCovered) *runLog {
 	return &runLog{Changed: map[string]bool{}, Owed: map[string]map[string]bool{}, NotCovered: covered,
 		Private: map[string][2]bool{}, NoPath: map[string]bool{}}
+}
+
+func (log *runLog) owe(route string, tables []string) {
+	for _, table := range tables {
+		if log.Owed[route] == nil {
+			log.Owed[route] = map[string]bool{}
+		}
+		log.Owed[route][table] = true
+	}
 }
 
 type unheld struct {
