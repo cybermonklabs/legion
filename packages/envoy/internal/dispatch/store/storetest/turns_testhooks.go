@@ -14,9 +14,7 @@ var watchTurns = sync.OnceFunc(func() {
 		outside[opener] = true
 	}
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
-		if outside[seen.Opener] != seen.InTurn {
-			return
-		}
+		_ = outside
 		fault := seen.What + ": a write opens its transaction with store.Pool.BeginInTurn and locks its owners in the opening"
 		if seen.InTurn {
 			fault = "opens its transaction with store.Pool.BeginInTurn: take it off outside_turn.txt"
