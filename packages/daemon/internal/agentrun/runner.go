@@ -168,7 +168,8 @@ type runner struct {
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
-	writers      map[string]written
+	writers      map[part]written
+	played       part
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool

@@ -584,6 +584,32 @@ func (withholds) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
 
+func TestMessagesThatClaudeCodeReadsTogetherGetNoTurnOfTheirOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		texts := make(chan string, 2)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			texts <- <-turn.Steers()
+			texts <- <-turn.Steers()
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(10 * time.Millisecond)
+		v.steer("m-82", "Be quick.", legionacp.OutcomeInjected)
+		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.ShowSteered(<-texts, <-texts)
+			return turn.Reply("Done.")
+		})
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.")
+		v.saw("m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by "+ana, "m-82: Be quick., by "+ana, "m-81 is saved", "m-82 is saved")
+	})
+}
+
 func TestAMessageThatIsAWithheldCommandNeverGoesIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)

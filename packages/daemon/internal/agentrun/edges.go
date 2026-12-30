@@ -253,9 +253,13 @@ func (s Sought) At(message time.Time) bool {
 
 // Place is where a conversation shows a message: the ID of its row, and how many messages came into
 // the conversation after it. Message is the ID that the program gives the message when it sends the
-// conversation again, or empty when the row does not tell.
+// conversation again, or empty when the row does not tell. When
+// the row holds other messages too, this one is the Blocks blocks of it from Block on, and else Blocks
+// is 0.
 type Place struct {
 	Row     string
 	Later   int
 	Message string
+	Block   int
+	Blocks  int
 }

@@ -57,7 +57,8 @@ func (c *Claude) Shows(id string, sought agentrun.Sought) (bool, error) {
 	}
 	found := false
 	_, err = rows.Read(path, 0, marks, func(line row) bool {
-		found = line.prompt() != "" && line.is(sought)
+		_, found = line.holds(sought)
+		found = found && line.prompt() != ""
 		return !found
 	})
 	return found, err
@@ -71,12 +72,14 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 	}
 	var place agentrun.Place
 	_, err = rows.Read(path, 0, marks, func(line row) bool {
+		held, found := line.holds(sought)
 		switch {
 		case line.Subtype == "compact_boundary":
 			place = agentrun.Place{}
-		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID), sought.ID == "" && line.is(sought):
-			message, _ := line.message()
-			place = agentrun.Place{Row: line.ID, Message: message}
+		case found, sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID):
+			place = held
+			place.Row = line.ID
+			place.Message, _ = line.message()
 		case place.Row != "":
 			if _, from := line.message(); from.Kind == "human" || from.AsUser {
 				place.Later++
@@ -148,16 +151,21 @@ func (r row) prompt() string {
 	return ""
 }
 
-func (r row) is(sought agentrun.Sought) bool {
-	if !sought.At(r.Timestamp) {
-		return false
-	}
+func (r row) holds(sought agentrun.Sought) (part agentrun.Place, found bool) {
 	want, whole := written(sought.Blocks)
-	held := r.content()
-	if !whole || len(held) < len(want) || len(held) > len(want) && !sought.More {
-		return false
+	if !whole || !sought.At(r.Timestamp) {
+		return part, false
 	}
-	return reflect.DeepEqual(held[:len(want)], want)
+	held := r.content()
+	for first := range len(held) - len(want) + 1 {
+		if reflect.DeepEqual(held[first:first+len(want)], want) {
+			if len(held) > len(want) {
+				part.Block, part.Blocks = first, len(want)
+			}
+			return part, true
+		}
+	}
+	return part, false
 }
 
 func (r row) content() []any {

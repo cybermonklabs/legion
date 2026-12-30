@@ -323,7 +323,11 @@ func (l *live) replay(row row) {
 			"_meta": map[string]any{"claudeCode": map[string]any{"parentToolUseId": row.Parent}},
 		})
 	case row.Type == "user" && row.Origin.Kind == "human":
-		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(row.text())})
+		for _, part := range row.parts() {
+			if part.Type == "text" {
+				l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(part.Text)})
+			}
+		}
 	case row.Attachment.Type == "queued_command":
 		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.Attachment.ID, "content": acp.TextBlock(textOf(row.Attachment.Prompt))})
 	case row.Type == "user":
@@ -432,7 +436,18 @@ type Turn struct {
 
 // ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code
 // does when the model reads it.
-func (t *Turn) ShowSteered(text string) {
+func (t *Turn) ShowSteered(text string, more ...string) {
+	if len(more) > 0 {
+		blocks := []acp.ContentBlock{acp.TextBlock(text)}
+		for _, other := range more {
+			blocks = append(blocks, acp.TextBlock(other))
+		}
+		t.live.store.write(map[string]any{
+			"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+			"message": map[string]any{"role": "user", "content": written(blocks)},
+		})
+		return
+	}
 	t.live.store.write(map[string]any{
 		"type": "attachment", "uuid": uuid.NewString(),
 		"attachment": map[string]any{

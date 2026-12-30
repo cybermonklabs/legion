@@ -16,9 +16,15 @@ import (
 
 const updateUserMessage = "user_message_chunk"
 
+type part struct {
+	Message string `json:"message"`
+	Block   int    `json:"block,omitempty"`
+}
+
 type written struct {
+	part
+	Blocks       int       `json:"blocks,omitempty"`
 	Conversation string    `json:"conversation"`
-	Message      string    `json:"message"`
 	Delivery     string    `json:"delivery,omitempty"`
 	Actor        string    `json:"actor,omitempty"`
 	At           time.Time `json:"at,omitzero"`
@@ -29,10 +35,10 @@ func (r *runner) writersFile() string {
 }
 
 func (r *runner) readWriters() {
-	r.writers = make(map[string]written)
+	r.writers = make(map[part]written)
 	_, err := rows.Read(r.writersFile(), 0, []string{r.settings.Conversation}, func(line written) bool {
 		if line.Conversation == r.settings.Conversation {
-			r.writers[line.Message] = line
+			r.writers[line.part] = line
 		}
 		return true
 	})
@@ -47,7 +53,7 @@ func (r *runner) keepWriter(message written, sought Sought) {
 	}
 	place, err := r.program.Place(message.Conversation, sought)
 	if err == nil && place.Message != "" {
-		message.Message = place.Message
+		message.part, message.Blocks = part{place.Message, place.Block}, place.Blocks
 		err = r.addWriter(message)
 	}
 	if err != nil {
@@ -58,10 +64,10 @@ func (r *runner) keepWriter(message written, sought Sought) {
 func (r *runner) addWriter(message written) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if known, found := r.writers[message.Message]; found && known.Delivery != message.Delivery {
+	if known, found := r.writers[message.part]; found && known.Delivery != message.Delivery {
 		message.Delivery, message.Actor = "", ""
 	}
-	r.writers[message.Message] = message
+	r.writers[message.part] = message
 	line, err := json.Marshal(message)
 	if err != nil {
 		return err
@@ -80,10 +86,25 @@ func (r *runner) again(update acpclient.Update) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	known, found := r.writers[string(*update.Typed.Update.UserMessageChunk.MessageId)]
-	if r.session != nil || !found || known.Delivery == "" {
+	if id := string(*update.Typed.Update.UserMessageChunk.MessageId); id == r.played.Message {
+		r.played.Block++
+	} else {
+		r.played = part{Message: id}
+	}
+	known := r.wrote(r.played)
+	if r.session != nil || known.Delivery == "" {
 		return false
 	}
 	r.hub.Again(update.Raw, acphub.Message{ID: known.Delivery, Actor: known.Actor}, known.At)
 	return true
+}
+
+func (r *runner) wrote(played part) written {
+	for first := played; first.Block >= 0; first.Block-- {
+		known, found := r.writers[first]
+		if found && (known.Blocks == 0 || played.Block < first.Block+known.Blocks) {
+			return known
+		}
+	}
+	return written{}
 }

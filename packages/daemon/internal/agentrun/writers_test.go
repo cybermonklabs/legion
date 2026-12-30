@@ -50,14 +50,16 @@ func message(delivery, text, writer string, at int64) string {
 
 func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 	for name, tc := range map[string]struct {
-		later  time.Duration
-		lost   bool
-		starts int
+		later    time.Duration
+		lost     bool
+		starts   int
+		together bool
 	}{
-		"soon after":             {time.Second, false, 1},
-		"after eight days":       {8 * 24 * time.Hour, false, 1},
-		"after two starts":       {time.Second, false, 2},
-		"without the saved file": {time.Second, true, 1},
+		"soon after":             {time.Second, false, 1, false},
+		"after eight days":       {8 * 24 * time.Hour, false, 1, false},
+		"after two starts":       {time.Second, false, 2, false},
+		"without the saved file": {time.Second, true, 1, false},
+		"read together":          {time.Second, false, 1, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -68,8 +70,12 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 					if turn.Text() == "Do it." {
 						first, second := <-turn.Steers(), <-turn.Steers()
 						time.Sleep(time.Minute)
-						turn.ShowSteered(first)
-						turn.ShowSteered(second)
+						if tc.together {
+							turn.ShowSteered(first, "By nobody.", second)
+						} else {
+							turn.ShowSteered(first)
+							turn.ShowSteered(second)
+						}
 					}
 					turn.Say("Done.")
 					return agentruntest.Outcome{}
@@ -88,6 +94,9 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				pass(time.Second)
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
 				went("m-2", "Use main.", ben)
+				if tc.together {
+					want = append(want, message("", "By nobody.", "", 0))
+				}
 				pass(time.Second)
 				a.steer("m-3", "Use Go.", legionacp.OutcomeInjected)
 				went("m-3", "Use Go.", ana)
