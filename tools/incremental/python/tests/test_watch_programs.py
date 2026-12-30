@@ -894,7 +894,8 @@ def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     starts = f"import tool; tool.start('exec 3<&0; {alone} <&3 &'); assert tool.ask('a') == 'a'"
     first, second, third = tool(library, starts, "import tool; tool.ask('b'); tool.end()", "1")
     said = _stage._GOES_ON.format(alone)
-    assert [said in one["missed"] for one in (first, second, third)] == [False, True, False]
+    assert [said in one["unheard"] for one in (first, second, third)] == [False, True, False]
+    assert not any(said in one["missed"] for one in (first, second, third))
 
 
 def test_the_notes_go_once_nobody_can_write_into_them(
@@ -905,7 +906,8 @@ def test_the_notes_go_once_nobody_can_write_into_them(
     line = HELPERS["itself, left behind"]
     soon = "import time; time.sleep(0.3)"  # the kernel lets go of what an ended process had a moment after its pipes
     tool(library, f"import tool; tool.start({line!r}); {lists}", lists, f"import tool; {lists}; tool.end()", soon, lists)
-    assert (root / "there").read_text().split() == ["1", "2", "2", "1"]
+    # A stage that starts no program makes no notes: these are the ones of the first stage.
+    assert (root / "there").read_text().split() == ["1", "1", "1", "0"]
 
 
 def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
