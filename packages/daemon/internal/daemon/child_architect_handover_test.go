@@ -6,55 +6,67 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// This test fails on main and is kept failing on purpose.
-// It fails at "the supervisor holds no planner claim": the test expects a
-// planner to run in the child's planning phase, and the child never reaches that phase.
-// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
-// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
-// that move the child to planning: it would then test the old admission path, not a child that the
-// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
+// A released child is admitted at the admitted phase, and admission starts only its architect
+// (StartAdmittedChildArchitect, since #13801). The architect keeps its session through the old
+// tree's linger, after a person's close of the root, and through the daemon's hand-over of the child
+// as a root of its own, which the daemon reads back from Dispatch.
 func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	t.Parallel()
-	rig := newChildArchitectRig(t)
+	rig := newTaskNativeChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 
 	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	first := launchesSince(rig.rt, token, 0)
 	if len(first) != 1 || first[0].Method != "Spawn" {
-		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn", first)
+		t.Fatalf("the child's admission launched its architect %+v, want one spawn", first)
 	}
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
+	admission, _, err := rig.board.latest(doorChild)
+	if err != nil || admission == nil || admission.Payload.Status != "in_progress" {
+		t.Fatalf("Dispatch's child admission event = %+v, %v, want in_progress", admission, err)
+	}
+	applyBoardStatus(rig, "admission-event", *admission)
 	before, started := machine.Claim(), readIssue(t, rig.pool, doorChild)
 	if before.Tree != doorRoot || before.Session != "ses-child-architect" {
 		t.Fatalf("the child's architect before the hand-over = %+v, want it in the tree of %s on its session", before, doorRoot)
 	}
 
-	rig.apply("root-done", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
-		Title: "root", Rank: "U", HandedOver: true})
+	closeRigRoot(rig, doorRoot, "root", "U")
 	rig.drain()
 	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != before.Session {
 		t.Fatalf("the child's architect while its tree lingers = %+v, want it suspended with its session", got)
 	}
 
 	called := len(rig.rt.Calls())
+	beforeHandover := rig.board.revision(doorChild)
 	rig.apply("linger-end", intake.LingerExpired{Issue: doorRoot, Generation: 1})
 	rig.drain()
 	if !slices.ContainsFunc(rig.dispatch.handOvers, func(written string) bool { return strings.HasPrefix(written, doorChild+" todo") }) {
 		t.Fatalf("the linger's end wrote the hand-overs %v, want %s handed to Legion as todo", rig.dispatch.handOvers, doorChild)
 	}
+	var handover *childArchitectBoardEvent
+	for _, event := range rig.board.decoded(doorChild) {
+		if event.Seq == beforeHandover+1 {
+			handover = &event
+			break
+		}
+	}
+	if handover == nil || handover.Payload.Status != "todo" || handover.Actor.ID != dispatch.DaemonSession(doorChild) ||
+		!dispatch.CarriesLegionLabel(handover.Payload.Labels) {
+		t.Fatalf("Dispatch's hand-over event = %+v, want the daemon's todo with the Legion label at revision %d", handover, beforeHandover+1)
+	}
+	applyBoardStatus(rig, "handover-event", *handover)
 	handed := readIssue(t, rig.pool, doorChild)
 	if handed.Tree != doorChild || handed.Generation <= started.Generation || handed.HandedOverFrom != "" {
 		t.Fatalf("the handed-over child = %#v, want it admitted as a root of its own at a generation past %d", handed, started.Generation)
 	}
-	rig.apply("handover-event", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
-		Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, DaemonActor: true})
 	rig.drain()
 	after := rig.machine(doorChild, claim.RoleArchitect).Claim()
 	if after.Tree != doorChild || after.Issue != doorChild || after.Session != before.Session || after.SessionFile != before.SessionFile {
@@ -64,4 +76,15 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	if len(launches) != 1 || launches[0].Method != "Resume" || launches[0].Spec.ResumeSessionFile != before.SessionFile {
 		t.Fatalf("the hand-over launched the child's architect %+v, want one resume of the session file %s", launches, before.SessionFile)
 	}
+}
+
+func applyBoardStatus(rig *childArchitectRig, id string, event childArchitectBoardEvent) {
+	rig.t.Helper()
+	fact, err := intake.ReadTaskIssueFact(rig.ctx, rig.board.IssueEvent, intake.IssueHint{
+		Issue: doorChild, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true,
+	})
+	if err != nil || fact == nil {
+		rig.t.Fatalf("read the board's status event %d for %s: %v", event.ID, doorChild, err)
+	}
+	rig.apply(id, fact)
 }
