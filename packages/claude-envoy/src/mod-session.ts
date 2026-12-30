@@ -509,7 +509,6 @@ export function modSession(options: ModSessionOptions): ModSession {
         try {
           await row.attempting
         } catch (error) {
-          fail(row.message, error)
           throw error
         }
         return row.messageId

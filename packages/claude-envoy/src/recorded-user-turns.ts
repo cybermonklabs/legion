@@ -407,7 +407,6 @@ export function createRecordedUserTurns<Effort>(
                     } catch (error) {
                       if (attempted) await runtime.attemptRefused(identity)
                       attempted = false
-                      unsaved.reject(error)
                       throw error
                     }
                   },
