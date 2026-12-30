@@ -575,6 +575,11 @@ pub struct Part<Q = Question> {
     /// link, goes out with it. The questions in `asked` count in each case.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start: bool,
+    /// The questions that stand for the bytes of the files of the start, where the unit used them after it too: read them, started
+    /// them again or handed them to another program. They count then beside `asked`, if the engine saw that each file was one and
+    /// the same at each use. Without them, and where it was not, such a file counts as a whole.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Asked<Q>>,
     /// The programs whose own memory these files are, such as a compiler and its cache, each by the path of its file. Where any
     /// is named, the files go out only as far as the engine saw that no other program used them, or used what one of these did
     /// there. Its bytes have to be in the record of the unit; else it is as any other program. Where nobody watched, all count.

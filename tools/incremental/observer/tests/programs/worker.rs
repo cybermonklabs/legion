@@ -162,11 +162,13 @@ fn main() {
                 }
                 unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
             }
-            // A process below this one begins the unit. It reads what `ask` names, and ends the unit where that is `end`.
+            // A process below this one begins the unit. It reads what `ask` names, and writes there where a `=` comes first. It ends
+            // the unit where that is `end`.
             "works" => {
                 let line = format!(
-                    "test -e $INCREMENTAL_MARK/begin/{what}; while read one; do if test $one = end; then \
-                     test -e $INCREMENTAL_MARK/end/{what}; else read kept < $one; fi; echo; done"
+                    "test -e $INCREMENTAL_MARK/begin/{what}; while read one; do case $one in \
+                     end) test -e $INCREMENTAL_MARK/end/{what};; =*) echo {what} > ${{one#=}};; \
+                     *) read kept < $one;; esac; echo; done"
                 );
                 let mut started = std::process::Command::new("/bin/sh");
                 helper = Some(started.args(["-c", &line]).stdin(piped()).stdout(piped()).spawn().expect("a helper"));

@@ -232,6 +232,7 @@ impl Names {
                 files: part.files,
                 asked: self.asked(part.asked)?,
                 start: part.start,
+                after: self.asked(part.after)?,
                 by: part.by,
                 unless: part.unless,
             })
@@ -683,10 +684,19 @@ pub fn watched(
             part.files = process.missed(&ran.unit, &files, &shown);
         }
     }
-    // Of a part of the start only those files go out that its program used for nothing else.
+    // Of a part of the start only those files go out that its program used for nothing else, or that the plug-in can say the
+    // bytes of.
     for part in ran.parts.iter_mut().filter(|part| part.start) {
         let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
         part.files = process.at_start(&ran.unit, &files);
+        if !part.after.is_empty() {
+            let mut used_again = process.unchanged(&ran.unit, &files);
+            used_again.retain(|path| !part.files.contains(path));
+            if !used_again.is_empty() {
+                part.files.extend(used_again);
+                part.asked.append(&mut part.after);
+            }
+        }
     }
     // The memory of some programs goes out only where no other one used it. What the record then does not have can't say
     // which program it was.
