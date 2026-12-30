@@ -4418,6 +4418,7 @@ go_test(
 )
 
 # gazelle:exclude seedfinish_image_fixture_test.go
+# gazelle:exclude seedfinish_image_partitions_test.go
 # gazelle:exclude seedfinish_image_trees_test.go
 # gazelle:exclude copy_fill_fixture_test.go
 # keep
@@ -4427,6 +4428,7 @@ go_test(
     srcs = [
         "copy_fill_fixture_test.go",
         "seedfinish_image_fixture_test.go",
+        "seedfinish_image_partitions_test.go",
         "seedfinish_image_test.go",
         "seedfinish_image_trees_test.go",
         "testmain_test.go",
