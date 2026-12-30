@@ -29,7 +29,11 @@ func (r *runner) heard(signal Signal) {
 	if r.deaf {
 		return
 	}
-	if len(signal.Ended) > 0 {
+	if signal.ofJobs() {
+		if signal.Died {
+			r.cut, r.dead = append(r.cut, r.cutOff(r.running...)...), true
+			r.notify()
+		}
 		for _, job := range signal.Ended {
 			r.add(job)
 		}
@@ -164,6 +168,9 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
+	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
+		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
+	}
 	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped {
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
@@ -303,9 +310,10 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	ending := *t.ending
-	if ending.Reason == launcherwire.EndReasonFailed {
+	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
+	r.saveRunning()
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err

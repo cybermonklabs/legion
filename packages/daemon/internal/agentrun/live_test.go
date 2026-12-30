@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -47,6 +48,9 @@ import (
 // a command after a person stopped the turn that started it. Such a stop also ends a subagent, and that
 // starts no turn. The result of a command comes from the launcher, and the one of a subagent from Codex,
 // which must run the second version of its subagents for that, also with a model that has the first by itself.
+//
+// When Codex dies, alone or with the launcher, the agent is told once which jobs died with it and which
+// results it may not have.
 func TestOwnTurnsOnCodex(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CODEX_ACP")
 	program := liveProgram{
@@ -65,12 +69,16 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 		"gpt-5.6-luna": {{subagent, whileIdle}}, // Codex's list of models gives it the first version.
 	} {
 		t.Run(model, func(t *testing.T) {
-			r, seen := liveCodex(t, install, gateway, token, cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
+			r := liveCodex(t, install, gateway, token, cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
 			for _, tc := range cases {
-				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, program, r, seen) })
+				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, program, r.rig, r.seen) })
 			}
-			for _, thread := range seen.threads() {
-				if first := rowsOf(t, r, thread)[0].Payload; first.Subagents != "v2" {
+			if model == "gpt-6-luna" {
+				t.Run("the launcher dies while jobs run", r.diesWithTheLauncher)
+				t.Run("Codex dies while a result waits", r.diesAlone)
+			}
+			for _, thread := range r.seen.threads() {
+				if first := rowsOf(t, r.rig, thread)[0].Payload; first.Subagents != "v2" {
 					t.Errorf("the subagent %s has the version %q of Codex's subagents, want v2", thread, first.Subagents)
 				}
 			}
@@ -88,12 +96,59 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 	subagent := liveJob{"a subagent", "Call your tool Agent once, with the subagent_type general-purpose, with run_in_background true and " +
 		"with exactly the prompt \"Call your tool Bash, not in the background, with exactly the command `%s`, wait until it ends, and " +
 		"answer with its output only.\" "}
-	r, seen := liveClaude(t, install, gateway, token, "anthropic/claude-haiku-5-5")
+	r := liveClaude(t, install, gateway, token, "anthropic/claude-haiku-5-5")
 	for _, job := range []liveJob{command, subagent} {
 		for _, ends := range []string{whileIdle, inLaterTurn, afterStop, afterLateStop} {
-			t.Run(job.name+" that ends "+ends, func(t *testing.T) { liveCase{job, ends}.run(t, program, r, seen) })
+			t.Run(job.name+" that ends "+ends, func(t *testing.T) { liveCase{job, ends}.run(t, program, r.rig, r.seen) })
 		}
 	}
+}
+
+func (r *liveRun) diesWithTheLauncher(t *testing.T) {
+	before := len(r.daemon.ends())
+	r.liveTurn(t, "Call your tool exec_command once, with exactly the cmd `sleep 300` and with yield_time_ms 1000. Then call your tool "+
+		"spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message \"Run the shell command "+
+		"`sleep 301` and wait until it ends.\" Do not wait for either of them, and never start them again. Then end your turn at once.")
+	eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
+	if !runs("sleep 300") || !r.seen.subagent() {
+		t.Fatal("the model did not leave both jobs running when its turn ended")
+	}
+	r.dies(t)
+	r.tellsOfTheDeath(t, before+2, "These background jobs of yours still ran then.", "command `sleep 300`", "subagent ")
+}
+
+func (r *liveRun) diesAlone(t *testing.T) {
+	before, known := len(r.daemon.ends()), len(r.seen.threads())
+	r.liveTurn(t, "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message "+
+		"\"Answer with the word READY only.\" Do not wait for it, and never start it again. Then call your tool exec_command with the cmd "+
+		"`sleep 25` and with yield_time_ms 30000.")
+	eventually(t, 2*time.Minute, "the model did not start `sleep 25`, or its subagent did not end before that", func() bool {
+		return runs("sleep 25") && len(r.seen.threads()) > known && !r.seen.subagent()
+	})
+	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
+		t.Fatalf("kill Codex below its adapter: %v", err)
+	}
+	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ")
+}
+
+// tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
+func (r *liveRun) tellsOfTheDeath(t *testing.T, ends int, parts ...string) {
+	t.Helper()
+	eventually(t, 3*time.Minute, "the turn after the death did not end", func() bool { return len(r.daemon.ends()) >= ends })
+	time.Sleep(15 * time.Second)
+	if got := len(r.daemon.ends()); got != ends || r.daemon.last().Turn != "" {
+		t.Errorf("%d turns ended and the turn %q runs, want %d and none", got, r.daemon.last().Turn, ends)
+	}
+	var told []string
+	for _, row := range rowsOf(t, r.rig, r.opened) {
+		if text := row.text(); row.Payload.Role == "user" && strings.Contains(text, parts[0]) {
+			told = append(told, text)
+		}
+	}
+	if len(told) != 1 || slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(told[0], part) }) {
+		t.Errorf("the agent was told %q, want one message with %q", told, parts)
+	}
+	wantHeld(t, r.rig)
 }
 
 func liveSettings(t *testing.T, adapter string) (install, gateway, token string) {
@@ -342,7 +397,15 @@ func eventually(t *testing.T, wait time.Duration, not string, holds func() bool)
 	}
 }
 
-func liveCodex(t *testing.T, install, gateway, token, model string) (*rig, *recorder) {
+// liveRun is a runner with a real agent program, which can die and start again.
+type liveRun struct {
+	*rig
+	prepare func() (agentrun.Program, error)
+	seen    *recorder
+	host    *liveHost
+}
+
+func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	t.Helper()
 	config := strings.Join([]string{
 		`model_provider = "gateway"`,
@@ -355,7 +418,7 @@ func liveCodex(t *testing.T, install, gateway, token, model string) (*rig, *reco
 		`env_key = "LEGION_TEST_MODEL_KEY"`,
 	}, "\n")
 	r := liveRig(t, map[string]string{"codex/config.toml": config}, "LEGION_TEST_MODEL_KEY="+token)
-	program, err := codex.Prepare(codex.Settings{
+	settings := codex.Settings{
 		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
 		Codex:       filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"),
 		Environment: r.settings.Environment,
@@ -364,14 +427,11 @@ func liveCodex(t *testing.T, install, gateway, token, model string) (*rig, *reco
 		Socket:      r.settings.Socket,
 		RoleText:    filepath.Join(r.dir, "role.md"),
 		Model:       model,
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	return r, r.live(t, program)
+	return r.live(t, func() (agentrun.Program, error) { return codex.Prepare(settings) })
 }
 
-func liveClaude(t *testing.T, install, gateway, token, model string) (*rig, *recorder) {
+func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
 	t.Helper()
 	environment := []string{"ANTHROPIC_BASE_URL=" + gateway, "ANTHROPIC_API_KEY=" + token, "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
 		"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
@@ -380,7 +440,7 @@ func liveClaude(t *testing.T, install, gateway, token, model string) (*rig, *rec
 		environment = append(environment, name+"="+model)
 	}
 	r := liveRig(t, map[string]string{"claude/settings.json": "{}", "tmp/empty": ""}, environment...)
-	program, err := claudecode.Prepare(claudecode.Settings{
+	settings := claudecode.Settings{
 		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")},
 		Claude:      filepath.Join(install, "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"),
 		Environment: r.settings.Environment,
@@ -390,11 +450,8 @@ func liveClaude(t *testing.T, install, gateway, token, model string) (*rig, *rec
 		Socket:      r.settings.Socket,
 		RoleText:    filepath.Join(r.dir, "role.md"),
 		Model:       model,
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	return r, r.live(t, program)
+	return r.live(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) })
 }
 
 // liveRig makes the directory of a run with these files, and the settings of the runner in it.
@@ -429,42 +486,69 @@ func liveRig(t *testing.T, files map[string]string, environment ...string) *rig 
 }
 
 // live runs the program until the test ends, and waits for its conversation.
-func (r *rig) live(t *testing.T, program agentrun.Program) *recorder {
+func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error)) *liveRun {
 	t.Helper()
-	updates, err := os.Create(filepath.Join(r.dir, "updates.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := &recorder{Program: program, updates: updates, subagents: make(map[acp.SessionId]bool)}
-	host := &liveHost{errors: r.settings.Log}
-	ctx, stop := context.WithCancel(context.Background())
-	r.listener = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
-	r.clients = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
-	r.ended = make(chan error, 1)
-	r.stop = stop
-	go func() {
-		r.ended <- agentrun.RunOn(ctx, r.settings, seen, host, r.daemon, r.listener, r.clients, time.Now)
-	}()
+	run := &liveRun{rig: r, prepare: prepare}
+	run.open(t)
 	t.Cleanup(func() {
-		stop()
-		select {
-		case err := <-r.ended:
-			t.Logf("the runner ended: %v", err)
-		case <-time.After(time.Minute):
-			t.Error("the runner did not end in a minute")
-		}
-		host.end()
+		run.close(t)
 		if err := clearRun(r.dir); err != nil {
 			t.Errorf("the run's directory %s is not cleared: %v", r.dir, err)
 		}
 	})
-	for deadline := time.Now().Add(2 * time.Minute); r.daemon.last().Conversation == ""; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the conversation did not open in two minutes")
-		}
+	return run
+}
+
+// open starts the runner, in the conversation of the run before.
+func (r *liveRun) open(t *testing.T) {
+	t.Helper()
+	program, err := r.prepare()
+	if err != nil {
+		t.Fatal(err)
 	}
+	updates, err := os.OpenFile(filepath.Join(r.dir, "updates.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.seen = &recorder{Program: program, updates: updates, subagents: make(map[acp.SessionId]bool)}
+	r.host = &liveHost{errors: r.settings.Log}
+	r.settings.Conversation = r.opened
+	ctx, stop := context.WithCancel(context.Background())
+	listener, clients := &pipes{open: make(chan net.Conn), closed: make(chan struct{})}, &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
+	ended := make(chan error, 1)
+	r.listener, r.clients, r.ended, r.stop = listener, clients, ended, stop
+	settings, seen, host, known := r.settings, r.seen, r.host, len(r.daemon.all())
+	go func() { ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, listener, clients, time.Now) }()
+	eventually(t, 2*time.Minute, "the conversation did not open", func() bool { return len(r.daemon.all()) > known && r.daemon.last().Conversation != "" })
 	r.opened = r.daemon.last().Conversation
-	return seen
+}
+
+func (r *liveRun) close(t *testing.T) {
+	t.Helper()
+	r.host.end()
+	r.stop()
+	select {
+	case err := <-r.ended:
+		t.Logf("the runner ended: %v", err)
+	case <-time.After(time.Minute):
+		t.Error("the runner did not end in a minute")
+	}
+}
+
+// dies ends the launcher and the program at once, and starts them again on the journal as it stood then.
+func (r *liveRun) dies(t *testing.T) {
+	t.Helper()
+	died := r.settings.Journal + ".died"
+	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
+		t.Fatal(err)
+	}
+	told := r.daemon.ends()
+	r.close(t)
+	r.daemon.set(func(d *daemon) { d.got = told })
+	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
 }
 
 // clearRun leaves what a reader needs of a run: the updates, the conversations, the journal and the role's

@@ -112,9 +112,12 @@ type StartAnswer struct {
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs.
+// WantsTask says that the agent's last question for a task that went to the daemon got no may-start, so
+// it waits for the message that a task is there.
 type State struct {
 	Conversation string
 	Turn         string
+	WantsTask    bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -140,6 +143,8 @@ type State struct {
 // is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,
 // and the runner passes it on again until a daemon takes it.
 //
+// Opened gives the orders that the agent takes. It comes once, before the first Changed.
+//
 // Changed tells each change of the state, one at a time and in order. The first call comes when the
 // conversation is open, and says that the agent has started. Changed waits for nothing.
 type Daemon interface {
@@ -147,6 +152,7 @@ type Daemon interface {
 	TurnEnded(ctx context.Context, end journal.End) error
 	SendReport(ctx context.Context, report json.RawMessage) (status int, body string, err error)
 	DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (status int, body string, err error)
+	Opened(orders Orders)
 	Changed(state State)
 }
 
@@ -178,7 +184,12 @@ type Daemon interface {
 //
 // Nested says whether an update belongs to a subagent, and not to the conversation itself.
 //
-// Capabilities are what the runner tells the program it can do, when it connects.
+// Capabilities are what the runner tells the program it can do, when it connects. The runner itself adds that
+// it reads compactions.
+//
+// Background gives the ID and the Name of each background job that runs, always in the same order. When the
+// program dies, the runner tells the agent that these jobs ended with it. A job that started in the turn that
+// runs can be missing until that turn ends. A program that tells the agent itself gives none.
 //
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero
@@ -192,6 +203,7 @@ type Program interface {
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
+	Background() []Job
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
 	Shows(conversation string, sought Sought) (bool, error)
@@ -210,8 +222,9 @@ type Program interface {
 // after that begins a turn of the program. A stop can end a turn before its result comes: when Took named
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
-// Ended are background jobs of the agent that ended, where the program starts no turn for them itself. A
-// Signal with Ended says nothing else.
+// Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
+// says that the program behind the adapter died and starts again, without the jobs that ran and the results
+// that only it had. A Signal with one of the two says nothing of the turn.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -219,19 +232,22 @@ type Signal struct {
 	Took    string
 	Result  bool
 	Ended   []Job
+	Died    bool
 }
 
 func (s Signal) says() bool {
-	return s.Running || s.Idle || s.Working || s.Took != "" || s.Result || len(s.Ended) > 0
+	return s.Running || s.Idle || s.Working || s.Took != "" || s.Result || s.ofJobs()
 }
+
+func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
 
 // Job is the end of a background job. ID is one that no other end in the conversation has, and Name says
 // which job it is, such as "command `make`". Blocks are its result, which the runner gives to the model like
 // a message: a turn that runs takes it, and else it starts one.
 //
-// Untold stands in the place of Blocks where the program itself brings the result to the model. The runner
-// calls it only while no turn runs. It gives what the model must hear all the same, and nothing when the
-// model has the result.
+// Untold stands in the place of Blocks where the program itself brings the result to the model. It gives what
+// the model must hear all the same, and nothing when the model has the result. The runner calls it when no
+// turn runs, and one can start meanwhile. It says the text once, and asks again after each later turn.
 //
 // A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
 // prompt, and starts no turn. Shows and Place find the message of that prompt all the same: what the runner

@@ -127,7 +127,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		lost:     make(chan error, 1),
 	}
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
-		r.items = r.lostItems()
+		r.items = r.heldItems()
 	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
@@ -158,6 +158,7 @@ type runner struct {
 	session      *acpclient.Session
 	calls        calls
 	owed         string
+	wantsTask    bool
 	closing      bool
 	turn         *turn
 	queue        []*turn
@@ -170,6 +171,9 @@ type runner struct {
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool
+	running      []journal.Held
+	cut          []journal.Held
+	dead         bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -290,6 +294,7 @@ func (r *runner) recover(ctx context.Context) error {
 	} else {
 		r.calls = nil
 	}
+	r.wantsTask = r.journal.WantsTask()
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
@@ -325,9 +330,11 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
 
+	capabilities := r.program.Capabilities()
+	capabilities.Session = &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
-		Capabilities: r.program.Capabilities(),
+		Capabilities: capabilities,
 		Handler:      handler{r},
 		Log:          r.log,
 	})
@@ -351,6 +358,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
+	r.daemon.Opened(r)
 	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions())
 	if !r.owes() {
 		r.calls = nil
@@ -368,7 +376,7 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	return r.begin("", interruptedPrompt(r.calls.open(), r.hasTask()))
+	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }
@@ -429,7 +437,7 @@ func (r *runner) announce() {
 	if r.conversation == "" {
 		return
 	}
-	state := State{Conversation: r.conversation}
+	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
 	if r.turn != nil {
 		state.Turn = r.turn.id
 	}

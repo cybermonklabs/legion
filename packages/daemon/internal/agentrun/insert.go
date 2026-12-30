@@ -20,16 +20,25 @@ import (
 // a turn of its own, unless the journal counts failed turns in a row: then the launcher's new try, or the
 // next turn that another starts, takes it. A quiet item goes before the next prompt.
 //
-// The journal holds the IDs in held until the conversation on the disk shows the item, because the
-// program's own answer says only that it will take it. Until then the item stays here, and goes in again
-// when the conversation surely does not show it. When the launcher starts with an ID held, the result is
-// gone with the launcher before it, and one item says so for all of them.
+// The journal holds the jobs of an item until the conversation on the disk shows it, because the program's
+// own answer says only that it will take it. Until then the item stays here, and goes in again when the
+// conversation surely does not show it. A turn that the model answered is proof enough: it had the prompt,
+// also when the conversation shows it in another way. Where only the program has the result (Job.Untold),
+// the item then stays until the model has that too, but starts no other turn.
+//
+// A program that dies takes with it the jobs that ran and the results that only it had, and a launcher that
+// dies also the results that it held. One item then names all these jobs. Those that a person's stop ended
+// keep their own.
 type item struct {
 	id     string
-	held   []string
+	jobs   []journal.Held
 	blocks []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
+	// told is set when the model has the text of the item.
+	told bool
+	// asked is the last turn after which the runner asked untold again.
+	asked string
 	// sought is set while a goroutine looks for the item in the conversation.
 	sought bool
 	// absent is the last window of the item's own turn that surely does not show it.
@@ -38,49 +47,130 @@ type item struct {
 	passed *turn
 }
 
-func quietItem(id, name string) *item {
-	text := StoppedNote + name + ", so it does not run any more and gives no result."
-	return &item{id: id, held: []string{id}, blocks: []acp.ContentBlock{acp.TextBlock(text)}, quiet: true}
+func quietItem(job journal.Held) *item {
+	text := StoppedNote + job.Name + ", so it does not run any more and gives no result."
+	return &item{id: job.ID, jobs: []journal.Held{job}, blocks: []acp.ContentBlock{acp.TextBlock(text)}, quiet: true}
 }
 
-// lostItems gives an item for what the journal holds from an earlier launcher.
-func (r *runner) lostItems() []*item {
+// heldItems gives the items for what the journal holds from an earlier launcher.
+func (r *runner) heldItems() []*item {
 	var items []*item
-	var lost, names []string
+	var lost []journal.Held
 	for _, job := range r.journal.Held() {
 		switch {
-		case job.Quiet:
-			items = append(items, quietItem(job.ID, job.Name))
-		case r.journal.Message(job.ID).State == journal.MessageStarted:
-			items = append(items, &item{id: job.ID, held: []string{job.ID}})
+		case job.State == journal.HeldStopped:
+			items = append(items, quietItem(job))
+		case job.State == journal.HeldEnded && r.journal.Message(job.ID).State == journal.MessageStarted:
+			items = append(items, &item{id: job.ID, jobs: []journal.Held{job}})
+		case job.State == journal.HeldRuns:
+			lost = append(lost, r.cutOff(job)...)
 		default:
-			lost, names = append(lost, job.ID), append(names, "- "+job.Name)
+			lost = append(lost, job)
 		}
 	}
-	if len(lost) == 0 {
-		return items
+	return append(items, lostItem(lost)...)
+}
+
+// cutOff keeps these jobs, which ran when the program died, until the agent knows of it.
+func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
+	jobs = slices.Clone(jobs)
+	for i := range jobs {
+		jobs[i].State = journal.HeldCut
 	}
-	text := "The launcher of this agent restarted while it held the ends of these background jobs of yours, so " +
-		"their results may not have reached you:\n\n" + strings.Join(names, "\n") +
-		"\n\nLook at what each job did, or start it again if you still need it."
-	return append(items, &item{id: lost[len(lost)-1] + ":lost", held: lost, blocks: []acp.ContentBlock{acp.TextBlock(text)}})
+	r.hold(jobs...)
+	return jobs
+}
+
+// lostItem gives one item for all these jobs, whose results are gone.
+func lostItem(jobs []journal.Held) []*item {
+	if len(jobs) == 0 {
+		return nil
+	}
+	var ran, ended string
+	for _, job := range jobs {
+		if job.State == journal.HeldCut {
+			ran += "\n- " + job.Name
+		} else {
+			ended += "\n- " + job.Name
+		}
+	}
+	text := "The program that runs you ended, and was started again."
+	if ran != "" {
+		text += "\n\nThese background jobs of yours still ran then. They ended with it, and their results are not known:\n" + ran
+	}
+	if ended != "" {
+		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
+	}
+	text += "\n\nLook at what each job did, or start it again if you still need it."
+	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
+}
+
+func (r *runner) hold(jobs ...journal.Held) {
+	if err := r.failure(r.journal.Hold(jobs...)); err != nil {
+		r.log.Error("the journal does not hold these jobs, so a restart can lose their ends unsaid", "jobs", jobs, "error", err)
+	}
 }
 
 // add keeps the end of a job until it is in the conversation. The runner holds r.mu.
 func (r *runner) add(job Job) {
 	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.personStopped() ||
-		slices.ContainsFunc(r.items, func(it *item) bool { return slices.Contains(it.held, job.ID) }) {
+		slices.ContainsFunc(r.items, func(it *item) bool { return it.names(job.ID) }) {
 		return
 	}
-	if err := r.journal.Hold(journal.Held{ID: job.ID, Name: job.Name, Quiet: job.Quiet}); err != nil {
-		r.log.Error("the journal does not hold the job's ID, so a restart can lose its end unsaid", "job", job.ID, "error", err)
+	kept := journal.Held{ID: job.ID, Name: job.Name, State: journal.HeldEnded}
+	it := &item{id: job.ID, blocks: job.Blocks, untold: job.Untold}
+	switch {
+	case job.Quiet:
+		kept.State = journal.HeldStopped
+		it = quietItem(kept)
+	case job.Untold != nil:
+		kept.State = journal.HeldUntold
 	}
-	it := &item{id: job.ID, held: []string{job.ID}, blocks: job.Blocks, untold: job.Untold}
-	if job.Quiet {
-		it = quietItem(job.ID, job.Name)
-	}
+	it.jobs = []journal.Held{kept}
+	r.hold(kept)
 	r.items = append(r.items, it)
 	r.notify()
+}
+
+func (it *item) names(id string) bool {
+	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
+}
+
+// runsOn keeps the jobs that run on after their turn in the journal, and never one that ends in its turn.
+func (r *runner) runsOn() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var jobs []journal.Held
+	for _, job := range r.program.Background() {
+		jobs = append(jobs, journal.Held{ID: job.ID, Name: job.Name, State: journal.HeldRuns})
+	}
+	if slices.Equal(jobs, r.running) {
+		return
+	}
+	r.running = jobs
+	if r.turn == nil {
+		r.saveRunning()
+	}
+}
+
+func (r *runner) saveRunning() {
+	if err := r.failure(r.journal.Runs(r.running)); err != nil {
+		r.log.Error("the journal does not have the jobs that run, so a restart can lose them unsaid", "jobs", r.running, "error", err)
+	}
+}
+
+// lose puts one item in the place of all that the program took with it when it died.
+func (r *runner) lose(items []*item) {
+	gone := slices.DeleteFunc(items, func(it *item) bool { return it.untold == nil || len(it.untold()) == 0 })
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lost := r.cut
+	r.cut, r.dead = nil, false
+	for _, it := range gone {
+		lost = append(lost, it.jobs...)
+		r.forget(it)
+	}
+	r.items = append(r.items, lostItem(lost)...)
 }
 
 // personStopped says whether a person stopped the turn that runs, or else the last one.
@@ -137,14 +227,24 @@ func (r *runner) insert(ctx context.Context) {
 // nextItem moves each item as far as it goes under r.mu, and gives the first step that must be done
 // without r.mu, or nil when no item can move now.
 func (r *runner) nextItem() func() {
-	if r.session == nil || r.closing || r.deaf {
+	if r.session == nil || r.closing {
 		return nil
 	}
-	for _, it := range slices.Clone(r.items) {
+	items := slices.Clone(r.items)
+	if r.dead {
+		return func() { r.lose(items) }
+	}
+	for _, it := range items {
 		t, message := r.turn, r.journal.Message(it.id)
+		if message.State == journal.MessageStarted {
+			r.told(it)
+		}
 		switch {
-		case message.State == journal.MessageStarted:
-			r.went(it)
+		case it.told:
+			if last, _ := r.journal.LastEnd(); it.untold != nil && t == nil && it.asked != last.Turn {
+				it.asked = last.Turn
+				return func() { r.startFor(it) }
+			}
 		case it.sought, t != nil && t.message == it.id:
 		case message.Window != it.absent:
 			r.seek(it, func() bool { return r.settled(it) })
@@ -176,9 +276,10 @@ func (r *runner) startFor(it *item) {
 	switch {
 	case len(blocks) == 0:
 		r.went(it)
+	case it.told:
 	case r.starts():
 		it.blocks = blocks
-		err = r.begin(it.id, blocks)
+		err = r.begin(journal.KindWork, it.id, blocks)
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -240,7 +341,7 @@ func (r *runner) settled(it *item) bool {
 	it.absent = message.Window
 	if t := r.unshown[it.id]; t != nil && t.answered() {
 		r.log.Error("the model answered the end of a job, and the conversation does not show it", "job", it.id, "turn", t.id)
-		r.went(it)
+		r.told(it)
 	}
 	return true
 }
@@ -262,14 +363,30 @@ func (r *runner) seek(it *item, look func() bool) {
 	})
 }
 
-// went forgets an item that the conversation shows.
+// told notes that the model has the text of an item, which can say only that a result is still to come.
+func (r *runner) told(it *item) {
+	it.told = true
+	if it.untold == nil {
+		r.went(it)
+	}
+}
+
+// went lets go of an item that the model has, with the result.
 func (r *runner) went(it *item) {
+	r.forget(it)
+	var ids []string
+	for _, job := range it.jobs {
+		ids = append(ids, job.ID)
+	}
+	if err := r.failure(r.journal.Release(ids...)); err != nil {
+		r.log.Error("the journal still holds the job, so a restart says that its result may be lost", "job", it.id, "error", err)
+	}
+}
+
+func (r *runner) forget(it *item) {
 	r.items = slices.DeleteFunc(r.items, func(other *item) bool { return other == it })
-	for _, id := range it.held {
-		r.inserted[id] = true
+	for _, job := range it.jobs {
+		r.inserted[job.ID] = true
 	}
 	delete(r.unshown, it.id)
-	if err := r.failure(r.journal.Release(it.held...)); err != nil {
-		r.log.Error("the journal still holds the job's ID, so a restart says that its result may be lost", "job", it.id, "error", err)
-	}
 }

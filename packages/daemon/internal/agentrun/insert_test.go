@@ -25,6 +25,7 @@ import (
 type jobs struct {
 	agentrun.Program
 	*script
+	running *[]agentrun.Job
 }
 
 // script is what a test decides about a program with jobs, over all its runs. Untold is what the program
@@ -38,11 +39,15 @@ type script struct {
 	silent bool
 }
 
+func (p jobs) Background() []agentrun.Job { return *p.running }
+
 func (p jobs) Update(update acpclient.Update) agentrun.Signal {
 	var line struct {
 		Update struct {
 			Meta struct {
-				Job *struct {
+				Runs *[]string `json:"runs"`
+				Died bool      `json:"died"`
+				Job  *struct {
 					ID     string `json:"id"`
 					Name   string `json:"name"`
 					Text   string `json:"text"`
@@ -52,7 +57,20 @@ func (p jobs) Update(update acpclient.Update) agentrun.Signal {
 			} `json:"_meta"`
 		} `json:"update"`
 	}
-	if json.Unmarshal(update.Raw, &line) == nil && line.Update.Meta.Job != nil {
+	_ = json.Unmarshal(update.Raw, &line)
+	if line.Update.Meta.Died {
+		*p.running = nil
+		return agentrun.Signal{Died: true}
+	}
+	if names := line.Update.Meta.Runs; names != nil {
+		*p.running = nil
+		for _, name := range *names {
+			*p.running = append(*p.running, agentrun.Job{ID: "job:" + name, Name: "job " + name})
+		}
+		return agentrun.Signal{}
+	}
+	if line.Update.Meta.Job != nil {
+		*p.running = slices.DeleteFunc(*p.running, func(job agentrun.Job) bool { return job.ID == line.Update.Meta.Job.ID })
 		told := line.Update.Meta.Job
 		job := agentrun.Job{ID: told.ID, Name: told.Name, Quiet: told.Quiet}
 		switch {
@@ -106,6 +124,11 @@ func (r *rig) sendJob(job map[string]any) {
 	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"job": job}})
 }
 
+// jobsRun says which jobs of the agent run now.
+func (r *rig) jobsRun(names ...string) {
+	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"runs": append([]string{}, names...)}})
+}
+
 func (r *rig) jobEnds(id, text string) {
 	r.sendJob(map[string]any{"id": id, "name": "command `" + id + "`", "text": text})
 	synctest.Wait()
@@ -120,7 +143,7 @@ func withJobs(t *testing.T) *rig {
 func scripted(t *testing.T) (*rig, *script) {
 	t.Helper()
 	r, s := newRig(t), &script{}
-	r.wrap = func(program agentrun.Program) agentrun.Program { return jobs{program, s} }
+	r.wrap = func(program agentrun.Program) agentrun.Program { return jobs{program, s, new([]agentrun.Job)} }
 	return r, s
 }
 
@@ -579,12 +602,14 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 		outcome      string
 		writes, stop bool
 		again        bool
+		later        bool
 	}{
-		"the next request takes it":                          {legionacp.OutcomeInjected, true, false, false},
-		"a person stops the turn before the next request":    {legionacp.OutcomeInjected, false, true, true},
-		"the turn ends without it":                           {legionacp.OutcomeInjected, false, false, true},
-		"an answer that does not say it, and it went in":     {"queuedForLater", true, false, false},
-		"an answer that does not say it, and it went not in": {"queuedForLater", false, false, true},
+		"the next request takes it":                          {legionacp.OutcomeInjected, true, false, false, false},
+		"a person stops the turn before the next request":    {legionacp.OutcomeInjected, false, true, true, false},
+		"the turn ends without it":                           {legionacp.OutcomeInjected, false, false, true, false},
+		"an answer that does not say it, and it went in":     {"queuedForLater", true, false, false, false},
+		"an answer that does not say it, and it went not in": {"queuedForLater", false, false, true, false},
+		"the program did not take it":                        {"failed", false, false, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -611,6 +636,7 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 					}
 					return agentruntest.Outcome{}
 				}
+				v := r.view("watch")
 				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
 				r.jobEnds("job:call_1", result)
 				pass(10 * time.Minute)
@@ -629,9 +655,44 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 				}
 				wantShown(t, r, result, 1)
 				wantHeld(t, r)
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				over := slices.IndexFunc(v.lines, func(line string) bool { return strings.HasPrefix(line, "ends "+turn) })
+				if got := slices.Index(v.lines, "in from legion: "+result) > over; got != tc.later {
+					t.Errorf("the client sees the result after that turn: %t, want %t: %q", got, tc.later, v.lines)
+				}
 			})
 		})
 	}
+}
+
+// A program can start a turn of its own for a steered message, also when it was asked not to. The end of the
+// turn that ran then says nothing of it.
+func TestASteeredResultThatTheProgramTakesIntoAnotherTurnGoesInOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering = true
+		r.agent.Steered = func(string) string { return legionacp.OutcomeStartedNewTurn }
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			<-turn.Steers()
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-1", "Do it.").next()
+		r.jobEnds("job:call_1", result)
+		pass(time.Minute)
+		wantHeld(t, r, "job:call_1")
+		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Write(result)
+			return agentruntest.Outcome{}
+		})
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.")
+		wantShown(t, r, result, 1)
+		wantHeld(t, r)
+	})
 }
 
 func TestAResultIsHeldWhileNobodyCanReadTheConversation(t *testing.T) {
@@ -713,6 +774,14 @@ func TestAJobWhoseResultTheProgramBringsStartsATurnOnlyWhenTheModelLacksIt(t *te
 					wantPrompts(t, r, "Do it.")
 				} else {
 					wantPrompts(t, r, "Do it.", line)
+					wantHeld(t, r, "job:One")
+					r.turn("m-2", "Go on.").next()
+					pass(time.Minute)
+					wantHeld(t, r, "job:One")
+					s.untold.Store("")
+					r.turn("m-3", "And on.").next()
+					pass(time.Minute)
+					wantPrompts(t, r, "Do it.", line, "Go on.", "And on.")
 				}
 				wantHeld(t, r)
 			})
