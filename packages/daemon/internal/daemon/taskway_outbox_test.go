@@ -37,7 +37,7 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			worker, machine, conn := readyExecutionWorker(t, r, life.Epoch, "unbound-worker")
+			worker, machine, conn := readyExecutionWorker(t, r, life.Epoch, string(claim.RoleImplementer))
 			registry := taskway.NewRegistry()
 			registry.Ordered(worker, taskway.Run{Generation: machine.Claim().Generation, PodUID: "pod-1"})
 			runs := newTaskwayRuns()
@@ -51,6 +51,9 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 				Project: "LEGION", Tree: custodyTestIssue, Generation: 1, Phase: phase.Implementing, Status: "in_progress", Rank: "A"}
 			if tag, err := st.Pool().Exec(ctx, `update issues set repo=$2, github_repo=$2, default_branch='main' where key=$1`, issue.Key, issue.Repo); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("name the task issue's repository: rows=%d err=%v", tag.RowsAffected(), err)
+			}
+			if source == "news-only row" {
+				putOutboxIssue(t, st.Pool(), records, issue)
 			}
 			before := machine.Claim()
 			if source == "operator delivery" {
@@ -70,6 +73,9 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 			} else {
 				payload := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: worker, Generation: 1, Task: "Words of the retained start."}
 				payload.News = source == "news-only row"
+				if payload.News {
+					payload.Task, payload.Phase = "", phase.Implementing
+				}
 				row := leasedOutboxRow(t, st.Pool(), records, mustOutboxRow(t, issue.Key, payload, time.Now()))
 				if err := runner.execute(ctx, row); err != nil {
 					t.Fatal(err)
@@ -108,6 +114,9 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker); err != nil {
 				t.Fatal(err)
 			}
 			client := &commandTaskConfirmation{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
