@@ -194,7 +194,7 @@ func TestEachHeartbeatIsAnsweredOnceAcrossRenewalsOfTheLogins(t *testing.T) {
 	require.Equal(t, attends, r.service.AttendsSince(), "a renewal counts as an absence")
 }
 
-func TestAnOldLoginThatIsCutAfterItsRenewalIsNoBreak(t *testing.T) {
+func TestAnOldLoginThatIsCutAfterItsRenewalIsABreak(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	r := startReplica(t, h.url)
@@ -208,10 +208,11 @@ func TestAnOldLoginThatIsCutAfterItsRenewalIsNoBreak(t *testing.T) {
 	oldest := slices.MinFunc(logins, func(a, b connection) int { return cmp.Compare(a.cid, b.cid) })
 	kickOnly(t, h.url, oldest)
 	r.awaitLine(t, "the old answering login to lose its connection", "envoy nats disconnected", "envoy-"+natsgrant.KindCatchupAnswer)
-	r.endOverlap(t, h)
+	r.advance(t, overlap)
 	r.awaitClosed(t, 2)
-	require.Equal(t, attends, r.service.AttendsSince())
-	require.True(t, r.service.Attending())
+	r.awaitQueues(t, apart...)
+	r.awaitAttending(t, true)
+	require.True(t, r.service.AttendsSince().After(attends))
 }
 
 func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {
