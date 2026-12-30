@@ -668,3 +668,51 @@ func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
 func seeingProjects(projects ...string) Viewer {
 	return Viewer{Projects: model.Viewer{Open: true, Sees: projects}}
 }
+
+func TestBlockPrefixesUseCanonicalDocumentAddresses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	createReferenceProject(t, seed, "BPUBLIC")
+	document, refKey := createReferenceArtifact(t, seed, "", "BPUBLIC", "prefixes")
+	_, other := createReferenceArtifact(t, seed, "", "BPUBLIC", "other")
+	for _, block := range []string{"ab12cd34ef", "ab12cd34ff"} {
+		insertPrefixBlock(t, seed, document, document, block, "The block "+block+".", 1)
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request := storetest.Request(t, database)
+	who := model.Actor{Kind: "user", ID: "alice"}
+	viewer := Viewer{Projects: everyProject}
+	visibility := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true, Sees: []string{"BPUBLIC"}})
+	check := func(scope Scope, count int) {
+		t.Helper()
+		_, err := ResolvePrefix(visibility, request.Pool, who, "block", scope, "ab12cd34", viewer)
+		var ambiguous *ErrPrefixAmbiguous
+		if count == 0 {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("ResolvePrefix in %s = %v, want no match", scope.Document, err)
+			}
+		} else if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != count {
+			t.Fatalf("ResolvePrefix in %s = %v, want %d candidates", scope.Document, err, count)
+		}
+		short := ShortID{Kind: "block", Scope: scope, Prefix: "ab12cd34"}
+		whole, many, err := ResolvePrefixes(visibility, request.Pool, &who, viewer, []ShortID{short})
+		if err != nil || len(whole) != 0 || many[short] != (count > 1) {
+			t.Fatalf("ResolvePrefixes in %s = %v, %v, %v", scope.Document, whole, many, err)
+		}
+	}
+	check(Scope{Document: refKey}, 2)
+	check(Scope{Document: other}, 0)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'BPUBLIC'`); err != nil {
+		t.Fatal(err)
+	}
+	visibility = store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true})
+	check(Scope{Document: refKey}, 0)
+}

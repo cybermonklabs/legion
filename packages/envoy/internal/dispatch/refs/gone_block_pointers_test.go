@@ -193,7 +193,7 @@ func TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee(t *testing.T) {
 
 			second := version("c-kept")
 			record = document.writeVersion(t, 2, second.markdown, writer)
-			ctx := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: reads.sees(parentProject("GONE")), Open: true})
+			ctx := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: reads.sees(parentProject("GONE"))})
 			if err := pgx.BeginFunc(ctx, storetest.Request(t, database).Pool, func(tx pgx.Tx) error {
 				_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 2, record.at, second.markdown, second.blocks, nil, nil, text.Origins{}, TypedFacts{})
 				if err != nil {

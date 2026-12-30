@@ -1018,6 +1018,12 @@ func TestCountedChangesRecordsTheProjectOfARowWithoutKeys(t *testing.T) {
 	createReferenceIssue(t, tx, "CORE-1", "CORE")
 	spec, specKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 	runbook, runbookKey := createReferenceArtifact(t, tx, "", "CORE", "runbook")
+	var file, fileKey string
+	if err := tx.QueryRow(ctx, `insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('session-1', 'shot-png', 'shot.png', 'image', '{"kind":"session","id":"session-1"}')
+		returning id::text, ref_key`).Scan(&file, &fileKey); err != nil {
+		t.Fatal(err)
+	}
 	onIssue, onDocument := uuid.NewString(), uuid.NewString()
 	issueKey := "CORE-1"
 	if _, err := tx.Exec(ctx, `insert into asks (id, issue_key, artifact_id, author, question)
@@ -1037,11 +1043,12 @@ func TestCountedChangesRecordsTheProjectOfARowWithoutKeys(t *testing.T) {
 	}
 	var keyless int
 	if err := tx.QueryRow(ctx, `select (select count(*) from asks where coalesce(project_key, '') = '')
-		+ (select count(*) from artifacts where coalesce(subject_project, '') = '')`).Scan(&keyless); err != nil || keyless != 4 {
-		t.Fatalf("the stored key alone gives %d of the 4 targets an empty project (%v), so this test proves nothing", keyless, err)
+		+ (select count(*) from artifacts where coalesce(subject_project, '') = '')`).Scan(&keyless); err != nil || keyless != 5 {
+		t.Fatalf("the stored key alone gives %d of the 5 rows an empty project (%v), so this test proves nothing", keyless, err)
 	}
 	changes, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, []Target{
 		{Kind: "ask", ID: onIssue}, {Kind: "ask", ID: onDocument}, {Kind: "artifact", ID: specKey}, {Kind: "artifact", ID: runbookKey},
+		{Kind: "block", ID: specKey + "#b1"}, {Kind: "artifact", ID: fileKey},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1053,10 +1060,13 @@ func TestCountedChangesRecordsTheProjectOfARowWithoutKeys(t *testing.T) {
 		}
 	}
 	for name, id := range map[string]string{
-		"the question on the issue": onIssue, "the question on the document": onDocument, "the issue's spec": spec, "the project's document": runbook,
+		"the question on the issue": onIssue, "the question on the document": onDocument, "the issue's spec": spec, "the project's document": runbook, "the spec's block": specKey + "#b1",
 	} {
 		if named[id] != "CORE" {
 			t.Errorf("%s is stored with the project %q, want CORE", name, named[id])
 		}
+	}
+	if project, stored := named[file]; !stored || project != "" {
+		t.Errorf("a conversation's file is stored with the project %q (%t), want an empty one, since it belongs to none", project, stored)
 	}
 }
