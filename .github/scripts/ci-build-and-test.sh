@@ -14,8 +14,13 @@ ci_bazel_prepare() {
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
   ci_bazel_expired='' ci_bazel_outside=''
   # The build service's options when this job may sign in to it, else none (build-service.sh).
-  local remote
-  remote=$(bash "$script_dir/build-service.sh" sign-in) || return
+  local remote signed=0
+  remote=$(bash "$script_dir/build-service.sh" sign-in) || signed=$?
+  # Bazel writes its client's environment into the event files it writes, which CI uploads as a public
+  # artifact. The sign-in is the step's only reader of the job's Actions identity request and of the
+  # build service's secrets, so no later command of the step, Bazel above all, gets them.
+  unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE BUILD_SERVICE_TAILNET
+  if ((signed != 0)); then return "$signed"; fi
   ci_bazel_remote=()
   if [[ -n $remote ]]; then mapfile -t ci_bazel_remote <<< "$remote"; fi
 }
@@ -202,6 +207,107 @@ publish_events() {
   fi
 }
 
+# scrub_records replaces the job's Actions identity request (the values of ACTIONS_ID_TOKEN_REQUEST_TOKEN
+# and ACTIONS_ID_TOKEN_REQUEST_URL, which the runner gives each step of a job with `id-token: write`) with
+# x's in each file under $BEP_DIR, which CI uploads as a public artifact. No Bazel command gets them
+# (ci_bazel_prepare, ci_bazel_run), so this finds them only where something else wrote them. Each value
+# is replaced as it is and in the forms JSON writers give it (Bazel's event files escape = and & as
+# \u003d and \u0026), with as many x's as the form has bytes, so the sizes and offsets that the records
+# and the publish count keep. A file it cannot check moves to $state/unscrubbed, out of the upload.
+scrub_records() {
+  [[ -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}${ACTIONS_ID_TOKEN_REQUEST_URL:-} && -d $BEP_DIR ]] || return 0
+  mkdir -p "$state"
+  python3 -I - "$BEP_DIR" "$state" <<'PY'
+import mmap
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+root, state = sys.argv[1:]
+ESCAPES = {'=': '003d', '&': '0026', '<': '003c', '>': '003e', "'": '0027'}
+forms = set()
+for name in 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL':
+    value = os.environ.get(name, '')
+    for case in str.lower, str.upper:
+        escaped = ''.join('\\u' + case(ESCAPES[c]) if c in ESCAPES else c for c in value)
+        for form in value, escaped:
+            forms |= {form, form.replace('/', '\\/')}
+forms = sorted({form.encode() for form in forms if form}, key=len, reverse=True)
+ZSTD = b'\x28\xb5\x2f\xfd'
+
+
+def mask(path):
+    """Makes each byte of each form in the file at path an x, in place, and returns how many it masked."""
+    if os.path.getsize(path) == 0:
+        return 0
+    count = 0
+    with open(path, 'r+b') as file, mmap.mmap(file.fileno(), 0) as data:
+        for form in forms:
+            start = data.find(form)
+            while start >= 0:
+                data[start:start + len(form)] = b'x' * len(form)
+                count += 1
+                start = data.find(form, start + len(form))
+    return count
+
+
+def held(path):
+    """Whether the zstd file at path (an execution log) holds a form, read as a stream, so that no copy of
+    it takes the runner's disk. A file cut short (a stopped command's) is read as far as zstd reads it,
+    which is as far as any reader can."""
+    keep, tail, read = max(map(len, forms)) - 1, b'', 0
+    with subprocess.Popen(['zstd', '-dqc', '--', path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as unzip:
+        for chunk in iter(lambda: unzip.stdout.read(1 << 22), b''):
+            data, read = tail + chunk, read + len(chunk)
+            if any(form in data for form in forms):
+                unzip.kill()
+                return True
+            tail = data[max(0, len(data) - keep):]
+    if unzip.returncode and not read:
+        raise RuntimeError(f'zstd exited {unzip.returncode} and read nothing')
+    return False
+
+
+def mask_compressed(path):
+    """mask for a zstd file: rewritten, through a plain copy, only when it holds a form."""
+    if not held(path):
+        return 0
+    with tempfile.NamedTemporaryFile(dir=state, delete=False) as plain:
+        subprocess.run(['zstd', '-dqc', '--', path], stdout=plain, stderr=subprocess.DEVNULL)
+    try:
+        count = mask(plain.name)
+        subprocess.run(['zstd', '-qf', '-o', path + '.scrubbed', '--', plain.name], check=True)
+        os.replace(path + '.scrubbed', path)
+        return count
+    finally:
+        os.remove(plain.name)
+
+
+masked, seen = 0, set()
+for directory, _, names in os.walk(root):
+    for name in sorted(names):
+        path = os.path.join(directory, name)
+        relative = os.path.relpath(path, root)
+        if not os.path.isfile(path) or os.path.realpath(path) in seen:
+            continue
+        seen.add(os.path.realpath(path))
+        try:
+            with open(path, 'rb') as file:
+                compressed = file.read(len(ZSTD)) == ZSTD
+            masked += mask_compressed(path) if compressed else mask(path)
+        except Exception as error:
+            aside = os.path.join(state, 'unscrubbed', relative)
+            os.makedirs(os.path.dirname(aside), exist_ok=True)
+            shutil.move(path, aside)
+            print(f'::error::{relative} is left out of the upload, since its Actions identity request could not be '
+                  f'checked ({type(error).__name__}).', file=sys.stderr)
+if masked:
+    print(f'::error::The records named the Actions identity request {masked} time(s); each is now x\'s.', file=sys.stderr)
+PY
+}
+
 # record_phase writes the record of one Bazel command from its event file and its state.
 record_phase() {
   local phase=$1 bep=$2 output=$3 producer=$4 run_id=$5 termination=not_started status='' events=$1 command=${1#test-}
@@ -270,6 +376,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
       # "Build and test" saves this record before its last build, as a child of its shell, and a stopped
       # command's files are held then (ci_bazel_held).
       if [[ -z ${ci_bazel_held-} ]]; then publish_events; fi
+      scrub_records || echo '::error::scrub_records failed.' >&2
       record "$2" "$3"
       ;;
     *)

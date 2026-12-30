@@ -68,7 +68,9 @@ ci_comparison_stop_client() {
 
 ci_comparison_run() {
   local status=0
-  setsid "$@" &
+  # Bazel writes its client's environment into the event files it writes (the capture's events), so none
+  # of these commands gets the job's Actions identity request.
+  setsid env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL "$@" &
   comparison_client=$!
   wait "$comparison_client" || { status=$?; ci_comparison_stop_client; }
   comparison_client=

@@ -20,9 +20,11 @@ COLD_LABEL = "//:check_ci_workflow_steps\n"
 HEAD = "a" * 40
 LIMIT, STEP_SECONDS = 1 << 20, 30
 BAZEL = r"""#!/usr/bin/env bash
-phase=${ci_bazel_phase:-$1} events=/dev/null
+phase=${ci_bazel_phase:-$1} events=/dev/null log=''
 printf '%s\n' "$@" > "$RUNNER_TEMP/$phase.args"
-for arg in "$@"; do case $arg in --build_event_json_file=*) events=${arg#*=} ;; esac; done
+for arg in "$@"; do
+  case $arg in --build_event_json_file=*) events=${arg#*=} ;; --execution_log_compact_file=*) log=${arg#*=} ;; esac
+done
 exit_name=BAZEL_EXIT_${phase//-/_} events_name=BAZEL_EVENTS_${phase//-/_}
 status=${!exit_name:-0}
 if [[ $phase == test && -n ${BAZEL_TEST_STREAM:-} ]]; then
@@ -30,6 +32,17 @@ if [[ $phase == test && -n ${BAZEL_TEST_STREAM:-} ]]; then
     exit "$status"
 fi
 printf '{"id":{"started":{}},"started":{"command":"%s"}}\n' "$1" > "$events"
+# BAZEL_CLIENT_ENV: as Bazel, its client's environment in its unstructured command line, which Bazel's JSON
+# writer escapes = and & in. BAZEL_WRITES: a line that it writes into its event file and execution log.
+if [[ -n ${BAZEL_CLIENT_ENV:-} ]]; then
+  python3 -I -c 'import json, os
+print(json.dumps({"id": {"unstructuredCommandLine": {}}, "unstructuredCommandLine": {"args": [
+    f"--client_env={name}={value}" for name, value in os.environ.items()]}}).replace("=", "\\u003d").replace("&", "\\u0026"))' >> "$events"
+fi
+if [[ -n ${BAZEL_WRITES:-} ]]; then
+  printf '%s\n' "$BAZEL_WRITES" >> "$events"
+  if [[ -n $log ]]; then printf 'spawn %s\n' "$BAZEL_WRITES" | zstd -qf -o "$log"; fi
+fi
 if [[ -n ${!events_name:-} ]]; then printf '%s\n' "${!events_name}" >> "$events"; fi
 case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/ci-build-and-test/$phase.exit" ;; esac
 case $status in
@@ -94,6 +107,23 @@ UNBUILT = events({"id": {"progress": {}}, "progress": {"stderr": "ERROR: BUILD.b
                  {"id": {"targetCompleted": {"label": GUARD}}, "completed": {}})
 CHECK_ERROR = "guard", "ERROR: BUILD.bazel:9:1: the check has no source"
 BOTH = dict(BAZEL_EXIT_test_build="1", BAZEL_EVENTS_test_build=BROKEN, BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED)
+# The job's Actions identity request, which the runner gives each step of a job with `id-token: write`. Each
+# marker is searched for on its own, and the URL's = is escaped where Bazel writes it.
+TOKEN_MARKER, URL_MARKER = "request-token-5e1f", "idtoken-9c2d"
+IDENTITY_REQUEST = dict(ACTIONS_ID_TOKEN_REQUEST_TOKEN=TOKEN_MARKER,
+                        ACTIONS_ID_TOKEN_REQUEST_URL=f"https://token.github.test/{URL_MARKER}?api-version=2.0")
+
+
+def holding(directory, marker):
+    """The files under directory, read decompressed where they are zstd files, that hold marker."""
+    found = []
+    for path in sorted(path for path in directory.rglob("*") if path.is_file()):
+        data = path.read_bytes()
+        if data.startswith(b"\x28\xb5\x2f\xfd"):
+            data = subprocess.run(["zstd", "-dqc", "--", str(path)], capture_output=True).stdout
+        if marker.encode() in data:
+            found.append(str(path.relative_to(directory)))
+    return found
 
 
 def cut(path, lines):
@@ -650,11 +680,57 @@ class RecorderTest(LocalBuildStep):
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
 
-    def record(self, runner):
+    def record(self, runner, **given):
         for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
-            ran = self.step(name, runner)
+            ran = self.step(name, runner, **given)
             self.assertEqual(ran.returncode, 0, ran.stderr)
         return written(runner)
+
+    def test_no_uploaded_file_holds_the_actions_identity_request_after_any_phase(self):
+        """Bazel writes its client's environment into each event file, and CI uploads $BEP_DIR as a public artifact:
+        each phase, failed phases and a phase stopped at the deadline, on a hosted runner (build-service.test.sh has the
+        build service's)."""
+        cases = {"passed": ({}, ["bep.json", "build.json"]),
+                 "failed": (BOTH, ["bep.json", "build.json", "test-build.json"]),
+                 "stopped at the deadline": (dict(deadline=3, BAZEL_EXIT_test_build="stops-on-term"), ["test-build.json"])}
+        for case, (given, recorded) in cases.items():
+            with self.subTest(case=case):
+                runner, ran = self.build_and_test(f"identity request, {case}", BAZEL_CLIENT_ENV="1", **IDENTITY_REQUEST, **given)
+                uploaded = runner / "bazel-bep"
+                self.assertEqual(sorted(path.name for path in uploaded.glob("*.json")
+                                        if b"--client_env\\u003dGITHUB_JOB\\u003dci" in path.read_bytes()), recorded,
+                                 "control: Bazel recorded its client's environment in each phase that ran")
+                for marker in TOKEN_MARKER, URL_MARKER:
+                    self.assertEqual(holding(uploaded, marker), [], f"Bazel got {marker}")
+                self.assertTrue(self.record(runner, **IDENTITY_REQUEST))
+                for marker in TOKEN_MARKER, URL_MARKER:
+                    self.assertEqual(holding(uploaded, marker), [], f"{marker} after the record step")
+
+    def test_the_record_step_replaces_an_identity_request_that_a_record_holds_anyway(self):
+        """The second layer: whatever wrote the request into a file under $BEP_DIR, the record step leaves no form of it
+        there (as it is, JSON-escaped and with escaped slashes, compressed or not), and each file keeps its size."""
+        url = IDENTITY_REQUEST["ACTIONS_ID_TOKEN_REQUEST_URL"]
+        client_env = json.dumps({"id": {"unstructuredCommandLine": {}}, "unstructuredCommandLine": {"args": [
+            f"--client_env={name}={value}" for name, value in IDENTITY_REQUEST.items()]}}).replace("=", "\\u003d")
+        others = '{"id":{"progress":{}},"progress":{"stderr":"' + url + " " + url.replace("/", "\\/") + '"}}'
+        runner, ran = self.build_and_test("identity request written anyway", BAZEL_WRITES=f"{client_env}\n{others}",
+                                          **IDENTITY_REQUEST)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        uploaded = runner / "bazel-bep"
+        files = ["bep.json", "build-exec.binpb.zst", "build.json", "test-exec.binpb.zst"]
+        for marker in TOKEN_MARKER, URL_MARKER:
+            self.assertLessEqual(set(files), set(holding(uploaded, marker)), f"control: the files hold {marker}")
+        sizes = {name: len(subprocess.run(["zstd", "-dqcf", "--", str(uploaded / name)], capture_output=True, check=True).stdout)
+                 for name in files}
+        for name in "Release report disk reserve", "Record failed targets and how Bazel ended":
+            ran = self.step(name, runner, **IDENTITY_REQUEST)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("::error::The records named the Actions identity request", ran.stderr)
+        for marker in TOKEN_MARKER, URL_MARKER:
+            self.assertEqual(holding(uploaded, marker), [], marker)
+        self.assertEqual({name: len(subprocess.run(["zstd", "-dqcf", "--", str(uploaded / name)], capture_output=True,
+                                                   check=True).stdout) for name in files}, sizes)
+        self.assertEqual(written(runner)["ci-failed-targets"][:2], ("test", "exited"))
 
     def changed(self, name, change):
         runner = self.temp / name
@@ -1052,6 +1128,18 @@ class CancelledStepTest(LocalBuildStep):
         for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
             self.assertEqual(self.step(name, runner).returncode, 0)
         self.assertEqual(written(runner)["ci-failed-targets-test-build"], ("build", "interrupted", 8, "incomplete", [], None))
+
+    def test_a_cancelled_phase_uploads_no_actions_identity_request(self):
+        runner, ran = self.build_and_test("cancelled, identity request", interrupt="test-build.waiting",
+                                          BAZEL_EXIT_test_build="cancels", BAZEL_CLIENT_ENV="1", **IDENTITY_REQUEST)
+        self.assertEqual(ran.returncode, 8, ran.stderr)
+        uploaded = runner / "bazel-bep"
+        self.assertIn(b"--client_env\\u003dGITHUB_JOB\\u003dci", (uploaded / "test-build.json").read_bytes(),
+                      "control: Bazel recorded its client's environment")
+        for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
+            self.assertEqual(self.step(name, runner, **IDENTITY_REQUEST).returncode, 0)
+        for marker in TOKEN_MARKER, URL_MARKER:
+            self.assertEqual(holding(uploaded, marker), [], marker)
 
     def late_timeout(self, name, seconds):
         """A timeout that starts `seconds` late, with SIGINT ignored, as a background command starts. Its wait holds none of the step's files."""

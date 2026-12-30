@@ -231,6 +231,10 @@ def stage_base(args):
 
 
 def prepare_bazel_test(args, request):
+    # Bazel writes its client's environment into bep.json, which the job uploads as a public artifact, so
+    # no Bazel command here gets the job's Actions identity request.
+    for name in ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"):
+        os.environ.pop(name, None)
     check_checkout(args.tested_checkout, args.output, request)
     bazel_config = ["--config=ci"]
     if base := request.get("base_sha"):

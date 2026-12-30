@@ -39,6 +39,7 @@ With the repository secret `BUILD_SERVICE`, `.github/scripts/build-service.sh` s
 The secret holds the identity provider, the service account, the project of the build service's caller values and the workers' image: names that no file of this public repository may hold. The instance name is not private, and the script holds it.
 The `ci`, `package-part` and `main-cache` jobs and the larger tests grant `id-token: write`. Without the secret (a fork's pull request), or in a job without that permission, the step says so and the actions run on GitHub's runner, with no remote cache. Once both are there, a sign-in that fails fails the step.
 Bazel writes its options into the event files and execution logs that CI uploads as a public artifact. So once the job signs in, Bazel writes those files into a private directory, and the script moves each into the upload directory only as a finished copy with each private value replaced by x's.
+Bazel also writes its client's environment into each event file. The sign-in is the only reader of the job's Actions identity request (`ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL`) and of the build service's secrets, so the step removes them from its environment right after the sign-in, and no Bazel command gets them. The record step then replaces any form of the request that a file of the upload directory still holds with x's of the same length.
 The merge bot runs the full suite on the deployment's runners. Configure that suite's build service in the deployment.
 
 ## The platforms and the property sets

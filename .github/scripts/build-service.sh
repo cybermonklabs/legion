@@ -112,7 +112,10 @@ sign_in() {
   printf '%s\n' '#!/usr/bin/env bash' '[[ $1 == get ]] || exit 2' \
     "printf '{\"headers\":{\"Authorization\":[\"Bearer %s\"]}}\\n' \"\$(< '$dir/token')\"" > "$dir/helper"
   chmod 700 "$dir/helper"
-  printf '%s\n' "$endpoint" "$host" "$image" "$account" "$provider" "$project" ${resolver:+"$resolver" "$address"} > "$dir/redact"
+  # The values publish replaces. The job's Actions identity request is among them: ci-build-and-test.sh
+  # gives it to no Bazel command, and publish replaces it all the same.
+  printf '%s\n' "$endpoint" "$host" "$image" "$account" "$provider" "$project" ${resolver:+"$resolver" "$address"} \
+    "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" > "$dir/redact"
   install -d -m 700 "$dir/raw"
   echo 'Build service: signed in. The actions run on its workers.' >&2
   # The instance is not private: agent-infra's build-service admits this account on it alone.
@@ -133,9 +136,19 @@ import os
 import subprocess
 import sys
 
-# Each byte of each value becomes an x, so the lengths that protocol buffers record stay right.
+# Each byte of each value becomes an x, so the lengths that protocol buffers record stay right. A value is
+# found as it is and as JSON writers escape it: Bazel's event files write = & < > ' as \u003d and so on.
+ESCAPES = {ord('='): '003d', ord('&'): '0026', ord('<'): '003c', ord('>'): '003e', ord("'"): '0027'}
+
+
+def forms(value):
+    escaped = [value.translate({c: '\\u' + case(hex4) for c, hex4 in ESCAPES.items()}) for case in (str.lower, str.upper)]
+    return {form.encode() for text in (value, *escaped) for form in (text, text.replace('/', '\\/'))}
+
+
 with open(sys.argv[1], 'rb') as listed:
-    values = sorted({value for value in listed.read().split(b'\n') if value}, key=len, reverse=True)
+    values = sorted({form for value in listed.read().decode().split('\n') if value for form in forms(value)},
+                    key=len, reverse=True)
 raw, partial, public = sys.argv[2], sys.argv[3], sys.argv[4]
 ZSTD = b'\x28\xb5\x2f\xfd'
 CHUNK = 1 << 22

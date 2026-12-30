@@ -35,7 +35,8 @@ case $url in
 esac
 SH
 # bazel writes its arguments, the build service's options among them, into each event file and
-# execution log it is given, as Bazel does.
+# execution log it is given, as Bazel does; and, as Bazel's unstructured command line does, its client's
+# environment into each event file, with = and & escaped as Bazel's JSON writer escapes them.
 cat > "$work/bin/bazel" << 'SH'
 #!/usr/bin/env bash
 # A client that runs until something stops it (FAKE_BAZEL_RUNS) ignores SIGTERM until its files are written.
@@ -43,7 +44,9 @@ if [[ -n ${FAKE_BAZEL_RUNS-} ]]; then trap '' TERM; fi
 printf '%s\n' "$@" > "$FAKE_BAZEL_ARGS"
 for arg; do
   case $arg in
-    --build_event_json_file=*) jq -cn '{optionsParsed: {cmdLine: $ARGS.positional}}' --args -- "$@" > "${arg#*=}" ;;
+    --build_event_json_file=*) jq -cn '{optionsParsed: {cmdLine: $ARGS.positional},
+      unstructuredCommandLine: {args: [env | to_entries[] | "--client_env=\(.key)=\(.value)"]}}' --args -- "$@" |
+      sed 's/=/\\u003d/g; s/&/\\u0026/g' > "${arg#*=}" ;;
     --execution_log_compact_file=*) printf 'spawn %s\n' "$*" | zstd -qf -o "${arg#*=}" ;;
   esac
   # A server that goes on writing the event file through its descriptor after the client stopped:
@@ -612,5 +615,78 @@ tailnet_run BUILD_SERVICE_TAILNET='{"client": "private%25client", "audience": "p
 check "encodes % and a line break in a mask as the runner decodes them" \
   "$(is "$(contains "$err" '^::add-mask::private%2525client$'):$(contains "$err" '^::add-mask::private.test/tailnet%0Asecond-line$')" true:true)"
 check "prints no later line of a value outside its mask" "$(is "$(contains "$err" '^second-line$')" false)"
+
+# The job's Actions identity request, which the runner gives each step of a job with `id-token: write`. Each
+# marker is searched for on its own.
+token_marker=request-token-5e1f url_marker=idtoken-9c2d
+marked_url="https://token.github.test/$url_marker?api-version=2.0"
+marked=(ACTIONS_ID_TOKEN_REQUEST_TOKEN="$token_marker" ACTIONS_ID_TOKEN_REQUEST_URL="$marked_url")
+# How many files under $1, compressed or not, hold $2.
+holding() {
+  local file count=0
+  while IFS= read -r -d '' file; do
+    if { "$real_zstd" -dqc -- "$file" 2> /dev/null || cat -- "$file"; } | grep -qF -e "$2"; then count=$((count + 1)); fi
+  done < <(find "$1" -type f -print0 2> /dev/null)
+  echo "$count"
+}
+# Runs one phase ($2: test-build, build or test) of "Build and test" as ci.yaml runs it, signed in when $3 is the
+# secret, with the environment in the rest of the arguments, and then the record step; each with the identity request.
+marked_phase() {
+  local run_dir=$1 phase=$2 command=build events=$2
+  if [[ $phase == test ]]; then command=test events=bep; fi
+  mkdir -p "$run_dir"
+  env -u BUILD_SERVICE PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" BEP_DIR="$run_dir/bazel-bep" FAKE_CURL_LOG=/dev/null \
+    FAKE_BAZEL_ARGS="$run_dir/args" ${3:+BUILD_SERVICE="$3"} "${marked[@]}" "${@:4}" bash -c 'source "$1"; ci_bazel_prepare 60
+      ci_bazel_phase=$2 ci_bazel_run "$3" //:a --build_event_json_file="$BEP_DIR/$4.json" \
+        --execution_log_compact_file="$BEP_DIR/$2-exec.binpb.zst"' \
+    step "$script_dir/ci-build-and-test.sh" "$phase" "$command" "$events" > "$run_dir/run.out" 2>&1 || :
+  RUNNER_TEMP="$run_dir" bash "$script_dir/ci-build-and-test.sh" sizes
+  env PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "${marked[@]}" \
+    bash "$script_dir/ci-build-and-test.sh" record github-actions example/fixture/1/1/ci > "$run_dir/record.out" 2>&1 || :
+}
+
+echo "Hosted or signed in, after each phase, a failed one and a stopped one, Bazel gets neither the identity request nor"
+echo "the build service's secrets, and no file that CI uploads holds the request:"
+for mode in hosted signed; do
+  key='' signed=0
+  if [[ $mode == signed ]]; then key=$secret signed=1; fi
+  for case in test-build build test failed-build failed-test stopped-test; do
+    phase=${case#failed-} extra=()
+    phase=${phase#stopped-}
+    case $case in
+      failed-build) extra=(FAKE_BAZEL_EXIT=1) ;;
+      failed-test) extra=(FAKE_BAZEL_EXIT=3) ;;
+      stopped-test) extra=(CI_DISK_FLOOR_BYTES=$((1 << 62)) FAKE_BAZEL_RUNS=1) ;;
+    esac
+    run_dir=$work/marked-$mode-$case
+    marked_phase "$run_dir" "$phase" "$key" "${extra[@]}"
+    # The record step names a lone build's event file bep.json, so each check reads every uploaded file.
+    check "$mode, $case: control: Bazel ran $([[ $mode == signed ]] && echo with || echo without) the build service, and one uploaded file holds its client's environment" \
+      "$(is "$(grep -cxF -e --remote_instance_name=rocq/legion-ci "$run_dir/args"):$(
+        grep -rlF -e '--client_env\u003dFAKE_BAZEL_ARGS\u003d' "$run_dir/bazel-bep" | wc -l)" "$signed:1")"
+    check "$mode, $case: Bazel got neither the identity request nor the build service's secrets" "$(is "$(
+      grep -rlE -e '--client_env\\u003d(ACTIONS_ID_TOKEN_REQUEST|BUILD_SERVICE)' "$run_dir/bazel-bep" | wc -l)" 0)"
+    check "$mode, $case: no uploaded file holds the token or the URL" \
+      "$(is "$(holding "$run_dir/bazel-bep" "$token_marker"):$(holding "$run_dir/bazel-bep" "$url_marker")" 0:0)"
+  done
+done
+check "control: the floor stopped both stopped commands" "$(is "$(cat "$work"/marked-*-stopped-test/run.out |
+  grep -c '^::error title=Runner disk below its floor::')" 2)"
+
+echo "A sign-in lists the identity request for publish, which replaces it as it is and as JSON writers escape it:"
+run BUILD_SERVICE="$secret" "${marked[@]}"
+check "the sign-in lists the token and the URL" \
+  "$(is "$(grep -cxF -e "$token_marker" -e "$marked_url" "$runner/build-service/redact")" 2)"
+printf '{"args":["--client_env\\u003dACTIONS_ID_TOKEN_REQUEST_TOKEN\\u003d%s","%s"],"raw":"%s","slashes":"%s","upper":"%s"}\n' \
+  "$token_marker" "$(sed 's/=/\\u003d/g' <<< "--client_env=ACTIONS_ID_TOKEN_REQUEST_URL=$marked_url")" "$marked_url" \
+  "$(sed 's|/|\\/|g; s/=/\\u003d/g' <<< "$marked_url")" "$(sed 's/=/\\u003D/g' <<< "$marked_url")" > "$runner/build-service/raw/bep.json"
+check "control: the event file holds each marker in each form" "$(is "$(grep -o -e "$token_marker" -e "$url_marker" \
+  "$runner/build-service/raw/bep.json" | sort | uniq -c | tr '\n' ' ' | tr -s ' ')" " 4 idtoken-9c2d 1 request-token-5e1f ")"
+marked_size=$(wc -c < "$runner/build-service/raw/bep.json")
+publish_status=0
+RUNNER_TEMP="$runner" bash "$script" publish "$runner/published" > /dev/null 2>&1 || publish_status=$?
+check "publish exits 0, and the published file keeps its size and holds neither the token nor the URL" "$(is "$publish_status:$(
+  wc -c < "$runner/published/bep.json"):$(holding "$runner/published" "$token_marker"):$(holding "$runner/published" "$url_marker")" \
+  "0:$marked_size:0:0")"
 
 summary "build-service.sh signs in, skips with a reason, and publishes only redacted files"
