@@ -158,9 +158,9 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		graphstore.QueueNodes(b, node)
 		b.Queue("open ask "+ask.ID, `
 			insert into asks (id, issue_key, artifact_id, block_id, block_artifact_id, author, question, options, multiple, urgency,
-				anchor, kind, approval, created_at, asked_of, node_kind, node_address)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-		`, append(row, nodeKind, nodeAddress)...)
+				anchor, kind, approval, created_at, asked_of, node_kind, node_address, turn)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+		`, append(row, nodeKind, nodeAddress, openingTurn(new))...)
 		return nil
 	}); err != nil {
 		return Ask{}, nil, err
@@ -192,6 +192,13 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	return ask, u.handOut(ask, "ask.opened", ask.Author, payload, Event{
 		logins: events.ThreadLoginsOf(ask.ID), stamps: true, facts: []*graphstore.Uncaused{&node, &following},
 	}), nil
+}
+
+func openingTurn(opening New) *string {
+	if opening.Under == nil || opening.AskedOf != nil || opening.Author.Kind != "user" {
+		return nil
+	}
+	return new("agent")
 }
 
 func newAskRow(ask Ask) ([]any, error) {

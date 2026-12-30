@@ -306,12 +306,15 @@ const moved = `a.kind = 'approval' and case when a.approval ? 'documents'
 			then jsonb_path_exists(a.approval, '$.documents[*] ? (@.requested_version < @.version)')
 			else jsonb_path_exists(a.approval, '$ ? (@.requested_version < @.version)') end`
 
-// WhoseTurn is Turn for the ask aliased a and its newest reply (NewestReply) aliased lr.
+// WhoseTurn is Turn for the ask aliased a and its newest reply (NewestReply) aliased lr. An ask
+// whose turn no reply decides takes the turn it opened on (asks.turn): agent for a question that a
+// person wrote in its issue's conversation tree and asked of nobody, until it is handed to a person
+// (asks.HandTo), else a person's.
 const WhoseTurn = `case
 			when ` + moved + `
 			then 'agent'
 			when a.kind = 'approval' and lr.id = a.handed_back_reply_id then 'human'
-			else coalesce(lr.turn, 'human') end`
+			else coalesce(lr.turn, a.turn, 'human') end`
 
 // ItemRoute is the page of the ask aliased a on the site. Its issue is aliased i and its project's
 // document ar. The page of an issue lands an anchored ask on its document.
