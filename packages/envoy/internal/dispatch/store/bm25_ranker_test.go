@@ -81,12 +81,7 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var newest int
-				for _, migration := range migrations {
-					if migration.Baseline != nil {
-						newest = migration.Version
-					}
-				}
+				newest := newestBaseline(t, migrations).Version
 				seedSearchItemsExec(t, store, "the removal of the newest baseline's record", `delete from schema_migrations where version = $1`, newest)
 				if err := store.MigrateDeferredIndexes(ctx); err != nil {
 					t.Fatalf("record baseline %d as a serving process does in the background: %v", newest, err)
