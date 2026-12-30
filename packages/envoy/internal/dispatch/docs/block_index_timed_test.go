@@ -954,7 +954,10 @@ func editAsAgent(service *Service, document string, op model.EditOp, stores stor
 	if err := causeInWritePhase(joined, tx, stored.blocks, event); err != nil {
 		return backend, fmt.Errorf("state what the edit's version wrote: %w", err)
 	}
-	if err := refs.Stamp(joined, tx, "artifact", document, event); err != nil {
+	if err := write(joined, tx, func(b *store.WriteBatch) error {
+		refs.QueueStamp(b, "artifact", document)
+		return nil
+	}); err != nil {
 		return backend, fmt.Errorf("stamp the links of the edit's version: %w", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
