@@ -9,7 +9,7 @@ import {
   StoreUnavailableError,
 } from "../../sources/store";
 import { type GradeFailure, gradeFailureSchema } from "./contract";
-import { experimentIdOf } from "./merges";
+import { experimentIdOf, publishedExperimentMembers } from "./merges";
 import { scopedHourPieces } from "./scoped-hours";
 import { hourMs } from "./storage";
 
@@ -268,13 +268,15 @@ export function gradesRefresh(store: StoreReader, project: string): RefreshStep 
     surface: gradesSurfaceOf(project),
     timeoutReceipt: (reason) =>
       gradeFailure(`the scoped grade refresh timed out: ${reason}`, { kind: "timeout" }),
-    async prepare(cut, signal, { db }) {
+    async prepare(cut, signal, { db, generation }) {
+      // The generation's own members, so an experiment new in this refresh is read in it.
+      const members = generation.experimentMemberships?.() ?? publishedExperimentMembers;
       const ids = db
         .query<{ id: string }, []>(
-          "SELECT DISTINCT experiment_id AS id FROM experiment_memberships ORDER BY id"
+          `SELECT DISTINCT experiment_id AS id FROM (${members}) ORDER BY id`
         )
         .all()
-        .flatMap(({ id }) => experimentIdOf(db, id).experimentId ?? []);
+        .flatMap(({ id }) => experimentIdOf(db, id, members).experimentId ?? []);
       const startHour = Math.floor(cut.from / hourMs) * hourMs;
       const pieces = [
         ...scopedHourPieces(startHour - gradeBaselineMs, startHour),
