@@ -364,16 +364,25 @@ func stCheck(c stCase) stOutcome {
 				o.violations = append(o.violations, fmt.Sprintf("at %s #%d published in the place of #%d", jh.Head, p.Number, j.Number))
 			case baseOverlay && len(confirmed) > 0:
 				o.confirmed++
-				if !reflect.DeepEqual(p, j) || len(j.Unread) == 0 || ph.Conclusion != "failure" ||
-					ph.Title != jh.Title || !strings.Contains(ph.Summary, j.Line) {
+				if !reflect.DeepEqual(p, j) || len(j.Unread) == 0 || ph.Conclusion != "failure" || ph.Title != jh.Title {
 					o.violations = append(o.violations, fmt.Sprintf("#%d at %s published %q (%s), want failure with title %q and unchanged judged line %q",
 						j.Number, jh.Head, ph.Title, ph.Conclusion, jh.Title, j.Line))
 				}
+				if strings.TrimSpace(p.Line) == "" || !slices.Contains(strings.Split(ph.Summary, "\n"), p.Line) {
+					o.violations = append(o.violations, fmt.Sprintf("#%d at %s has no visible summary line for its confirmed hold", j.Number, jh.Head))
+				}
+				for _, fact := range j.Unread {
+					if !strings.Contains(p.Line, fact) {
+						o.violations = append(o.violations, fmt.Sprintf("#%d at %s is missing unread fact %q from its summary line", j.Number, jh.Head, fact))
+					}
+				}
 				titleWords := strings.Fields(strings.ReplaceAll(ph.Title, ",", " "))
+				lineWords := strings.Fields(p.Line)
 				for _, holder := range confirmed {
-					if !slices.Contains(titleWords, fmt.Sprintf("#%d", holder.Number)) {
-						o.violations = append(o.violations, fmt.Sprintf("#%d at %s published %q without holder #%d",
-							j.Number, jh.Head, ph.Title, holder.Number))
+					reference := fmt.Sprintf("#%d", holder.Number)
+					if !slices.Contains(titleWords, reference) || !slices.Contains(lineWords, reference) {
+						o.violations = append(o.violations, fmt.Sprintf("#%d at %s failed to name holder %s in the title and summary line",
+							j.Number, jh.Head, reference))
 					}
 				}
 			case baseOverlay && p.Kind == mergewindow.ConflictsWithBase:
