@@ -1,0 +1,319 @@
+{
+  "about": "Each body packages/envoy/internal/dispatch/model/event_body_test.go cuts, and model.EventBody's answer for it, as runs of text; that test writes this file with UPDATE_GOLDEN=1, and packages/contracts/src/agent-stream.test.ts holds dispatchEventBody to it.",
+  "cases": [
+    {
+      "name": "empty",
+      "body": [],
+      "carried": [],
+      "cut": false
+    },
+    {
+      "name": "one line",
+      "body": [
+        {
+          "repeat": "Ship it.",
+          "times": 1
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "Ship it.",
+          "times": 1
+        }
+      ],
+      "cut": false
+    },
+    {
+      "name": "at the bound",
+      "body": [
+        {
+          "repeat": "a",
+          "times": 32000
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "a",
+          "times": 32000
+        }
+      ],
+      "cut": false
+    },
+    {
+      "name": "wide at the bound",
+      "body": [
+        {
+          "repeat": "あ",
+          "times": 32000
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "あ",
+          "times": 32000
+        }
+      ],
+      "cut": false
+    },
+    {
+      "name": "a surrogate pair at the bound",
+      "body": [
+        {
+          "repeat": "a",
+          "times": 31998
+        },
+        {
+          "repeat": "🚀",
+          "times": 1
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "a",
+          "times": 31998
+        },
+        {
+          "repeat": "🚀",
+          "times": 1
+        }
+      ],
+      "cut": false
+    },
+    {
+      "name": "three paragraphs",
+      "body": [
+        {
+          "repeat": "a",
+          "times": 15000
+        },
+        {
+          "repeat": "\n\n",
+          "times": 1
+        },
+        {
+          "repeat": "b",
+          "times": 15000
+        },
+        {
+          "repeat": "\n\n",
+          "times": 1
+        },
+        {
+          "repeat": "c",
+          "times": 15000
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "a",
+          "times": 15000
+        },
+        {
+          "repeat": "\n\n",
+          "times": 1
+        },
+        {
+          "repeat": "b",
+          "times": 15000
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "four lines",
+      "body": [
+        {
+          "repeat": "a",
+          "times": 12000
+        },
+        {
+          "repeat": "\n",
+          "times": 1
+        },
+        {
+          "repeat": "a",
+          "times": 12000
+        },
+        {
+          "repeat": "\n",
+          "times": 1
+        },
+        {
+          "repeat": "a",
+          "times": 12000
+        },
+        {
+          "repeat": "\n",
+          "times": 1
+        },
+        {
+          "repeat": "a",
+          "times": 12000
+        },
+        {
+          "repeat": "\n",
+          "times": 1
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "a",
+          "times": 12000
+        },
+        {
+          "repeat": "\n",
+          "times": 1
+        },
+        {
+          "repeat": "a",
+          "times": 12000
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "one line past the bound",
+      "body": [
+        {
+          "repeat": "a",
+          "times": 33000
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "a",
+          "times": 32000
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "a surrogate pair astride the bound",
+      "body": [
+        {
+          "repeat": "a",
+          "times": 31999
+        },
+        {
+          "repeat": "🚀",
+          "times": 10
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "a",
+          "times": 31999
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "paragraphs",
+      "body": [
+        {
+          "repeat": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \n\n",
+          "times": 400
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \n\n",
+          "times": 62
+        },
+        {
+          "repeat": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+          "times": 1
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "one long line",
+      "body": [
+        {
+          "repeat": "x",
+          "times": 200000
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "x",
+          "times": 32000
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "wide characters",
+      "body": [
+        {
+          "repeat": "あ",
+          "times": 50000
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "あ",
+          "times": 32000
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "blank line first",
+      "body": [
+        {
+          "repeat": "\n\n",
+          "times": 1
+        },
+        {
+          "repeat": "y",
+          "times": 32010
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "\n",
+          "times": 1
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "no text at all",
+      "body": [
+        {
+          "repeat": "\n",
+          "times": 32010
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "\n",
+          "times": 31998
+        }
+      ],
+      "cut": true
+    },
+    {
+      "name": "a blank line at the very start",
+      "body": [
+        {
+          "repeat": "\n\n",
+          "times": 1
+        },
+        {
+          "repeat": "z",
+          "times": 32010
+        }
+      ],
+      "carried": [
+        {
+          "repeat": "\n",
+          "times": 1
+        }
+      ],
+      "cut": true
+    }
+  ]
+}

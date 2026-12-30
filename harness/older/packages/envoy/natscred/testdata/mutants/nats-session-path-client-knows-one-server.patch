@@ -1,0 +1,14 @@
+# nats-session-path-client-knows-one-server: a connection that dialled its servers one at a time redials the one that took it alone.
+# package: ./natscred/
+# must fail: TestEachServersRefusalCountsAtTheFirstConnection/both-refuse/at-once
+--- a/packages/envoy/internal/bus/connect.go
++++ b/packages/envoy/internal/bus/connect.go
+@@ -432,7 +432,7 @@
+ }
+ 
+ func withServers(nc *nats.Conn, urls []string) (*nats.Conn, error) {
+-	if err := nc.SetServerPool(urls); err != nil {
++	if err := nc.SetServerPool(urls[:1]); err != nil {
+ 		nc.Close()
+ 		return nil, err
+ 	}

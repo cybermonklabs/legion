@@ -1,0 +1,29 @@
+{
+  "-a.sql": [
+    {
+      "range": { "start": { "line": 1, "character": 23 }, "end": { "line": 1, "character": 23 } },
+      "message": "LIMIT/OFFSET without ORDER BY.",
+      "severity": "Warning",
+      "source": "sqruff",
+      "code": "AM09"
+    }
+  ],
+  "a[1] b.sql": [
+    {
+      "range": { "start": { "line": 1, "character": 23 }, "end": { "line": 1, "character": 23 } },
+      "message": "LIMIT/OFFSET without ORDER BY.",
+      "severity": "Warning",
+      "source": "sqruff",
+      "code": "AM09"
+    }
+  ],
+  "ä.sql": [
+    {
+      "range": { "start": { "line": 1, "character": 23 }, "end": { "line": 1, "character": 23 } },
+      "message": "LIMIT/OFFSET without ORDER BY.",
+      "severity": "Warning",
+      "source": "sqruff",
+      "code": "AM09"
+    }
+  ]
+}

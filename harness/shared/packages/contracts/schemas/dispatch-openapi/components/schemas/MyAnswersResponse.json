@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/MyAnswerRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "rows",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

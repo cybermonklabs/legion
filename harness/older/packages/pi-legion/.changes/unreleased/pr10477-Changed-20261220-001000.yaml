@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Skill scenarios discover a scratch Dispatch server's address from its listening line in
+  slog's text, slog's JSON and the Cloud JSON form, without polling for the line.
+time: 2026-12-20T00:10:00Z
+custom:
+  Issue: INFRA-7396

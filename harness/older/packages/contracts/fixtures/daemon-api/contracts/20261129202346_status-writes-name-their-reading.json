@@ -1,0 +1,13 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/issues/status",
+      "addFieldPaths": [
+        "expectedSequence"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

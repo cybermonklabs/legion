@@ -1,0 +1,16 @@
+# nats-session-path-client-last-servers-answer-alone: a first connection with several servers counts one answer for a round over all of them.
+# package: ./natscred/
+# must fail: TestEachServersRefusalCountsAtTheFirstConnection/refuses-then-down/at-once
+# must fail: TestEachServersRefusalCountsAtTheFirstConnection/both-refuse/at-once
+# must fail: TestEachServersRefusalCountsAtTheFirstConnection/both-refuse/in-the-background
+--- a/packages/envoy/internal/bus/connect.go
++++ b/packages/envoy/internal/bus/connect.go
+@@ -349,7 +349,7 @@
+ 		}()
+ 	}
+ 	pools := [][]string{urls}
+-	if callbacks.notConnected != nil && len(urls) > 1 {
++	if callbacks.notConnected != nil && len(urls) > len(urls) {
+ 		pools = slices.Collect(slices.Chunk(natsurl.Named(urls), 1))
+ 	}
+ 	oneByOne := len(pools) > 1

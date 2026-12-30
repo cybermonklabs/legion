@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "fanoutcmd",
+    srcs = [
+        "command.go",
+        "marks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/fanoutcmd",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "fanoutcmd_test",
+    size = "small",  # keep
+    srcs = ["marks_test.go"],
+    deps = [
+        ":fanoutcmd",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "fanoutcmd_natslive_test",
+    size = "small",
+    of = "fanoutcmd_test",
+    deadline = 60,
+    tag = "natslive",
+)

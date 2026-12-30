@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A stall notice whose first try may be stored and whose retry is refused for the session's send rate is still sent again after the wait the listener names, under the same key.
+time: 2026-12-27T22:25:00Z
+custom:
+    Issue: INFRA-9590

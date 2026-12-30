@@ -1,0 +1,207 @@
+package oauth_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
+
+const approverSubject = "109ada-approver"
+
+func (f *fixture) approvedCredential(t *testing.T, issuer, subject string) string {
+	t.Helper()
+	id := uuid.NewString()
+	var approverIssuer, approverSubject *string
+	if issuer != "" {
+		approverIssuer, approverSubject = &issuer, &subject
+	}
+	if _, err := f.pool.Exec(context.Background(), `insert into launcher_credentials
+		(id, operator, host, key_thumbprint, public_jwk, expires_at, approver_issuer, approver_subject)
+		values ($1, $2, 'example-host', $3, '{}'::jsonb, now() + interval '30 days', $4, $5)`,
+		id, person, "thumbprint-"+id, approverIssuer, approverSubject); err != nil {
+		t.Fatalf("insert the approved launcher credential: %v", err)
+	}
+	return id
+}
+
+func TestIntrospectionAnswersTheAccountTheTokensCredentialRecords(t *testing.T) {
+	t.Parallel()
+	f := newSignInFixture(t)
+	signIn := func(t *testing.T, session string) (token, jkt string) {
+		t.Helper()
+		key := newKey(t)
+		token = f.exchanged(t, signInForm(
+			f.personToken(t, person, deviceAudience, true, signInDomain),
+			f.machineToken(t, signInMachine, machineAudience, true),
+			session), key)
+		return token, thumbprint(t, key)
+	}
+	devBox := func(t *testing.T, credential, session string) string {
+		t.Helper()
+		key := newKey(t)
+		return f.exchanged(t, exchangeForm(f.devBoxTokenOf(t, key, person, credential), oauthwire.SubjectTokenTypeAccessToken, session), key)
+	}
+	for _, c := range []struct {
+		name            string
+		token           func(t *testing.T) string
+		person, service string
+		issuer, subject string
+		proves          string
+	}{
+		{
+			name: "a person's sign-in on a machine",
+			token: func(t *testing.T) string {
+				token, jkt := signIn(t, "ada-box-1")
+				recordSignIn(t, f, person, jkt, signInMachine)
+				return token
+			},
+			person: person, issuer: f.googleIssuer.URL(), subject: "109" + person,
+			proves: "the account of the person token that made the sign-in",
+		},
+		{
+			name: "a dev box session's token, exchanged from its machine login's",
+			token: func(t *testing.T) string {
+				return devBox(t, f.approvedCredential(t, oidc.GoogleIssuer, approverSubject), "ada-devbox")
+			},
+			person: person, issuer: oidc.GoogleIssuer, subject: approverSubject,
+			proves: "the account that approved the machine login",
+		},
+		{
+			name:    "a machine's token naming its service",
+			token:   func(t *testing.T) string { return f.exchanged(t, machineForm(t, f, "fleet-session"), newKey(t)) },
+			service: signInFleet,
+			proves:  "no account: the token names no person",
+		},
+		{
+			name: "a token minted before the broker recorded its account, whose sign-in row another account's trade wrote",
+			token: func(t *testing.T) string {
+				token, jkt := signIn(t, "ada-box-2")
+				writeWithoutTheAccountGuard(t, f.pool, `update oauth_access_tokens
+					set request = request #- '{session,extra,account_issuer}' #- '{session,extra,account_subject}'
+					where request #>> '{session,extra,person}' = $1 and request #>> '{session,jwk_thumbprint}' = $2`, person, jkt)
+				if _, err := f.pool.Exec(context.Background(), `insert into person_signins (person, thumbprint, machine_account, issuer, subject)
+					values ($1, $2, $3, $4, '109another-account')`, person, jkt, signInMachine, f.googleIssuer.URL()); err != nil {
+					t.Fatalf("insert the sign-in row another account's trade wrote: %v", err)
+				}
+				return token
+			},
+			person: person,
+			proves: "no account: the token records none, and no row but its own is read",
+		},
+		{
+			name:   "a dev box session's token whose machine login records no approving account",
+			token:  func(t *testing.T) string { return devBox(t, f.approvedCredential(t, "", ""), "ada-devbox-older") },
+			person: person,
+			proves: "no account: the machine login's row records none",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			answer, err := f.provider.IntrospectAs(context.Background(), c.token(t), testReader)
+			if err != nil {
+				t.Fatalf("Introspect: %v", err)
+			}
+			if !answer.Active || answer.Person != c.person || answer.Service != c.service {
+				t.Fatalf("the token introspects active=%t person=%q service=%q, want a live token naming person %q and service %q",
+					answer.Active, answer.Person, answer.Service, c.person, c.service)
+			}
+			if answer.AccountIssuer != c.issuer || answer.AccountSubject != c.subject {
+				t.Errorf("introspection answered account_issuer %q and account_subject %q, want %q and %q: it must name %s",
+					answer.AccountIssuer, answer.AccountSubject, c.issuer, c.subject, c.proves)
+			}
+		})
+	}
+}
+
+func TestATokenRecordsWhenItsCredentialWasMade(t *testing.T) {
+	t.Parallel()
+	f := newSignInFixture(t)
+	ctx := context.Background()
+	key := newKey(t)
+	var signInMade int64
+	if err := f.pool.QueryRow(ctx, `insert into person_signins (person, thumbprint, machine_account, issuer, subject, created_at, last_used_at)
+		values ($1, $2, $3, $4, $5, now() - interval '3 days', now() - interval '3 days') returning floor(extract(epoch from created_at))::bigint`,
+		person, thumbprint(t, key), signInMachine, oidc.CanonicalIssuer(f.googleIssuer.URL()), "109"+person).Scan(&signInMade); err != nil {
+		t.Fatalf("the sign-in this box key made three days ago: %v", err)
+	}
+	signInToken := f.exchanged(t, signInForm(
+		f.personToken(t, person, deviceAudience, true, signInDomain),
+		f.machineToken(t, signInMachine, machineAudience, true),
+		"ada-box-made"), key)
+	credential := f.approvedCredential(t, oidc.GoogleIssuer, approverSubject)
+	var loginMade int64
+	if err := f.pool.QueryRow(ctx, `select floor(extract(epoch from created_at))::bigint from launcher_credentials where id = $1::uuid`, credential).Scan(&loginMade); err != nil {
+		t.Fatalf("read the machine login's creation time: %v", err)
+	}
+	devKey := newKey(t)
+	devToken := f.exchanged(t, exchangeForm(f.devBoxTokenOf(t, devKey, person, credential), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox-made"), devKey)
+	for _, c := range []struct {
+		name, token string
+		want        int64
+	}{
+		{"a sign-in's token", signInToken, signInMade},
+		{"a dev box token", devToken, loginMade},
+		{"a machine's token naming its service", f.exchanged(t, machineForm(t, f, "fleet-made"), newKey(t)), 0},
+	} {
+		answer, err := f.provider.IntrospectAs(ctx, c.token, testReader)
+		if err != nil || !answer.Active {
+			t.Fatalf("%s introspects active=%t, %v; want live", c.name, answer.Active, err)
+		}
+		if answer.CredentialCreatedAt != c.want {
+			t.Errorf("%s answers credential_created_at %d, want %d", c.name, answer.CredentialCreatedAt, c.want)
+		}
+	}
+}
+
+func writeWithoutTheAccountGuard(t *testing.T, pool *pgxpool.Pool, statement string, args ...any) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, step := range []struct {
+		sql  string
+		args []any
+	}{
+		{`alter table oauth_access_tokens disable trigger oauth_access_tokens_account_unchanged`, nil},
+		{statement, args},
+		{`alter table oauth_access_tokens enable trigger oauth_access_tokens_account_unchanged`, nil},
+	} {
+		if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+			t.Fatalf("%s: %v", step.sql, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+func TestAnExchangedTokenRecordsOnlyTheAccountItsOwnTradeNames(t *testing.T) {
+	t.Parallel()
+	f := newSignInFixture(t)
+	key := newKey(t)
+	credential := f.approvedCredential(t, "", "")
+	subjectToken := f.devBoxTokenOf(t, key, person, credential)
+	writeWithoutTheAccountGuard(t, f.pool, `update oauth_access_tokens
+		set request = jsonb_set(jsonb_set(request, '{session,extra,account_issuer}', '"https://carried.example"'),
+			'{session,extra,account_subject}', '"109carried"')
+		where request #>> '{session,extra,credential_id}' = $1`, credential)
+	exchanged := f.exchanged(t, exchangeForm(subjectToken, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox-carried"), key)
+	answer, err := f.provider.IntrospectAs(context.Background(), exchanged, testReader)
+	if err != nil {
+		t.Fatalf("Introspect: %v", err)
+	}
+	if !answer.Active || answer.Person != person {
+		t.Fatalf("the exchanged token introspects active=%t person=%q, want a live token naming %s", answer.Active, answer.Person, person)
+	}
+	if answer.AccountIssuer != "" || answer.AccountSubject != "" {
+		t.Errorf("the exchanged token answers account_issuer %q and account_subject %q, which its subject token carried and its own trade does not name; want none",
+			answer.AccountIssuer, answer.AccountSubject)
+	}
+}

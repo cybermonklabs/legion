@@ -1,0 +1,39 @@
+{
+  "action": "closed",
+  "number": 42,
+  "pull_request": {
+    "number": 42,
+    "title": "Add local acceptance driver",
+    "body": "Exercise the listener with a close that does not merge.",
+    "html_url": "https://example.invalid/example-org/example-repo/pull/42",
+    "user": {
+      "login": "octocat"
+    },
+    "head": {
+      "sha": "2222222222222222222222222222222222222222",
+      "ref": "acceptance-driver",
+      "repo": {
+        "full_name": "example-org/example-repo"
+      }
+    },
+    "base": {
+      "ref": "main"
+    },
+    "state": "closed",
+    "merged": false,
+    "merge_commit_sha": null,
+    "merged_by": null,
+    "updated_at": "2026-09-07T03:06:00Z"
+  },
+  "sender": {
+    "login": "octocat",
+    "type": "User"
+  },
+  "repository": {
+    "name": "example-repo",
+    "full_name": "example-org/example-repo",
+    "owner": {
+      "login": "example-org"
+    }
+  }
+}

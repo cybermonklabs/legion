@@ -1,0 +1,84 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/sjawhar/legion/daemon/internal/redact"
+)
+
+const madeUpGhToken = "zqtoken0123"
+
+func ghPrinted(err error) string {
+	var stderr bytes.Buffer
+	ghroute.PrintRefusal(&stderr, err)
+	return stderr.String()
+}
+
+func TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue(t *testing.T) {
+	t.Parallel()
+	const secret = "ghp_zqtoken0123"
+	pane := map[string]string{"GH_CONFIG_DIR": "/owners/acme", "LEGION_GH_OWNERS_DIR": "/owners"}
+	for name, tc := range map[string]struct {
+		argv  []string
+		names string
+	}{
+		"a secret without --body":                 {[]string{"secret", "set", "DEPLOY_TOKEN", secret, "-R", "acme/widgets"}, "the 2nd argument has no place in `gh secret set`'s usage"},
+		"a misspelt long option":                  {[]string{"secret", "set", "DEPLOY_TOKEN", "--bdy=" + secret, "-R", "acme/widgets"}, "an option the command's help does not list is given to `gh secret set`"},
+		"a misspelt short option":                 {[]string{"secret", "set", "DEPLOY_TOKEN", "-Z" + secret, "-R", "acme/widgets"}, "a short option the command's help does not list is given to `gh secret set`"},
+		"an option and its value as one argument": {[]string{"secret", "set", "DEPLOY_TOKEN", "--body " + secret, "-R", "acme/widgets"}, "an option the command's help does not list is given to `gh secret set`"},
+		"a header without -H":                     {[]string{"api", "repos/acme/widgets", "Authorization: token " + secret}, "the 2nd argument has no place in `gh api`'s usage"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ghTargetOfKept(t, tc.argv, pane, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
+			if err == nil {
+				t.Fatal("ghroute.TargetOf = nil error, want a refusal")
+			}
+			printed := ghPrinted(err)
+			if strings.Contains(printed, "zqtoken") {
+				t.Errorf("legion gh printed %q, which holds the secret", printed)
+			}
+			if !strings.Contains(printed, tc.names) {
+				t.Errorf("legion gh printed %q, want it to name %q", printed, tc.names)
+			}
+		})
+	}
+}
+
+func TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git on PATH")
+	}
+	repository := t.TempDir()
+	t.Chdir(repository)
+	env := append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	const user = "ghuser"
+	key := "http.https://" + user + ":" + madeUpGhToken + "@" + "ghe.example.com/.proxy"
+	for _, args := range [][]string{{"init", "-q"}, {"config", key, "http://proxy.example:3128"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = repository, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	err := ghRepoGitConfigRefusal(context.Background(), env)
+	if err == nil {
+		t.Fatal("ghRepoGitConfigRefusal = nil, want the key refused")
+	}
+	printed := ghPrinted(err)
+	if strings.Contains(printed, madeUpGhToken) {
+		t.Errorf("legion gh printed %q, which holds the token", printed)
+	}
+	if strings.Contains(printed, user) {
+		t.Errorf("legion gh printed %q, which holds the user name the key's URL carries", printed)
+	}
+	if !strings.Contains(printed, redact.URLCredentials(key)) {
+		t.Errorf("legion gh printed %q, want the key named with its URL as the mark", printed)
+	}
+}
