@@ -532,7 +532,7 @@ func (w *hiddenTwinWorld) requireAddedVectors(t *testing.T, changed bool) {
 			t.Fatalf("%s: read the vectors of %s: %v", w.side, w.label(item), err)
 		}
 		if held == 0 || copied != held || !marked {
-			t.Fatalf("%s: PRIV's partition holds the present vector of %d of the %d windows of %s, one of them holding %q: %t; want each window's, one holding it",
+			t.Fatalf("%s: meaning_vectors holds the present vector of %d of the %d windows of %s, one of them holding %q: %t; want each window's, one holding it",
 				w.side, copied, held, w.label(item), marker, marked)
 		}
 	}
@@ -1334,6 +1334,8 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswers(t *testing.T) {
 		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
+	graphs(t, w.database)
+	markMeaningVectorGraphsResident(t, w.database)
 	added := w.added
 	every := append([]string{added.issue, added.issueSpec, added.document, added.comment, added.ask, added.openAsk, added.message}, added.tidewaterOnly...)
 	requireSearchesHold(t, w, "once the rows are readable", every, every)

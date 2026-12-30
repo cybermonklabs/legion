@@ -158,13 +158,13 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	}
 	writeWalkTwinKindsTogether(t, walkTwinItems, writes...)
 	apitest.CreateInteractionIssue(t, handler, "PRIV", "Private thread", "")
-	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 	testserver.SeedMember(t, database, deps, walkTwinReader, "full", "")
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, walkTwinEmbedder{})
 	apitest.DrainSearchItems(t, ctx, database)
 	buildWalkTwinGraphs(t, database, "HOME", "SIDE", "PRIV")
+	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 }
 
 func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string) {

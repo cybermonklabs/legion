@@ -542,6 +542,38 @@ func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 	}
 }
 
+// TestTheQueueMarksASliceThatMoves holds the queue's choice for a slice whose project's copies are
+// partly outside meaning_vectors (store.MeaningReachMoving): each arm marks the search
+// graph_missing. The arm that reads an unwalkable slice exactly reads it at any size; the document
+// arm reads it only within its kind's exact bound.
+func TestTheQueueMarksASliceThatMoves(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		arm    *core.MeaningVectorArmKindForTest
+		copies int64
+		reads  int
+	}{
+		{"a small issue slice", core.MeaningVectorIssueArmForTest, 1, 1},
+		{"a large issue slice", core.MeaningVectorIssueArmForTest, 1 << 20, 1},
+		{"a small document slice", core.MeaningVectorDocumentArmForTest(), 1, 1},
+		{"a large document slice", core.MeaningVectorDocumentArmForTest(), 1 << 20, 0},
+	} {
+		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+		core.MeaningQueueBuildForTest(q, []core.MeaningSliceForTest{*core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{
+			Arm: row.arm, Project: "MOVE", Reach: store.MeaningReach{State: store.MeaningReachMoving, Copies: row.copies}})}, false)
+		items := core.MeaningQueueSharedForTest(q)
+		if len(items) != row.reads || slices.ContainsFunc(items, func(item *core.MeaningItemForTest) bool {
+			return core.MeaningItemMarkerForTest[core.MeaningItemKindFieldForTest(item)] != "exact"
+		}) {
+			t.Errorf("%s: the queue holds %d items, want %d, each an exact read", row.name, len(items), row.reads)
+		}
+		if got := core.MeaningQueueDegradedForTest(q); !slices.Equal(got, []string{core.SearchCauseGraphMissing}) {
+			t.Errorf("%s: the queue marked %q, want %s", row.name, got, core.SearchCauseGraphMissing)
+		}
+	}
+}
+
 // TestTheReachReadsTheProjectsItsSearchReads holds the projects a search's reach reads
 // (meaningVectorReadProjects) to the ones the search names and its caller may read, and every
 // project for a caller of every project.

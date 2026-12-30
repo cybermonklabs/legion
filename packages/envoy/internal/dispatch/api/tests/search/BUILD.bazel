@@ -117,6 +117,7 @@ go_test(
         "search_meaning_filtered_path_test.go",
         "search_meaning_forced_walk_test.go",
         "search_meaning_hooks_test.go",
+        "search_meaning_moving_test.go",
         "search_meaning_residency_test.go",
         "search_meaning_status_comment_test.go",
         "search_meaning_test.go",
