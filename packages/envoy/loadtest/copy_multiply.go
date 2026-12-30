@@ -444,8 +444,8 @@ func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, defer
 // copyFunctionsSQL writes a replica's columns from its source's. evbound writes an order boundary
 // (EventBoundaryCols): what stood before it in the source stands before it in the replica, and what
 // stood after it, after it. It takes the source's newest event at or below the boundary from events,
-// where every replica's id is above each number drawn before the maps, so that a map that lacks the
-// event's replica is an error rather than an earlier boundary.
+// where every replica's id is above each number drawn before the maps and above each boundary, so
+// that a map that lacks the event's replica is an error rather than an earlier boundary.
 const copyFunctionsSQL = `
 create function loadtest_copy.key(text, integer) returns text language sql stable as $f$
 	select coalesce((select m.new_key from loadtest_copy.issue_map m where m.old_key = $1 and m.r = $2), $1)
@@ -1018,6 +1018,17 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 				if _, err := tx.Exec(ctx, fmt.Sprintf(`select setval(%s::regclass, greatest((select coalesce(max(%s), 0) from %s), (select last_value from %s), 1))`,
 					store.QuoteLiteral(*seq), quoteIdent(c.Name), quoteIdent(table), *seq)); err != nil {
 					return fmt.Errorf("move sequence of %s.%s: %w", table, c.Name, err)
+				}
+			}
+		}
+		for _, table := range mp.boundaries {
+			for _, col := range copyRules[table].EventBoundaryCols {
+				if mp.meta[table].column(col).UDT != "int8" {
+					continue
+				}
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`select setval('events_id_seq', greatest((select max(%s) from %s), (select last_value from events_id_seq)))`,
+					quoteIdent(col), quoteIdent(table))); err != nil {
+					return fmt.Errorf("move the event sequence above %s.%s: %w", table, col, err)
 				}
 			}
 		}

@@ -339,6 +339,8 @@ Before the multiply, after migrations and the scrub, this mode saves `search_sou
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
 A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
 The multiply restores them before it ends; completion, copy ranking, `copy-fills` and `-mark-ready` still require every required trigger enabled.
+A resumed multiply refuses to go on from a pause that left on a trigger which this program pauses, and names the trigger: copy the dump again from its start.
+The pause itself is refused while a trigger that the program does not name can still write an order boundary (`EventBoundaryCols`) before an insert.
 With an image-migrated copy, `seed-finish` first waits for the last-started server's display-tree fill cursor to finish.
 It then refuses missing trees among that fill's eligible texts, using its recorded cutoff, the preceding 30 days and the native source kinds.
 Document versions are outside that fill; their first display reads store their trees.

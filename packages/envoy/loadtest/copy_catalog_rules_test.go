@@ -89,3 +89,39 @@ func TestCopyRuleInventoryNamesUnclassifiedColumns(t *testing.T) {
 		}
 	}
 }
+
+// TestCopyRuleInventoryHoldsAnOrderBoundaryToItsType gives the inventory the column that a rule names
+// as an order boundary (EventBoundaryCols) in each type a server could hold it. The multiply maps a
+// bigint alone. A schema without the column fails only where it is the newest, since an earlier
+// server has none.
+func TestCopyRuleInventoryHoldsAnOrderBoundaryToItsType(t *testing.T) {
+	t.Parallel()
+	const table, column = "workflow_run_launches", "team_lifecycle_event_id"
+	for _, c := range []struct {
+		name, dataType, udt string
+		newest              bool
+		want                string
+	}{
+		{"a bigint", "bigint", "int8", true, ""},
+		{"an integer", "integer", "int4", false, `EventBoundaryCols column "team_lifecycle_event_id" is integer`},
+		{"a text", "text", "text", false, `EventBoundaryCols column "team_lifecycle_event_id" is text`},
+		{"no column, on an earlier server", "", "", false, ""},
+		{"no column, on the newest", "", "", true, `EventBoundaryCols names unknown column "team_lifecycle_event_id"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			columns := []schemaColumn{{Table: table, Name: "issue_key", DataType: "text", UDTName: "text"}}
+			if c.dataType != "" {
+				columns = append(columns, schemaColumn{Table: table, Name: column, DataType: c.dataType, UDTName: c.udt})
+			}
+			failures := slices.DeleteFunc(copyRuleInventoryFailures([]string{table}, map[string][]schemaColumn{table: columns}, nil, c.newest),
+				func(failure string) bool { return !strings.Contains(failure, column) })
+			if c.want == "" && len(failures) == 0 {
+				return
+			}
+			if c.want == "" || len(failures) != 1 || !strings.Contains(failures[0], c.want) {
+				t.Errorf("the inventory's failures of the boundary are %q, want one that says %q, or none where that is empty", failures, c.want)
+			}
+		})
+	}
+}

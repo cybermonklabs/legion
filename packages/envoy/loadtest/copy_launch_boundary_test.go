@@ -379,6 +379,18 @@ func stopLaunches(t *testing.T, db *store.Store, opts copyOptions) {
 	}
 }
 
+func stopLaunchesAtThePause(t *testing.T, db *store.Store) {
+	t.Helper()
+	if err := (copyProgress{pool: db.Pool}).ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	launchExec(t, db, `alter table public.loadtest_copy_progress add constraint loadtest_stop check (step not in ('replicate', 'replicate shard'))`)
+	if err := multiplyLaunches(t, db, copyOptions{}); err == nil || !strings.Contains(err.Error(), "loadtest_stop") {
+		t.Fatalf("the multiply ended with %v, want it stopped at its first replicated table", err)
+	}
+	launchExec(t, db, `alter table public.loadtest_copy_progress drop constraint loadtest_stop`)
+}
+
 // launchSteps counts the steps of a multiply up to the end of the last of tables in replica r.
 func launchSteps(t *testing.T, db *store.Store, r int, tables ...string) int {
 	t.Helper()
@@ -472,9 +484,9 @@ func launchRows(t *testing.T, db *store.Store) []string {
 	return lines
 }
 
-// TestAResumedMultiplyKeepsTheLaunchBoundaries stops a multiply once its pause is committed and no
-// launch is written, and one right after replica 1's launches, resumes each, and holds the launches
-// to those of a multiply that did not stop, each boundary by the event it names.
+// TestAResumedMultiplyKeepsTheLaunchBoundaries stops a multiply as soon as its pause is committed,
+// one after the first table of replica 1 and one right after replica 1's launches, resumes each, and
+// holds the launches to those of a multiply that did not stop, each boundary by the event it names.
 func TestAResumedMultiplyKeepsTheLaunchBoundaries(t *testing.T) {
 	t.Parallel()
 	whole, source := openLaunchSource(t)
@@ -490,13 +502,18 @@ func TestAResumedMultiplyKeepsTheLaunchBoundaries(t *testing.T) {
 		steps    func(*testing.T, *store.Store) int
 		launches int
 	}{
+		{"stopped at the pause", func(*testing.T, *store.Store) int { return 0 }, 0},
 		{"stopped after the pause", func(*testing.T, *store.Store) int { return 1 }, 0},
 		{"stopped after the launches", func(t *testing.T, db *store.Store) int { return launchSteps(t, db, 1, "workflow_run_launches") }, 1},
 	} {
 		t.Run(stop.name, func(t *testing.T) {
 			t.Parallel()
 			db, source := openLaunchSource(t)
-			stopLaunches(t, db, copyOptions{StopAfterSteps: stop.steps(t, db)})
+			if steps := stop.steps(t, db); steps > 0 {
+				stopLaunches(t, db, copyOptions{StopAfterSteps: steps})
+			} else {
+				stopLaunchesAtThePause(t, db)
+			}
 			var written int
 			if err := db.Pool.QueryRow(t.Context(), `select count(*) from public.loadtest_copy_progress where step = 'replicate' and table_name = 'workflow_run_launches'`).Scan(&written); err != nil {
 				t.Fatal(err)
@@ -573,7 +590,8 @@ func TestAResumeRefusesAStepMadeWithoutTheBoundaries(t *testing.T) {
 // multiply's pause and its launches, and holds launchFailures to finding each case that needs that
 // half: without the pause the trigger dates a replica's launch by the events its team holds by then,
 // which are none; a number left as it is stands below every replica event; and a map of references
-// leaves an old number so.
+// leaves an old number so. The trigger is on again only once a replica's issues are written, since a
+// resume refuses to begin with it on.
 func TestTheLaunchBoundaryNeedsThePauseAndTheMapping(t *testing.T) {
 	t.Parallel()
 	const mapping = `create or replace function loadtest_copy.evbound(bound bigint, rr integer) returns bigint language sql stable as `
@@ -582,7 +600,9 @@ func TestTheLaunchBoundaryNeedsThePauseAndTheMapping(t *testing.T) {
 		wrong        map[string]string
 		right        []string
 	}{
-		{"the mapping without the pause", `alter table public.workflow_run_launches enable trigger ` + launchTrigger, map[string]string{
+		{"the mapping without the pause", `create function public.loadtest_unpause() returns trigger language plpgsql as $$
+			begin alter table public.workflow_run_launches enable trigger ` + launchTrigger + `; return null; end $$;
+			create trigger loadtest_unpause after insert on public.issues for each statement execute function public.loadtest_unpause()`, map[string]string{
 			"an event of the team, with a later event": "the boundary is number 0, want event 2",
 			"a stop and a resume before the launch":    "the reader answers refused",
 			"null, bound while the team was stopped":   "the boundary is number 0, want none",
