@@ -82,7 +82,7 @@ The `:consumer_browser_shard_*` targets run Playwright tests of the built consum
 
 - `src/ui/index.ts` exports the controls consumers may import.
 
-- `src/theme.css` defines the colour roles and the layers.
+- `src/theme.css` defines the colour roles, the Inter font and its fallbacks, the type sizes, the focus and touch-target rules, and the layers.
 
 - `checks/index.ts` exports the checks that consumers run in their tests.
 
