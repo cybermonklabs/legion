@@ -111,10 +111,22 @@ export const AxisHead = memo(function AxisHead({
       }),
     [timeZone]
   );
-  const words = `absolute z-10 pr-1 text-[11px] leading-4 whitespace-nowrap ${pagePaperBg}`;
+  const words = `absolute pr-1 text-xs whitespace-nowrap ${pagePaperBg}`;
   return (
     <span className="absolute inset-0 block">
       <AxisGrid axis={axis} />
+      {due === undefined ? null : (
+        <i
+          aria-hidden="true"
+          className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
+          style={lineStyle(axis, due)}
+        />
+      )}
+      <i
+        aria-hidden="true"
+        className={`absolute inset-y-0 w-px ${pageGanttNow}`}
+        style={lineStyle(axis, now)}
+      />
       <span aria-hidden="true" className="absolute inset-0 block">
         {axis.ticks.map((tick) => (
           <span
@@ -130,27 +142,15 @@ export const AxisHead = memo(function AxisHead({
         ))}
       </span>
       {due === undefined ? null : (
-        <>
-          <i
-            aria-hidden="true"
-            className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
-            style={lineStyle(axis, due)}
-          />
-          <span
-            className={`${words} top-0.5 font-semibold ${pageInkText}`}
-            data-at={iso(due)}
-            data-plan-due=""
-            style={endsAt(axis, due)}
-          >
-            <span {...pageChrome}>{PLAN_WORDS.due}</span> <span {...authorText}>{dueDate}</span>
-          </span>
-        </>
+        <span
+          className={`${words} top-0.5 font-semibold ${pageInkText}`}
+          data-at={iso(due)}
+          data-plan-due=""
+          style={endsAt(axis, due)}
+        >
+          <span {...pageChrome}>{PLAN_WORDS.due}</span> <span {...authorText}>{dueDate}</span>
+        </span>
       )}
-      <i
-        aria-hidden="true"
-        className={`absolute inset-y-0 w-px ${pageGanttNow}`}
-        style={lineStyle(axis, now)}
-      />
       <span
         className={`${words} top-[19px] font-semibold ${pageInkText}`}
         data-at={iso(now)}
@@ -197,7 +197,7 @@ export function TimeMarks({
             style={lineStyle(axis, due)}
           />
           <span
-            className={`relative hidden pt-7 pb-0.5 text-[11px] leading-4 ${pageInkText} max-[761px]:grid`}
+            className={`relative hidden pt-8 text-xs ${pageInkText} max-[761px]:grid`}
             style={{ gridTemplateColumns: `${duePosition}% minmax(0, 1fr)` }}
           >
             <span

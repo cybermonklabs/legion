@@ -470,8 +470,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
     expect(box.width, "the view's box is not 1300 px wide at 1440 px").toBeCloseTo(1300, 0);
     expect(
-      Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),
-      "the view's box is not 22 px under the view row at 1440 px"
+      Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 24),
+      "the view's box is not 24 px under the view row at 1440 px"
     ).toBeLessThanOrEqual(1);
     await expect(planBody(page), "the view's box does not keep 32 px under the chart").toHaveCSS(
       "margin-bottom",
@@ -499,8 +499,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       expect(chips.length, `at ${width} px the chart draws no statement chip`).toBeGreaterThan(0);
       expect(
         chips
-          .map((chip) => chip.height - 2)
-          .filter((lines) => Math.abs(lines - 18 * Math.max(1, Math.round(lines / 18))) > 0.5),
+          .map((chip) => chip.height - 4)
+          .filter((lines) => Math.abs(lines - 16 * Math.max(1, Math.round(lines / 16))) > 0.5),
         `at ${width} px a statement chip's border is taller than its lines`
       ).toEqual([]);
     }
@@ -565,8 +565,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       .toEqual(stepped);
     const phoneBox = await boxOf(planBody(page), "the view's box at 390 px");
     expect(
-      Math.abs(phoneBox.y - (await boxOf(column, "the issue's column")).y - 10),
-      "the view's box is not 10 px under the view row at 390 px"
+      Math.abs(phoneBox.y - (await boxOf(column, "the issue's column")).y - 12),
+      "the view's box is not 12 px under the view row at 390 px"
     ).toBeLessThanOrEqual(1);
     expect(
       Math.abs(phoneBox.width - 342),

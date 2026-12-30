@@ -98,14 +98,14 @@ const MARKS: readonly {
 
 const ROW = {
   dot: 7,
-  gap: 7,
+  gap: 8,
   indent: 16,
-  inset: 6,
-  margins: 12,
-  markGap: 6,
+  inset: 4,
+  margins: 16,
+  markGap: 8,
   markGlyph: 12,
-  markInner: 2,
-  paddingRight: 6,
+  markInner: 4,
+  paddingRight: 4,
   twisty: 12,
   waiting: 8,
 };
@@ -295,9 +295,9 @@ export function ContentsList({
               aria-expanded={holds ? !folded.has(node.id) : undefined}
               aria-level={depth + 1}
               aria-selected={isCurrent}
-              className={`relative mx-1.5 flex ${
-                under ? "min-h-8 flex-wrap gap-x-[7px]" : "h-8 gap-[7px]"
-              } cursor-pointer items-center rounded-md pr-1.5 text-sm leading-8 whitespace-nowrap select-none ${focusVisibleRing} ${
+              className={`relative mx-2 flex ${
+                under ? "min-h-8 flex-wrap gap-x-2 pb-1" : "h-8 gap-2"
+              } cursor-pointer items-center rounded-md pr-1 text-sm whitespace-nowrap select-none ${focusVisibleRing} ${
                 isCurrent
                   ? `font-semibold shadow-[inset_2px_0_0_var(--color-page-ink)] ${pageMarkBg} ${pageInkText}`
                   : pageInkText
@@ -373,10 +373,10 @@ export function ContentsList({
                 </span>
               ) : null}
               {marks.length === 0 ? null : (
-                <span className="flex shrink-0 gap-1.5">
+                <span className="flex shrink-0 gap-2">
                   {marks.map(({ glyph, mark, tone }) => (
                     <span
-                      className={`inline-flex items-center gap-0.5 text-xs leading-8 font-semibold ${tone}`}
+                      className={`inline-flex items-center gap-1 text-xs font-semibold ${tone}`}
                       data-contents-mark={mark}
                       key={mark}
                     >
