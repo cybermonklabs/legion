@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -163,23 +162,7 @@ func (s *server) resolvePathValue(
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) (*core.ApiError, error) {
-	check, _ := ctx.Value(conversationSessionCheckKey{}).(conversationSessionCheck)
-	var whole string
-	var err error
-	if kind == "message" && check.err != nil {
-		viewer.Conversations = refs.Conversations{Session: check.session}
-		var candidate refs.Candidate
-		candidate, err = refs.ResolvePrefix(ctx, q, caller.Recorded(), kind, scope, prefix, viewer)
-		if namesDirectMessage(candidate, err) {
-			return nil, check.err
-		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = nil
-		}
-		whole = candidate.ID
-	} else {
-		whole, err = s.WholeID(ctx, q, kind, scope, prefix, caller, viewer)
-	}
+	whole, err := s.WholeID(ctx, q, kind, scope, prefix, caller, viewer)
 	if err != nil {
 		return nil, err
 	}
@@ -196,17 +179,6 @@ func (s *server) resolvePathValue(
 	set(name, whole)
 	return nil, nil
 }
-
-func namesDirectMessage(candidate refs.Candidate, err error) bool {
-	if err == nil {
-		return candidate.IssueKey == ""
-	}
-	var ambiguous *refs.ErrPrefixAmbiguous
-	return errors.As(err, &ambiguous) && slices.ContainsFunc(ambiguous.Candidates, func(candidate refs.Candidate) bool {
-		return candidate.IssueKey == ""
-	})
-}
-
 
 func itemNotFound(entry core.IdRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {

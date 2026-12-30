@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -53,7 +54,7 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 	for _, read := range []func() error{
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "ask", asks, origins, found) },
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "comment", comments, origins, found) },
-		func() error { return messageShortIDCandidates(ctx, q, who, reads, messages, origins, found) },
+		func() error { return messageShortIDCandidates(ctx, q, who, viewer, messages, found) },
 		func() error { return artifactShortIDCandidates(ctx, q, who, reads, documents, origins, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, latest, false, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, pinned, true, found) },
@@ -132,44 +133,80 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	return rows.Err()
 }
 
-func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	lows, highs, issues := shortIDRanges(ids)
 	args := queryArgs{values: []any{lows, highs, issues}}
-	rows, err := q.Query(ctx, `select p.n, m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body,
-		       m.edited_at, m.deleted_at, m.deleted_by
+	candidates := `select p.n, m.*
 		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
-			select m.id, m.issue_key, m.body, `+ItemMessage.postMarkColumns("m")+`
+			select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+
-		args.andVisible(who, "message", `m.id::text`)+args.andReads(reads, func(bound string) string { return access.MessageClause("m", bound) })+`
-			order by m.id limit `+prefixLimit+`
-		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)
-		left join issues i on i.key = m.issue_key
-		order by p.n, m.id`, args.values...)
+			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key` +
+		args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string { return access.MessageClause("m", bound) }) + `
+			order by m.id limit ` + prefixLimit + `
+		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)`
+	threads, columns := "", `, null::text, null::text, false`
+	if !viewer.Conversations.Every {
+		session := ""
+		if viewer.Conversations.Session != "" {
+			session = args.param(viewer.Conversations.Session)
+		}
+		threads, columns = conversationSQL(`select distinct m.id, m.issue_key, m.target, m.in_reply_to
+			from candidates c join messages m on m.id = c.id`, "c.id", session)
+		threads = `, ` + threads
+	}
+	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
+		select c.n, c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body,
+		       c.edited_at, c.deleted_at, c.deleted_by`+columns+`
+		from candidates c
+		left join issues i on i.key = c.issue_key
+		order by c.n, c.id`, args.values...)
 	if err != nil {
 		return fmt.Errorf("read the messages that %d short ids name: %w", len(ids), err)
 	}
 	defer rows.Close()
+	type match struct {
+		id        ShortID
+		candidate Candidate
+		recipient conversationRecipient
+	}
+	var matches []match
+	var recipients recipientSet
 	for rows.Next() {
 		var ordinal int64
 		var id, project, body string
-		var issueKey *string
+		var issueKey, rootIssue, rootTarget *string
+		var replied bool
 		var marks postMarks
-		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...)...); err != nil {
+		fields := append(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...), &rootIssue, &rootTarget, &replied)
+		if err := rows.Scan(fields...); err != nil {
 			return fmt.Errorf("scan the messages that %d short ids name: %w", len(ids), err)
 		}
-		candidate, err := itemCandidate("message", id, issueKey, project, "", body, origins, marks)
+		recipient, reads := viewer.Conversations.rootAdmission(rootIssue, rootTarget, replied)
+		if !reads {
+			continue
+		}
+		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
 		if err != nil {
 			return err
 		}
-		short := ids[ordinal-1]
-		found[short] = append(found[short], candidate)
+		recipients.add(recipient)
+		matches = append(matches, match{ids[ordinal-1], candidate, recipient})
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	read := prepared(recipients, func(allowed map[conversationRecipient]bool) []match {
+		return slices.DeleteFunc(matches, func(hit match) bool { return !hit.recipient.allowed(allowed) })
+	})
+	for _, hit := range read.Resolve(ctx, viewer.Conversations) {
+		found[hit.id] = append(found[hit.id], hit.candidate)
+	}
+	return nil
 }
 
 func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {

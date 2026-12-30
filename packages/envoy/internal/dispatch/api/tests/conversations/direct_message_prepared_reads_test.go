@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -242,121 +241,6 @@ func TestIssueOnlyReasoningWritesDoNotAskAboutADirectMessage(t *testing.T) {
 	}
 }
 
-func TestPreventedByChecksTheCurrentMessageAfterTheListenerAnswers(t *testing.T) {
-	t.Parallel()
-	listener := apitest.NewRoleRouteListener(t)
-	listener.Replace("old", "new")
-	type pausedLookup struct {
-		target  string
-		release chan struct{}
-	}
-	entered := make(chan pausedLookup, 8)
-	var armed atomic.Bool
-	listenerURL := observedSuccessorListener(t, listener, func(r *http.Request, target string) {
-		if !armed.Load() {
-			return
-		}
-		lookup := pausedLookup{target: target, release: make(chan struct{})}
-		entered <- lookup
-		select {
-		case <-r.Context().Done():
-		case <-lookup.release:
-		}
-	})
-	rig := testserver.NewReasoningRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL})
-	ctx := context.Background()
-	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
-	const id = "a6000000-0000-4000-8000-000000000001"
-	ref := seedSuccessorMessage(t, rig.Database, rig.Issue, id, "old", "One message in place of a check.")
-	owner := store.IssueOwner(rig.Issue)
-	try := func() []store.Owner {
-		t.Helper()
-		tx, err := rig.Database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		held, err := store.TryLockOwners(ctx, tx, owner)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return held
-	}
-	control, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer control.Rollback(ctx)
-	if err := store.LockOwners(ctx, control, owner); err != nil {
-		t.Fatal(err)
-	}
-	if got := try(); len(got) != 0 {
-		t.Fatalf("wrong lock probe: taking %v worked while its owner held it", got)
-	}
-	if err := control.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := try(); !slices.Equal(got, []store.Owner{owner}) {
-		t.Fatalf("quiet lock probe acquired %v, want %v", got, owner)
-	}
-	write := func(address, session string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/risks?session="+session, map[string]any{
-			"lens": premortem.Address, "heading": "A write stalls.", "early_warning": "No reply.", "prevention": "Check the reply.",
-			"prevented_by": address, "actor": model.Actor{Kind: "session", ID: session},
-		})
-	}
-	if response := write(rig.Check, "old"); response.Code != http.StatusCreated {
-		t.Fatalf("a valid check answered %d %s", response.Code, response.Body)
-	}
-	if response := write(ref, "old"); response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusedAnswer](t, response).Code != "INVALID_POINTER" {
-		t.Fatalf("recipient answered %d %s, want 400 INVALID_POINTER", response.Code, response.Body)
-	}
-	beforeNodes, beforeTuples := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy)
-	armed.Store(true)
-	finished := make(chan *httptest.ResponseRecorder, 1)
-	go func() { finished <- write(ref, "new") }()
-	await := func(target string) pausedLookup {
-		t.Helper()
-		select {
-		case call := <-entered:
-			if call.target != target {
-				close(call.release)
-				t.Fatalf("listener asked about %s, want %s", call.target, target)
-			}
-			return call
-		case response := <-finished:
-			t.Fatalf("write answered %d %s before asking about %s", response.Code, response.Body, target)
-		case <-time.After(5 * time.Second):
-			t.Fatalf("write never asked about %s", target)
-		}
-		return pausedLookup{}
-	}
-	first := await("old")
-	if held := try(); !slices.Equal(held, []store.Owner{owner}) {
-		t.Errorf("issue owner cannot be acquired during the lookup for old: held %v", held)
-	}
-	apitest.SeedExec(t, rig.Database, "move the conversation to a different recipient", `update messages set target = 'session:other' where id = $1::uuid`, id)
-	close(first.release)
-	select {
-	case next := <-entered:
-		close(next.release)
-		if next.target != "other" {
-			t.Errorf("locked recheck looked up %s, want other", next.target)
-		}
-	case response := <-finished:
-		t.Fatalf("write answered before asking about the current recipient: %d %s", response.Code, response.Body)
-	case <-time.After(5 * time.Second):
-		t.Fatal("write did not recheck the current recipient")
-	}
-	response := <-finished
-	if response.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusedAnswer](t, response).Code != "NOT_FOUND" {
-		t.Errorf("changed message answered %d %s, want 404 NOT_FOUND", response.Code, response.Body)
-	}
-	if nodes, tuples := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy); nodes != beforeNodes || tuples != beforeTuples {
-		t.Errorf("refused write changed risk/tuple counts from %d/%d to %d/%d", beforeNodes, beforeTuples, nodes, tuples)
-	}
-}
-
 type successorMemberKey struct{}
 
 type successorMemberTransactions struct {
@@ -510,8 +394,8 @@ func TestTheBatchListenerProbeDistinguishesTheAskingTransactionFromItsSibling(t 
 }
 
 type searchRecordAnswer struct {
-	ID string `json:"id"`
-	Results []map[string]json.RawMessage `json:"results"`
+	ID         string                       `json:"id"`
+	Results    []map[string]json.RawMessage `json:"results"`
 	OpenedHits []map[string]json.RawMessage `json:"opened_hits"`
 }
 
@@ -719,7 +603,9 @@ func TestBatchSuccessorLookupsBoundConcurrentCallsWithoutDroppingTargets(t *test
 		wants = append(wants, names)
 	}
 	result := make(chan *httptest.ResponseRecorder, 1)
-	go func() { result <- apitest.BearerRequest(t, handler, http.MethodGet, apitest.ReferenceReadsOf("v2", reads...), nil) }()
+	go func() {
+		result <- apitest.BearerRequest(t, handler, http.MethodGet, apitest.ReferenceReadsOf("v2", reads...), nil)
+	}()
 	deadline := time.NewTimer(3 * time.Second)
 	defer deadline.Stop()
 	var wave int

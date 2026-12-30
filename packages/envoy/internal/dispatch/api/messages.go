@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"unicode"
 
@@ -311,13 +312,6 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	return s.readableThreadAs(w, r, r.PathValue("id"), core.RequestSession(r))
 }
 
-type conversationSessionCheckKey struct{}
-
-type conversationSessionCheck struct {
-	session string
-	err     error
-}
-
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
 	ctx := r.Context()
 	var rootID string
@@ -336,19 +330,17 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	if !ok {
 		return messageRead{}, false
 	}
-	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
-	if needsParticipant {
+	conversations := refs.ConversationsOf(ctx)
+	if conversations.Session != session || conversations.CheckSession == nil && !conversations.Every {
+		conversations = s.conversationRead(r, caller, session)
+	}
+	if conversations.NeedsSession(root.IssueKey) {
 		if session == "" {
 			core.WriteError(w, r, apicode.SessionRequired,
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
-		check, _ := ctx.Value(conversationSessionCheckKey{}).(conversationSessionCheck)
-		err := check.err
-		if check.session != session {
-			err = s.RefuseNamedConversationSession(ctx, s.Deps.Store.Pool, caller, session)
-		}
-		if err != nil {
+		if err := conversations.CheckSession(ctx); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}
@@ -359,32 +351,21 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 		return messageRead{}, false
 	}
 	read := reads[0]
-	if needsParticipant {
-		if !read.hasSession(session) {
-			replaced, err := s.threadReplacedSession(r, read, session, caller)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return messageRead{}, false
-			}
-			if replaced == "" {
-				core.WriteError(w, r, apicode.ThreadForbidden,
-					"session "+session+" is not in this direct conversation and did not replace its original recipient")
-				return messageRead{}, false
-			}
-			read.ReplacedSession = replaced
-		}
+	allowed, replaced, err := conversations.ReadRoot(ctx, root.IssueKey, root.Target, read.hasReplyBySession(session))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return messageRead{}, false
+	}
+	if !allowed {
+		core.WriteError(w, r, apicode.ThreadForbidden,
+			"session "+session+" is not in this direct conversation and did not replace its original recipient")
+		return messageRead{}, false
+	}
+	if replaced {
+		target, _ := model.ParseRoute(core.MessageTarget(root.Target))
+		read.ReplacedSession = target.ID
 	}
 	return read, true
-}
-
-func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
-	route := core.MessageTarget(read.Message.Target)
-	replaced, err := s.replacedRecipient(r.Context(), r, actor, session, route)
-	if err != nil || !replaced {
-		return "", err
-	}
-	target, _ := model.ParseRoute(route)
-	return target.ID, nil
 }
 
 func (s *server) replacedRecipient(ctx context.Context, r *http.Request, actor model.Actor, session, route string) (bool, error) {
@@ -411,29 +392,31 @@ func (s *server) withConversations(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(withSuccessorLookups(r.Context()))
 		caller, _, _ := core.AdmittedCallerOf(r)
-		session := core.RequestSession(r)
-		conversations := refs.Conversations{
-			Every:   s.CallerHoldsScope(r, model.ScopePerson),
-			Session: session,
-			Replaced: func(ctx context.Context, route string) (bool, error) {
-				return s.replacedRecipient(ctx, r, caller, session, route)
-			},
-		}
-		if !conversations.Every && session != "" {
-			check := conversationSessionCheck{session: session, err: s.RefuseNamedConversationSession(r.Context(), s.Deps.Store.Pool, caller, session)}
-			r = r.WithContext(context.WithValue(r.Context(), conversationSessionCheckKey{}, check))
-			if check.err != nil {
-				conversations = refs.Conversations{}
-			}
-		}
+		conversations := s.conversationRead(r, caller, core.RequestSession(r))
 		next(w, r.WithContext(refs.WithConversations(r.Context(), conversations)))
 	}
 }
 
-func (read messageRead) hasSession(session string) bool {
-	if core.MessageTarget(read.Message.Target) == "session:"+session {
-		return true
+func (s *server) conversationRead(r *http.Request, caller model.Actor, session string) refs.Conversations {
+	conversations := refs.Conversations{Every: caller.Credential.Holds(model.ScopePerson), Session: session}
+	if conversations.Every || session == "" {
+		return conversations
 	}
+	var once sync.Once
+	var refusal error
+	conversations.CheckSession = func(ctx context.Context) error {
+		once.Do(func() {
+			refusal = s.RefuseNamedConversationSession(ctx, s.Deps.Store.Pool, caller, session)
+		})
+		return refusal
+	}
+	conversations.Replaced = func(ctx context.Context, route string) (bool, error) {
+		return s.replacedRecipient(ctx, r, caller, session, route)
+	}
+	return conversations
+}
+
+func (read messageRead) hasReplyBySession(session string) bool {
 	for _, reply := range read.Replies {
 		if reply.Author.Kind == "session" && reply.Author.ID == session {
 			return true

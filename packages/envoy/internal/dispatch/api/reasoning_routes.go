@@ -379,33 +379,11 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, key := r.Context(), r.PathValue("key")
-	var ends []string
-	if input.PreventedBy != nil {
-		ends = []string{*input.PreventedBy}
-	}
-	answer, err := core.ResolveThenLock(ctx,
-		func(ctx context.Context) (map[string]bool, error) {
-			return s.preparePreventedByEnds(ctx, caller.Reader, key, input.Lens, ends)
-		},
-		func(ctx context.Context, admitted map[string]bool) (riskWritten, error) {
-			return s.applyRisk(ctx, caller, key, input, admitted)
-		},
-		preventedByRecipientChanged(),
-	)
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.Shape)
-	s.StoreDisplayTrees(ctx, answer.ID, core.WalkedTexts(answer.Texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
-}
-
-func (s *server) applyRisk(ctx context.Context, caller core.ReasoningCaller, key string, input riskInput, admitted map[string]bool) (riskWritten, error) {
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return riskWritten{}, err
 	}
 	defer tx.Rollback(ctx)
 	if input.PreventedBy != nil {
@@ -413,16 +391,19 @@ func (s *server) applyRisk(ctx context.Context, caller core.ReasoningCaller, key
 			if errors.Is(err, pgx.ErrNoRows) {
 				err = core.NodeNotFound(key, input.Lens)
 			}
-			return riskWritten{}, err
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 	}
 	at, err := core.TransactionNow(ctx, tx)
 	if err != nil {
-		return riskWritten{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	lens, lensEnd, err := findWrittenNode(ctx, tx, caller.Reader, key, input.Lens)
+	lens, lensEnd, err := findWrittenNode(ctx, tx, reader, key, input.Lens)
 	if err != nil {
-		return riskWritten{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	id := uuid.NewString()
 	preventedBy := []string{}
@@ -430,9 +411,10 @@ func (s *server) applyRisk(ctx context.Context, caller core.ReasoningCaller, key
 	var checkEnd core.StoredEnd
 	var checks []core.StoredEnd
 	if input.PreventedBy != nil {
-		check, checkEnd, err = pointerEndWithAdmission(ctx, tx, caller.Reader, key, graphstore.TuplePreventedBy, *input.PreventedBy, admitted)
+		check, checkEnd, err = pointerEnd(ctx, tx, reader, key, graphstore.TuplePreventedBy, *input.PreventedBy)
 		if err != nil {
-			return riskWritten{}, err
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		checks = []core.StoredEnd{checkEnd}
 		preventedBy = append(preventedBy, check.Ref)
@@ -443,16 +425,21 @@ func (s *server) applyRisk(ctx context.Context, caller core.ReasoningCaller, key
 	})
 	if err != nil {
 		refusal, _ := core.RefusalNamed(err, core.NamedEnd{StoredEnd: checkEnd, Address: check.Ref})
-		return riskWritten{}, refusal
+		s.WriteHandlerError(w, r, refusal)
+		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return riskWritten{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	node := written[0]
-	return riskWritten{
+	answer := riskWritten{
 		Address: refs.StoreRef(graphstore.KindRisk, id), ID: id, Lens: cmp.Or(lens.Ref, input.Lens),
 		RiskTexts:   core.RiskTexts{Heading: input.Heading, EarlyWarning: input.EarlyWarning, Prevention: input.Prevention},
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
-	}, nil
+	}
+	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.Shape)
+	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.Texts)...)
+	core.WriteJSON(w, http.StatusCreated, answer)
 }

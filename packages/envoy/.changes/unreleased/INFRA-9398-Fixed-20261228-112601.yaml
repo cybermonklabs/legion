@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The reference graph reads a direct message, a message on no issue, only as
+  The reference graph reads a direct message, a message whose thread root is on no issue, only as
   `GET /api/v1/messages/{id}` reads its thread: to a caller that holds the person scope, or to a
   caller that names in `session` the session the thread was sent to, a session that replied in it,
   or a session that replaced its recipient. To any other caller an item that cites the message lists

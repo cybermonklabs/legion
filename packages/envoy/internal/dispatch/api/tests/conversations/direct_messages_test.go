@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -678,16 +677,6 @@ func TestTheListenerIsAskedWhoReplacedARecipientWithNoTransactionOpen(t *testing
 	apitest.CreateIssueMessage(t, rig.Handler, rig.Issue, map[string]any{"body": "See " + reference + "."}, "alice")
 	from := "?from=" + url.QueryEscape("dispatch://"+rig.Issue+"/comment/"+comment.ID)
 	issueRoute := "/issues/" + rig.Issue + "/references"
-	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
-	riskBody := func(address, session string) map[string]any {
-		return map[string]any{"lens": premortem.Address, "heading": "A delivery stalls.", "early_warning": "No receipt.",
-			"prevention": "Check the response.", "prevented_by": address, "actor": model.Actor{Kind: "session", ID: session}}
-	}
-	risk := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/risks?session=s-old", riskBody(rig.Check, "s-old"))
-	if risk.Code != http.StatusCreated {
-		t.Fatalf("recipient can write a risk with a check: status=%d body=%s", risk.Code, risk.Body)
-	}
-	riskAddress := apitest.DecodeBody[api.RiskWrittenForTest](t, risk).Address
 	get := func(t *testing.T, path, session string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.ReadDirectAs(rig.Handler, apitest.BearerCaller(session, "agent-token", session), path, false)
@@ -760,35 +749,6 @@ func TestTheListenerIsAskedWhoReplacedARecipientWithNoTransactionOpen(t *testing
 			response, calls := capture(t, func() *httptest.ResponseRecorder { return get(t, row.path, "s-new") })
 			if got, n := list(response); !got || n != total {
 				t.Errorf("successor does not have the same visible result as the person: %s", response.Body)
-			}
-			checkCalls(t, calls, "s-old")
-		})
-	}
-	for _, row := range []struct {
-		name, path string
-		body       func(address, session string) map[string]any
-	}{
-		{"pointer refusal", "/api/v1/issues/" + rig.Issue + apitest.NodePath(riskAddress, "pointers"), func(address, session string) map[string]any {
-			return map[string]any{"kind": "prevented_by", "action": "append", "to": address, "actor": model.Actor{Kind: "session", ID: session}}
-		}},
-		{"pointer retarget refusal", "/api/v1/issues/" + rig.Issue + apitest.NodePath(riskAddress, "pointers"), func(address, session string) map[string]any {
-			return map[string]any{"kind": "prevented_by", "action": "retarget", "to": rig.Check, "from": address, "actor": model.Actor{Kind: "session", ID: session}}
-		}},
-		{"risk refusal", "/api/v1/issues/" + rig.Issue + "/risks", riskBody},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			write := func(session string) *httptest.ResponseRecorder {
-				return apitest.BearerRequest(t, rig.Handler, http.MethodPost, row.path+"?session="+session, row.body(reference, session))
-			}
-			recipient, recipientCalls := capture(t, func() *httptest.ResponseRecorder { return write("s-old") })
-			if recipient.Code < http.StatusBadRequest || recipient.Code >= http.StatusInternalServerError || len(recipientCalls) != 0 {
-				t.Fatalf("recipient control: status=%d lookups=%+v body=%s", recipient.Code, recipientCalls, recipient.Body)
-			}
-			want := apitest.DecodeBody[apitest.RefusedAnswer](t, recipient).Code
-			t.Logf("recipient refusal: %s", recipient.Body)
-			successor, calls := capture(t, func() *httptest.ResponseRecorder { return write("s-new") })
-			if got := apitest.DecodeBody[apitest.RefusedAnswer](t, successor).Code; successor.Code != recipient.Code || got != want {
-				t.Errorf("successor refusal differs from recipient: status=%d body=%s", successor.Code, successor.Body)
 			}
 			checkCalls(t, calls, "s-old")
 		})

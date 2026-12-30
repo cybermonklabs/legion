@@ -69,10 +69,11 @@ var AskBacklinkExclusions = []string{"replies_to", "part_of"}
 // resolvedEdge is an edge a read answers plus the ref_key of an artifact node, which the legacy
 // referenced-by shape still reports.
 type resolvedEdge struct {
+	blockRecipient conversationRecipient
 	Edge
 	refKey          string
-	recipient       string
-	parentRecipient string
+	recipient       conversationRecipient
+	parentRecipient conversationRecipient
 }
 
 // Edge carries a graph edge and the source its excerpt was cut from. The unexported source stays
@@ -475,7 +476,7 @@ func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([
 	if err != nil {
 		return nil, err
 	}
-	return read.Complete(nil), nil
+	return read.complete(nil), nil
 }
 
 // PrepareEdges captures the edges and enriches the edges that need further SQL while q is held.
@@ -489,9 +490,10 @@ func PrepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	for _, row := range rows {
 		recipients.add(row.recipient)
 		recipients.add(row.parentRecipient)
-		if row.recipient == "" {
+		recipients.add(row.blockRecipient)
+		if row.recipient.target == "" && row.blockRecipient.target == "" {
 			edge := row.Edge
-			if row.parentRecipient != "" {
+			if !row.parentRecipient.allowed(nil) {
 				edge.Node.Parent = nil
 			}
 			ready = append(ready, edge)
@@ -502,7 +504,7 @@ func PrepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			return Prepared[[]Edge]{}, err
 		}
 	}
-	return prepared(recipients, func(allowed map[string]bool) []Edge {
+	return prepared(recipients, func(allowed map[conversationRecipient]bool) []Edge {
 		if len(recipients) == 0 {
 			return ready
 		}
@@ -510,13 +512,14 @@ func PrepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		index := 0
 		for _, row := range rows {
 			edge := row.Edge
-			if row.recipient == "" {
+			if row.recipient.target == "" && row.blockRecipient.target == "" {
 				edge = ready[index]
 				index++
-			} else if !allowed[row.recipient] {
+			}
+			if !row.recipient.allowed(allowed) || !row.blockRecipient.allowed(allowed) {
 				continue
 			}
-			if row.parentRecipient != "" && allowed[row.parentRecipient] {
+			if !row.parentRecipient.allowed(nil) && row.parentRecipient.allowed(allowed) {
 				edge.Node.Parent = row.Node.Parent
 			}
 			edges = append(edges, edge)
@@ -527,7 +530,7 @@ func PrepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 
 func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
 	rows, err := prepareEdges(ctx, q, who, query)
-	return slices.DeleteFunc(rows, func(row resolvedEdge) bool { return row.recipient != "" }), err
+	return slices.DeleteFunc(rows, func(row resolvedEdge) bool { return !row.recipient.allowed(nil) || !row.blockRecipient.allowed(nil) }), err
 }
 
 func prepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
@@ -571,6 +574,7 @@ func prepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 				continue
 			}
 			edge.Block = &block.GraphNode
+			edge.blockRecipient = block.recipient
 		}
 		if excerpt := excerptOf(node, query.Origins); excerpt != nil {
 			edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
@@ -865,7 +869,7 @@ func Node(ctx context.Context, q store.Queryer, who model.Actor, kind, id string
 	if err != nil {
 		return model.GraphNode{}, false, err
 	}
-	result := read.Complete(nil)
+	result := read.complete(nil)
 	return result.Node, result.Found, nil
 }
 
@@ -900,8 +904,8 @@ func PrepareNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id
 	var recipients recipientSet
 	recipients.add(node.recipient)
 	recipients.add(node.parentRecipient)
-	return prepared(recipients, func(allowed map[string]bool) NodeRead {
-		if !found || (node.recipient != "" && !allowed[node.recipient]) {
+	return prepared(recipients, func(allowed map[conversationRecipient]bool) NodeRead {
+		if !found || !node.recipient.allowed(allowed) {
 			return NodeRead{}
 		}
 		return NodeRead{Node: node.completed(allowed).GraphNode, Found: true}
@@ -920,7 +924,7 @@ func Nodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Targ
 	if err != nil {
 		return nil, err
 	}
-	return read.Complete(nil), nil
+	return read.complete(nil), nil
 }
 
 // PrepareNodes captures the batch named by the targets before completing conversation admission.
@@ -929,10 +933,10 @@ func PrepareNodes(ctx context.Context, q store.Queryer, who model.Actor, targets
 	if err != nil {
 		return Prepared[map[Target]model.GraphNode]{}, err
 	}
-	return prepared(nodeRecipients(resolved), func(allowed map[string]bool) map[Target]model.GraphNode {
+	return prepared(nodeRecipients(resolved), func(allowed map[conversationRecipient]bool) map[Target]model.GraphNode {
 		nodes := make(map[Target]model.GraphNode, len(resolved))
 		for key, node := range resolved {
-			if node.recipient == "" || allowed[node.recipient] {
+			if node.recipient.allowed(allowed) {
 				nodes[Target{Kind: key[0], ID: key[1]}] = node.completed(allowed).GraphNode
 			}
 		}
@@ -1035,7 +1039,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	if err != nil {
 		return nil, err
 	}
-	return read.Complete(nil), nil
+	return read.complete(nil), nil
 }
 
 // PrepareTargetNames captures target nodes and deleted-block marks before conversation admission.
@@ -1055,10 +1059,10 @@ func PrepareTargetNames(ctx context.Context, q store.Queryer, who model.Actor, t
 	for _, node := range deleted {
 		recipients.add(node.recipient)
 	}
-	return prepared(recipients, func(allowed map[string]bool) map[Target]TargetName {
+	return prepared(recipients, func(allowed map[conversationRecipient]bool) map[Target]TargetName {
 		names := make(map[Target]TargetName, len(nodes))
 		for key, node := range nodes {
-			if node.recipient != "" && !allowed[node.recipient] {
+			if !node.recipient.allowed(allowed) {
 				continue
 			}
 			name := TargetName{
@@ -1071,7 +1075,7 @@ func PrepareTargetNames(ctx context.Context, q store.Queryer, who model.Actor, t
 			names[Target{Kind: key[0], ID: key[1]}] = name
 		}
 		for target, node := range deleted {
-			if node.recipient == "" || allowed[node.recipient] {
+			if node.recipient.allowed(allowed) {
 				names[target] = TargetName{Gone: true, EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy}
 			}
 		}
@@ -1281,21 +1285,21 @@ type resolvedNode struct {
 	documentName    string
 	status          string
 	uncutBlock      bool
-	recipient       string
-	parentRecipient string
+	recipient       conversationRecipient
+	parentRecipient conversationRecipient
 }
 
-func (n resolvedNode) completed(allowed map[string]bool) resolvedNode {
-	if n.parentRecipient != "" && !allowed[n.parentRecipient] {
+func (n resolvedNode) completed(allowed map[conversationRecipient]bool) resolvedNode {
+	if !n.parentRecipient.allowed(allowed) {
 		n.Parent = nil
 	}
 	return n
 }
 
-func completeNodes(nodes map[[2]string]resolvedNode, allowed map[string]bool) map[[2]string]resolvedNode {
+func completeNodes(nodes map[[2]string]resolvedNode, allowed map[conversationRecipient]bool) map[[2]string]resolvedNode {
 	result := make(map[[2]string]resolvedNode, len(nodes))
 	for key, node := range nodes {
-		if node.recipient == "" || allowed[node.recipient] {
+		if node.recipient.allowed(allowed) {
 			result[key] = node.completed(allowed)
 		}
 	}
@@ -2042,6 +2046,24 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	return rows.Err()
 }
 
+// DirectMessageReference reports whether a message visible to the graph has an issue-less root.
+func DirectMessageReference(ctx context.Context, q store.Queryer, who model.Actor, id string) (bool, error) {
+	args := []any{id, VisibilityArg(who)}
+	viewer, err := readerArgument(binder(&args), who)
+	if err != nil {
+		return false, err
+	}
+	threads, _ := conversationSQL(`select id, issue_key, target, in_reply_to from messages where id = $1::uuid`, "m.id", "")
+	var direct bool
+	err = q.QueryRow(ctx, `with recursive `+threads+`
+		select root.issue_key is null from conversation_root root join messages m on m.id = root.candidate
+		where `+VisibleKind("message", "m.id::text", "$2")+itemAccess(ItemMessage, "m", viewer), args...).Scan(&direct)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return direct, err
+}
+
 var _ = declareNodeKind("message", resolvedKind(loadMessageNodes).withAccess(itemSourceReadable(ItemMessage)))
 
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
@@ -2053,19 +2075,19 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	}
 	readable := itemAccess(ItemMessage, "m", viewer)
 	conversations, guarded := conversationsReadBy(ctx, who)
-	if issue, _ := ctx.Value(messageIssueKey{}).(string); issue != "" {
+	issue, _ := ctx.Value(messageIssueKey{}).(string)
+	if issue != "" {
 		args = append(args, issue)
 		readable += ` and m.issue_key = $` + strconv.Itoa(len(args))
-		guarded = false
 	}
 	threads, conversation := "", ""
-	switch {
-	case guarded && conversations.Session == "":
-		readable += ` and m.issue_key is not null`
-	case guarded:
-		args = append(args, conversations.Session)
-		threads = conversationThreads(`select id, target, in_reply_to from messages where id = any(` + listedUUIDs + `) and issue_key is null`)
-		conversation = `, ` + conversationColumns("m.id", "$"+strconv.Itoa(len(args)))
+	if guarded || issue != "" {
+		session := ""
+		if issue == "" && conversations.Session != "" {
+			args = append(args, conversations.Session)
+			session = "$" + strconv.Itoa(len(args))
+		}
+		threads, conversation = conversationSQL(`select id, issue_key, target, in_reply_to from messages where id = any(`+listedUUIDs+`)`, "m.id", session)
 	}
 	with := withQueries(storedWith, threads)
 	if threads != "" {
@@ -2090,12 +2112,12 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
 		var stored StoredNode
-		var rootTarget *string
+		var rootIssue, rootTarget *string
 		var replied bool
 		row := []any{&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock,
 			&scope, &parentScope, &stored.State, &stored.Visibility}
 		if conversation != "" {
-			row = append(row, &rootTarget, &replied)
+			row = append(row, &rootIssue, &rootTarget, &replied)
 		}
 		if err := rows.Scan(row...); err != nil {
 			return fmt.Errorf("scan message node: %w", err)
@@ -2119,11 +2141,13 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			node.Parent = issueParent(issueKey)
 		}
 		resolved := resolvedNode{GraphNode: node, text: body}
-		if issueKey == nil && guarded {
-			reads, ask := conversations.admits(rootTarget, replied)
-			if ask {
-				resolved.recipient = *rootTarget
-			} else if !reads {
+		if issue != "" && (rootIssue == nil || *rootIssue != issue) {
+			continue
+		}
+		if guarded {
+			var reads bool
+			resolved.recipient, reads = conversations.rootAdmission(rootIssue, rootTarget, replied)
+			if !reads {
 				continue
 			}
 		}

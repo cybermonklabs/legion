@@ -18,7 +18,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"kind, as one that no node holds. Read as the node, it is the 404 of a missing node, in the same " +
 		"words. As an edge's other end, or as the block an edge is at, its edge is left out. As the parent " +
 		"or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " +
-		"A direct message, a message on no issue, whatever issue key its reference spells, is a node the caller " +
+		"A direct message, a message whose thread root is on no issue, whatever issue key its reference spells, is a node the caller " +
 		"may read only as GET /api/v1/messages/{id} reads its thread: a caller that holds the person scope, or one " +
 		"that names in ?session= the session the thread was sent to, a session that wrote a reply in it, or a " +
 		"session the Envoy listener says replaced that recipient; a session the message reached reads it only " +

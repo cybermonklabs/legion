@@ -385,7 +385,7 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	if err != nil {
 		return References{}, err
 	}
-	return read.Complete(nil), nil
+	return read.complete(nil), nil
 }
 
 // PrepareClosure captures the closure before resolving conversation access.
@@ -422,7 +422,7 @@ func PrepareClosure(ctx context.Context, q store.Queryer, who model.Actor, issue
 		return Prepared[References]{}, err
 	}
 	recipients := nodeRecipients(nodes)
-	return prepared(recipients, func(allowed map[string]bool) References {
+	return prepared(recipients, func(allowed map[conversationRecipient]bool) References {
 		held := nodes
 		if len(recipients) != 0 {
 			held = completeNodes(nodes, allowed)

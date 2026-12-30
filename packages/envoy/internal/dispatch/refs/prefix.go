@@ -203,13 +203,17 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	candidates += args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.MessageClause("m", bound)
 	}) + ` order by m.id limit ` + prefixLimit
-	threads, conversation := "", `null::text, false`
-	if !viewer.Conversations.Every && viewer.Conversations.Session != "" {
-		threads = `, ` + conversationThreads(`select c.id, m.target, m.in_reply_to from candidates c join messages m on m.id = c.id where c.issue_key is null`)
-		conversation = conversationColumns("c.id", args.param(viewer.Conversations.Session))
+	threads, conversation := "", `, null::text, null::text, false`
+	if !viewer.Conversations.Every {
+		session := ""
+		if viewer.Conversations.Session != "" {
+			session = args.param(viewer.Conversations.Session)
+		}
+		threads, conversation = conversationSQL(`select c.id, c.issue_key, m.target, m.in_reply_to from candidates c join messages m on m.id = c.id`, "c.id", session)
+		threads = `, ` + threads
 	}
 	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+conversation+documents+`
+		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by`+conversation+documents+`
 		from candidates c
 		left join issues i on i.key = c.issue_key
 		order by c.id`, args.values...)
@@ -218,31 +222,25 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	}
 	defer rows.Close()
 	var found []Candidate
-	var asks []string
+	var checks []conversationRecipient
 	var recipients recipientSet
 	for rows.Next() {
 		var id, project, body string
-		var issueKey, named, rootTarget *string
+		var issueKey, named, rootIssue, rootTarget *string
 		var marks postMarks
 		var replied bool
-		targets := append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &rootTarget, &replied)
+		targets := append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &rootIssue, &rootTarget, &replied)
 		if viewer.Documents {
 			targets = append(targets, &named)
 		}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the messages an id prefix names: %w", err)
 		}
-		ask := ""
-		if issueKey == nil {
-			reads, asked := viewer.Conversations.admits(rootTarget, replied)
-			switch {
-			case asked:
-				ask = *rootTarget
-				recipients.add(ask)
-			case !reads:
-				continue
-			}
+		check, reads := viewer.Conversations.rootAdmission(rootIssue, rootTarget, replied)
+		if !reads {
+			continue
 		}
+		recipients.add(check)
 		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
@@ -251,7 +249,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
 		}
 		found = append(found, candidate)
-		asks = append(asks, ask)
+		checks = append(checks, check)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -260,10 +258,10 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	if len(recipients) == 0 {
 		return found, nil
 	}
-	read := prepared(recipients, func(allowed map[string]bool) []Candidate {
+	read := prepared(recipients, func(allowed map[conversationRecipient]bool) []Candidate {
 		result := make([]Candidate, 0, len(found))
 		for index, candidate := range found {
-			if asks[index] == "" || allowed[asks[index]] {
+			if checks[index].allowed(allowed) {
 				result = append(result, candidate)
 			}
 		}

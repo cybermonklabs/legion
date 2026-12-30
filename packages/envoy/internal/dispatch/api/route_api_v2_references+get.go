@@ -33,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller may not read, of any kind, answers as a node nothing holds: read as the node, it is 404 NOT_FOUND, in the " +
 			"same words; as an edge's other end, or as the block an edge is at, its edge is in no page and counts in no " +
 			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " +
-			"A direct message, a message on no issue, whatever issue key its reference spells, is a node the caller may " +
+			"A direct message, a message whose thread root is on no issue, whatever issue key its reference spells, is a node the caller may " +
 			"read only as GET /api/v1/messages/{id} reads its thread: a caller that holds the person scope, or one that " +
 			"names in session= the session the thread was sent to, a session that wrote a reply in it, or a session the " +
 			"Envoy listener says replaced that recipient; a session the message reached reads it only once it has " +

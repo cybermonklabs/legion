@@ -20,7 +20,7 @@ The Plan view answers that `409` until the block-index pass, or a write, has ind
 A standing node's location is a `part_of` tuple, so moving it must not change its reference.
 Do not pin a message block or a lens finding: neither has a revision number to pin.
 
-A reference can name a direct message, a message on no issue, under any issue key (`dispatch://<issue key>/message/<message id>`), so its key says nothing about who may read it.
+A reference can name a direct message, a message whose thread root is on no issue, under any issue key (`dispatch://<issue key>/message/<message id>`), so its key says nothing about who may read it.
 Every read that resolves nodes through `refs` must read such a message only as `GET /api/v1/messages/{id}` reads its thread (`refs.Conversations`), and to any other caller treat it as a node it cannot read.
 
 Before applying migration `0032_refs_provenance`, repair each `anchor.artifact_id` in asks or comments that is not a bare UUID with its four hyphens: the migration refuses it.

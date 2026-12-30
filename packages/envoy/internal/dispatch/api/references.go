@@ -93,7 +93,7 @@ func (s *server) readReferences(
 			node, err = s.BlockReferenceNode(r.Context(), who, query, ref)
 		}
 		if err != nil {
-			s.writeMissingReference(w, r, ref, err)
+			s.writeMissingReference(w, r, who, ref, err)
 			return core.GraphReferencesRead{}, false
 		}
 		if node.Pin != nil && node.Pin.State == "removed" {
@@ -136,7 +136,7 @@ func (s *server) readReferences(
 				return core.GraphReferencesRead{}, false
 			}
 			if !found {
-				s.writeMissingReference(w, r, ref, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
+				s.writeMissingReference(w, r, who, ref, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
 				return core.GraphReferencesRead{}, false
 			}
 			if query.Direction == "in" && ref.Kind == "artifact" {
@@ -456,7 +456,7 @@ func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey 
 	if err != nil || !moved {
 		return document, err
 	}
-	lens, found, err := refs.Node(ctx, pool, who, graphstore.KindLens, reached.Lens, true)
+	lens, found, err := readReferenceNode(ctx, pool, who, graphstore.KindLens, reached.Lens, true)
 	if err != nil || !found {
 		return document, err
 	}
@@ -483,7 +483,7 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, qu
 	if !found {
 		return model.GraphNode{}, core.Errorf(apicode.NotFound, "no %s %s", ref.Item, ref.ID)
 	}
-	node, current, err := refs.Node(ctx, pool, who, query.Kind, query.ID, true)
+	node, current, err := readReferenceNode(ctx, pool, who, query.Kind, query.ID, true)
 	if err != nil {
 		return model.GraphNode{}, err
 	}
@@ -576,14 +576,14 @@ func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, ite
 	return deleted, nil
 }
 
-func (s *server) writeMissingReference(w http.ResponseWriter, r *http.Request, ref text.Ref, missing error) {
-	if refused, ok := errors.AsType[*core.ApiError](missing); ok && refused.Code == apicode.NotFound && !s.directMessageReadable(w, r, ref) {
+func (s *server) writeMissingReference(w http.ResponseWriter, r *http.Request, who model.Actor, ref text.Ref, missing error) {
+	if refused, ok := errors.AsType[*core.ApiError](missing); ok && refused.Code == apicode.NotFound && !s.directMessageReadable(w, r, who, ref) {
 		return
 	}
 	s.WriteHandlerError(w, r, missing)
 }
 
-func (s *server) directMessageReadable(w http.ResponseWriter, r *http.Request, ref text.Ref) bool {
+func (s *server) directMessageReadable(w http.ResponseWriter, r *http.Request, who model.Actor, ref text.Ref) bool {
 	if ref.Kind != "message" && ref.Item != "message" {
 		return true
 	}
@@ -591,14 +591,13 @@ func (s *server) directMessageReadable(w http.ResponseWriter, r *http.Request, r
 	if err != nil {
 		return true
 	}
-	var direct bool
-	err = s.Deps.Store.Pool.QueryRow(r.Context(), `select issue_key is null from messages where id = $1`, id).Scan(&direct)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !direct {
-		return true
-	}
+	direct, err := refs.DirectMessageReference(r.Context(), s.Deps.Store.Pool, who, id.String())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
+	}
+	if !direct {
+		return true
 	}
 	_, ok := s.readableThreadAs(w, r, id.String(), core.RequestSession(r))
 	return ok

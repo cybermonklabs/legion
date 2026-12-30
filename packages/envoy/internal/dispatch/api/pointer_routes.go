@@ -37,10 +37,6 @@ type pointerWritten struct {
 }
 
 func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, core.StoredEnd, error) {
-	return pointerEndWithAdmission(ctx, q, who, key, kind, address, nil)
-}
-
-func pointerEndWithAdmission(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string, admitted map[string]bool) (model.GraphNode, core.StoredEnd, error) {
 	if kind == graphstore.TupleHasKind {
 		node, err := core.LensKindNamed(ctx, q, who, address)
 		return node, core.StoredEnd{Kind: graphstore.KindLensKind, Id: node.ID}, err
@@ -48,7 +44,7 @@ func pointerEndWithAdmission(ctx context.Context, q store.Queryer, who model.Act
 	decoded, id, ok := core.DecodeNodeAddress(address)
 	constraint := kind == graphstore.TupleConstrainedBy && decoded == graphstore.KindConstraint
 	if ok && (kind == graphstore.TuplePreventedBy || constraint) {
-		node, found, err := readPointerEnd(ctx, q, who, decoded, id, admitted)
+		node, found, err := core.NodeOf(ctx, q, who, "", decoded, id)
 		if err != nil {
 			return model.GraphNode{}, core.StoredEnd{}, err
 		}
@@ -58,69 +54,6 @@ func pointerEndWithAdmission(ctx context.Context, q store.Queryer, who model.Act
 		return node, core.FarEndOf(node, address), nil
 	}
 	return findEndUnderIssue(ctx, q, who, key, address)
-}
-
-func readPointerEnd(ctx context.Context, q store.Queryer, who model.Actor, kind, id string, admitted map[string]bool) (model.GraphNode, bool, error) {
-	if kind != graphstore.KindMessage || admitted == nil {
-		return core.NodeOf(ctx, q, who, "", kind, id)
-	}
-	read, err := refs.PrepareNode(ctx, q, who, kind, id, true)
-	if err != nil {
-		return model.GraphNode{}, false, err
-	}
-	for _, recipient := range read.Recipients() {
-		if _, answered := admitted[recipient]; !answered {
-			return model.GraphNode{}, false, core.ErrStaleResolution
-		}
-	}
-	node := read.Complete(admitted)
-	return node.Node, node.Found, nil
-}
-
-func (s *server) preparePreventedByEnds(ctx context.Context, who model.Actor, key, source string, addresses []string) (map[string]bool, error) {
-	lastMessage := -1
-	for index, address := range slices.Backward(addresses) {
-		kind, _, ok := core.DecodeNodeAddress(address)
-		if ok && kind == graphstore.KindMessage {
-			lastMessage = index
-			break
-		}
-	}
-	if lastMessage < 0 {
-		return nil, nil
-	}
-	pool := s.Deps.Store.Pool
-	if _, _, err := findWrittenNode(ctx, pool, who, key, source); err != nil {
-		return nil, err
-	}
-	admitted := make(map[string]bool)
-	conversations := refs.ConversationsOf(ctx)
-	for _, address := range addresses[:lastMessage+1] {
-		kind, id, _ := core.DecodeNodeAddress(address)
-		if kind != graphstore.KindMessage {
-			if _, _, err := pointerEnd(ctx, pool, who, key, graphstore.TuplePreventedBy, address); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		read, err := refs.PrepareNode(ctx, pool, who, kind, id, true)
-		if err != nil {
-			return nil, err
-		}
-		for _, recipient := range read.Recipients() {
-			if _, answered := admitted[recipient]; !answered {
-				admitted[recipient] = conversations.ResolveRecipients(ctx, []string{recipient})[recipient]
-			}
-		}
-		if !read.Complete(admitted).Found {
-			break
-		}
-	}
-	return admitted, nil
-}
-
-func preventedByRecipientChanged() error {
-	return core.Errorf(apicode.RouteChanged, "the message recipient changed while the write was being checked; send the write again")
 }
 
 // ARTIFACT_DELETED (refuseDeletedStandingDocument). A far end is no node the write writes on, so
@@ -157,55 +90,36 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.PointerInput, "from goes with a retarget alone: an "+input.Action+" names its far end in to")
 		return
 	}
-	ctx, key, source := r.Context(), r.PathValue("key"), r.PathValue("id")
-	var ends []string
-	if input.Kind == graphstore.TuplePreventedBy {
-		ends = []string{input.To}
-		if input.From != nil {
-			ends = append(ends, *input.From)
-		}
-	}
-	answer, err := core.ResolveThenLock(ctx,
-		func(ctx context.Context) (map[string]bool, error) {
-			return s.preparePreventedByEnds(ctx, caller.Reader, key, source, ends)
-		},
-		func(ctx context.Context, admitted map[string]bool) (pointerWritten, error) {
-			return s.applyPointer(ctx, caller, key, source, input, admitted)
-		},
-		preventedByRecipientChanged(),
-	)
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *server) applyPointer(ctx context.Context, caller core.ReasoningCaller, key, source string, input pointerInput, admitted map[string]bool) (pointerWritten, error) {
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return pointerWritten{}, err
-	}
 	defer tx.Rollback(ctx)
-	if input.Kind == graphstore.TuplePreventedBy && (input.Action != core.PointerRetract || admitted != nil) {
+	if input.Kind == graphstore.TuplePreventedBy && input.Action != core.PointerRetract {
 		if err := core.LockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				err = core.NodeNotFound(key, source)
+				err = core.NodeNotFound(key, r.PathValue("id"))
 			}
-			return pointerWritten{}, err
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 	}
 	at, err := core.TransactionNow(ctx, tx)
 	if err != nil {
-		return pointerWritten{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	node, nodeEnd, err := findWrittenNode(ctx, tx, caller.Reader, key, source)
+	node, nodeEnd, err := findWrittenNode(ctx, tx, reader, key, r.PathValue("id"))
 	if err != nil {
-		return pointerWritten{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	to, toEnd, err := pointerEndWithAdmission(ctx, tx, caller.Reader, key, input.Kind, input.To, admitted)
+	to, toEnd, err := pointerEnd(ctx, tx, reader, key, input.Kind, input.To)
 	if err != nil {
-		return pointerWritten{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	write := core.ReasoningPointer{Issue: key, Action: input.Action, Pointer: graphstore.Tuple{
 		FromKind: refs.StoredKindOf(nodeEnd.Kind), FromID: nodeEnd.Id, Kind: input.Kind, ToKind: toEnd.Kind, ToID: toEnd.Id,
@@ -216,9 +130,10 @@ func (s *server) applyPointer(ctx context.Context, caller core.ReasoningCaller, 
 	}
 	answer := pointerWritten{Node: core.EndOf(node), Kind: input.Kind, Action: input.Action, To: core.EndOf(to)}
 	if input.Action == core.PointerRetarget {
-		from, fromEnd, err := pointerEndWithAdmission(ctx, tx, caller.Reader, key, input.Kind, *input.From, admitted)
+		from, fromEnd, err := pointerEnd(ctx, tx, reader, key, input.Kind, *input.From)
 		if err != nil {
-			return pointerWritten{}, err
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		write.Pointer.ToKind, write.Pointer.ToID = fromEnd.Kind, fromEnd.Id
 		write.ToKind, write.ToID = toEnd.Kind, toEnd.Id
@@ -228,10 +143,12 @@ func (s *server) applyPointer(ctx context.Context, caller core.ReasoningCaller, 
 	if err := core.WriteReasoningPointer(ctx, tx, write); err != nil {
 		refusal, _ := core.RefusalNamed(err, core.NamedEnd{StoredEnd: nodeEnd.Stored(), Address: node.Ref},
 			core.NamedEnd{StoredEnd: toEnd, Address: to.Ref})
-		return pointerWritten{}, refusal
+		s.WriteHandlerError(w, r, refusal)
+		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return pointerWritten{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	return answer, nil
+	core.WriteJSON(w, http.StatusOK, answer)
 }

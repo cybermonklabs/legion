@@ -144,11 +144,22 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 		return err
 	}
 	readable := itemAccess(ItemMessage, "m", viewer)
-	rows, err := q.Query(ctx, `
+	conversations, guarded := conversationsReadBy(ctx, who)
+	with, columns := "", ""
+	if guarded {
+		session := ""
+		if conversations.Session != "" {
+			session = binder(&args)(conversations.Session)
+		}
+		with, columns = conversationSQL(`select distinct m.id, m.issue_key, m.target, m.in_reply_to
+			from message_blocks b join messages m on m.id = b.message_id where b.node_id = any($1)`, "m.id", session)
+		with = `with recursive ` + with
+	}
+	rows, err := q.Query(ctx, with+`
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
 		       `+ItemMessage.postMarkColumns("m")+`,
-		       `+scopes.column(messageBlockNodeScope)+`
+		       `+scopes.column(messageBlockNodeScope)+columns+`
 		from message_blocks b
 		join messages m on m.id = b.message_id
 		left join issues i on i.key = m.issue_key
@@ -167,9 +178,23 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 		var stored StoredNode
 		var marks postMarks
 		var scope *string
-		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author,
-			&stored.State, &stored.Visibility}, marks.targets()...), &scope)...); err != nil {
+		var rootIssue, rootTarget *string
+		var replied bool
+		targets := append(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author,
+			&stored.State, &stored.Visibility}, marks.targets()...), &scope)
+		if guarded {
+			targets = append(targets, &rootIssue, &rootTarget, &replied)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return fmt.Errorf("scan message block node: %w", err)
+		}
+		var recipient conversationRecipient
+		if guarded {
+			var reads bool
+			recipient, reads = conversations.rootAdmission(rootIssue, rootTarget, replied)
+			if !reads {
+				continue
+			}
 		}
 		authors, err := storedActor(author)
 		if err != nil {
@@ -193,7 +218,7 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 			return fmt.Errorf("message block node %s: %w", nodeID, err)
 		}
 		setStored(&node, stored)
-		nodes[[2]string{kind, nodeID}] = resolvedNode{GraphNode: node, text: excerpt}
+		nodes[[2]string{kind, nodeID}] = resolvedNode{GraphNode: node, text: excerpt, recipient: recipient}
 	}
 	return rows.Err()
 }
