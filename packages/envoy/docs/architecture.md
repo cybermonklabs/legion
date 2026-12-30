@@ -1081,8 +1081,12 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_probe_send_to_receipt_seconds_max` | probe | gauge | `path` | the largest send-to-receipt time of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
 | `envoy_probe_sends_total` | probe | counter | `path`; `result`: `accepted`, `refused`, `failed` | each send of the probe, by its result | sum |
 | `envoy_probe_duplicate_receipts_total` | probe | counter | `path` | each later copy of a message the probe already received, which records no second receipt | sum |
+| `envoy_probe_native_heartbeat_missing_since_timestamp_seconds` | probe | gauge | none | since when the probe's session on the native path has no standing heartbeat, 0 while the last one stands; no sample while the session is not offered the path | the smallest above 0 |
+| `envoy_probe_native_heartbeats_total` | probe | counter | `result`: `stands`, `refused`, `unanswered`, `other` | each heartbeat of that session, by what became of it | sum |
+| `envoy_probe_native_changes_total` | probe | counter | `state`: `stands`, `lost`, `refused`, `not_offered`, `other` | each change of what the probe says of that session | sum |
 
 The probe registers its own test session, holds its own role, and sends that session a direct message and a role message every 15 seconds each, both from a second session of its own; `cmd/envoy-probe/README.md` has its settings.
+With the setting `ENVOY_PROBE_NATIVE_SESSION_ID` it also holds a third session on the native path, which gets its presence from the read service and not from a listener, and only then serves the three `envoy_probe_native_` series.
 The rules of the alerts on these series are in `alerts/README.md`.
 
 ### Outcomes

@@ -92,14 +92,24 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A check that reads only import lines, and tolerates an import that Go cannot resolve, names `go_sdk` alone and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.
 
 - `@go_module_proxy_graph//:proxy` is no tool: it holds what Go's module commands make of the workspace files, for `//bazel/go:check_go_work_sum` alone.
-  Its action runs `go mod download all` at the root, in the worker image's workspace and in each module by itself, then `go mod tidy -diff` in each module that has a `go.sum` and `go work sync` over `//bazel/go:workspace_import_skeleton`.
-  The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
+  Its action runs `go mod download all` at the root, in the worker image's workspace and in each module by itself, including each module of `TIDY_MODULES_OUTSIDE_WORK` (`bazel/go/tidy_modules.bzl`), then `go mod tidy -diff` in each module that has a `go.sum` and `go work sync` over `//bazel/go:workspace_import_skeleton`.
+  The skeleton takes `.go` files, including tests, and `go.mod` files, including nested module boundaries, from the workspace sources and every module in `TIDY_MODULES_OUTSIDE_WORK`.
   The action declares the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
-  `bazel test //bazel/go:check_go_work_sum` compares the results with the committed files: the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  `bazel test //bazel/go:check_go_work_sum` compares the results with the committed files: the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum` or a module of `TIDY_MODULES_OUTSIDE_WORK`.
   A command that cannot finish, or a `use` path outside the workspace, fails the action, so the test then does not start.
   The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
   It also runs when a changed file belongs to the `bazel/go` package.
   An edit below a file's imports does not invalidate its result.
+  `TIDY_MODULES_OUTSIDE_WORK` is a list because Bazel must know the graph action's input files before any action runs, so the contents of a `go.mod` cannot choose them.
+  `bazel test //bazel/go:check_go_modules_listed` keeps that list true to the `go.mod` files.
+  The workspace packages repository rule records the Git index's `go.mod` paths before analysis, and the test fails if Bazel omits a tracked manifest outside `testdata`.
+  The test normalizes repository-relative paths and checks that every `go.work` member has a supplied manifest, including members under `testdata`.
+  It reads each supplied `go.mod` outside `go.work` and outside `testdata` with `go mod edit -json`, and prints its class and the `replace` lines that determine it.
+  A module that replaces a module with a local directory must be in the list, because a change to that directory can change what `go mod tidy` writes for it; a module in the list must have such a `replace`.
+  It also fails on a listed module with no `go.mod`, a module listed twice, a module of `go.work` in the list, and when it finds no `go.mod`.
+  `//bazel/go:check_go_modules_listed_test` exercises an excluded tracked manifest and alternate workspace path spellings.
+  `//bazel/go:check_go_work_sum_held_module_test` runs the checksum check on a held module outside the three workspace source trees and verifies that tidy keeps the requirement used by its source.
+  It first makes the graph results with the production downloader, from a small workspace and the module's `module_files` manifests alone, so a held module whose `replace` names a local directory must declare that directory's `go.mod` there as well.
 
 - `go_legion_release` gives listings a kept module cache through `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`).
   The wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the declared cache, so a listing fails without a fetch if a module is absent.

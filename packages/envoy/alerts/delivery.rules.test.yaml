@@ -636,3 +636,224 @@ tests:
       - {eval_time: 3m, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
+
+  # The session's heartbeats stand until the one it sends at 3m10s, which gets no answer, nor does any
+  # after it. At 4m30s that send is exactly 80 s old and the alert stays empty. It fires at 5m, 110 s after
+  # the send, the latest that the phases of the scrape and the evaluation allow.
+  - name: 'envoy_probe_native_heartbeat_unanswered: the read service stops answering'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x18 190x14'
+    promql_expr_test:
+      - expr: last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s])
+        eval_time: 3m
+        exp_samples:
+          - labels: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+            value: 0
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 3m
+        exp_samples: []
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 80
+      - expr: last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s])
+        eval_time: 5m
+        exp_samples:
+          - labels: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+            value: 190
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 110
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - eval_time: 5m
+        alertname: envoy_probe_native_heartbeat_unanswered
+        exp_alerts:
+          - exp_annotations:
+              summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+      - eval_time: 5m30s
+        alertname: envoy_probe_native_heartbeat_unanswered
+        exp_alerts:
+          - exp_annotations:
+              summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+
+  # The session gets no sign-in from the probe's start at 1 s on: the gauge is the start in every scrape,
+  # and the alert fires at 1m30s, 89 s after it.
+  - name: 'envoy_probe_native_heartbeat_unanswered: no sign-in from the start'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '_ 1x11'
+    promql_expr_test:
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 59
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{}'
+            value: 89
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_probe_native_heartbeat_unanswered
+        exp_alerts:
+          - exp_annotations:
+              summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+
+  # The session's heartbeats stand. Two scrapes come while a heartbeat waits for its answer and carry its
+  # send time, and the next scrape carries 0 again.
+  - name: 'envoy_probe_native_heartbeat_unanswered: every heartbeat is answered'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x8 90 0x8 180 0x20'
+    promql_expr_test:
+      - expr: last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s])
+        eval_time: 1m30s
+        exp_samples:
+          - labels: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+            value: 90
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s])
+        eval_time: 5m
+        exp_samples:
+          - labels: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+            value: 0
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 5m
+        exp_samples: []
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+
+  # The heartbeat of 3m10s and the tries after it get no answer until 4m18s, 68 s after it, which the 4m20s
+  # scrape carries: the evaluation at 4m30s finds a heartbeat that stands.
+  - name: 'envoy_probe_native_heartbeat_unanswered: answered again before the bound'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x18 190x6 0x20'
+    promql_expr_test:
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 50
+      - expr: last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s])
+        eval_time: 4m30s
+        exp_samples:
+          - labels: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+            value: 0
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 4m30s
+        exp_samples: []
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+
+  # A probe without the session, or with one that the broker does not offer the native path, serves no
+  # sample of the gauge.
+  - name: 'envoy_probe_native_heartbeat_unanswered: no session on the native path'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_native_heartbeats_total{result="unanswered",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x30'
+      - series: 'envoy_probe_native_changes_total{state="not_offered",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '1x30'
+    promql_expr_test:
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 5m
+        exp_samples: []
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+
+  # The broker stops offering the session the path 50 s after a heartbeat with no answer, and the gauge's
+  # samples end with no staleness marker, as a managed Prometheus leaves them. The 30-second range holds the
+  # last one no longer at 4m30s, when it would be past the bound.
+  - name: 'envoy_probe_native_heartbeat_unanswered: the session ends while a heartbeat has no answer'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_native_heartbeat_missing_since_timestamp_seconds{pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x18 190x4'
+    promql_expr_test:
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 50
+      - expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0)
+        eval_time: 4m30s
+        exp_samples: []
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}

@@ -36,7 +36,9 @@ When these sums name no version, the output is an empty proxy tree and no module
 graph: no proxy, but what Go's module commands make of the workspace files, for
 //bazel/go:check_go_work_sum to compare with the committed ones. The action runs `go mod download
 all` in the root workspace, in the worker image's (worker_drops), which holds the files of the
-modules that stay and no others, and with GOWORK=off in each module. Then it runs `GOWORK=off go mod
+modules that stay and no others, and with GOWORK=off in each module. The modules are the go.mod
+files among the srcs, which hold those of TIDY_MODULES_OUTSIDE_WORK (tidy_modules.bzl): modules
+outside go.work that the check also holds to tidy. Then it runs `GOWORK=off go mod
 tidy -diff` in each module that has a go.sum, and `go work sync`. It keeps the go.work.sum of each
 workspace, the modules each uses, and each module's tidy diff and go.mod after the sync.
 Sync and tidy read go.mod files selected by package imports, so the action takes skeleton, the
@@ -61,6 +63,7 @@ contents cache lets a new worker restore that archive without contacting the Go 
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+load(":tidy_modules.bzl", "TIDY_MODULES_OUTSIDE_WORK")
 
 _SCRIPT = """\
 set -euo pipefail
@@ -188,9 +191,7 @@ _PROXY_SRCS = {
     "go_licenses": [
         "@@//tools:pinned_go_licenses",
     ],
-    "graph": [
-        "@@//:go_work",
-    ],
+    "graph": ["@@//:go_work"] + ["@@//%s:module_files" % module for module in TIDY_MODULES_OUTSIDE_WORK],
 }
 
 def _go_module_proxy_repository_impl(rctx):

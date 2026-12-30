@@ -554,7 +554,7 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 		t.Fatalf("load the embedded schema: %d migrations, %v", len(migrations), err)
 	}
 	createRole := regexp.MustCompile(`^CREATE ROLE IF NOT EXISTS (\w+) ON CLUSTER events\b`)
-	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events ADD SETTINGS\b`)
+	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events (?:ADD|MODIFY) SETTINGS\b`)
 	grant := regexp.MustCompile(`^GRANT ON CLUSTER events (.+?) ON (\S+) TO (.+?)( WITH GRANT OPTION)?$`)
 	namesRole := regexp.MustCompile(`\bROLE\b`)
 	namesBusWriter := regexp.MustCompile(`\b` + RoleBusWriter + `\b`)

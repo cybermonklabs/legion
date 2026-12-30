@@ -599,6 +599,25 @@ describe("a runtime event or an Envoy card in the thread", () => {
     ]);
   });
 
+  test("a runtime event keeps the kind its publisher named, and a kind this build does not know, or one on an Envoy card, is no kind", () => {
+    const kinded = (seq: number, id: string, eventKind: unknown, ...texts: string[]) => {
+      const frame = userMessage(seq, id, ...texts);
+      return { ...frame, message: { ...frame.message, eventKind } } as unknown as AgentStreamFrame;
+    };
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      kinded(1, "e:omp:hook", "notice", "Oh My Pi hook context:", "Ran."),
+      kinded(2, "e:omp:cut", "compaction", "Oh My Pi compaction summary:"),
+      kinded(3, "e:omp:odd", "teammate", "A newer runtime:", "Words."),
+      kinded(4, "c10:notice", "notice", "Envoy message from Planner:\n\nShip it."),
+    ]);
+    expect(
+      toThreadMessages(state).map((row) => {
+        const [part] = row.content as readonly { data?: { kind?: string } }[];
+        return part?.data?.kind ?? null;
+      })
+    ).toEqual(["notice", "compaction", null, null]);
+  });
+
   test("a person's user message keeps its text parts", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [userMessage(1, "u10", "Hello", "again")]);
     expect(toThreadMessages(state)[0]?.content).toEqual([

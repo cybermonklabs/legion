@@ -11,7 +11,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 101,
+	Order: 105,
 	Settings: []setting{
 		{Name: "DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE", Default: "`1782`", Required: "no",
 			Integer: &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive integer"},

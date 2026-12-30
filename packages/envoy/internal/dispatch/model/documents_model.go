@@ -2,6 +2,9 @@ package model
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 )
 
 // ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
@@ -329,6 +332,31 @@ type EditOp struct {
 	Block      string          `json:"block,omitempty"`
 	Index      json.RawMessage `json:"index,omitempty"`
 	Type       string          `json:"type,omitempty"`
-	Attributes map[string]any  `json:"attributes,omitempty"`
+	Attributes EditAttributes  `json:"attributes,omitempty"`
 	Into       string          `json:"into,omitempty"`
+}
+
+// EditAttributes are the attributes that an operation gives a block, each as the caller's own JSON.
+// Each decodes to a Go value: a body that holds one that does not, such as the number 1e999, is
+// refused whichever operation carries it, since most operations never read their attributes.
+type EditAttributes map[string]json.RawMessage
+
+// UnmarshalJSONFrom takes the whole body's decoder, since the refusal names a value by its path in
+// that body and UnmarshalJSON is given only the attributes.
+func (attributes *EditAttributes) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
+	at := decoder.StackPointer()
+	raw, err := decoder.ReadValue()
+	if err != nil {
+		return err
+	}
+	options := jsonv2.JoinOptions(decoder.Options(), json.ReportErrorsWithLegacySemantics(false))
+	for _, into := range []any{(*map[string]json.RawMessage)(attributes), new(any)} {
+		if err := jsonv2.Unmarshal(raw, into, options); err != nil {
+			if fault, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+				fault.JSONPointer = at + fault.JSONPointer
+			}
+			return err
+		}
+	}
+	return nil
 }

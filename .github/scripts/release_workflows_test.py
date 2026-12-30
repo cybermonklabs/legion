@@ -339,6 +339,8 @@ case $program in
       push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
       aws-provider-decision) printf 'action=%s\n' "$FIXTURE_ACTION" ;;
       legion-targets) jq -er '.legion[]' "$(dirname "$0")/../go-release-targets.json" ;;
+      infra-targets) jq -er '.["envoy-infra"][]' "$(dirname "$0")/../envoy-infra-targets.json" ;;
+      gather-assets) exec "$REAL_SCRIPTS/release-push.sh" "$@" ;;
       no-credential) ;;
       *) exit 2 ;;
     esac ;;
@@ -357,8 +359,9 @@ case $program in
     mkdir -p agent-secrets-assets; echo agent-secrets > agent-secrets-assets/agent-secrets-amd64.tar.gz ;;
   release-build-envoy-infra.sh)
     event consume envoy-infra "$VERSION" "$1"
-    mkdir -p assets; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
+    mkdir -p assets out; echo "$1" > out/target; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
     echo "cli $1" > "assets/envoy-infra-${1/\//-}.tar.gz" ;;
+  release-smoke-envoy-infra.sh) event consume envoy-infra-smoke "$(<out/target)" "$VERSION" ;;
   check-loadtest-image.sh)
     grep -Fxq -- "$1" "$RUNNER_TEMP/loaded-images"
     root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -582,7 +585,7 @@ class ReleaseFixtures:
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
-            "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
+            "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
             "check-daemon-rollback",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
@@ -1042,7 +1045,7 @@ class WorkflowRun:
                 if not destination.is_absolute():
                     destination = repo / destination
                 for name in found:
-                    base = destination if "name" in options or options.get("merge-multiple") else destination / name
+                    base = destination if "name" in options or options.get("merge-multiple") or len(found) == 1 else destination / name
                     for relative, content in self.plant.get(name, dict)(self.artifacts[name]).items():
                         target = base / relative
                         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1849,7 +1852,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
             ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"),
-            *(("envoy-infra", "66.7.8", target) for target in infra_targets),
+            *(("envoy-infra", "66.7.8", target) for target in infra_targets), ("envoy-infra-smoke", "linux/amd64", "66.7.8"),
         ]))
         self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"]).get("contract_order"), "v1:fixture")
         self.assertEqual(run.ledger("contract-stamp"), [("contract-stamp", "plan_releases")])
