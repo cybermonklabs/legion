@@ -15,6 +15,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Packages reached by `go list -deps ./cmd/...` are release inputs, so `core` keeps small listener rules local to avoid making the rest of the listener's implementation a release dependency.
   `core` imports Envoy's `natslayout` and its verifier so the layout ships at the infrastructure version that applies it.
   The verifier brings in NATS server subject validation for the plugin and command.
+  `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
 
 ## Component contracts
 
@@ -49,6 +50,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   `core`'s generic authorization validation leaves that check to the hub, and the ECS NATS service renders the rules in its deployment.
   A custom static grant passes the hub check when its denies cover what its allow admits.
 
+- One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
+  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes and the entry `envoy-file` that the component adds, because nats-server has other names for some keys and keeps one of two equal ones.
+  A file of another form is refused, so no reader takes a rule for absent that nats-server enforces.
+
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
   The held marker and layout step have their own pod-template annotations and do not change that digest by themselves.
   The writer hold checks effective flow-control protection after apply.
@@ -56,6 +61,12 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
+
+- The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
+  The level that they need comes from the records of `natslevel`: a caller names denies and rules, and never a number.
+  A census reading names the hub that it read, and each check compares that name, so no other hub vouches for the one it judges.
+  Except in a hold that is `held`, `barrier-read` also refuses while an old client is left.
+  A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.

@@ -27,9 +27,42 @@ func causeOf(column string) string {
 	return `(case when ` + column + ` = ` + strconv.FormatInt(LatestEvent, 10) + ` then ` + store.LatestEventID + ` else ` + column + ` end)`
 }
 
+// Write writes nodes and tuples in tx. A requirement or a check it writes is held to the rules of
+// those kinds (queueConversationRules) and the write is judged by the end it leaves
+// (queueConversationEnd). A caller that writes either kind holds the owner lock of the node's
+// issue (store.IssueOwner) for its whole transaction, as the node-operations route and the v1
+// state and settle routes do: the rules read the node without a row lock, so two writers of one
+// node never judge it at once.
 func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		QueueWrite(b, nodes, tuples)
+		return nil
+	})
+}
+
+// WriteFunc is one write of WriteEach: a Write but for the end, which WriteEach judges once.
+type WriteFunc func(nodes []Node, tuples []Tuple) error
+
+// WriteEach runs writes, which writes through write, and judges the end of them all once, as Write
+// judges the end of one: every check they change stands under no requirement it does not serve,
+// and every check of an issue they change serves a requirement that is not gone. A batch passes
+// through states one Write refuses, a requirement gone before the checks that serve it alone, and
+// is refused only for the state it ends in.
+func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) error) error {
+	var changed []conversationChange
+	if err := writes(func(nodes []Node, tuples []Tuple) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			changed = append(changed, queueWrite(b, nodes, tuples)...)
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueConversationEnd(b, changed)
 		return nil
 	})
 }
@@ -59,14 +92,22 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 }
 
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
+	queueConversationEnd(b, queueWrite(b, nodes, tuples))
+}
+
+func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) []conversationChange {
 	if err := checkBaseValues(nodes, tuples, nil); err != nil {
 		queueRefusal(b, err)
-		return
+		return nil
 	}
 	check, err := planPointerCheck(nodes, tuples, true)
 	if err != nil {
 		queueRefusal(b, err)
-		return
+		return nil
+	}
+	conversation, ok := queueConversationRules(b, nodes, tuples)
+	if !ok {
+		return nil
 	}
 	mark := int64(0)
 	if len(nodes) > 0 {
@@ -79,6 +120,8 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark,
 		run: b.Run(), changes: changedByRunMarks(b.Run(), nodes, nil, tuples),
 	})
+	queueConversationShape(b, conversation)
+	return conversation
 }
 
 type Uncaused struct {
@@ -125,6 +168,10 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
+	if err := uncausedConversation(write); err != nil {
+		queueRefusal(b, err)
+		return
+	}
 	if err := checkHeldValues(write.Tuples); err != nil {
 		queueRefusal(b, err)
 		return
@@ -132,6 +179,24 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
 		return write.Tuples[index].Tuple
 	})
+}
+
+func uncausedConversation(write Uncaused) error {
+	for _, node := range write.Nodes {
+		if IsConversationKind(node.Kind) {
+			return conversationOutsideWrite(node.Kind, node.ID, "an uncaused write")
+		}
+	}
+	for _, held := range write.Tuples {
+		if IsConversationKind(held.FromKind) {
+			return conversationOutsideWrite(held.FromKind, held.FromID, "an uncaused write")
+		}
+	}
+	return nil
+}
+
+func conversationOutsideWrite(kind, id, how string) error {
+	return fmt.Errorf("the %s %s is written by Write, whose guard holds the rules of requirements and checks, never by %s", kind, id, how)
 }
 
 func heldTuplesRead(held []UncausedTuple) bool {
@@ -153,6 +218,10 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 
 func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	if err := checkHeldValues(write.Tuples); err != nil {
+		queueRefusal(b, err)
+		return
+	}
+	if err := uncausedConversation(write); err != nil {
 		queueRefusal(b, err)
 		return
 	}
@@ -441,6 +510,13 @@ const (
 			then graph_nodes.state else incoming.state end`
 	writtenAttributes = `case when incoming.restates then graph_nodes.attributes else incoming.attributes end`
 )
+
+func storedState(held, written string, restates bool) string {
+	if restates && held != "" && written != StateGone && held != StateGone {
+		return held
+	}
+	return written
+}
 
 func valueTupleOf(node Node, attribute, value string) Tuple {
 	return Tuple{

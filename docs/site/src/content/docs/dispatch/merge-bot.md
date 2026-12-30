@@ -281,7 +281,8 @@ serving, each read at a head where a check CI proves selected a head logs
 `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the record's
 `listings` and `gets`, counted at each listing of a head's keys and each get of a key that the
 record's reader sends: one listing of the keys of each of the issue's pull requests at the head and
-one get of each key the listings find.
+one get of each key the listings find. What the reader asks again where such a get finds no message
+is not counted.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names
@@ -373,8 +374,10 @@ and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/pack
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
 public API routes.
 
-Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests and on the bot's
-pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
+Legion's `.github/workflows/ci.yaml` reports one required `ci` result on ready pull requests
+and on the bot's pushes to `automation/merge-bot/**`. On a pull request, `prepare-packages`
+can divide the tests among `package-part` jobs. On a staging push, both helpers must be skipped.
+Only `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
 selects the affected targets, and one `main-cache` job builds and tests each part of them.
@@ -382,7 +385,7 @@ selects the affected targets, and one `main-cache` job builds and tests each par
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
-ID and reads attempt 1. It reads `ci-ok` for a split workflow or `ci` for a one-job workflow.
+ID and reads attempt 1. It reads `ci-ok` for the older split workflow and `ci` for Legion's workflow.
 A completed failed run is red even when it published no verdict job. With no matching run after
 **10 database-time minutes** from the send, the reader takes the `start` restart below. Before
 accepting a verdict, it records the run's completion using database time and rereads readiness
@@ -1105,9 +1108,10 @@ retains the collected evidence, including an unsuccessful check.
   from classic branch protection. It verifies the selected workflow by its Git blob hash. The
   workflow must trigger on pull requests and, under every profile but `trigger-removed`, on
   pushes to `automation/merge-bot/**` alone, and
-  `ci` must be its one job, since GitHub lists a skipped job in a run and the bot judges a staging
-  run only when it lists
-  `ci` alone. The current workflow runs `ci` on every staging push and on pull requests that are
+  the bot accepts either `ci` alone or `ci` with precisely the two pull-request helpers.
+  GitHub lists skipped jobs. On a staging push, both helpers must be complete, skipped, without steps
+  and on the same commit as `ci`. A successful run with the helpers needs complete build and test records.
+  The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
   job's name expression only when the job runs. The check refuses a `ci` job that could pass a
   skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a

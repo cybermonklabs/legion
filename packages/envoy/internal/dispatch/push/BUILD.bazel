@@ -35,6 +35,7 @@ go_test(
         "acceptance_optin_test.go",
         "delivery_logging_test.go",
         "encrypt_test.go",
+        "late_holder_test.go",
         "recipient_test.go",
         "sender_test.go",
     ],
@@ -44,6 +45,7 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -62,6 +64,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

@@ -169,7 +169,9 @@ Below 640 px, the chips leave the bar, **Filter** shows their count on its icon,
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
 Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
 Opening the plain Inbox address restores that view, and the drawer uses the same choices.
-A shared Inbox address opens the view in the link and keeps your saved choices for your next visit.
+Opening a shared Inbox address shows the view in the link and saves nothing.
+A field filter, sort or grouping that you change there is saved as it then stands, and your other saved choices stay.
+**Clear filters** clears your saved field filters too, and keeps your saved sort and grouping.
 When your filters leave nothing to show, the list says `Nothing matches these filters`, with its own **Clear filters** button under that line at every width.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
@@ -690,9 +692,11 @@ It also holds **Reaches N**: every agent session that receives this ask's answer
   you confirm. The session moves to the front of this group and reads **Unsubscribe requested** in
   place of the button until its program reports that it ended the subscription, or until Envoy no
   longer knows the session. Until the report the answer and replies can still reach it. A session
-  that also follows the ask is listed under **Followers** alone, without this mark. [The issue's
-  header](/legion/dispatch/issues-and-projects/#the-header) says what to do when a request stays. A
-  session subscribed through a wider topic shows that topic and has no control.
+  that also follows a wider topic, such as every issue of the project, still gets them after the
+  report. A session that also follows the ask is listed under **Followers** alone, without this
+  mark. [The issue's header](/legion/dispatch/issues-and-projects/#the-header) says what to do when
+  a request stays. A session subscribed only through a wider topic shows that topic and has no
+  control.
 
 Each row shows the session as Dispatch shows every agent: its name, which opens its live view, and
 its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). A session that reads

@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/results/{id}/supersession", Caller: callerRule{Kind: CallerResultSupersession}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/results/{id}/supersession", Caller: core.CallerRule{Kind: core.CallerResultSupersession}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Explain why the result {id} replaces the earlier result named in supersedes. Use at least three words and " +
 			"twelve letters or digits in reason. Give both measurement contexts with the branch recorded with each result " +
 			"and each environment. The measurements must be unretracted and match in check, check words, subject, program, " +
@@ -25,13 +26,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"Both results stay readable. For branch code checks the link makes the earlier result stop counting at that branch " +
 			"while the later result still counts. Recording the explanation appends result.superseded so Legion can refresh " +
 			"a waiting close check. An identical request by the same reviewer returns the existing explanation.",
-		Handler: s.putResultSupersessionV2, Resource: "supersession", Kind: kindSingleton,
-		Body:  requestBody{Kind: bodyJSON, Type: checkResultSupersessionInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.CheckResultSupersession{}},
-		Scope: scopeProject, ProjectOf: projectPathResult,
-		IDs: &idRoute{Reason: "a check result id"},
+		Handler: (&server{Server: s}).putResultSupersessionV2, Resource: "supersession", Kind: core.KindSingletonForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultSupersessionInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.CheckResultSupersession{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathResultForAPI,
+		IDs: &core.IdRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, resultMissingRefusal,
+			core.UndeclaredKeyRefusal, resultMissingRefusal,
 			{Condition: apicode.ResultSupersessionInvalid, Code: apicode.ResultSupersessionInput},
 			{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable},
 			{Condition: apicode.ResultSupersessionReviewer, Code: apicode.ResultSupersessionForbidden},

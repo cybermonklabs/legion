@@ -74,6 +74,7 @@ go_test(
     ])},  # keep
     deps = [
         "//packages/envoy/infra/barrierread",
+        "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
