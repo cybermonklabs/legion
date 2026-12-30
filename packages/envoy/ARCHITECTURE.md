@@ -27,8 +27,42 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
-- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict and review-fix facts that only git answers, and approval facts from GitHub's reviews.
+- `event-jobs git-facts`, in the same binary, also runs apart from the servers.
+  It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
   After a repository's first run, it reads pull request facts from the event store alone.
+
+- `event-jobs merge-proofs-job` alone writes `events.git_merge_proofs`.
+  It compares first-parent commits of each bound default branch through the tip of its last successful `git-facts` run.
+  Start from the recorded branch tip immediately before the repository's earliest active registry start.
+  Use `walk_from_exclusive` for one repository or `walk_from_exclusive_by_repository_id` for a selection with several repository IDs.
+  Before confirming or resending saved rows, the writer refuses an anchor that skips a known merge in the registered period or skips a merge whose time is unknown.
+  For each first-parent comparison, the journal walk confirms one proof row and then advances, or stops at that comparison.
+  A disk-full failure stops the run before the comparison advances the journal.
+  See `TestMergeProofsJobWritesInFrontierOrder` and `TestMergeProofsJobDiskFullKeepsPendingMerge` in [writer tests](cmd/event-jobs/mergeproofsjob_test.go).
+  The numeric GitHub repository ID identifies the clone and the journal across project registrations.
+  The scoped registration and credential must authorize the current project, repository and default ref.
+  See `TestMergeProofsJobKeepsRepositoryStateAcrossProjects` in the [remapping test](cmd/event-jobs/mergeproofsjob_remap_test.go).
+  If a rename leaves proof rows under the previous name for that ID, the writer stops until the stored name and binding agree.
+  See `TestMergeProofsJobRefusesRenamedRepositoryWithExistingProofRows` in [writer precondition tests](cmd/event-jobs/mergeproofsjob_precondition_test.go).
+  The writer pairs renames before selecting changes with a `.lean` or `.v` path on either side, reads Lean declarations after elaboration in the pinned environment, and records Rocq sides as unread.
+  A missing side or an unread count is null.
+  A readable side retains its count and declarations when the other side is unread.
+  The row's evidence is `declarations_complete`, `declarations_incomplete` or `no_lean_or_rocq_file`.
+  An incomplete comparison can have an empty file array when Git cannot read the diff.
+  Attribution matches merged closes by repository ID and merge commit.
+  Only `matched` attribution carries a pull request number.
+  ClickHouse selects the newest `run_at` for each merge.
+  The writer assigns a strictly later version to changed proof content or attribution.
+  Keep retry attempts on the work volume.
+  Reconcile saved writes through sequential ClickHouse `FINAL` reads and use the same commit token for a byte-identical replay.
+  The [live writer test](cmd/event-jobs/mergeproofsjob_live_test.go) counts physical rows before compaction to verify byte-identical replay.
+  If the visible row at a pending version has different content, the writer stops.
+  The publisher withholds an affected comparison when it detects a tie.
+  Storage can collapse a tie before either check sees it, so the writer prevents ties between different payloads.
+  See `TestMergeProofsRunAtStrictlyGreater`, `TestMergeProofsJobReplaysSavedPayloadAfterUncertainInsert` and `TestMergeProofsJobHoldsOnCompetingPendingVersion` in the writer tests.
+  Resolve pending comparisons under their original pins.
+  When a result from earlier pins is already visible, the writer records completion and schedules a fresh comparison.
+  An attribution-only write can replay unchanged across a pin change.
 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
   It also writes one for each other request that the hub answers with "stream not found", with the store and who asked for it, since a server that asks once for a store that nobody made says nothing more; a `STREAM.MSG.GET` and an answer with no subject give none.
@@ -337,6 +371,11 @@ The three share one module, which pins their dependency versions, and one image;
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
   `/api/v1` does not hold the access rule.
 
+- A document's newest version is stored whole and each older one as a delta against a later version, with a whole text at most 15 steps from any version, so nothing writes another text into a stored version.
+  A save stores its version whole, and the version pass of the `worker` role turns older ones into deltas later.
+  A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
+  That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
+
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
   Otherwise it is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
@@ -632,7 +671,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
-  Each claim carries a holder epoch that a change of holder raises, as the raise after a restore does, and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
+  A claim carries a holder epoch that a change of holder raises, as the raise after a restore does, and that never goes down or repeats for its role; one that a build without the epoch granted has none until its holder renews it.
+  Envoy carries the epoch so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
+  A registration compares no epoch where it ends a session's claim of a role that its token may not hold: that is the token's rule, and no effect of a holder.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
 - A role claim closes publication admission at the bus update boundary before returning from its bounded write.
@@ -785,7 +826,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The dead letter of a role message that Envoy kept is built only by `internal/rolenotice`, for the listener and for a role service.
   The package imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
-  Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit with its origin header, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
+  Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
   No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.
   Before the listener sends a session's dead letter or a pending hand-over notice, it reads the stream's subjects, because a publish on a lane that no stream stores is lost with no error.
@@ -960,6 +1001,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Compact issue-tree cursors (`SourceArtifact` and `BranchDigest` in `internal/dispatch/api/issue_tree_branch.go`) follow a reader-first rollout: a release that reads compact checkpoints deploys to every serving process before a later release mints them, so a token handed across two builds during a roll neither replays from an empty order key nor fails branch verification.
   A cursor binds no membership snapshot across builds: a continuation served by a preceding build uses its listing and can omit ordinary documents newly included by a later build.
   Each build preserves its own complete membership, ordering and same-build continuation.
+- Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
+  That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
+  `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
 
 ## Session access
 
@@ -998,7 +1042,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.
   The end of every login, a service's too, is the hub's time plus the span that the auth service counts, never a time of the auth service's own clock, since the hub's clock ends the login.
 
-- The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
+- A session on `native` has one list of projects at a time (`internal/cipher/sessionlist`), since its mail is copied by that list: with two at once, one program would get mail that it may not see.
+  The hub's login alone stores the list, in the statement that also decides between two first logins; a token request compares and tells.
+
+- The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
 
@@ -1054,7 +1101,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs`, `envoy-audit-reader` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- `docker/Dockerfile` builds the Envoy image with the servers, `agent-secrets`, `envoy-probe`, `event-jobs`, `envoy-audit-reader` and the web app.
+  The conflict worker, webhook intake receiver and proof collector have separate images.
+  `.github/workflows/release-envoy-listener.yaml` publishes the Envoy image and those three images from main.
+  For `event-jobs merge-proofs-source-check`, confirm separately that the excluded repository exists and is private before treating a GitHub refusal as evidence of credential scope.
 
 - Dispatch's server has two builds.
   The production build passes no Go tag and refuses each setting of the end-to-end tests by name.
