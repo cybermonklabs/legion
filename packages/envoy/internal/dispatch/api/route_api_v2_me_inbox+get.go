@@ -54,6 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},
 			{Condition: apicode.AsOfUnreadable, Code: apicode.InvalidAsOf},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })
 

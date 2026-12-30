@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -35,7 +37,10 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: markUpdatesV2{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope:    scopeSession,
-		Refusals: markWriteRefusals(),
+		Scope: scopeSession,
+		Refusals: append(markWriteRefusals(),
+			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},
+			apicode.Refusal{Condition: apicode.MarkMembersInvalid, Code: apicode.InvalidJSON}),
+		RefusalForm: RefusalProblem,
 	}
 })

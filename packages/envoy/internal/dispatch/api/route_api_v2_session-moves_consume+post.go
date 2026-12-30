@@ -27,5 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 			sessionMoveOwnerRefusal, sessionMoveStaleRefusal,
 			{Condition: apicode.SessionMoveSessionMismatch, Code: apicode.NotAuthor},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -626,14 +625,8 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 		for _, path := range []string{"/v1/interests/", "/v1/sessions"} {
 			refuse(path, refilling)
 			response, refillingLines := read(route)
-			if !strings.HasPrefix(route, "/api/v2/") {
-				requireEnvoyRefilling(t, response, "7")
-			} else if code, text := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "ENVOY_REFILLING" ||
-				text != "The agent list is refilling. Try again in a moment." ||
-				response.Header().Get("Content-Type") != apirefusal.ProblemContentType || response.Header().Get("Retry-After") != "7" {
-				t.Fatalf("GET %s with %s refilling: %d %v %s, want 503 ENVOY_REFILLING as a problem with Retry-After 7",
-					route, path, response.Code, response.Header(), response.Body.String())
-			}
+			pattern := strings.ReplaceAll(strings.ReplaceAll(route, key, "{key}"), document.ID, "{id}")
+			requireEnvoyRefilling(t, pattern, response, "7")
 
 			refuse(path, plain)
 			response, plainLines := read(route)

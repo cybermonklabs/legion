@@ -276,8 +276,11 @@ func withUndeclaredMember(t *testing.T, body any) any {
 	return members
 }
 
-func declaredQueryKeys(query any) []string {
-	keys := []string{"session"}
+func declaredQueryKeys(query any, noSession bool) []string {
+	keys := []string{}
+	if !noSession {
+		keys = append(keys, "session")
+	}
 	var collect func(typ reflect.Type)
 	collect = func(typ reflect.Type) {
 		for index := range typ.NumField() {

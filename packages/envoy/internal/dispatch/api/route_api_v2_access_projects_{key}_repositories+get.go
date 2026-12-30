@@ -29,7 +29,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"answer 500 INTERNAL_ERROR, never a shorter list. This list grants no other route.",
 		Handler:  s.getProjectRepositories,
 		Resource: "repositories", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: projectRepositories{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectRepositoryReaderRefusal, projectMissingRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: projectRepositories{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectRepositoryReaderRefusal, projectMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

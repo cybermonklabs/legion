@@ -26,7 +26,9 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrInstallationSuspended):
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
 	case err != nil:
-		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read the GitHub App's installation on %s/%s: %s", owner, name, gitHubReason(err)))
+		s.log().WarnContext(r.Context(), "dispatch: GitHub could not be read for the App's installation on a repository",
+			append([]any{"repository", owner + "/" + name}, refusalConversionFields(r, err, apicode.GitHubUnreadable.Name(), apicode.GitHubUnreadable.Status())...)...)
+		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("GitHub could not be read for the GitHub App installation on %s/%s", owner, name))
 	default:
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
 	}

@@ -27,7 +27,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}},
 		Scope: scopeSession, SessionPath: "session_id",
-		Replay:   replayRecovered(s, s.replayAgentMessage),
-		Refusals: messageWriteRefusals(recoveryUnreadableRefusal),
+		Replay:      replayRecovered(s, s.replayAgentMessage),
+		Refusals:    messageWriteRefusals(recoveryUnreadableRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

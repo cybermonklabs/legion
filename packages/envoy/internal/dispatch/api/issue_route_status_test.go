@@ -402,8 +402,8 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 	roster.down.Store(false)
 	roster.refilling.Store(true)
 	for _, filter := range []string{"no_holder", "live"} {
-		refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
-		requireEnvoyRefilling(t, refused, "7")
+		target := "/api/v1/issues?project=TEST&route_status=" + filter
+		requireEnvoyRefilling(t, target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), "7")
 	}
 	if got := list("unknown"); len(got.keys) != 3 || got.reasons["refilling"] != 3 {
 		t.Fatalf("route_status=unknown while the listener refills returned %v, want the three open routed issues, each refilling", got)
@@ -737,7 +737,7 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 
 	requireReach(t, handler, key, "unknown", "", "refilling")
 	requireReach(t, other, key, "unknown", "", "refilling")
-	requireEnvoyRefilling(t, dispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
+	requireEnvoyRefilling(t, "/api/v1/agents", dispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
 }
 
 // A listener answer is stored only over an older one, by when its call was sent: a fetch that was

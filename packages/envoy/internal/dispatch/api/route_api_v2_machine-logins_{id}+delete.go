@@ -30,9 +30,10 @@ var _ = declareRow(func(s *server) routeRow {
 			brokerRelayText + ".",
 		Handler:  s.revokeMachineLoginV2,
 		Resource: "machine-logins", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeMachineLoginCall)},
-		Scope:    scopeDeployment,
-		IDs:      &idRoute{Reason: "a machine login id"},
-		Refusals: brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
+		Shape:       routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeMachineLoginCall)},
+		Scope:       scopeDeployment,
+		IDs:         &idRoute{Reason: "a machine login id"},
+		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
+		RefusalForm: RefusalProblem,
 	}
 })

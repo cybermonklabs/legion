@@ -23,7 +23,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"are 403 BROWSER_SIGN_IN_REQUIRED: sign in again to link.",
 		Handler:  s.getGitHubAccount,
 		Resource: "github-account", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

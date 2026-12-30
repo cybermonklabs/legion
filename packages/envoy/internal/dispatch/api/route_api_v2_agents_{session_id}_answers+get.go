@@ -2,7 +2,11 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
+
+var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnswersWindowInvalid, Code: apicode.InvalidQuery}
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -39,6 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals: listRefusals(sessionIDMalformedRefusal, actingSessionMismatchRefusal),
+		Refusals:    listRefusals(sessionIDMalformedRefusal, actingSessionMismatchRefusal, sessionAnswersWindowRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

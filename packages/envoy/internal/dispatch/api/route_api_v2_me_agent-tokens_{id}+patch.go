@@ -23,10 +23,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
 		Handler:  s.updateAgentTokenV2,
 		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
-		Body:     requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
-		Scope:    scopeSession,
-		IDs:      v2TokenIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal},
+		Body:  requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
+		Shape: routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
+		Scope: scopeSession,
+		IDs:   v2TokenIDs(),
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal,
+			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
+		},
+		RefusalForm: RefusalProblem,
 	}
 })

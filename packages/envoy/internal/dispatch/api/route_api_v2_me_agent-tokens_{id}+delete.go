@@ -16,9 +16,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"id that is no token of the caller's, another person's among them.",
 		Handler:  s.revokeAgentTokenV2,
 		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusNoContent},
-		Scope:    scopeSession,
-		IDs:      v2TokenIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal},
+		Shape:       routeShape{Status: http.StatusNoContent},
+		Scope:       scopeSession,
+		IDs:         v2TokenIDs(),
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

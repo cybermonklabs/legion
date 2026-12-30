@@ -370,6 +370,11 @@ func threadPageDescription(entries, filters string) string {
 }
 
 func (s *server) routes() []apiRoute {
+	routes, _ := s.routesWithBrokerReplays()
+	return routes
+}
+
+func (s *server) routesWithBrokerReplays() ([]apiRoute, map[string]bool) {
 	declared := s.registries().sortedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
@@ -427,7 +432,7 @@ func (s *server) routes() []apiRoute {
 	if faults := applyRefusalForms(routes, s.registries()); len(faults) > 0 {
 		panic("api: the route table's refusal forms are invalid: " + strings.Join(faults, "; "))
 	}
-	return routes
+	return routes, s.mountBrokerReplays(routes)
 }
 
 func applyRefusalForms(routes []apiRoute, registries routeRegistries) []string {

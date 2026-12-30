@@ -31,8 +31,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"nothing waiting.",
 		Handler:  s.listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: kindCollection, Key: "{id}",
-		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.PendingEntry]{}, Refusals: brokerRefusalAnswers(brokerPendingCall)},
-		Refusals: listRefusals(brokerRefusals(nil, brokerPendingCall)...),
+		Query:       brokerListV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.PendingEntry]{}, Refusals: brokerRefusalAnswers(brokerPendingCall)},
+		Refusals:    listRefusals(brokerRefusals(nil, brokerPendingCall)...),
+		RefusalForm: RefusalProblem,
 	}
 })

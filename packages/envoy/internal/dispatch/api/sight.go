@@ -504,7 +504,7 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
 		if ended := socketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
-			return r, model.Viewer{}, false, socketCheckRefusal(ended)
+			return r, model.Viewer{}, false, s.socketCheckRefusal(r, ended)
 		}
 		return r, model.Viewer{}, false, err
 	}

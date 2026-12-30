@@ -21,5 +21,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal,
 			{Condition: apicode.PushSubscriptionMissing, Code: apicode.PushSubscriptionNotFound},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

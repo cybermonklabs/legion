@@ -53,7 +53,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
 		Handler:  s.getMeV2,
 		Resource: "me", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: meV2{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

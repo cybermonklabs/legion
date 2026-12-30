@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -27,9 +28,10 @@ var _ = declareRow(func(s *server) routeRow {
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, knownSessionIDMax),
 		Handler:  s.listKnownSessionsV2,
 		Resource: "known-sessions", Kind: kindCollection,
-		Query:    knownSessionsV2Query{},
-		List:     listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[knownSession]{}},
-		Refusals: listRefusals(),
+		Query:       knownSessionsV2Query{},
+		List:        listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[knownSession]{}},
+		Refusals:    listRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
+		RefusalForm: RefusalProblem,
 	}
 })

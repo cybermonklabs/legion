@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"is not held to exist.",
 		Handler:  s.getMarkV2,
 		Resource: "marks", Kind: kindItem, Key: "{kind}/{id}",
-		Shape:    routeShape{Status: http.StatusOK, Response: markV2{}},
-		IDs:      v2MarkIDs(),
-		Refusals: markTargetRefusals(),
+		Shape:       routeShape{Status: http.StatusOK, Response: markV2{}},
+		IDs:         v2MarkIDs(),
+		Refusals:    markTargetRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

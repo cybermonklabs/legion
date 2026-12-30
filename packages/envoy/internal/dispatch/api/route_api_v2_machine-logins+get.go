@@ -24,8 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"scope. " + brokerPageText + ". " + brokerRelayText + ".",
 		Handler:  s.listMachineLoginsV2,
 		Resource: "machine-logins", Kind: kindCollection, Key: "{id}",
-		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.LauncherCredentialResp]{}, Refusals: brokerRefusalAnswers(brokerMachineLoginsCall)},
-		Refusals: listRefusals(brokerRefusals(nil, brokerMachineLoginsCall)...),
+		Query:       brokerListV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.LauncherCredentialResp]{}, Refusals: brokerRefusalAnswers(brokerMachineLoginsCall)},
+		Refusals:    listRefusals(brokerRefusals(nil, brokerMachineLoginsCall)...),
+		RefusalForm: RefusalProblem,
 	}
 })

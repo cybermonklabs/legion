@@ -287,7 +287,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	listenerURL := tourDeliveryListener(t, fakeURL, &tourMoveRegistrations{})
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := callerWritesGitHub(t, github)
 	secrets := newTourSecretsBroker(t)

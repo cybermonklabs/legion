@@ -24,5 +24,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: forwardMergesResponse{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, repositoryPathInvalidRefusal,
 			{Condition: apicode.ForwardMergeQueryInvalid, Code: apicode.InvalidQuery}},
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -30,5 +30,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.PushDeviceLabelTooLong, Code: apicode.InvalidBody},
 			{Condition: apicode.PushBodyInput, Code: apicode.InvalidBody},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -734,7 +734,7 @@ func undeclaredTraversal(route apiRoute) string {
 
 func declaredQueryOf(route apiRoute) []string {
 	if route.decoded() {
-		return declaredQueryKeys(route.Query)
+		return declaredQueryKeys(route.Query, false)
 	}
 	return queryTagsOf(route.shape().Params)
 }

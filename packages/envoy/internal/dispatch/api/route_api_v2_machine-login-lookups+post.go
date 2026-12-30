@@ -23,5 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 		CreatesCredential: true,
 		Scope:             scopeDeployment,
 		Refusals:          brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerLookupCall),
+		RefusalForm:       RefusalProblem,
 	}
 })

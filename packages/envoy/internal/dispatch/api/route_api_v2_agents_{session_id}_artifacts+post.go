@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -25,7 +27,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeSession, SessionPath: "session_id",
-		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
-		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal),
+		Replay: replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
+		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal,
+			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8}),
+		RefusalForm: RefusalProblem,
 	}
 })

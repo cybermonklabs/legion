@@ -30,5 +30,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.SessionMoveRegistrationUnsupported, Code: apicode.NotAuthor},
 			{Condition: apicode.SessionMoveRegistrationUnavailable, Code: apicode.EnvoyUnavailable},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

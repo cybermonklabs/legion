@@ -25,6 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: listRefusals(envoyListenerRefusals(
 			apicode.Refusal{Condition: apicode.PodViewNotConfigured, Code: apicode.PodViewUnavailable},
 			apicode.Refusal{Condition: apicode.PodSeriesUnreadable, Code: apicode.PodViewUnavailable},
+			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
 		)...),
+		RefusalForm: RefusalProblem,
 	}
 })

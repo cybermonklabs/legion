@@ -19,9 +19,10 @@ var _ = declareRow(func(s *server) routeRow {
 			brokerRelayText + ".",
 		Handler:  s.revokeSignInV2,
 		Resource: "signins", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: brokerRefusalAnswers(brokerRevokeSignInCall)},
-		Scope:    scopeDeployment,
-		IDs:      &idRoute{Reason: "a sign-in id at the secrets broker"},
-		Refusals: brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeSignInCall),
+		Shape:       routeShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: brokerRefusalAnswers(brokerRevokeSignInCall)},
+		Scope:       scopeDeployment,
+		IDs:         &idRoute{Reason: "a sign-in id at the secrets broker"},
+		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeSignInCall),
+		RefusalForm: RefusalProblem,
 	}
 })

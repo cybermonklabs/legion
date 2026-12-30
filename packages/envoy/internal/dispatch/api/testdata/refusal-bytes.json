@@ -99,6 +99,16 @@
     },
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again\"}\n"
   },
+  "v1/broker-code-shape": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n"
+  },
   "v1/broker-declared": {
     "status": 403,
     "content_type": "application/json",
@@ -107,7 +117,17 @@
         "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"decide on the broker's page\",\"approve_url\":\"https://secrets.example.test/approve/rec1\",\"answer_id\":\"answer-fixed-1\"}\n"
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"approve_url\":\"https://secrets.example.test/approve/rec1\",\"answer_id\":\"answer-fixed-1\"}\n"
+  },
+  "v1/broker-gateway-html": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/me/signins\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n"
   },
   "v1/broker-route-browser-sign-in": {
     "status": 403,
@@ -180,7 +200,7 @@
         "\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"a code a newer broker answers\",\"answer_id\":\"answer-fixed-2\"}\n"
+    "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n"
   },
   "v1/claim-contended": {
     "status": 409,
@@ -302,6 +322,16 @@
     },
     "body": "{\"code\":\"FOREIGN_CHILD_OPEN\",\"error\":\"ACME-3 has an open child of another project: SIDE-1 (SIDE, triage); it is accepted only once each is done or in icebox, and closed only once each is done\",\"issues\":[{\"key\":\"SIDE-1\",\"project\":\"SIDE\",\"status\":\"triage\"}]}\n"
   },
+  "v1/github-app-installation-unreadable": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/repositories/acme/widgets/app-installation\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for the GitHub App installation on acme/widgets\"}\n"
+  },
   "v1/id-prefix-candidates": {
     "status": 409,
     "content_type": "application/json",
@@ -343,7 +373,7 @@
         "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"decide on the broker's page\",\"approve_url\":\"https://secrets.example.test/approve/rec1\",\"answer_id\":\"answer-fixed-1\"}\n"
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"approve_url\":\"https://secrets.example.test/approve/rec1\",\"answer_id\":\"answer-fixed-1\"}\n"
   },
   "v1/kept-own-broker-route-refusal-replayed": {
     "status": 400,
@@ -599,9 +629,9 @@
   },
   "v2/agent-no-answer": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"no session is listening for the stop request\",\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
   },
   "v2/artifact-deleted": {
     "status": 410,
@@ -611,15 +641,15 @@
   },
   "v2/broker-declared": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"decide on the broker's page\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#decide_on_broker_page\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n"
   },
   "v2/broker-undeclared": {
     "status": 502,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING: a code a newer broker answers\",\"answer_id\":\"answer-fixed-2\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_secrets_refusal_undeclared\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n"
   },
   "v2/claim-contended": {
     "status": 409,
@@ -656,6 +686,12 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
+  },
+  "v2/github-app-installation-unreadable": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#github_unreadable\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"GitHub could not be read for the GitHub App installation on acme/widgets\",\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for the GitHub App installation on acme/widgets\"}\n"
   },
   "v2/infra979/as-of-not-served": {
     "status": 400,
@@ -779,9 +815,9 @@
   },
   "v2/mark-stale": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[\"kept\"],\"seq\":5}}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_stale\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"user state was updated by another write\",\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[\"kept\"],\"seq\":5}}\n"
   },
   "v2/plain": {
     "status": 404,

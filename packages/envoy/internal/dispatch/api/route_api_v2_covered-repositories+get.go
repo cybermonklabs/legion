@@ -25,8 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"(401 NO_IDENTITY for none).",
 		Handler:  s.listCoveredRepositories,
 		Resource: "covered-repositories", Kind: kindCollection,
-		Query:    coveredRepositoriesQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[coveredRepository]{}},
-		Refusals: listRefusals(serviceCallerRefusal),
+		Query:       coveredRepositoriesQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[coveredRepository]{}},
+		Refusals:    listRefusals(serviceCallerRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

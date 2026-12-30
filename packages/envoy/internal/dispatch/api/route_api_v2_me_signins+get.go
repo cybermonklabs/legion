@@ -18,8 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"session. Needs the person scope. " + brokerPageText + ". " + brokerRelayText + ".",
 		Handler:  s.listSignInsV2,
 		Resource: "signins", Kind: kindCollection, Key: "{id}",
-		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.PersonSignInResp]{}, Refusals: brokerRefusalAnswers(brokerSignInsCall)},
-		Refusals: listRefusals(brokerRefusals(nil, brokerSignInsCall)...),
+		Query:       brokerListV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.PersonSignInResp]{}, Refusals: brokerRefusalAnswers(brokerSignInsCall)},
+		Refusals:    listRefusals(brokerRefusals(nil, brokerSignInsCall)...),
+		RefusalForm: RefusalProblem,
 	}
 })

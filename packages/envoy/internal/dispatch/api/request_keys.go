@@ -838,6 +838,14 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 	return filePickerUpload{artifactID: values[0], version: version}
 }
 
+const storedOwnRefusal = storedSuccessorValue + "own refusal"
+
+func takeOwnRefusal(headers http.Header) bool {
+	_, marked := headers[storedOwnRefusal]
+	delete(headers, storedOwnRefusal)
+	return marked
+}
+
 const storedProblemRepresentation = storedSuccessorValue + "problem representation"
 
 func takeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresentation, error) {
@@ -864,6 +872,7 @@ type heldRequestKey struct {
 	filePickerUpload filePickerUpload
 	recipients       *model.WriteRecipients
 	response         []byte
+	ownRefusal       bool
 	problem          *apirefusal.ProblemRepresentation
 	kept             bool
 	recovery         json.RawMessage
@@ -1092,6 +1101,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 			return held, false, fmt.Errorf("read a kept problem: %w", err)
 		}
 	}
+	held.ownRefusal = takeOwnRefusal(held.headers)
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
@@ -1289,6 +1299,10 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 		s.refuseKeyed(w, r, route, err, nil)
 		return
 	}
+	if route.replay != nil && held.recovery == nil && held.kept && !held.succeeded() && !ended {
+		route.replay(w, r, held, nil)
+		return
+	}
 	s.replayStoredAnswer(w, r, route, held, ended)
 }
 
@@ -1304,22 +1318,32 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			return
 		}
 		headers := held.headers
-		if projected && headers.Get("Content-Length") != "" {
-			headers = headers.Clone()
-			headers.Del("Content-Length")
-		}
 		body = s.refreshWriteRecipients(r.Context(), body)
-		var problem bool
-		if body, problem, err = replayedAnswer(requestRefusalForm(r), *held.status, body, held.problem); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		form := requestRefusalForm(r)
+		replayed := body
+		if held.problem != nil {
+			if !held.ownRefusal {
+				replayed = replayedBody(form.Names(), *held.status, replayed)
+			}
+			replayed, err = held.problem.Restore(*held.status, replayed)
+			if err != nil {
+				s.writeHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
+				return
+			}
+			form = apirefusal.V2Problem
+		} else if !held.ownRefusal {
+			replayed = replayedBody(form, *held.status, replayed)
 		}
-		if problem {
+		rewritten := !bytes.Equal(replayed, body)
+		if projected || rewritten {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
-			headers.Set("Content-Type", apirefusal.ProblemContentType)
+			if rewritten {
+				headers.Set("Content-Type", form.ContentType())
+			}
 		}
-		if problem || !held.atSuccessStatus() {
+		body = replayed
+		if !held.succeeded() {
 			apirefusal.NoteBodyCode(w, body)
 		}
 		recipients := held.recipients
@@ -1515,6 +1539,9 @@ func (s *server) settleRequestKey(
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
+		if route, mounted := mountedRoute(r.Context()); status/100 != 2 && mounted && s.keepsOwnRefusals(*route) {
+			headers[storedOwnRefusal] = []string{}
+		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
 		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, answered_before_read_check = $8
@@ -1639,6 +1666,10 @@ func replayRecovered[T recoveryPoint](
 	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) keyedReplay {
 	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if held.recovery == nil {
+			s.replayStoredAnswer(w, r, keyedRoute{}, held, false)
+			return
+		}
 		var point T
 		if err := json.Unmarshal(held.recovery, &point); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))

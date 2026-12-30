@@ -34,8 +34,9 @@ var _ = declareRow(func(s *server) routeRow {
 			brokerRelayText + ".",
 		Handler:  s.listCredentialGrantsV2,
 		Resource: "credential-grants", Kind: kindCollection, Key: "{id}",
-		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.ApproverGrantResp]{}, Refusals: brokerRefusalAnswers(brokerGrantsCall)},
-		Refusals: listRefusals(brokerRefusals(nil, brokerGrantsCall)...),
+		Query:       brokerListV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.ApproverGrantResp]{}, Refusals: brokerRefusalAnswers(brokerGrantsCall)},
+		Refusals:    listRefusals(brokerRefusals(nil, brokerGrantsCall)...),
+		RefusalForm: RefusalProblem,
 	}
 })

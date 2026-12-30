@@ -14,8 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"no other person's. It needs the person scope.",
 		Handler:  s.listMyDefinitions,
 		Resource: "definitions", Kind: kindCollection,
-		Query:    myDefinitionsQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[definitionRead]{}},
-		Refusals: listRefusals(actingSessionMismatchRefusal),
+		Query:       myDefinitionsQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[definitionRead]{}},
+		Refusals:    listRefusals(actingSessionMismatchRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

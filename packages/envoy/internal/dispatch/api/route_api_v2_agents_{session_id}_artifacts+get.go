@@ -27,5 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{agentArtifactListAuthority},
 		Refusals: listRefusals(sessionIDMalformedRefusal, actingSessionMismatchRefusal,
 			apicode.Refusal{Condition: apicode.AgentArtifactListWithoutPersonScope, Code: apicode.OAuthScopeRequired}),
+		RefusalForm: RefusalProblem,
 	}
 })

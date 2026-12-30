@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -266,7 +267,8 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	result.bindings, result.bindingErr = s.deps.PodView.Bindings(ctx)
 	if result.bindingErr != nil {
 		if !errors.Is(result.bindingErr, podview.ErrNoLocations) {
-			s.log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings", "error", result.bindingErr)
+			s.log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings",
+				append([]any{"operation", routeName(ctx)}, apirefusal.LogFields(result.bindingErr)...)...)
 		}
 		return result, nil
 	}

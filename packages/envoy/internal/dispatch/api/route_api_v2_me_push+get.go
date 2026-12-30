@@ -9,7 +9,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Read the public key for this deployment's push notifications, as a base64url uncompressed P-256 point, or null when push is off.",
 		Handler:     s.getPush,
 		Resource:    "push", Kind: kindSingleton,
-		Shape: routeShape{Status: http.StatusOK, Response: pushPublicKeyAnswer{}},
-		Read:  readNoHistory,
+		Shape:       routeShape{Status: http.StatusOK, Response: pushPublicKeyAnswer{}},
+		Read:        readNoHistory,
+		RefusalForm: RefusalProblem,
 	}
 })

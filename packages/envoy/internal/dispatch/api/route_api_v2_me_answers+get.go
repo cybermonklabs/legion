@@ -17,9 +17,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  s.listMyAnswersV2,
 		Resource: "answers", Kind: kindCollection,
-		Query:    myAnswersV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.MyAnswerItem]{}},
-		List:     listBounds{Default: myAnswersDefaultLimit, Max: myAnswersMaxLimit},
-		Refusals: listRefusals(),
+		Query:       myAnswersV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.MyAnswerItem]{}},
+		List:        listBounds{Default: myAnswersDefaultLimit, Max: myAnswersMaxLimit},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

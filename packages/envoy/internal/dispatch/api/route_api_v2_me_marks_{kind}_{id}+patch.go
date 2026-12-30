@@ -22,8 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: markV2{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope:    scopeSession,
-		IDs:      v2MarkIDs(),
-		Refusals: markWriteRefusals(),
+		Scope:       scopeSession,
+		IDs:         v2MarkIDs(),
+		Refusals:    markWriteRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

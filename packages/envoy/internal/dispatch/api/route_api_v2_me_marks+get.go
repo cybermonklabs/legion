@@ -18,8 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"limit, offset}.",
 		Handler:  s.listMarksV2,
 		Resource: "marks", Kind: kindCollection, Key: "{kind}/{id}",
-		Query:    markListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[markV2]{}},
-		Refusals: listRefusals(),
+		Query:       markListV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[markV2]{}},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

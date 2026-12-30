@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  s.listAgentTokensV2,
 		Resource: "agent-tokens", Kind: kindCollection, Key: "{id}",
-		Query:    agentTokensV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.AgentToken]{}},
-		Refusals: listRefusals(),
+		Query:       agentTokensV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[model.AgentToken]{}},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

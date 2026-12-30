@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: model.PersonAnswer{},
 			NoETag: "Its as_of is the database's now() of the read's own statement (access.PersonAnswer)."},
 		Resource: "person", Kind: kindSingleton,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, accessAccountRefusal, accessPersonMissingRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, accessAccountRefusal, accessPersonMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

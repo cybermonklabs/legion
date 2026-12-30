@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -277,21 +280,115 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 
 func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
 	t.Parallel()
-	const marker = "UPSTREAM_PRIVATE_POD_MARKER"
-	upstream := agentPodTestServer(t, `{"status":"error","error":"`+marker+`"}`)
+	canary := plantedCanary()
+	upstream := agentPodTestServer(t, `{"status":"error","error":"`+canary+`"}`)
 	reader := podview.New(t.Context(), podview.Config{
 		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
 		MonitoringAPI: upstream.URL,
 	}, upstream.Client(), time.Now, nil)
-	handler := podsHandler(t, podsListener(t), reader)
+	if _, err := reader.Bindings(t.Context()); err == nil || !strings.Contains(err.Error(), canary) {
+		t.Fatal("the binding reader's error does not carry the canary")
+	}
+	logs := new(logtest.Recorder)
+	handler, _, _ := newTestServer(t, testServerOptions{
+		envoyURL: podsListener(t), podView: reader, logger: slog.New(logs),
+	})
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		response := dispatchRequest(t, handler, http.MethodGet, prefix+"/agents/pods?id=pod", nil, "alice")
+		before := len(logs.Records())
+		path := prefix + "/agents/pods"
+		response := dispatchRequest(t, handler, http.MethodGet, path+"?id=pod", nil, "alice")
 		code, text := refusalOf(t, response)
 		if response.Code != http.StatusServiceUnavailable || code != apicode.PodViewUnavailable.Name() {
 			t.Fatalf("%s: got %d %s, want 503 POD_VIEW_UNAVAILABLE", prefix, response.Code, code)
 		}
-		if strings.Contains(text, marker) {
-			t.Errorf("%s: upstream marker reached the refusal: %q", prefix, text)
+		if text != podSeriesUnavailable || strings.Contains(response.Body.String(), canary) {
+			t.Errorf("%s: refusal = %s, want the fixed pod-series message without the canary", prefix, response.Body)
+		}
+		records := logs.Records()[before:]
+		bindingWarnings := 0
+		for _, record := range records {
+			if record.Message != "dispatch: cannot read the recorded pod bindings" {
+				continue
+			}
+			bindingWarnings++
+			fields := refusalRecordFields(record)
+			_, code := fields["code"]
+			_, status := fields["status"]
+			if code || status || fields["operation"] != "GET "+path || fields["error_types"] == "" || fields["site"] == "" {
+				t.Errorf("binding warning = %v, want only operation and safe cause fields", fields)
+			}
+		}
+		if bindingWarnings != 1 {
+			t.Errorf("binding warnings = %d, want one", bindingWarnings)
+		}
+		requireOwnConversionLog(t, records, canary, "dispatch: cannot read the pod bindings for the pods' series",
+			apicode.PodViewUnavailable.Name(), http.StatusServiceUnavailable, "GET "+path)
+	}
+}
+
+func TestAgentsBindingFailureLogsNoRefusal(t *testing.T) {
+	t.Parallel()
+	canary := plantedCanary()
+	upstream := agentPodTestServer(t, `{"status":"error","error":"`+canary+`"}`)
+	reader := podview.New(t.Context(), podview.Config{
+		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
+		MonitoringAPI: upstream.URL,
+	}, upstream.Client(), time.Now, nil)
+	if _, err := reader.Bindings(t.Context()); err == nil || !strings.Contains(err.Error(), canary) {
+		t.Fatal("the binding reader's error does not carry the canary")
+	}
+	logs := new(logtest.Recorder)
+	listener := agentPodTestServer(t, `[{"session_id":"fresh-pod-session","host":"fresh-pod","machine_label":"control-devpods"}]`)
+	fixture := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{
+		envoyURL: listener.URL, podView: reader, logger: slog.New(logs),
+	}), nil)
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		path := prefix + "/agents"
+		before := len(logs.Records())
+		response := dispatchRequest(t, fixture.rig.handler, http.MethodGet, path, nil, sightControl)
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), canary) {
+			t.Fatalf("GET %s = %d %s, want 200", path, response.Code, response.Body)
+		}
+		var sessions []struct {
+			SessionID string `json:"session_id"`
+		}
+		if prefix == "/api/v1" {
+			if err := json.Unmarshal(response.Body.Bytes(), &sessions); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			sessions = decodeBody[page[struct {
+				SessionID string `json:"session_id"`
+			}]](t, response).Items
+		}
+		if len(sessions) != 0 {
+			t.Errorf("GET %s = %s, want no owned session without its binding", path, response.Body)
+		}
+		bindingWarnings := 0
+		for _, record := range logs.Records()[before:] {
+			fields := refusalRecordFields(record)
+			if strings.Contains(record.Message+fmt.Sprint(fields), canary) {
+				t.Errorf("GET %s logged the binding reader's canary: %v", path, fields)
+			}
+			if fields["code"] == "POD_VIEW_UNAVAILABLE" {
+				t.Errorf("GET %s logged a refusal it did not answer: %v", path, fields)
+			}
+			if record.Message == "dispatch: request" {
+				continue
+			}
+			if _, named := fields["status"]; named {
+				t.Errorf("GET %s logged a status beside its access line: %q %v", path, record.Message, fields)
+			}
+			if record.Message != "dispatch: cannot read the recorded pod bindings" {
+				continue
+			}
+			bindingWarnings++
+			if fields["operation"] != "GET "+path || fields["error_types"] == "" || fields["site"] == "" {
+				t.Errorf("binding warning = %v, want the operation and safe cause fields", fields)
+			}
+		}
+		if bindingWarnings != 1 {
+			t.Errorf("GET %s logged %d binding warnings, want one", path, bindingWarnings)
 		}
 	}
 }

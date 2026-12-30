@@ -18,8 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"its list, and 503 for as long as the listener has not answered.",
 		Handler:  s.listAgentsV2,
 		Resource: "agents", Kind: kindCollection, Key: "{session_id}",
-		Query:    agentsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[agentResponse]{}},
-		Refusals: listRefusals(envoyListenerRefusals()...),
+		Query:       agentsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[agentResponse]{}},
+		Refusals:    listRefusals(envoyListenerRefusals()...),
+		RefusalForm: RefusalProblem,
 	}
 })

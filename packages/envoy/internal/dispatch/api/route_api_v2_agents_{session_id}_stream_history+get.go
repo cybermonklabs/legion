@@ -39,5 +39,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.HistoryUnanswered, Code: apicode.AgentHistoryNoAnswer},
 			{Condition: apicode.HistoryUnavailable, Code: apicode.StreamUnavailable},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

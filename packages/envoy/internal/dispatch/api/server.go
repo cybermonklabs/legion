@@ -1146,7 +1146,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
-	routes := s.routes()
+	routes, brokerRoutes := s.routesWithBrokerReplays()
+	s.brokerRoutes = brokerRoutes
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.deploysRefusal = deploysOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
@@ -1422,20 +1423,14 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 	r, viewer, resolved, err := s.liveSocketViewerOf(r)
 	if err != nil && r.Context().Err() != nil {
 		if ended := socketCheckEndOf(r); ended != nil {
-			return r, viewer, resolved, socketCheckRefusal(ended)
+			return r, viewer, resolved, s.socketCheckRefusal(r, ended)
 		}
 	}
 	return r, viewer, resolved, err
 }
 
-// socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
-// the upgrade was admitted: what a request with the same credential is answered where the check
-// judged it, and a fault of the server's where it had no answer in time. A check past its bound
-// or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
-// A prompt broker failure keeps its 503 and retry interval; an established socket uses that
-// same cause to reconnect instead (whileCallerResolves).
-func socketCheckRefusal(ended error) error {
-	if refusal, refused := brokerTokenRefusal(ended); refused {
+func (s *server) socketCheckRefusal(r *http.Request, ended error) error {
+	if refusal, refused := s.brokerTokenRefusal(r, ended); refused {
 		return refusal
 	}
 	return ended

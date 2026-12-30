@@ -19,8 +19,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.disconnectGitHubAccount,
 		GoingExempt: "only the signed-in person ends their own GitHub account link",
 		Resource:    "github-account", Kind: kindSingleton,
-		Scope:    scopeSession,
-		Shape:    routeShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		Scope:       scopeSession,
+		Shape:       routeShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })
