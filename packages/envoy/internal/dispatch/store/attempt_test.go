@@ -258,6 +258,9 @@ func TestAnAttemptHoldsItsConflictWhereverItsCallerReadsIt(t *testing.T) {
 		{"a row on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
 			return conn.QueryRow(ctx, conflictInTheOnlyRow).Scan(new(int32))
 		})},
+		{"the rows of a query on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
+			return collectNumbers(conn.Query(ctx, conflictInTheSecond))
+		})},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			attemptCtx, attempt := store.WithAttempt(ctx)
@@ -421,6 +424,9 @@ func TestAnAttemptThatStoredAWriteOrMayHaveIsDurable(t *testing.T) {
 		{"a write on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
 			_, err := conn.Exec(ctx, attemptWrite)
 			return err
+		}), true},
+		{"a write that returns rows on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
+			return collectNumbers(conn.Query(ctx, attemptWrite+` returning 1`))
 		}), true},
 		{"a read on a judged connection", onAJudgedConn(pool, func(ctx context.Context, conn *store.JudgedConn) error {
 			_, err := conn.Exec(ctx, `select count(*) from attempt_items`)

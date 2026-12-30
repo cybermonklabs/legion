@@ -96,11 +96,14 @@ func (c *JudgedConn) Query(ctx context.Context, sql string, args ...any) (pgx.Ro
 		return failedRows(err), err
 	}
 	defer sent()
+	attempt := AttemptFrom(ctx)
+	sql, args = attempt.bareStatement(sql, args)
 	rows, err := c.conn.Query(ctx, sql, args...)
 	if err != nil {
+		attempt.refused(err, AtStatement)
 		return failedRows(err), err
 	}
-	return refusingRows(rows), nil
+	return attempt.rows(rows), nil
 }
 
 func (c *JudgedConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
