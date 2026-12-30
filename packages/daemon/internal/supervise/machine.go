@@ -1207,6 +1207,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		return err
 	}
 	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
+	if startBinding != "" && errors.Is(err, runtime.ErrAwaitingPodRound) {
+		err = errors.Join(runtime.ErrTaskPodHeld, err)
+	}
 	m.recordAwaitedPod(err)
 	if err == nil {
 		m.previous = nil

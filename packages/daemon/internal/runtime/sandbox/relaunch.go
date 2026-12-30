@@ -551,11 +551,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
-		if spec.WaitForPodRound {
+		if spec.WaitForPodRound || spec.PrepareTaskPodStart != nil {
 			return fail("keep the selected issue pod", runtime.ErrTaskPodHeld)
-		}
-		if err := prepareTaskPodStart(starting, spec, loc); err != nil {
-			return fail("confirm the task in its selected role slot", err)
 		}
 		r.join(loc)
 		return loc, nil

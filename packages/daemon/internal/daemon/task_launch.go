@@ -541,7 +541,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	c := m.View().Claim
 	reviewTask := taskUsesReviewRange(attempt.Definition)
 	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
-	productionInPod := podRuntime && attempt.Definition.Type == "production"
+	nativeInPod := podRuntime && !outsideTask
 	adoptQueued := c.Pending != nil && c.Pending.TaskLaunch == nil && c.Pending.ID == queued.ID &&
 		string(c.Token) == queued.Claim && c.Issue == issue &&
 		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
@@ -782,7 +782,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return w.bootStore.BindTaskProcessAt(ctx, launch, loc)
 		}
 		prepare = nil
-	} else if productionInPod || podRuntime && reviewTask {
+	} else if nativeInPod || podRuntime && (attempt.Definition.Type == "production" || reviewTask) {
 		bind := prepare
 		launchSpec.PreparePod = func(ctx context.Context, loc runtime.Locator, roleType string) error {
 			if loc.Sandbox == nil {
@@ -802,7 +802,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		launch.RecoveryNotice = c.Pending.ID
 	}
 	var startBinding string
-	if productionInPod && !outsideTask {
+	if nativeInPod {
 		startBinding = launch.BindingID
 	}
 	starting := withTaskLaunch(ctx, launchSpec)
@@ -826,7 +826,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if errors.Is(err, runtime.ErrTaskPodHeld) {
-		if productionInPod && !outsideTask && w.taskIssues != nil {
+		if nativeInPod && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil
