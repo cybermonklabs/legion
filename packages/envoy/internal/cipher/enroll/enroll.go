@@ -897,7 +897,7 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	if session != nil && !exchange.ValidStoredSession(*session) {
+	if session != nil && (!exchange.ValidStoredSession(*session) || !contracts.ServiceSendTarget(*session)) {
 		session = nil
 	}
 	grants, requests, err := moveHeld(ctx, tx, from, to, actor, true, session)

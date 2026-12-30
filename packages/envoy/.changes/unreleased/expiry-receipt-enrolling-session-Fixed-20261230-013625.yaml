@@ -8,6 +8,7 @@ body: |-
   session it names. A request of a revoked enrollment is owed none, except where the enrollment
   went dormant, as when its box's lease lapsed or its launcher revoked it while it held a pending
   request: that request still waits for its session, which is still owed the receipt. When the
-  expiry waits for an adoption that moves the request to a new enrollment, the receipt is queued
-  for the new enrollment's session once the adoption commits.
+  expiry waits for an adoption that moves the request to a new enrollment, the sweep reads the
+  receipt's session from the new enrollment once the adoption commits, and queues the receipt
+  only if there is a session to send it to.
 time: 2026-12-30T01:36:25Z
