@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -107,7 +108,7 @@ func (frame deliveryFrame) frameFor(t *testing.T, holder string) (string, model.
 func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true}); err != nil {
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	inside := func(private ...string) func(string, []byte) frameVerdict {
@@ -178,7 +179,7 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 func TestAnUnreadPrivateListGivesBackOnlyAFrameThatNamesAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true}); err != nil {
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: newPrivateProjects(nil, nil)}

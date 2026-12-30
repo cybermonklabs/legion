@@ -293,22 +293,16 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 	return kinds, ids, blockIDs, texts
 }
 
-func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
-	rows, err := q.Query(ctx, `
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
-		  and r.excerpt_text is not null and r.excerpt_version is not null
-		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-		  and `+citingDocumentNotOwedWhole+`
-		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
-		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
-	`, toKind, toID, VisibilityArg(who))
+func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string, documents []string) (map[string]model.GraphExcerpt, error) {
+	if len(documents) == 0 {
+		return make(map[string]model.GraphExcerpt), nil
+	}
+	excerpts := make(map[string]model.GraphExcerpt)
+	rows, err := q.Query(ctx, storedExcerptsStatement(), toKind, toID, VisibilityArg(who), documents)
 	if err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	defer rows.Close()
-	excerpts := make(map[string]model.GraphExcerpt)
 	for rows.Next() {
 		var fromID string
 		var excerpt model.GraphExcerpt
@@ -321,6 +315,61 @@ func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKin
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	return excerpts, nil
+}
+
+func storedExcerptsStatement() string {
+	return `
+		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
+		join artifacts a on a.id = r.from_id::uuid
+		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
+		  and r.from_id = any($4)
+		  and r.excerpt_text is not null and r.excerpt_version is not null
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		  and ` + citingDocumentNotOwedWhole + `
+		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
+		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
+	`
+}
+
+func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query Query, edges []Edge) error {
+	documents := mentioningDocuments(edges)
+	if len(documents) == 0 {
+		return nil
+	}
+	stored, err := StoredExcerptsOf(ctx, q, who, query.Kind, query.ID, documents)
+	if err != nil {
+		return err
+	}
+	applyStoredExcerpts(edges, stored)
+	return nil
+}
+
+func mentioningDocuments(edges []Edge) []string {
+	var documents []string
+	held := map[string]bool{}
+	for _, edge := range edges {
+		if isDocumentMention(edge.GraphEdge) && !held[edge.Node.ID] {
+			held[edge.Node.ID] = true
+			documents = append(documents, edge.Node.ID)
+		}
+	}
+	return documents
+}
+
+func isDocumentMention(edge model.GraphEdge) bool {
+	return edge.Kind == "mentions" && edge.Node.Kind == "artifact"
+}
+
+func applyStoredExcerpts(edges []Edge, stored map[string]model.GraphExcerpt) {
+	for index := range edges {
+		edge := &edges[index]
+		if !isDocumentMention(edge.GraphEdge) {
+			continue
+		}
+		if excerpt, found := stored[edge.Node.ID]; found {
+			edge.ReplaceExcerpt(&excerpt, ExcerptSource{})
+		}
+	}
 }
 
 var citingDocumentNotOwedWhole = `not ` + documentOwedWhole("a.id")
