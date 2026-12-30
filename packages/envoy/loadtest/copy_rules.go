@@ -1099,7 +1099,7 @@ var copyRules = map[string]copyTableRule{
 		Table:             copyRuleGlobal,
 		MetaTextCols:      []string{"name"},
 		TextCols:          []string{"data"},
-		PKCols:            []string{"request_id", "sequence"},
+		PKCols:            []string{"request_id"},
 		PrivateScrubWhere: `true`,
 		Why:               "the going request streams, read by GET /api/v2/going-requests/{id}/stream by the run's author alone, so every frame is replaced",
 		KeptJSONFields: map[string]copyKeptField{
