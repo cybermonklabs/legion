@@ -87,6 +87,7 @@ type liveOperation struct {
 	// kept for one release: decisions-step
 	decisionsStep  bool
 	decidedComment string
+	settles        bool
 	logger         *slog.Logger
 }
 
@@ -165,7 +166,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		return err
 	}
 	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
-	if err := s.refreshAnchors(ctx, op.tx, op.write.artifactID, rendered.tree, actor, op.decidedComment); err != nil {
+	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.tree, actor, op.decidedComment, op.settles); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
 	op.write.anchorsTree = rendered.tree

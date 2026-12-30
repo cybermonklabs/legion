@@ -880,6 +880,97 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 	}
 }
 
+func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
+	t.Parallel()
+	split := func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node { return splitKeepingTheBlockID(t, "beta") }
+	rename := func(*testing.T) func(*pmdoc.Node) *pmdoc.Node {
+		return func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[0].Attrs.BlockID = pmdoc.Some("00000000-0000-4000-8000-0000000000e9")
+			return tree
+		}
+	}
+	for _, row := range []struct {
+		name, table, insert string
+		kind                MarkKind
+		edit                func(*testing.T) func(*pmdoc.Node) *pmdoc.Node
+		cleared             bool
+		versions            int
+	}{
+		{name: "an open comment in the half of a split block that gets an id of its own", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: split, versions: 1},
+		{name: "an open comment on a block that holds another id and the same text", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: rename},
+		{name: "a resolved comment that an earlier version left without a block", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, edit: split, cleared: true, versions: 1},
+		{name: "an answered ask that an earlier version left without a block", table: "asks", kind: MarkAsk, insert: answeredAskInsert, edit: split, cleared: true, versions: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			const id = "00000000-0000-4000-8000-0000000000d3"
+			anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: row.kind, ID: id, By: alice}, "beta", nil)
+			if err != nil {
+				t.Fatalf("mark beta with the %s mark %s: %v", row.kind, id, err)
+			}
+			held := anchored.BlockID
+			if held == "" {
+				t.Fatal("the mark's create recorded no block id")
+			}
+			insertUploadRow(t, service, row.table, row.insert, id, map[string]any{
+				"artifact_id": artifactID, "mark_id": id, "version": 1,
+				"quote": "beta", "orphaned": false, "block_id": held,
+			})
+
+			editAsPeer(t, service, artifactID, row.edit(t))
+			waitForLandedAppends(t, service, artifactID)
+			if row.cleared {
+				if _, err := namedVersion(t, service, artifactID, "Named before the close", alice); err != nil {
+					t.Fatalf("name a version before the close: %v", err)
+				}
+				editAsPeer(t, service, artifactID, appendBlocks(t, "Written after the named version.\n"))
+				waitForLandedAppends(t, service, artifactID)
+			}
+			standing := held
+			if row.cleared {
+				standing = ""
+			}
+			if block, _ := anchorBlockAndClear(t, service, row.table, id); block != standing {
+				t.Fatalf("before the close the row names the block %q, want %q", block, standing)
+			}
+			version := latestVersionNumber(t, service, artifactID)
+
+			_, ledger := joinProbe(t, service)
+			if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
+				t.Fatalf("prepare the close of the document's issue: %v", err)
+			}
+			if err := ledger.Commit(context.Background()); err != nil {
+				t.Fatalf("commit the prepared close: %v", err)
+			}
+
+			if wrote := latestVersionNumber(t, service, artifactID) - version; wrote != row.versions {
+				t.Fatalf("the close wrote %d versions, want %d", wrote, row.versions)
+			}
+			var marked string
+			for _, block := range persistedProofTree(t, service.store, artifactID).Children {
+				if slices.ContainsFunc(pmdoc.ListMarks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}}), func(mark pmdoc.Marked) bool { return mark.ID == id }) {
+					marked = block.ID()
+				}
+			}
+			if marked == "" || marked == held {
+				t.Fatalf("the stored document holds the mark in the block %q, want one with another id than %q", marked, held)
+			}
+			var quote string
+			if err := service.store.Pool.QueryRow(context.Background(), `select anchor->>'quote' from `+row.table+` where id = $1`, id).Scan(&quote); err != nil {
+				t.Fatalf("read the row's quote: %v", err)
+			}
+			if block, _ := anchorBlockAndClear(t, service, row.table, id); block != marked || quote != "beta" {
+				t.Errorf("after the close the row names the block %q and quotes %q, want %q, the block that holds its mark, and beta", block, quote, marked)
+			}
+		})
+	}
+}
+
 func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 	t.Parallel()
 	const id, markID = "00000000-0000-4000-8000-0000000000f6", "moving"
