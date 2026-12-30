@@ -1670,10 +1670,13 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 
 	receipts := provedReceipts{epoch: 7, created: 7}
 	rig.Exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at,
-			consumer_created, ledger_from)
-		values ($1, 0, $2, 1, now(), now(), $3, 0)
+			consumer_created, ledger_from, ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+		values ($1, 0, $2, 1, now(), now(), $3, 0, $2, $3, 1)
 		on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch, consumer_created = excluded.consumer_created,
-			ledger_from = excluded.ledger_from, ack_unproved_at = null`, cievidence.ReceiptsDurable, receipts.epoch, receipts.created)
+			last_applied_seq = excluded.last_applied_seq,
+			ledger_from = excluded.ledger_from, ack_unproved_at = null, ledger_checked_epoch = excluded.ledger_checked_epoch,
+			ledger_checked_consumer_created = excluded.ledger_checked_consumer_created, ledger_checked_seq = excluded.ledger_checked_seq`,
+		cievidence.ReceiptsDurable, receipts.epoch, receipts.created)
 	if err := cievents.SetServing(ctx, pool, receipts, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("switch without a full backfill: %v, want refusal", err)
 	}

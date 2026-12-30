@@ -1,12 +1,16 @@
 package cievents
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -78,6 +82,74 @@ func controlRows(t *testing.T, pool *store.Pool) []controlRow {
 		out = append(out, r)
 	}
 	return out
+}
+
+type servingLockProbe struct {
+	ledgerStreams
+	pool *store.Pool
+}
+
+func (p *servingLockProbe) CIStreamInfo(ctx context.Context, stream string) (envoybustest.NotificationStreamState, error) {
+	var obtained bool
+	err := p.pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('ci_lane_controls'))`).Scan(&obtained)
+	if err != nil {
+		return envoybustest.NotificationStreamState{}, err
+	}
+	if obtained {
+		return envoybustest.NotificationStreamState{}, errors.New("serve read receipt coverage before taking the lane lock")
+	}
+	return p.ledgerStreams.CIStreamInfo(ctx, stream)
+}
+
+func TestServeRefusesALockedLaneAndReadsCoverageUnderItsOwnLock(t *testing.T) {
+	t.Parallel()
+	pool, ctx := bareTestPool(t)
+	if err := control(t, pool, contracts.LaneActivate, 1, "serve", 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update ci_lane_receipt_first set generation = 0,
+		migrated_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions
+		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, 10, now(), now())`, cievidence.NotificationsDurable, testEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordFullBackfill(ctx, pool, 1, cievidence.NotificationsDurable); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &servingLockProbe{pool: pool, ledgerStreams: ledgerStreams{
+		stream: envoybustest.NotificationStreamState{Epoch: testEpoch},
+	}}
+	if err := SetServing(ctx, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "UNKNOWN:") {
+		t.Errorf("serve with an empty receipt stream returned %v, want a coverage refusal that reports UNKNOWN", err)
+	}
+	probe.reads = 0
+
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := lockLaneControls(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := SetServing(bounded, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "lane control is busy") {
+		t.Errorf("serve against the held lane lock returned %v, want a busy refusal before the deadline", err)
+	}
+	if probe.reads != 0 {
+		t.Errorf("serve read the receipt stream %d times before taking the lane lock", probe.reads)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if serving, err := Serving(ctx, pool); err != nil || serving {
+		t.Errorf("serve refusal left serving=%t, err=%v, want legacy mode", serving, err)
+	}
 }
 
 // A control applies only as the lane's next generation, in the order activate, suspend, activate;

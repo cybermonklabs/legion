@@ -16,4 +16,10 @@ where d.raw_seq > d.answered_through
             and c.repo = d.repo and c.head_sha = d.head_sha and l.op = 'activate'
             and (l.stream_epoch, l.stream_seq) >= (d.stream_epoch, d.raw_seq));
 
+alter table ci_event_positions
+    drop column ledger_checked_epoch,
+    drop column ledger_checked_consumer_created,
+    drop column ledger_checked_seq;
+alter table ci_receipt_commits drop column verified;
+
 drop table ci_receipt_settlements;

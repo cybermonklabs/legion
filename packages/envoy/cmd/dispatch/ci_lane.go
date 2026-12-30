@@ -84,6 +84,11 @@ func ciLaneServing(ctx context.Context, op string, args []string, env settingVal
 		fmt.Fprint(errOut, ciLaneUsage)
 		return 2
 	}
+	if event {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, ciLaneWait)
+		defer cancel()
+	}
 	database, code := openCILaneDatabase(ctx, env, errOut)
 	if database == nil {
 		return code

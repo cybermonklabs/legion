@@ -581,6 +581,9 @@ func receiptDurableDeclared(consumer bus.CIConsumerState) bool {
 		!consumer.Config.HeadersOnly && consumer.Config.DeliverSubject == ""
 }
 
+const receiptLedgerMatchesPosition = `(ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+	is not distinct from (stream_epoch, consumer_created, last_applied_seq)`
+
 func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptStreams) (string, error) {
 	before, err := streams.CIStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
@@ -610,9 +613,10 @@ func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptS
 	var ledgerFrom *int64
 	var unproved *time.Time
 	var applied int64
-	err = q.QueryRow(ctx, `select ledger_from, ack_unproved_at, last_applied_seq from ci_event_positions
-		where durable = $1 and worker = 0 and stream_epoch = $2 and consumer_created = $3`,
-		cievidence.ReceiptsDurable, before.Epoch, consumer.Created).Scan(&ledgerFrom, &unproved, &applied)
+	var checked bool
+	err = q.QueryRow(ctx, `select ledger_from, ack_unproved_at, last_applied_seq, `+receiptLedgerMatchesPosition+`
+		from ci_event_positions where durable = $1 and worker = 0 and stream_epoch = $2 and consumer_created = $3 for share`,
+		cievidence.ReceiptsDurable, before.Epoch, consumer.Created).Scan(&ledgerFrom, &unproved, &applied, &checked)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return fmt.Sprintf("UNKNOWN: the receipt intake holds no position on this %s and this %s. Wait for it to watch them", cievidence.ReceiptsStream, cievidence.ReceiptsDurable), nil
@@ -626,6 +630,8 @@ func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptS
 	case applied < int64(after.LastSeq):
 		return fmt.Sprintf("the receipt intake has applied %s through sequence %d, not its last receipt %d: wait for it",
 			cievidence.ReceiptsStream, applied, after.LastSeq), nil
+	case !checked:
+		return "UNKNOWN: the receipt intake has not verified the ledger at its current position. Wait for the new intake to watch the durable", nil
 	case *ledgerFrom >= int64(before.FirstSeq):
 		return fmt.Sprintf("the ledger of committed receipts starts at sequence %d, not before the first receipt %s retains (%d): create %s again from the topology, or wait out the stream's retention",
 			*ledgerFrom, cievidence.ReceiptsStream, before.FirstSeq, cievidence.ReceiptsDurable), nil
@@ -669,7 +675,7 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 	}
 	err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
 		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4
-			and ack_unproved_at is null and ledger_from < $5)`,
+			and ack_unproved_at is null and ledger_from < $5 and `+receiptLedgerMatchesPosition+`)`,
 		cievidence.ReceiptsDurable, after.Epoch, consumer.Created, int64(before.LastSeq), int64(before.FirstSeq)).Scan(&r.caughtUp)
 	if r.caughtUp {
 		// The receipt tail observed with this clock sample is committed. New

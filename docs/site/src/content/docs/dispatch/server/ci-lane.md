@@ -205,6 +205,9 @@ When the copies are to carry every delivery again:
    `serve` exits 2 and leaves the current mode in place for any refusal below.
    It exits 1 if it cannot reach the database or NATS.
 
+   - Another lane control operation holds the lock.
+     Retry after it finishes.
+
    - Generation `<N>` is not the latest activation, or it has no completed full backfill.
      Read `ci-lane status` and run the full backfill for the latest activation.
 
@@ -215,8 +218,8 @@ When the copies are to carry every delivery again:
      Roll that listener forward, then suspend the lane.
      Wait more than 5 minutes after the last such listener stops before you activate and run a full backfill.
 
-   - The receipt ledger has no position for this stream and durable, or it has not reached every receipt held by the stream.
-     Wait for the intake, and check the [CI intake](/legion/dispatch/server/ci-intake/) metrics if it does not catch up.
+   - The intake has no verified position for this stream, durable, and acknowledgement floor, or the ledger has yet to reach every receipt the stream holds.
+     Wait for the new intake to catch up, and check the [CI intake](/legion/dispatch/server/ci-intake/) metrics if it does not.
 
    - `ENVOY_CI_RECEIPTS` retains no receipt.
      `serve` reports `UNKNOWN` until a receipt is stored and applied.

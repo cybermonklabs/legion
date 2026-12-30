@@ -189,9 +189,15 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	}
 	var settled int
 	err := tx.QueryRow(ctx, `with settled as (
-			update ci_receipt_debts set answered_through = greatest(answered_through, $8)
+			update ci_receipt_debts d set answered_through = greatest(answered_through, $8)
 			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-				and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
+				and stream_epoch = $7 and raw_seq <= $8
+				and (answered_through < $8 or not exists (
+					select from ci_receipt_settlements s where
+						(s.delivery_guid, s.repo, s.head_sha, s.kind, s.object_id, s.context, s.attempt) =
+						(d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
+						and ($15::timestamptz is null or
+							(s.status_created_at, coalesce(s.status_id, 0)) >= ($15, coalesce($16::bigint, 0)))))
 				and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
 					(status_created_at = $15 and $16::bigint is not null and coalesce(status_id, 0) <= $16))))
 				and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or

@@ -20,7 +20,8 @@ Run it:
 
 With `--statuses-only`, a run reads only the status list of each open pull request's current head whose record holds a row and is not whole.
 A status it reads settles a receipt of that context whose copy sequence its copy boundary reaches in the same copy stream incarnation.
-The full run handles a head whose only evidence is an unanswered receipt or whose record is empty.
+The statuses-only run skips a head whose only evidence is an unanswered receipt or whose record is empty.
+The full run can still read that head.
 Such a head can also have check runs, suites, or workflow runs that a status read would miss.
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).

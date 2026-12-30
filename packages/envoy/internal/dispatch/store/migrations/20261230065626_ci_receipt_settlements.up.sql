@@ -8,6 +8,8 @@
 -- trigger ci_receipt_debts_settle records a delivery whose answered row is deleted. A trigger
 -- rather than a statement in the prune, so the record is kept whichever build deletes the row,
 -- the release before this one included while it still prunes during the roll.
+-- Old writers can still advance the receipt position and insert commit markers. They leave the
+-- ledger's checked position unset or behind, and their markers default to unverified.
 create table ci_receipt_settlements (
     delivery_guid text not null,
     repo text not null,
@@ -78,10 +80,19 @@ where d.raw_seq > d.answered_through
             and (d.status_created_at is null or (o.status_created_at is not null
                 and (o.status_created_at, nullif(o.status_id, 0)) >= (d.status_created_at, coalesce(d.status_id, 0)))));
 
+alter table ci_event_positions
+    add column ledger_checked_epoch bigint,
+    add column ledger_checked_consumer_created bigint,
+    add column ledger_checked_seq bigint;
+alter table ci_receipt_commits add column verified boolean not null default false;
+
 do $$
 begin
     if exists (select 1 from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         grant select (delivery_guid, repo, head_sha, kind, object_id, context, attempt, status_created_at, status_id, settled_at)
             on public.ci_receipt_settlements to dispatch_reader;
+        grant select (ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+            on public.ci_event_positions to dispatch_reader;
+        grant select (verified) on public.ci_receipt_commits to dispatch_reader;
     end if;
 end $$;

@@ -227,8 +227,9 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	if err != nil || consumer.AckFloorStreamSeq != uint64(len(raws)) {
 		t.Fatalf("receipt durable before recording checkpoint: %+v, %v", consumer, err)
 	}
-	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created,ledger_from)
-		values ($1,0,$2,$3,now(),now(),$4,0)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, len(raws), consumer.Created); err != nil {
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,
+		consumer_created,ledger_from,ledger_checked_epoch,ledger_checked_consumer_created,ledger_checked_seq)
+		values ($1,0,$2,$3,now(),now(),$4,0,$2,$4,$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, len(raws), consumer.Created); err != nil {
 		t.Fatal(err)
 	}
 	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
@@ -392,6 +393,16 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 			values ($1,0,$2,$3,now(),now(),$4,0)`, cievidence.ReceiptsDurable, state.Epoch, int64(state.LastSeq), consumer.Created); err != nil {
 			t.Fatal(err)
 		}
+		if row.caughtUp {
+			if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
+				t.Errorf("a checkpoint written by the previous build proves coverage %t, %v; want false", r.caughtUp, err)
+			}
+		}
+		if _, err := pool.Exec(ctx, `update ci_event_positions set ledger_checked_epoch = stream_epoch,
+			ledger_checked_consumer_created = consumer_created, ledger_checked_seq = last_applied_seq where durable = $1`,
+			cievidence.ReceiptsDurable); err != nil {
+			t.Fatal(err)
+		}
 		r, err := step.readReceiptCoverage(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -400,6 +411,32 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 			t.Errorf("a receipt durable with %s proves coverage %t, want %t", row.name, r.caughtUp, row.caughtUp)
 		}
 		if row.caughtUp {
+			if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 2, ledger_checked_seq = 2 where durable = $1`,
+				cievidence.ReceiptsDurable); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 3 where durable = $1`,
+				cievidence.ReceiptsDurable); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
+				t.Errorf("an old writer advanced the position past the verified floor: coverage %t, %v; want false", r.caughtUp, err)
+			}
+			for _, set := range []string{
+				`ledger_checked_seq = 3, ledger_checked_epoch = stream_epoch - 1`,
+				`ledger_checked_epoch = stream_epoch, ledger_checked_consumer_created = consumer_created - 1`,
+			} {
+				if _, err := pool.Exec(ctx, `update ci_event_positions set `+set+` where durable = $1`, cievidence.ReceiptsDurable); err != nil {
+					t.Fatal(err)
+				}
+				if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
+					t.Errorf("a receipt ledger with %s proves coverage %t, %v; want false", set, r.caughtUp, err)
+				}
+			}
+			if _, err := pool.Exec(ctx, `update ci_event_positions set ledger_checked_consumer_created = consumer_created where durable = $1`,
+				cievidence.ReceiptsDurable); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := pool.Exec(ctx, `update ci_event_positions set ack_unproved_at = now() where durable = $1`, cievidence.ReceiptsDurable); err != nil {
 				t.Fatal(err)
 			}
@@ -2008,6 +2045,14 @@ func TestTheReceiptLedgerRefusesUntilItCanProveCoverage(t *testing.T) {
 		}
 		return got
 	}
+	if got := refusal(&ledgerStreams{stream: stream, consumer: declared}); !strings.Contains(got, "has not verified the ledger") {
+		t.Errorf("a checkpoint written by the previous build is refused with %q, want an unverified ledger", got)
+	}
+	if _, err := pool.Exec(ctx, `update ci_event_positions set ledger_checked_epoch = stream_epoch,
+		ledger_checked_consumer_created = consumer_created, ledger_checked_seq = last_applied_seq where durable = $1`,
+		cievidence.ReceiptsDurable); err != nil {
+		t.Fatal(err)
+	}
 	if got := refusal(&ledgerStreams{stream: stream, consumer: declared}); got != "" {
 		t.Fatalf("control: a proved ledger is refused: %s", got)
 	}
@@ -2066,6 +2111,13 @@ func TestTheReceiptLedgerRefusesUntilItCanProveCoverage(t *testing.T) {
 		t.Errorf("a receipt stored between the reads, acknowledged and unapplied, is refused with %q, want a refusal naming receipt 10", got)
 	}
 	if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 10 where durable = $1 and worker = 0`,
+		cievidence.ReceiptsDurable); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusal(&ledgerStreams{stream: stream, after: &appended, consumer: acknowledged}); !strings.Contains(got, "has not verified the ledger") {
+		t.Errorf("a checkpoint an old writer advanced to 10 is refused with %q, want an unverified ledger", got)
+	}
+	if _, err := pool.Exec(ctx, `update ci_event_positions set ledger_checked_seq = 10 where durable = $1 and worker = 0`,
 		cievidence.ReceiptsDurable); err != nil {
 		t.Fatal(err)
 	}

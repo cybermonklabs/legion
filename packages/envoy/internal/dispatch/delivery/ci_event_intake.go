@@ -695,7 +695,9 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 			}
 		}
 		if len(seqs) > 0 {
-			if _, err := tx.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq) select $1, unnest($2::bigint[]) on conflict do nothing`,
+			if _, err := tx.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq, verified)
+				select distinct $1::bigint, seq, true from unnest($2::bigint[]) as commits(seq)
+				on conflict (stream_epoch, seq) do update set verified = true where not ci_receipt_commits.verified`,
 				epoch, seqs); err != nil {
 				return nil, err
 			}

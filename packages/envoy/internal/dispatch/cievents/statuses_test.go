@@ -1271,13 +1271,17 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 		t.Fatalf("control: the receipts read unread as %q, want one row of the delivery in each incarnation and the other delivery's", got)
 	}
 	newer := testStatus{sha, "ci/x", "failure", 102, stamp(50), botA}
-	raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
-		Reason: contracts.RepairColdStart, Boundary: 3, BoundaryEpoch: current, ReadAt: stamp(60), BackfillStartedAt: stamp(60), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{newer.rest()}),
-	}), testEpoch+100, seq.take())
-	raw.Stream = bus.Stream
-	apply(raw)
+	read := func(observed testStatus, readAt time.Time) {
+		t.Helper()
+		answer := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
+			Reason: contracts.RepairColdStart, Boundary: 3, BoundaryEpoch: current, ReadAt: readAt, BackfillStartedAt: readAt, Status: 200,
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{observed.rest()}),
+		}), testEpoch+100, seq.take())
+		answer.Stream = bus.Stream
+		apply(answer)
+	}
+	read(newer, stamp(60))
 	head := readHead(t, pool, testRepo, sha)
 	if gap, ok := head.Touched("ci/x"); ok || !reflect.DeepEqual(statusesOf(head, "ci/x"), []cievidence.Status{newer.served()}) {
 		t.Errorf("a read that settles the delivery in one incarnation left gap %+v (%t) and statuses %+v, unread %q; want the status it read",
@@ -1298,9 +1302,12 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	if got := unread(); !strings.Contains(got, "taken-again@5") {
 		t.Errorf("the settlement covered an unproved status version, unread %q", got)
 	}
-	if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_id = 102
-		where delivery_guid = 'taken-again' and stream_epoch = $1`, replaced); err != nil {
-		t.Fatal(err)
+	newest := testStatus{sha, "ci/x", "success", 103, stamp(50), botA}
+	read(newest, stamp(70))
+	head = readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/x"); ok || !reflect.DeepEqual(statusesOf(head, "ci/x"), []cievidence.Status{newest.served()}) {
+		t.Errorf("a newer answer at the same copy boundary left gap %+v (%t) and statuses %+v, unread %q",
+			gap, ok, statusesOf(head, "ci/x"), unread())
 	}
 	receipt("other", "ci/x", replaced, 4)
 	receipt("later", "ci/x", replaced, 2)

@@ -51,22 +51,23 @@ var ErrServingRefused = errors.New("CI serving mode refused")
 // that stream incarnation and durable has no unproved floor and a ledger that starts before the
 // stream's first retained receipt. Legacy evidence reads none of it, and receipts may be nil.
 func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, generation int64, event bool, wakes ...string) error {
-	var ledger string
-	if event {
-		if receipts == nil {
-			return errors.New("cievents: event serving needs a reader of the receipt stream")
-		}
-		var err error
-		if ledger, err = receiptLedgerRefusal(ctx, pool, receipts); err != nil {
-			return err
-		}
+	if event && receipts == nil {
+		return errors.New("cievents: event serving needs a reader of the receipt stream")
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockLaneControls(ctx, tx); err != nil {
+	if event {
+		var locked bool
+		if err := tx.QueryRow(ctx, tryLaneControlLock).Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
+			return fmt.Errorf("%w: the lane control is busy. Retry after the current operation finishes", ErrServingRefused)
+		}
+	} else if err := lockLaneControls(ctx, tx); err != nil {
 		return err
 	}
 	var current int64
@@ -95,7 +96,12 @@ func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 		case copyFirst:
 			return fmt.Errorf("%w: a listener that stores copies before their receipts wrote under activation %d, so no lane gap under it clears: "+
 				"suspend the lane and activate it again more than 5 minutes after every such listener has gone", ErrServingRefused, generation)
-		case ledger != "":
+		}
+		ledger, err := receiptLedgerRefusal(ctx, tx, receipts)
+		if err != nil {
+			return err
+		}
+		if ledger != "" {
 			return fmt.Errorf("%w: the receipt ledger cannot prove a lane gap's receipt coverage: %s", ErrServingRefused, ledger)
 		}
 	}
