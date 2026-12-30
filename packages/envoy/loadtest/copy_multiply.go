@@ -773,6 +773,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		}
 	}
 	if !indexesBuilt {
+		if err := mp.rebuildNumberKeys(ctx, logger, tupleIndexes); err != nil {
+			return err
+		}
 		if err := mp.buildIndexes(ctx, logger, opts.EndBy, tupleIndexes, vectorIndexes); err != nil {
 			return err
 		}

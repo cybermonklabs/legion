@@ -87,7 +87,7 @@ func stopBeforeTheIndexBuilds(t *testing.T, ctx context.Context, database *store
 // TestGraphTuplesTakesItsReplicasWithNoSecondaryIndex copies a source whose graph_tuples refuses a
 // written row while a secondary index of it is live, so the time shift and each replica must find
 // them dropped. After the copy each index is back with its definition, one that a constraint owned
-// with its constraint.
+// with its constraint, and the primary key, which took the replicas' rows in its middle, is rebuilt.
 func TestGraphTuplesTakesItsReplicasWithNoSecondaryIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -113,6 +113,9 @@ func TestGraphTuplesTakesItsReplicasWithNoSecondaryIndex(t *testing.T) {
 	requireSameDefinitions(t, before, secondaryIndexes(t, ctx, database.Pool, "graph_tuples"))
 	if after := countTable(t, ctx, database.Pool, "graph_tuples"); after <= tuples {
 		t.Errorf("graph_tuples holds %d rows after the copy and held %d before it, so the copy wrote no replica of one", after, tuples)
+	}
+	if rebuilt, err := (copyProgress{pool: database.Pool, copyID: "tuple-copy"}).done(ctx, copyStepBuildIndex+" graph_tuples_pkey", "", 0); err != nil || !rebuilt {
+		t.Errorf("the copy records the rebuild of graph_tuples' primary key: %t, %v", rebuilt, err)
 	}
 }
 
