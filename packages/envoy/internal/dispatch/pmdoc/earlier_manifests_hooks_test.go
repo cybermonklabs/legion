@@ -8,8 +8,59 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
+
+//nolint:paralleltest // Earlier and later writers install their manifest in this test process.
+func TestAWriterCreatesEachStagedTaskAttributeOnlyAtVersion27(t *testing.T) {
+	for _, version := range []int{25, 26, 27} {
+		t.Run(fmt.Sprintf("schema_%d", version), func(t *testing.T) {
+			if version != BuiltSchemaVersion() {
+				raw, err := ManifestAsOfForTest(version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restore, err := UseManifestForTest(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer restore()
+			}
+			if got := SchemaVersion(); got != version {
+				t.Fatalf("writer schema is %d, want %d", got, version)
+			}
+			for _, field := range []struct {
+				name, value string
+				since       int
+			}{
+				{"attests", "dispatch://ACME-1/artifact/plan-md#b-build", 20},
+				{"fixes_defect", "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c", 24},
+				{"role", "builder", 25},
+				{"agent", "builder", 25},
+				{"model", "sonnet", 25},
+			} {
+				t.Run(field.name, func(t *testing.T) {
+					markdown := fmt.Sprintf(":::plan_task{#task %s=%q}\nDo it.\n:::\n", field.name, field.value)
+					tree, err := Parse(markdown)
+					if err != nil || DocumentSince(tree) != field.since {
+						t.Fatalf("read %s in schema %d: since %d, error %v; want %d", field.name, version, DocumentSince(tree), err, field.since)
+					}
+					written, err := ParseForWrite(markdown, nil)
+					if version < 27 {
+						if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), field.name) {
+							t.Errorf("create %s in schema %d: got %v, want a schema refusal naming the attribute", field.name, version, err)
+						}
+						return
+					}
+					if err != nil || DocumentSince(written) != field.since {
+						t.Errorf("create %s in schema %d: since %d, error %v; want %d", field.name, version, DocumentSince(written), err, field.since)
+					}
+				})
+			}
+		})
+	}
+}
 
 // earlierManifest is blocks.json of a build that may serve this store beside this one, or after a
 // rollback, read as a fixture whose git blob id the test checks.

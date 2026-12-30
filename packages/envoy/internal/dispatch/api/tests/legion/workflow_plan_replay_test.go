@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+//nolint:paralleltest // the initial document creates staged attributes with the process-wide test switch.
 func TestReplayingAnAuthoredTaskPlanLeavesItsAttemptAndEventUnchanged(t *testing.T) {
-	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
-	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n")
+	doc := testserver.SeedPlanWithStagedAttributes(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n")
 	planID := uuid.NewString()
 	href := "/plans/" + planID
 	body := map[string]any{

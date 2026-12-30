@@ -62,7 +62,7 @@ Both inputs work together in the joined tree.
 	if control == "early-start" {
 		inputs = planBlock + "a"
 	}
-	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
+	artifact := r.document("plan.md", taskForm(t, r.dispatch.base, r.key, fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
 Implement input A.
 :::
 
@@ -77,7 +77,7 @@ Check both inputs on the joined pull request. If the check fails, name only the 
 :::plan_task{#review role="reviewer" needs=%[4]q attests=%[4]q}
 Review the exact tested joined head.
 :::
-`, inputs, inputs, fmt.Sprintf("%s#%d", liveRepo, number), planBlock+"c"))
+`, inputs, inputs, fmt.Sprintf("%s#%d", liveRepo, number), planBlock+"c")))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
 	}
@@ -282,10 +282,10 @@ func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
 	}})
 	defer restore()
 
-	artifact := r.document("plan.md", `:::plan_task{#a role="implementer" merges="false"}
+	artifact := r.document("plan.md", taskForm(t, r.dispatch.base, r.key, `:::plan_task{#a role="implementer" merges="false"}
 Implement the change.
 :::
-`)
+`))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the shutdown test's native plan = %d %s, want 200", status, body)
 	}

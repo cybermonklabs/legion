@@ -10,35 +10,37 @@ const (
 	roleTask   = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
 )
 
-// TestThisBuildCreatesTheDefectReferenceAndTheTaskForm pins what this build of schema version 25
-// does with plan_task.fixes_defect, read from 24 and created from 25, and with role, agent and
-// model, read and created from 25: version 24 (#13831's build) does not know those three
-// (TestAServerOfAnEarlierVersionRefusesADocumentHoldingAFieldItDoesNotKnow), so creating them
-// makes this build's SchemaCreatable 25.
-func TestThisBuildCreatesTheDefectReferenceAndTheTaskForm(t *testing.T) {
+func TestThisBuildReadsTheDefectReferenceAndTaskFormBeforeCreatingThem(t *testing.T) {
 	t.Parallel()
-	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 25 || creatable != 25 {
-		t.Errorf("this build serves schema version %d, creatable %d, want 25, 25", version, creatable)
+	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 26 || creatable != 26 {
+		t.Errorf("this build serves schema version %d, creatable %d, want 26, 26", version, creatable)
 	}
-	written, err := ParseForWrite(defectTask, nil)
-	if err != nil {
-		t.Errorf("write a task with a defect reference: %v", err)
-	} else if version := DocumentSince(written); version != 24 {
-		t.Errorf("a task with a defect reference declares schema version %d, want 24", version)
-	}
-	if written, err := ParseForWrite(roleTask, nil); err != nil {
-		t.Errorf("write a task with a role: %v", err)
-	} else if version := DocumentSince(written); version != 25 {
-		t.Errorf("a task with a role declares schema version %d, want 25", version)
+	for _, row := range []struct {
+		document string
+		version  int
+	}{
+		{defectTask, 24},
+		{roleTask, 25},
+	} {
+		tree, err := Parse(row.document)
+		if err != nil {
+			t.Fatalf("read an existing task %q: %v", row.document, err)
+		}
+		if version := DocumentSince(tree); version != row.version {
+			t.Errorf("a task %q declares schema version %d, want %d", row.document, version, row.version)
+		}
+		if _, err := ParseForWrite(row.document, nil); !errors.Is(err, ErrSchema) {
+			t.Errorf("create a task %q: got %v, want schema refusal", row.document, err)
+		}
 	}
 	for name, want := range map[string]BlockElementVersions{
-		"fixes_defect": {Since: 24, CreatableSince: 25},
-		"role":         {Since: 25, CreatableSince: 25},
-		"agent":        {Since: 25, CreatableSince: 25},
-		"model":        {Since: 25, CreatableSince: 25},
-		"attests":      {Since: 20, CreatableSince: 25},
-		"pull_request": {Since: 20, CreatableSince: 26},
-		"workspace":    {Since: 22, CreatableSince: 26},
+		"fixes_defect": {Since: 24, CreatableSince: 27},
+		"role":         {Since: 25, CreatableSince: 27},
+		"agent":        {Since: 25, CreatableSince: 27},
+		"model":        {Since: 25, CreatableSince: 27},
+		"attests":      {Since: 20, CreatableSince: 27},
+		"pull_request": {Since: 20, CreatableSince: 27},
+		"workspace":    {Since: 22, CreatableSince: 27},
 	} {
 		versions, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: name}.Versions()
 		if !declared || versions != want {

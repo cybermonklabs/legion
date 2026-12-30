@@ -186,6 +186,6 @@ model: <a model the deployment lists>
 Fuzz each parser the change touches for ten minutes, and fail with the inputs that break it.
 ```
 
-To assign the role, give the task `role="fuzzer"` in the issue's `plan.md`.
+To assign the role, give the task `role="fuzzer"` in the issue's `plan.md`. A document can take `role` and `attests` from block schema 27 on.
 Use `needs` for its inputs and, for a checking role, `attests` for the tasks whose work it judges.
 See [The plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) for a complete plan.
