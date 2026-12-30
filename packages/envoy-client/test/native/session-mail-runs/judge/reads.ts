@@ -7,7 +7,6 @@ import { isSigningIn, type Known } from "./known";
 import { MOST_OPEN } from "./known-mail";
 import type { MakeRules } from "./rules";
 
-
 type MailCall = Extract<Call, { readonly verb: "mail" }>;
 
 /** Each reason for a read that the library has. `most` counts what a library may also leave out. */

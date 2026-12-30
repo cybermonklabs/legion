@@ -3,7 +3,7 @@ import type { Call } from "../events";
 import type { Statement } from "../judging";
 import { expectedOf, HOST_REFUSED } from "../messages";
 import { canSee } from "../service";
-import { type Copy, placeAt } from "../stores";
+import { type Copy, placeAt, type Stores } from "../stores";
 import type { Due } from "./dues";
 import type { Facts } from "./facts";
 import { isSigningIn, type Known } from "./known";
@@ -80,6 +80,14 @@ function isUnderSavedGap({ truth }: Facts, copy: Copy, mailbox: string): boolean
   });
 }
 
+function isNoted({ records, mailboxes }: Stores, { seq }: Copy): boolean {
+  return [...records.noted].some((name) => {
+    const [of, last, as] = name.split(" ");
+    if (of !== mailboxes.id) return false;
+    return as === "ended" ? Number(last) >= seq : Number(last) === seq;
+  });
+}
+
 function passedBy(
   facts: Facts,
   { request, context }: ReceiptCall,
@@ -98,12 +106,12 @@ function passedBy(
   for (const copy of mailboxes.copies) {
     if (copy.seq <= records.place.seq || copy.seq > seq) continue;
     const { message, storedAt } = copy;
-    if (isUnderSavedGap(facts, copy, mailboxes.id)) continue;
+    if (isUnderSavedGap(facts, copy, mailboxes.id) || isNoted(service.stores, copy)) continue;
     if (message === undefined) return `the entry ${copy.seq} of fan-out`;
     const { messageId, project, name } = message;
     const isEnded = keptForMs !== undefined && now() - storedAt >= keptForMs;
     const isUnreadable = service.hindrances.unreadable.has(messageId);
-    if (isEnded || isUnreadable) return `${name}, whose loss the host has not saved`;
+    if (isEnded || isUnreadable) return `${name}, whose loss no page has told`;
     if (!canSee(service, context, project)) continue;
     if (host.done.get(messageId) === "handled" || facts.refusedInRun.has(messageId)) continue;
     if (records.refused.has(messageId)) continue;

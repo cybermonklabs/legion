@@ -103,7 +103,11 @@ export const saveRules =
         return undefined;
       }
       if (taken.needsHost) {
-        report("add back", "has to", "the list is saved, and the host was not asked for its topics");
+        report(
+          "add back",
+          "has to",
+          "the list is saved, and the host was not asked for its topics"
+        );
       }
       const kept = taken.list.topics.filter((topic) => !state.told.has(topic));
       const isRight = same([...topics].sort(), [...kept].sort());

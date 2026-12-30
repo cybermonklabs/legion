@@ -27,6 +27,8 @@ export class SaveState {
   readonly taken = new Map<string, TakenIn>();
   readonly told = new Map<string, Removal>();
   readonly owedRemovals = new Map<string, string>();
+  /** Removals that a heartbeat named before the first list of the start. A library may tell them once. */
+  readonly earlyRemovals = new Set<string>();
   readonly #adds = new Map<number, readonly string[]>();
   #before: readonly string[] | undefined;
   isAsking = false;
@@ -104,7 +106,7 @@ export class SaveState {
   }
 
   #begin(): void {
-    for (const one of [this.taken, this.told, this.owedRemovals]) one.clear();
+    for (const one of [this.taken, this.told, this.owedRemovals, this.earlyRemovals]) one.clear();
     this.isAsking = false;
     this.restored = [];
     this.hasRestored = false;
@@ -148,7 +150,12 @@ export class SaveState {
     const isCurrent = known.lanes.heartbeat.open?.id === call.id;
     if (answered.verb === "heartbeat" && "result" in answered.answer && isCurrent) {
       const { mail } = answered.answer.result;
-      if (mail?.state !== "known" || call.at < list.lastAnswerAt || list.at === undefined) return;
+      if (mail?.state !== "known") return;
+      if (list.lastAnswerAt === 0) {
+        for (const topic of [...mail.taken_off.values()].flat()) this.earlyRemovals.add(topic);
+        return;
+      }
+      if (call.at < list.lastAnswerAt) return;
       const asked = new Set([...list.tries.keys()].flatMap((id) => this.#adds.get(id) ?? []));
       this.#hearRemovals(mail.taken_off, call.at, asked);
       return;

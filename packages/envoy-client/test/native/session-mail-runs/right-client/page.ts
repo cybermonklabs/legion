@@ -58,7 +58,9 @@ export function readOn(client: Client, pump: () => void): void {
   const { number, reading, mailboxId } = mail;
   const isAhead = flaw === "asks from the highest number that it has heard of";
   const from = isAhead ? mail.reach : number;
-  const after = new Map(number === undefined || from === undefined ? [] : [[session, BigInt(from)]]);
+  const after = new Map(
+    number === undefined || from === undefined ? [] : [[session, BigInt(from)]]
+  );
   const isHigher = mail.reach > (number ?? 0) && flaw !== "reads without reach";
   const isGreedy = flaw === "reaches for more than it has heard of";
   const id = requestId(client);

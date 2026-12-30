@@ -44,7 +44,8 @@ export const endRules: MakeRules = (facts, report, dues) => {
     const end = ends.get(what);
     if (end?.isAnswered) return undefined;
     const isRepeat = end !== undefined;
-    const isWaiting = !isRepeat && (mayBeBusy(known) || (kind === "end" && known.list.tries.size > 0));
+    const isWaiting =
+      !isRepeat && (mayBeBusy(known) || (kind === "end" && known.list.tries.size > 0));
     return {
       statement: what === "list" || isRepeat ? "end for good" : "stop",
       key: `${what} ${end?.lastAt} ${isWaiting}`,

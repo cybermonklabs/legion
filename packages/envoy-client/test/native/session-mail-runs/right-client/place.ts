@@ -11,11 +11,10 @@ function isDone({ mail }: Client, { messageId }: Row): boolean {
 
 /** The last copy before the first one that is not done, or how far the pages reach if there is none. */
 export function ownPlace(client: Client): Place | undefined {
-  const { rows, throughs, gapHolds, gapsSaved, refusals } = client.mail;
+  const { rows, throughs, refusals } = client.mail;
   const holds = [
     ...[...refusals.values()].flatMap(({ seq }) => (seq === undefined ? [] : [seq])),
     ...rows.filter((row) => !isDone(client, row)).map(({ seq }) => seq),
-    ...gapHolds.filter(({ key }) => !gapsSaved.has(key)).map(({ seq }) => seq),
   ];
   const isAny = client.flaw === "names the highest that is handled";
   const first = isAny ? Number.POSITIVE_INFINITY : Math.min(...holds);

@@ -33,9 +33,8 @@ export function checkTold(
   const isRepeat = state.failed !== undefined && same(state.failed.news, news);
   for (const { topic, reason } of news.takenOff) {
     if (reason === ELSEWHERE || isRepeat) continue;
-    if (state.told.has(topic))
-      report("told", "must not", `${topic} is taken off a second time`);
-    else if (!state.owedRemovals.has(topic)) {
+    if (state.told.has(topic)) report("told", "must not", `${topic} is taken off a second time`);
+    else if (!state.owedRemovals.has(topic) && !state.earlyRemovals.has(topic)) {
       report("told", "must not", `${topic} is told as taken off, and no answer says so`);
     }
   }
@@ -78,6 +77,5 @@ export function checkTold(
     report("add back", "has to", `${missing} is missing in the list and does not come back`);
   }
   const isRefusedRight = same(byTopic(taken.refused), byTopic(news.refused));
-  if (!isRefusedRight)
-    report("told", "has to", "the host does not hear what was refused, and why");
+  if (!isRefusedRight) report("told", "has to", "the host does not hear what was refused, and why");
 }
