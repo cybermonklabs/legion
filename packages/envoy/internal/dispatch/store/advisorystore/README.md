@@ -93,7 +93,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `agent-artifacts`
 - `repository-default-branch`
 - `pull-request-link-read`
-- `owner-lock-gate`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`

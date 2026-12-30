@@ -289,7 +289,6 @@ new_issue_settings server issues
 outbox_kept_expiry_cursor none content
 outbox_role_copy_expiries owned content
 outbox_role_undelivered_notes server content
-owner_lock_legacy_mark none issues
 people none issues
 person_answers project content
 podview_metric_cache server content

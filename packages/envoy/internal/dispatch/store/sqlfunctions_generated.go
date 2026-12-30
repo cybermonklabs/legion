@@ -237,7 +237,6 @@ var writingSQLFunctions = map[string]struct{}{
 var lockingSQLFunctions = map[string]struct{}{
 	"legion_fence_activation":       {},
 	"owner_lock":                    {},
-	"owner_lock_fleet":              {},
 	"priority_members_lock":         {},
 	"priority_members_lock_shared":  {},
 	"priority_members_trigger_lock": {},
