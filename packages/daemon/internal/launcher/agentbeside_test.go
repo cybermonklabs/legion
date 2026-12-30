@@ -5,13 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 )
 
@@ -20,8 +20,13 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	m, command, env, dir, active := agentOrder(t)
 	m.cfg.RolesDir = shortTempDir(t)
 	seen := t.TempDir()
+	command.Agent.ProviderEnvDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(command.Agent.ProviderEnvDir, "TEST_MODEL_KEY"), []byte("the-key-of-the-model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	active.login = NewAgentLogin(m, command)
 	command.Agent.Beside = [][]string{{"/bin/sh", "-c", `
-		echo "$` + legionacp.SocketVariable + ` $` + agentSecretsKeyDirVariable + ` ${` + envoySessionVariable + `-none} $PWD" >>"$1/starts"
+		echo "$AGENT_ACP_SOCKET $AGENT_SECRETS_KEY_DIR ${ENVOY_SESSION_ID-none} ${TEST_MODEL_KEY-none} $PWD" >>"$1/starts"
 		date +%s%N >>"$1/times"
 		sleep 600 &
 		echo $! >>"$1/children"
@@ -29,9 +34,9 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 		: >"$1/settled"
 		wait`, "beside", seen}}
 	env = append(env, envoySessionVariable+"=ses-of-the-launcher", agentSecretsKeyDirVariable+"=/as/the/role/sees/it")
-	socket := make(chan string, 1)
+	agent := make(chan agentrun.Settings, 1)
 	m.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
-		socket <- settings.Clients
+		agent <- settings
 		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 600"}})
 		if err != nil {
 			return err
@@ -51,7 +56,11 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := strings.Join([]string{<-socket, roleKeyDirOf(m.cfg, m.role), "none", command.Agent.Directory}, " ") + "\n"
+	settings := <-agent
+	if !slices.Contains(settings.Environment, "TEST_MODEL_KEY=the-key-of-the-model") {
+		t.Error("the agent itself does not have the key of its model")
+	}
+	want := strings.Join([]string{settings.Clients, filepath.Join(m.cfg.RolesDir, ".broker-keys", "a"), "none", "none", command.Agent.Directory}, " ") + "\n"
 	if string(starts) != want+want {
 		t.Errorf("the program beside the agent saw\n%swant twice\n%s", starts, want)
 	}
@@ -93,10 +102,12 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	m, command, env, dir, active := agentOrder(t)
 	var said lockedBuffer
 	m.stderr = &said
-	command.Agent.Beside = [][]string{{"/bin/true"}}
+	started := filepath.Join(t.TempDir(), "started")
+	command.Agent.Beside = [][]string{{"/bin/sh", "-c", `: >"$0"`, started}}
 	socket := make(chan string, 1)
 	m.runAgent = func(_ context.Context, settings agentrun.Settings, _ agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {
 		socket <- settings.Clients
+		time.Sleep(time.Second)
 		return nil
 	}
 	if err := m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})}); err == nil {
@@ -104,6 +115,9 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	}
 	if path := <-socket; path != "" {
 		t.Errorf("the clients of the agent join at %s, which the agent can open", path)
+	}
+	if _, err := os.Stat(started); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a program started beside an agent that nothing can join (%v)", err)
 	}
 	if text := said.String(); !strings.Contains(text, "no other program can join this agent") {
 		t.Errorf("the launcher's log does not say that nothing can join:\n%s", text)

@@ -27,9 +27,10 @@ const (
 const (
 	// KeyAccess is what a client that joins may do: AccessWrite, or AccessWatch when it is absent.
 	KeyAccess = Namespace + "/access"
-	// KeyLine is on every session/update: its number, one more than that of the line before it. KeyAt
-	// is when it came, in Unix milliseconds, and is absent when the program sent the line again from
-	// its saved conversation.
+	// KeyLine is on every session/update: its number. The numbers rise by one, and a number that never
+	// comes is a line that is lost. KeyAt is when the line came, in Unix milliseconds. The lines from
+	// before the program opened its session have none: they are those of its saved conversation, and
+	// what it said while it started.
 	KeyLine = Namespace + "/line"
 	KeyAt   = Namespace + "/at"
 	// KeyLog names the numbering of the lines, and is new after each start of the program.

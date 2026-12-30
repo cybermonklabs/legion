@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"time"
@@ -20,43 +21,49 @@ const (
 	keptBytes = 128 << 20
 )
 
+type file interface {
+	io.ReaderAt
+	io.WriterAt
+	io.Closer
+}
+
 type lines struct {
-	dir   string
-	most  int64
-	parts []*part
+	create func() (file, error)
+	most   int64
+	parts  []*part
 }
 
 type part struct {
-	file   *os.File
+	file   file
 	before int64
 	lost   int64
 	ends   []int64
 }
 
 type span struct {
-	file       *os.File
+	file       file
 	begin, end int64
 }
 
 func newLines(dir string) *lines {
-	return &lines{dir: dir, most: keptBytes / keptParts, parts: []*part{{}}}
+	return &lines{create: func() (file, error) { return newFile(dir) }, most: keptBytes / keptParts, parts: []*part{{}}}
 }
 
-func (l *lines) newFile() (*os.File, error) {
-	file, err := os.CreateTemp(l.dir, "lines-")
+func newFile(dir string) (file, error) {
+	made, err := os.CreateTemp(dir, "lines-")
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Remove(file.Name()); err != nil {
-		return nil, errors.Join(err, file.Close())
+	if err := os.Remove(made.Name()); err != nil {
+		return nil, errors.Join(err, made.Close())
 	}
-	return file, nil
+	return made, nil
 }
 
 func (l *lines) keep(newest int) {
 	old := max(len(l.parts)-newest, 0)
 	for _, p := range l.parts[:old] {
-		_ = p.file.Close()
+		p.close()
 	}
 	l.parts = slices.Delete(l.parts, 0, old)
 }
@@ -73,6 +80,12 @@ func (l *lines) holds(line int64) *part {
 		i--
 	}
 	return l.parts[i]
+}
+
+func (p *part) close() {
+	if p.file != nil {
+		_ = p.file.Close()
+	}
 }
 
 func (p *part) first() int64 { return p.before + p.lost + 1 }
@@ -123,14 +136,14 @@ func (l *lines) write(line []byte) error {
 	p := l.newestPart()
 	begin := p.begin(p.last() + 1)
 	if p.file == nil || begin > 0 && begin+int64(len(line)) > l.most {
-		file, err := l.newFile()
+		made, err := l.create()
 		if err != nil {
 			return err
 		}
 		if p.file == nil {
-			p.file = file
+			p.file = made
 		} else {
-			p, begin = &part{file: file, before: p.last()}, 0
+			p, begin = &part{file: made, before: p.last()}, 0
 			l.parts = append(l.parts, p)
 			l.keep(keptParts)
 		}

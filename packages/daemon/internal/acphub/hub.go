@@ -15,6 +15,9 @@
 // is full, the hub drops all but the newest quarter. A line that still finds no room is lost, and its
 // number stays free, so a client sees that it misses one. The agent does not wait for it.
 //
+// Answers wait in memory for a client that does not take them. When 64 of them wait, or one to a large
+// request, the hub reads no further from that client.
+//
 // One connection is one client. What it says of the person behind it, and of the right to write, is
 // believed, so only programs that may say this can reach the socket.
 package acphub
@@ -199,7 +202,7 @@ func (h *Hub) forget() {
 	defer h.mu.Unlock()
 	h.closed = true
 	for _, p := range h.lines.parts {
-		_ = p.file.Close()
+		p.close()
 	}
 }
 

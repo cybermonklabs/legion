@@ -262,7 +262,11 @@ func (r *runner) saveNext() (more bool, err error) {
 	over := t != nil && t.ending != nil
 	if over && !t.told {
 		t.told = true
-		r.hub.TurnEnded(t.id, t.messageID(), stopReason(t.ending.Reason))
+		reason := t.ending.Reason
+		if t.stopped {
+			reason = launcherwire.EndReasonStopped
+		}
+		r.hub.TurnEnded(t.id, t.messageID(), stopReason(reason))
 	}
 	r.mu.Unlock()
 	if !over {

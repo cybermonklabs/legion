@@ -12,9 +12,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -103,6 +106,62 @@ type rig struct {
 	log      *bytes.Buffer
 	listener *listener
 	served   chan struct{}
+}
+
+type disk struct {
+	mu   sync.Mutex
+	room int
+	used int
+}
+
+func (d *disk) is(change func(d *disk)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	change(d)
+}
+
+func (d *disk) create() (acphub.File, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.used > d.room || d.room == 0 {
+		return nil, syscall.ENOSPC
+	}
+	return &diskFile{disk: d}, nil
+}
+
+type diskFile struct {
+	disk   *disk
+	data   []byte
+	closed bool
+}
+
+func (f *diskFile) WriteAt(data []byte, at int64) (int, error) {
+	f.disk.mu.Lock()
+	defer f.disk.mu.Unlock()
+	whole := append(f.data[:at:at], data...)
+	if f.disk.used+len(whole)-len(f.data) > f.disk.room {
+		return 0, syscall.ENOSPC
+	}
+	f.disk.used += len(whole) - len(f.data)
+	f.data = whole
+	return len(data), nil
+}
+
+func (f *diskFile) ReadAt(data []byte, at int64) (int, error) {
+	f.disk.mu.Lock()
+	defer f.disk.mu.Unlock()
+	if f.closed {
+		return 0, os.ErrClosed
+	}
+	return bytes.NewReader(f.data).ReadAt(data, at)
+}
+
+func (f *diskFile) Close() error {
+	f.disk.mu.Lock()
+	defer f.disk.mu.Unlock()
+	f.disk.used -= len(f.data)
+	f.data, f.closed = nil, true
+	return nil
 }
 
 func newRig(t *testing.T) *rig {
@@ -372,28 +431,46 @@ func TestAClientThatLostItsConnectionGetsWhatCameInBetween(t *testing.T) {
 
 func TestJoiningAmongManyLinesLosesNone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const joining = 8
 		r := opened(t)
-		const lines = 2_000
-		said := make(chan struct{})
+		r.says("1")
+		joins, said, lines := make(chan struct{}, joining), make(chan struct{}), int64(1)
+		say := func() {
+			lines++
+			r.says(fmt.Sprint(lines))
+		}
 		go func() {
 			defer close(said)
-			for i := range lines {
-				r.says(fmt.Sprint(i + 1))
+			for left := joining; left > 0; {
+				say()
+				select {
+				case <-joins:
+					left--
+				default:
+				}
+			}
+			for range 100 {
+				say()
 			}
 		}()
 		var clients sync.WaitGroup
-		for range 8 {
+		for range joining {
 			clients.Go(func() {
 				c, state := r.join("watch")
+				joins <- struct{}{}
+				<-said
+				if state.Meta.Last < 1 || state.Meta.Last > lines-100 {
+					t.Errorf("a client joined at line %d of %d, want lines before and after it", state.Meta.Last, lines)
+				}
 				for want := state.Meta.Last + 1; want <= lines; want++ {
 					if got := c.line(); got.Meta.Line != want || got.Update.Content.Text != fmt.Sprint(want) {
 						t.Errorf("got line %d with the text %q, want number %d", got.Meta.Line, got.Update.Content.Text, want)
 						return
 					}
 				}
+				c.silent()
 			})
 		}
-		<-said
 		clients.Wait()
 	})
 }
@@ -486,8 +563,8 @@ func TestAClientLosesItsConnectionWhenItsNextLineIsGone(t *testing.T) {
 		for want := int64(1); ; want++ {
 			data, err := answer.ReadBytes('\n')
 			if err != nil {
-				if want > 200 {
-					t.Fatalf("the connection closed at line %d, want that lines were gone before", want)
+				if said := r.log.String(); !strings.Contains(said, fmt.Sprintf("its next line %d is gone", want)) {
+					t.Fatalf("the connection closed after line %d, and the log says\n%s\nwant that the line after it is gone", want-1, said)
 				}
 				return
 			}
@@ -542,9 +619,8 @@ func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
 
 func TestLostLinesTakeNoMemory(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "comes and goes")
-		r := newRigIn(t, dir)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r, on := opened(t), &disk{}
+		r.hub.KeepOn(on.create)
 		c, _ := r.join("watch")
 		var kept []int64
 		line := int64(0)
@@ -553,9 +629,7 @@ func TestLostLinesTakeNoMemory(t *testing.T) {
 				r.says("lost")
 				line++
 			}
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			on.is(func(d *disk) { d.room = 1 << 20 })
 			for range 2 {
 				r.says("kept")
 				line++
@@ -564,12 +638,7 @@ func TestLostLinesTakeNoMemory(t *testing.T) {
 					t.Fatalf("the next line has the number %d, want %d", got, line)
 				}
 			}
-			if err := os.Remove(dir); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.hub.FillDisk(); err != nil {
-				t.Fatal(err)
-			}
+			on.is(func(d *disk) { d.room = 0 })
 		}
 		for range 5_000 {
 			r.says("lost")
@@ -603,23 +672,65 @@ func TestAClientThatTakesNoAnswerIsReadNoFurther(t *testing.T) {
 	})
 }
 
+func TestALargeRequestIsTheLastOneUntilItsAnswerIsTaken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const requests = 20
+		r := opened(t)
+		c := r.dial()
+		id := strings.Repeat("7", 200_000)
+		sent := make(chan struct{}, requests)
+		go func() {
+			for range requests {
+				c.send(map[string]any{"id": id, "method": "unknown"})
+				sent <- struct{}{}
+			}
+		}()
+		synctest.Wait()
+		if len(sent) != 2 {
+			t.Fatalf("the hub took %d large requests of a client that takes no answer, want the one whose answer it writes and one more", len(sent))
+		}
+		c.listen()
+		for range requests {
+			if m := c.next(); string(m.ID) != strconv.Quote(id) || m.Error == nil {
+				t.Fatalf("got the answer %+v, want a refusal of the large request", m)
+			}
+		}
+	})
+}
+
 func TestAFullDiskGetsTheOldLinesBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := opened(t)
-		r.hub.KeepLines(20_000)
-		for i := range 80 {
-			r.says(fmt.Sprint(i))
+		parts := make(map[int]bool)
+		for before := range int64(100) {
+			r, on := opened(t), &disk{room: 1 << 20}
+			r.hub.KeepOn(on.create)
+			r.hub.KeepLines(20_000)
+			for i := range before {
+				r.says(fmt.Sprint(i + 1))
+			}
+			held, _, _ := r.hub.Held()
+			parts[held] = true
+			c, _ := r.join("watch")
+			on.is(func(d *disk) { d.room = d.used })
+			r.says("no room")
+			if held == 1 {
+				c.silent()
+				continue
+			}
+			if got := c.line(); got.Meta.Line != before+1 || got.Update.Content.Text != "no room" {
+				t.Fatalf("after %d lines and a full disk the client got %+v, want the next line, for which old ones went", before, got)
+			}
+			_, state := r.join("watch")
+			if state.Meta.First == 1 || state.Meta.First >= before+1 {
+				t.Fatalf("after %d lines and a full disk the first line is %d, want that the old ones went and the newest stayed", before, state.Meta.First)
+			}
+			if got := c.numbers(state.Meta.First, before+1); int64(len(got)) != before+2-state.Meta.First {
+				t.Fatalf("the history from %d to %d has the lines %v, want each one", state.Meta.First, before+1, got)
+			}
 		}
-		c, before := r.join("watch")
-		if err := r.hub.FillDisk(); err != nil {
-			t.Fatal(err)
+		if len(parts) < 4 {
+			t.Fatalf("the lines were in %v parts, want 1 to 4", parts)
 		}
-		r.says("no room")
-		_, after := r.join("watch")
-		if before.Meta.First != 1 || after.Meta.First < 40 || after.Meta.Last != 81 {
-			t.Fatalf("the first line was %d and is %d, and the last one is %d, want that all but the newest part went from the disk", before.Meta.First, after.Meta.First, after.Meta.Last)
-		}
-		c.silent()
 	})
 }
 
@@ -643,8 +754,16 @@ func TestAClientThatTakesNothingHoldsUpNobody(t *testing.T) {
 		if waited := time.Since(began); waited != 0 {
 			t.Fatalf("the other client waited %v for the one that takes nothing", waited)
 		}
-		time.Sleep(31 * time.Second)
-		synctest.Wait()
+		for _, at := range []struct {
+			after time.Duration
+			cut   bool
+		}{{29 * time.Second, false}, {31 * time.Second, true}} {
+			time.Sleep(at.after - time.Since(began))
+			synctest.Wait()
+			if cut := strings.Contains(r.log.String(), "is disconnected"); cut != at.cut {
+				t.Fatalf("after %v the client that takes nothing is disconnected: %t, want %t", at.after, cut, at.cut)
+			}
+		}
 		rest := make(chan error, 1)
 		go func() {
 			for {
@@ -782,6 +901,17 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 		r.update("child-2", `{"sessionUpdate":"session_info_update","title":"a title of the child"}`)
 		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-2","state":{"state":"idle","stopReason":"end_turn"}}`)
 		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-1","description":"reads"}`)
+		for _, update := range []string{
+			`{"sessionUpdate":"config_option_update","configOptions":[]}`,
+			`{"currentModeId":"build","sessionUpdate":"current_mode_update"}`,
+			`{"entries":[],"sessionUpdate":"plan"}`,
+			`{"plan":{"id":"p-1"},"sessionUpdate":"plan_update"}`,
+			`{"sessionUpdate":"usage_update","size":200000,"used":1200}`,
+			`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"This does not hold."}}`,
+		} {
+			r.update(session, update)
+		}
+		r.hub.ProgramState("silent", time.Unix(1_798_606_872, 0))
 		_, state := r.join("watch")
 		var got []string
 		for _, held := range state.Meta.State {
@@ -798,6 +928,12 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 			`3 {"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"now"}`,
 			`7 {"sessionId":"child-2","sessionUpdate":"subagent_update","state":{"state":"idle","stopReason":"end_turn"},"title":"Test"}`,
 			`8 {"description":"reads","sessionId":"child-1","sessionUpdate":"subagent_update","state":{"state":"running"},"title":"Look"}`,
+			`9 {"configOptions":[],"sessionUpdate":"config_option_update"}`,
+			`10 {"currentModeId":"build","sessionUpdate":"current_mode_update"}`,
+			`11 {"entries":[],"sessionUpdate":"plan"}`,
+			`12 {"plan":{"id":"p-1"},"sessionUpdate":"plan_update"}`,
+			`13 {"sessionUpdate":"usage_update","size":200000,"used":1200}`,
+			`15 {"sessionUpdate":"_program_state","since":"2026-12-30T05:01:12Z","state":"silent"}`,
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("the join has the state\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -930,6 +1066,68 @@ func TestALineHasItsTimeWhenItIsNotFromTheSavedConversation(t *testing.T) {
 		if _, lines := c.history(1, 2); lines[0].Meta.At != 0 || lines[1].Meta.At != at {
 			t.Errorf("the lines came at %d and %d, want none and %d", lines[0].Meta.At, lines[1].Meta.At, at)
 		}
+	})
+}
+
+func TestTheWordsOnTheConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.says("old")
+		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
+		r.hub.TurnStarted("9c41", "m-81")
+		conn := r.dial().conn
+		lines := bufio.NewReader(conn)
+		asks := func(request string) {
+			t.Helper()
+			if _, err := conn.Write([]byte(strings.ReplaceAll(request, "L/", "dev.theorem.legion/") + "\n")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gets := func(want string) {
+			t.Helper()
+			got, err := lines.ReadBytes('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			var texts [2]string
+			for i, text := range []string{string(got), strings.ReplaceAll(want, "L/", "dev.theorem.legion/")} {
+				var value any
+				if err := json.Unmarshal([]byte(text), &value); err != nil {
+					t.Fatalf("%s: %v", text, err)
+				}
+				sorted, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				texts[i] = regexp.MustCompile(`"[0-9a-f-]{36}"`).ReplaceAllString(string(sorted), `"b2e0"`)
+			}
+			if texts[0] != texts[1] {
+				t.Fatalf("the hub sent\n%s\nwant\n%s", texts[0], texts[1])
+			}
+		}
+
+		asks(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+		gets(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"program","version":"7"},"authMethods":[],"agentCapabilities":{
+			"auth":{},"loadSession":false,"mcpCapabilities":{"http":false,"sse":false},"promptCapabilities":{"audio":false,"embeddedContext":false,"image":false},"sessionCapabilities":{},
+			"_meta":{"dev.theorem.legion":{"version":1,"methods":["session/attach","_session/history"],"requests":["L/actingFor","L/access"],"update":["L/line","L/turn"],
+				"prompt":[],"newSession":[],"loadSession":[],"notifications":[]}}}}}`)
+		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
+		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":2,"L/turn":"9c41","L/state":[]}}}`)
+		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)
+		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
+			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
+			{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c41","messageId":"m-81"},"_meta":{"L/line":2,"L/at":946684800000}}]}}`)
+		asks(`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses-1","_meta":{"L/turn":"9c41"}}}`)
+		synctest.Wait()
+		if got := r.agent.stopped(); !slices.Equal(got, []string{"9c41"}) {
+			t.Fatalf("the stopped turns are %q, want 9c41", got)
+		}
+		r.hub.TurnEnded("9c41", "m-81", acp.StopReasonCancelled)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"turn_complete","stopReason":"cancelled","messageId":"m-81","_meta":{"L/turn":"9c41"}},"_meta":{"L/line":3,"L/at":946684800000}}}`)
+		r.hub.ProgramState("silent", time.Unix(1_798_606_872, 0))
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":4,"L/at":946684800000}}}`)
+		r.hub.Close("stopped")
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
 	})
 }
 
@@ -1108,9 +1306,10 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.says("from the saved conversation")
-		c := r.connect()
-		id := c.ask(acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1})
+		c, early := r.connect(), r.connect()
+		id, joins := c.ask(acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1}), early.ask(legionacp.MethodAttach, joining("watch"))
 		c.silent()
+		early.silent()
 		r.hub.Open(session, acp.InitializeResponse{
 			AgentInfo:         &acp.Implementation{Name: "program", Version: "7"},
 			AgentCapabilities: acp.AgentCapabilities{LoadSession: true, PromptCapabilities: acp.PromptCapabilities{Image: true}},
@@ -1129,8 +1328,14 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil || !slices.Contains(offered.Methods, legionacp.MethodSessionHistory) {
 			t.Fatalf("initialize lists the methods %q (%v), want %s among them", offered.Methods, err, legionacp.MethodSessionHistory)
 		}
-		if state := call[joined](c, legionacp.MethodAttach, joining("watch")); state.Meta.Last != 1 {
-			t.Fatalf("the join answered the last line %d, want the one from the saved conversation", state.Meta.Last)
+		var waited joined
+		if err := json.Unmarshal(early.answer(joins).Result, &waited); err != nil {
+			t.Fatal(err)
+		}
+		for _, state := range []joined{waited, call[joined](c, legionacp.MethodAttach, joining("watch"))} {
+			if state.Session != session || state.Meta.Last != 1 {
+				t.Fatalf("the join answered %+v, want the session and the last line of the saved conversation", state)
+			}
 		}
 	})
 }
