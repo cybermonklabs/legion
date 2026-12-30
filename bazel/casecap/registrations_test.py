@@ -319,6 +319,23 @@ class ActionBudgetTest(TestCase):
                     "(1 head and 0 base above 5000 ms)",
                 ])
 
+    def test_a_cap_reserves_the_matching_occurrence_among_duplicate_titles(self):
+        name = "shared title"
+        higher = row(25000, name=name, line=30)
+        capped = row(15000, name=name, line=31)
+        base = receipt([higher, capped])
+        caps = {(TARGET, ENTRY, name): [15000]}
+        self.assertEqual(compare_target(base, base, 5000, prior_case_caps=caps, case_caps=caps), [])
+        self.assertEqual(compare_target(base, receipt([capped, higher]), 5000,
+                                        prior_case_caps=caps, case_caps=caps), [])
+        old = receipt([higher, row(17000, name=name, line=31)])
+        self.assertEqual(compare_target(old, base, 5000, case_caps=caps), [])
+        extra = receipt([higher, capped, row(15000, name="another case", line=32)])
+        self.assertEqual(compare_target(old, extra, 5000, case_caps=caps), [
+            f"{TARGET}: Bun case budget 2 is 15000 ms, above the base allowance of 5000 ms "
+            "(2 head and 1 base above 5000 ms)",
+        ])
+
     def test_a_hook_does_not_populate_an_empty_selected_entry(self):
         hooks_only = [{**row(5000), "kind": "hook", "name": "beforeAll"}]
         self.assertEqual(self.compare([row(5000)], hooks_only),

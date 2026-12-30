@@ -324,11 +324,14 @@ def case_key(target, row):
     return target, row["entry"], *(scope["title"] for scope in row["suite"]), row["name"]
 
 
-def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=None, reserved=((), ())):
+def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=None, reserved=None):
     """Count the budgets of every registered case and its hooks.
 
     The receipt includes skipped, todo and filtered cases. Changing their execution
     status alone leaves the invocation budget unchanged.
+
+    Apply each side's own exceptions first. A head exception reserves a matching
+    base occurrence only when the base has no eligible exception for that key.
     """
     cases_per_scope = Counter()
     for row in rows:
@@ -338,14 +341,15 @@ def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=
                 cases_per_scope[row["entry"], path[:depth]] += 1
 
     budgets = defaultdict(Counter)
-    used_hooks, used_cases = set(), set()
-    reserved_hooks, reserved_cases = reserved
+    exemptions = {}
+    reserved = reserved or {}
     case_caps = case_caps or {}
     for row in sorted(rows, key=ceiling, reverse=True):
         limit = ceiling(row)
         if limit <= threshold:
             break
         invocations = 1
+        key, bound = None, 0
         if row["kind"] == "hook":
             scope = row["entry"], scope_path(row)
             if row["name"] in ("beforeEach", "afterEach"):
@@ -354,17 +358,21 @@ def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=
                     continue
             grant = hook_grant(row, hook_grants) if hook_grants else None
             if grant is not None:
-                instance = *scope, grant[0]
-                if (limit <= grant[1] or instance in reserved_hooks) and instance not in used_hooks:
-                    used_hooks.add(instance)
-                    continue
-        elif (case_caps or reserved_cases) and not row["preload"]:
-            key = case_key(target, row)
-            if key not in used_cases and (key in reserved_cases or limit <= max(case_caps.get(key, (0,)))):
-                used_cases.add(key)
-                continue
+                key, bound = ("hook", *scope, grant[0]), grant[1]
+        elif (case_caps or reserved) and not row["preload"]:
+            case = case_key(target, row)
+            key, bound = ("row", *case), max(case_caps.get(case, (0,)))
+        if key is not None:
+            occurrence = scope_path(row), row["occurrence"]
+            uses_cap = limit <= bound
+            prior = exemptions.get(key)
+            if (uses_cap and (prior is None or not prior[0])) or (
+                    prior is None and reserved.get(key) == occurrence):
+                exemptions[key] = uses_cap, occurrence, row["kind"], limit, invocations
         budgets[row["kind"]][limit] += invocations
-    return budgets, (used_hooks, used_cases)
+    for _, _, kind, limit, invocations in exemptions.values():
+        budgets[kind][limit] -= invocations
+    return budgets, {key: exemption[1] for key, exemption in exemptions.items()}
 
 
 def display_timeout(value):
