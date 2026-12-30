@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -525,15 +526,35 @@ func TestAServerOutOfSubscriptionsReadsAsRefusedReplies(t *testing.T) {
 
 func TestARoleClientDialsAgainAfterItsConnectionIsClosedForGood(t *testing.T) {
 	t.Parallel()
+	t.Run("alone", func(t *testing.T) {
+		t.Parallel()
+		requireDialledAgain(t, func(string) []envoybus.RoleServiceOption { return nil }, func() {})
+	})
+	t.Run("of a start whose first tries are over", func(t *testing.T) {
+		t.Parallel()
+		startClock := clocktest.New(time.Now())
+		tries := bus.StartTries{Clock: startClock}
+		requireDialledAgain(t, func(url string) []envoybus.RoleServiceOption {
+			publisher, err := bus.Connect([]string{url}, tries.First())
+			require.NoError(t, err)
+			t.Cleanup(publisher.Close)
+			return []envoybus.RoleServiceOption{envoybus.WithRoleServiceDial(tries.After(publisher))}
+		}, func() { startClock.Advance(time.Hour) })
+	})
+}
+
+func requireDialledAgain(t *testing.T, optionsAt func(url string) []envoybus.RoleServiceOption, connected func()) {
+	t.Helper()
 	const lowered = 1024
 	server, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", rolesMaxPayload), []string{"-js"}, true)
 	service := testnats.Connect(t, url)
 	_, err := service.Subscribe(rolesSend, func(request *nats.Msg) { _ = request.Respond(request.Data) })
 	require.NoError(t, err)
 	require.NoError(t, service.Flush())
-	roles := connectRoles(t, url, "")
+	roles := connectRoles(t, url, "", optionsAt(url)...)
 	ctx := testwait.Context(t)
 	require.NoError(t, roles.AwaitReplies(ctx))
+	connected()
 	require.NoError(t, server.Reload(t, fmt.Sprintf("max_payload: %d\n", lowered)))
 
 	_, err = roles.Request(ctx, make([]byte, lowered+1))
