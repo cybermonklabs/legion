@@ -29,13 +29,32 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 		d.settle(t)
 		d.require(t, onePlaceWant{drawn: "Intro. | blue then blue, done. | Tail.", quote: "blue", keeps: "blue then blue, done."})
 	})
-	for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
-		t.Run(kind.name+" with unmarked words between the marked ones", func(t *testing.T) {
-			d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", kind)
+	for _, row := range []struct {
+		onePlaceKind
+		left string
+	}{
+		{onePlaceReplace, "Intro. | A green. | Other. | Tail."},
+		{onePlaceDelete, "Intro. | A . | Other. | Tail."},
+	} {
+		tornUntilSettled := func(t *testing.T) *onePlaceDocument {
+			d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", row.onePlaceKind)
 			d.peerEdits(t, pasteUnmarked(1, "blue", " red"))
 			d.requireRefusedAccept(t, bob)
 			d.settle(t)
 			d.require(t, onePlaceWant{drawn: "Intro. | A [blue] red[ sky]. | Other. | Tail.", quote: "blue red sky"})
+			return d
+		}
+		t.Run(row.name+" with unmarked words between the marked ones", func(t *testing.T) {
+			d := tornUntilSettled(t)
+			if err := d.accept(bob); err != nil {
+				t.Fatalf("accept %s of the words its card shows: %v", row.name, err)
+			}
+			d.requireDrawnUntilSettled(t, "after the accept", row.left)
+		})
+		t.Run(row.name+" with one more unmarked word after a settlement", func(t *testing.T) {
+			d := tornUntilSettled(t)
+			d.peerEdits(t, pasteUnmarked(1, " red", " hot"))
+			d.requireDrawn(t, "after the edit", "Intro. | A [blue] red hot[ sky]. | Other. | Tail.")
 			d.requireRefusedAccept(t, bob)
 		})
 	}
