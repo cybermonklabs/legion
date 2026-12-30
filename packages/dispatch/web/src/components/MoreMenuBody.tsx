@@ -11,6 +11,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 import type { BarActionProps } from "./BarAction";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
+import { useButtonKeys } from "./menu-item-keys";
 import type { PanelItemProps } from "./PanelTrigger";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
@@ -22,9 +23,11 @@ function itemsIn(menu: Element | null): HTMLElement[] {
 }
 
 export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelItemProps): ReactNode {
+  const keys = useButtonKeys();
   return (
     <MenuItem
       {...props}
+      {...keys}
       closeOnClick={false}
       disabled={held === true}
       label={props["aria-label"]}
@@ -48,7 +51,9 @@ export function MoreMenuItem({
   refusal,
 }: MoreMenuItemProps): ReactNode {
   const held = refusal !== undefined;
+  const keys = useButtonKeys();
   const own = {
+    ...keys,
     "aria-describedby": refusal?.id,
     "aria-label": held ? label : undefined,
     disabled: held,
