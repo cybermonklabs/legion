@@ -245,7 +245,7 @@ html[data-issue-page-drawn] {
   [data-ask-head-controls] [data-inbox-mark]::before {
     content: "";
     position: absolute;
-    inset: -15px -1px -15px -29px;
+    inset: -15px 0 -15px -29px;
   }
 
   [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
@@ -409,8 +409,18 @@ html[data-issue-page-drawn] {
   }
 
   [data-ask-card-head]
-    :is([data-ask-more], [data-card-pin], [data-inbox-snooze], [data-inbox-unsnooze]) {
+    :is(
+      [data-ask-more],
+      [data-card-pin],
+      [data-inbox-snooze],
+      [data-inbox-snooze-held],
+      [data-inbox-unsnooze]
+    ) {
     min-width: 44px;
+
+    @variant ask-tight {
+      min-width: 36px;
+    }
   }
 }
 

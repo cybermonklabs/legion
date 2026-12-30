@@ -416,7 +416,12 @@ function Snooze({
         </RefusalHost.Provider>
       ) : (
         // biome-ignore lint/plugin/native-control: the held stand-in for SnoozeControl's own ghost control until the snooze state reads, icon below 768 px and word above it; the design Button takes only a string child and no className
-        <button aria-disabled="true" className={`${dsGhostControl} ask-tight:px-1.5`} type="button">
+        <button
+          aria-disabled="true"
+          className={`${dsGhostControl} ask-tight:px-1.5`}
+          data-inbox-snooze-held=""
+          type="button"
+        >
           <ClockIcon className="hidden max-md:block @max-[40rem]/askhead:block" />
           <span className="max-md:sr-only @max-[40rem]/askhead:sr-only">Snooze</span>
         </button>
@@ -540,8 +545,8 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 ask-tight:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
-            : "ml-auto flex shrink-0 items-center gap-2 ask-tight:gap-x-1"
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 ask-tight:not-any-pointer-coarse:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
+            : "ml-auto flex shrink-0 items-center gap-2 ask-tight:not-any-pointer-coarse:gap-x-1"
         }
       >
         {assign === undefined ? null : (
