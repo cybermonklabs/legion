@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -81,8 +84,8 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
-	if core.WantsDisplayTrees(r) {
-		trees := core.BuiltDisplayTrees(true)
+	if texttrees.Wanted(r) {
+		trees := texttrees.Built(true)
 		read := issueWorkflowRead{
 			issueWorkflowSnapshot: answer,
 			People:                newWorkflowPeopleRead(answer.People, trees),
@@ -92,7 +95,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			if wait := ask.Wait; wait != nil {
 				read.Asks[index].Wait = &workflowIssueWaitRead{
 					workflowIssueWait: *wait,
-					Answer:            core.NewAskAnswerWithTree(wait.Answer, trees),
+					Answer:            texttrees.NewAskAnswer(wait.Answer, trees),
 				}
 			}
 		}
@@ -205,7 +208,7 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	if core.HidesIssue(ctx, key) {
+	if access.HidesIssue(ctx, key) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
@@ -496,7 +499,7 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.HidesIssue(r.Context(), target.Issue) {
+	if access.HidesIssue(r.Context(), target.Issue) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
@@ -922,10 +925,28 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 		if read.pull != pull || !read.launch {
 			return core.ErrReportStale
 		}
-		placement.RepositoryID, placement.PullID = read.id.RepositoryID, read.id.PullID
+		sent := report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}
+		repositoryID, pullID := cmp.Or(read.id.RepositoryID, sent.RepositoryID), cmp.Or(read.id.PullID, sent.PullID)
+		switch {
+		case read.conflict:
+			return unconfirmedLaunchPull(pull, "GitHub's answers for the repository and the pull request name different repositories")
+		case !sent.MatchesIdentity(cmp.Or(read.redirectedTo, repositoryID), pullID):
+			return conflictingReportPull(&pull, "GitHub names IDs that differ from the IDs this launch must match")
+		case repositoryID == 0 && pullID != 0 && read.redirectedTo != 0:
+			return unconfirmedLaunchPull(pull, "the launch has its pull ID without its repository ID, and GitHub answers for the repository under another name")
+		case repositoryID == 0 && pullID != 0:
+			return unconfirmedLaunchPull(pull, "the launch has its pull ID without its repository ID, and GitHub did not answer with one")
+		}
+		placement.RepositoryID, placement.PullID = repositoryID, pullID
 		return nil
 	}
 	return &runReportPullRead{pull: pull, launch: true}
+}
+
+func unconfirmedLaunchPull(pull report.ResultPullRequest, reason string) error {
+	return core.Errorf(apicode.RunReportPullIdentityUnavailable,
+		"Dispatch cannot confirm the identity of %s#%d yet: %s. No launch is stored. Confirm it again.",
+		pull.Repository, pull.Number, reason)
 }
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
@@ -1049,7 +1070,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 
 func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, attempt *workflowstore.TaskAttempt,
 	input report.Binding) (*report.Placement, error) {
-	placement := attempt.PreparedPlacement
+	prepared := attempt.PreparedPlacement
+	placement := prepared
 	latest := attempt.LatestLaunch()
 	if latest == nil && (input.Repository == "" || input.Revision == "" || input.PullRequest == 0) ||
 		input.Repository != "" && !strings.EqualFold(input.Repository, placement.Repository) ||
@@ -1057,9 +1079,21 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 		input.PullRequest != 0 && input.PullRequest != placement.PullRequest {
 		return nil, core.ErrReportStale
 	}
-	if latest != nil && (latest.Number != 1 || latest.Retired ||
-		latest.Placement == nil || *latest.Placement != *placement) {
-		return nil, core.ErrReportStale
+	if latest != nil {
+		if latest.Number != 1 || latest.Retired || latest.Placement == nil {
+			return nil, core.ErrReportStale
+		}
+		confirmed := *latest.Placement
+		if prepared.RepositoryID == 0 {
+			confirmed.RepositoryID = 0
+		}
+		if prepared.PullID == 0 {
+			confirmed.PullID = 0
+		}
+		if confirmed != *prepared {
+			return nil, core.ErrReportStale
+		}
+		placement = latest.Placement
 	}
 	current, err := readLockedTaskPullHead(ctx, tx, placement.Repository, placement.PullRequest)
 	if err != nil {
@@ -1068,8 +1102,9 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 	if current.Repository != "" && (current.Ambiguous || !current.AttributionComplete || current.Issue != issue ||
 		!strings.EqualFold(current.Repository, placement.Repository) || current.State != "open" || current.Head != placement.Revision ||
 		current.InRepository == nil || !*current.InRepository ||
-		placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID ||
-		placement.PullID != 0 && placement.PullID != current.PullRequestID) {
+		!(report.ResultPullRequest{RepositoryID: prepared.RepositoryID, PullID: prepared.PullID}).MatchesIdentity(current.RepositoryID, current.PullRequestID) ||
+		current.RepositoryID != 0 && placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID ||
+		current.PullRequestID != 0 && placement.PullID != 0 && placement.PullID != current.PullRequestID) {
 		return nil, core.ErrReportStale
 	}
 	return placement, nil

@@ -70,7 +70,7 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt holds each layer behind the
 // route's caller gate that reads a limited credential, to hold it to less than its route (among
 // them a delegation-only token's write, gateDelegatedWrite, and a person's pod's token's decision,
-// refusePersonPodDecision) or to admit a CI job's results token alone (callerResultsToken's late
+// askKit.Caller) or to admit a CI job's results token alone (callerResultsToken's late
 // part, refusingGate), that admits a credential that holds person past the step writer's late part
 // (gateDaemonWriter) or a
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
@@ -241,9 +241,11 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the check of a person's decision, for a token the secrets broker minted for a person's pod",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
-					if !api.ServerRefusePersonPodDecisionForTest(served, w, r, "an answer") {
-						next(w, r)
+					if _, err := (*api.NewAskKitForTest(api.AskKitFieldsForTest{Server: served})).Caller(r); err != nil {
+						api.ServerWriteHandlerErrorForTest(served, w, r, err)
+						return
 					}
+					next(w, r)
 				}
 			},
 			func() *http.Request {

@@ -263,7 +263,7 @@ BASH
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
       'select datname from pg_database '*) : ;;
-      'drop database '* | 'create database '* | 'alter database '*) : ;;
+      'drop database '* | 'create database '* | 'alter database '* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
@@ -398,7 +398,7 @@ package main
 func main() { println("fixture nats-server v2.15.4") }
 EOF
   local package
-  for package in cmd/dispatch cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
     mkdir -p "$repo/packages/envoy/$package"
     printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
   done
@@ -451,6 +451,7 @@ case_replay_reuse() (
         name=${2#create database }
         cp -- "$dbs/${2##* }" "$dbs/${name%% *}"
         ;;
+      'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }

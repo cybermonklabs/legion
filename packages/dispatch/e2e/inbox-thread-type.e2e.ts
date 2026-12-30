@@ -242,6 +242,9 @@ test("each thread type's mark draws in a browser that has no font installed", as
     await page.goto("/?group=type");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
     await page.evaluate(async () => {
+      const systemFontsOnly = new CSSStyleSheet();
+      systemFontsOnly.replaceSync("*, ::before, ::after { font-family: sans-serif !important }");
+      document.adoptedStyleSheets.push(systemFontsOnly);
       await document.fonts.ready;
     });
     await page.evaluate(() => {

@@ -228,6 +228,10 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 		}
 		return callerAdmits
 	},
+	core.CallerFenceRaiserForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.proves() == core.LegionDaemonSessionPrefixForTest+call.path["key"] && call.Holds(model.ScopeLegionStatus) &&
+			!call.Holds(model.ScopePerson), true)
+	},
 	core.CallerLegionDaemonForTest:     callerDaemonRule,
 	core.CallerRoleHolderDaemonForTest: callerDaemonRule,
 	core.CallerNoticeDaemonForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
@@ -423,7 +427,7 @@ func callerSubscriptionRemoverRule(_ *callerWorld, _ callerMount, call callerCal
 	}
 	if key, issue := call.path["key"]; issue {
 		project, _, _ := strings.Cut(key, "-")
-		if !core.ViewerReadsForTest(call.viewer, project) {
+		if !call.viewer.Reads(project) {
 			return callerRefusesLate
 		}
 	}

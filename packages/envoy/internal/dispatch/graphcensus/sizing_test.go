@@ -939,9 +939,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the boot step's ask
-// passes (askBackfillDrives), the seed (seedRunDrives), the offline copy's scrub of a run's frames
-// (copiedFrameDrives), and the drives of the sites whose packages
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the seed (seedRunDrives),
+// the offline copy's scrub of a run's frames (copiedFrameDrives), and the drives of the sites whose packages
 // import this one (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
@@ -952,7 +951,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
-		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t), copiedFrameDrives(t))
+		commandBarRunDrives(t), seedRunDrives(t), copiedFrameDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
