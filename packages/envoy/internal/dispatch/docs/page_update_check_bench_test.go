@@ -422,7 +422,7 @@ func (f *durableFixture) coldRead(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		fold, err := f.service.foldDocument(ctx, f.artifactID)
+		fold, err := f.service.foldDocument(ctx, f.artifactID, pmdoc.ServedSchema())
 		if err != nil || fold.treeErr != nil || fold.tree == nil {
 			b.Fatalf("cold read: %v, %v", err, fold.treeErr)
 		}
