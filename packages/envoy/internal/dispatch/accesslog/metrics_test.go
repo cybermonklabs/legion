@@ -305,6 +305,23 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 			t.Fatalf("the download that sent no byte was observed under 2xx:\n%s", rig.registry.Text(RequestDurationMetric))
 		}
 	})
+	for _, stream := range []struct{ name, header, value string }{
+		{"an event stream", "Content-Type", "text/event-stream"},
+		{"a download", "Content-Disposition", "attachment"},
+	} {
+		t.Run(stream.name+" whose first byte comes after the read deadline is a 5xx, as the 503 its client gets", func(t *testing.T) {
+			rig := newObservedRig()
+			ctx, end := context.WithCancelCause(context.Background())
+			end(ErrReadDeadline)
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/late", nil).WithContext(ctx), "/late", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(stream.header, stream.value)
+				w.WriteHeader(http.StatusOK)
+				rig.clock.Advance(20 * time.Millisecond)
+				_, _ = io.WriteString(w, "the first byte")
+			})
+			requireObserved(t, rig.registry, http.MethodGet, "/late", "5xx", 0.02)
+		})
+	}
 	t.Run("an unmatched path is route unmatched, and an unmounted method is other", func(t *testing.T) {
 		rig := newObservedRig()
 		for _, method := range []string{"BREW", http.MethodGet} {

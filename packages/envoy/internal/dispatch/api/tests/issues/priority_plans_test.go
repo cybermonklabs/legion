@@ -136,7 +136,7 @@ func (r priorityPlanRun) inOrderOf(baseline priorityPlanRun) (priorityPlanRun, [
 func readPriorityPlans(t *testing.T, served *api.ServerForTest, plans *explainedStatements, backend uint32, summary bool) priorityPlanRun {
 	t.Helper()
 	plans.Take(t)
-	body, _, err := api.ServerReadPrioritiesForTest(served, context.Background(), []string{}, summary)
+	body, _, err := api.ServerReadPrioritiesForTest(served, context.Background(), nil, []string{}, summary)
 	if err != nil {
 		t.Fatalf("read the priorities (summary %t): %v", summary, err)
 	}

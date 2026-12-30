@@ -8,12 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
 
 const (
 	issueReadAtCutReadBound    = issueReadAtCutStatementTimeout + httpanswer.OwnBoundMargin
 	priorityReadBound          = priorityReadStatementTimeout + httpanswer.OwnBoundMargin
-	agentPodsReadBound         = 35 * time.Second
+	podViewReadBound           = podview.SeriesTimeout + httpanswer.OwnBoundMargin
 	issueReadReadBound         = 67 * time.Second
 	issueListingAtCutReadBound = 77 * time.Second
 	commentsAtCutReadBound     = 118 * time.Second
@@ -28,6 +29,13 @@ func (s *server) forwardMergeBound() time.Duration {
 
 func (s *server) issueStreamReadBound() time.Duration {
 	return s.issueStreamBound() + issueListRollbackBound + httpanswer.OwnBoundMargin
+}
+
+func withReadBound(bound time.Duration, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		httpanswer.DeclareReadBound(w, bound)
+		next(w, r)
+	}
 }
 
 func declareReadBoundAtCut(w http.ResponseWriter, r *http.Request, bound time.Duration) bool {

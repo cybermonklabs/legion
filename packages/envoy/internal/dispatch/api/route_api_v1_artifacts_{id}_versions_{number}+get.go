@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -57,4 +58,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},
 	AbsentFields: []asof.AbsentField{},
+	Deadline:     74 * time.Second,
 })

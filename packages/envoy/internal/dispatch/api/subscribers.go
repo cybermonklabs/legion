@@ -32,7 +32,7 @@ func documentSubscriberBase(project, slug string) string {
 
 func (s *server) ownerSubscribers(w http.ResponseWriter, r *http.Request, own core.Owner, bases ...string) ([]core.Subscriber, bool) {
 	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
-		visibility, err := s.agentRosterVisibility(ctx, ids, false)
+		visibility, err := s.agentRosterVisibility(ctx, w, ids, false)
 		return visibility.seen, err
 	}, bases...)
 }

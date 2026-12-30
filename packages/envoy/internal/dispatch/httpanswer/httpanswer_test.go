@@ -523,8 +523,8 @@ func TestAnAbortSetsAReadDeadlineOfNowOnABodyNotReadToItsEnd(t *testing.T) {
 func TestProductionAnswerBounds(t *testing.T) {
 	t.Parallel()
 	bounds := (Bounds{}).defaults()
-	if bounds.Whole != 25*time.Second || bounds.Download != 20*time.Second || bounds.EventFrame != 10*time.Second {
-		t.Fatalf("production bounds = %+v, want whole 25s, download write 20s, event frame 10s", bounds)
+	if bounds.Whole != 25*time.Second || bounds.Download != 20*time.Second || bounds.EventFrame != 10*time.Second || bounds.Read != 20*time.Second {
+		t.Fatalf("production bounds = %+v, want whole 25s, download write 20s, event frame 10s, read 20s", bounds)
 	}
 }
 

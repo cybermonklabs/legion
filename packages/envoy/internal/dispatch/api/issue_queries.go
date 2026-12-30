@@ -278,9 +278,15 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "order must be status or rank")
 		return
 	}
+	page, pageErr := parseIssuePage(query)
+	cut, atCut := asof.CutFrom(r.Context())
+	streamed := pageErr == nil && page == nil && !atCut
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
+		if streamed {
+			httpanswer.DeclareReadBound(w, s.issueStreamReadBound())
+		}
 		actor, ok := s.ActingPersonWithCredential(w, r)
 		if !ok {
 			return
@@ -347,9 +353,8 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	page, err := parseIssuePage(query)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	if pageErr != nil {
+		s.WriteHandlerError(w, r, pageErr)
 		return
 	}
 	open := query.Get("open") == "true" || routeStatus != ""
@@ -361,9 +366,8 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if pinned {
 		arguments = append(arguments, login)
 	}
-	cut, atCut := asof.CutFrom(r.Context())
 	deadline := time.Now().Add(s.issueStreamBound())
-	if page == nil && !atCut {
+	if streamed {
 		httpanswer.DeclareReadBound(w, s.issueStreamReadBound())
 	}
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
@@ -390,7 +394,6 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		texts = rankProjectListingsV1
 	}
 	read := texts.now.pick(pinned)
-	streamed := page == nil && !atCut
 	var roster *core.RouteRoster
 	if routeStatus != "" {
 		bounded := r

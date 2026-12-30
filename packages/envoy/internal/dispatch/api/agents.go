@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -109,7 +110,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.Agent
 	for index, session := range listed {
 		listedIDs[index] = session.SessionID
 	}
-	visibility, err := s.agentRosterVisibility(r.Context(), listedIDs, false)
+	visibility, err := s.agentRosterVisibility(r.Context(), w, listedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, false
@@ -245,7 +246,7 @@ type rosterVisibility struct {
 	bindingErr error
 }
 
-func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPods bool) (rosterVisibility, error) {
+func (s *server) agentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids []string, withPods bool) (rosterVisibility, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return rosterVisibility{}, err
@@ -259,6 +260,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	if s.Deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
 		return result, nil
 	}
+	httpanswer.DeclareReadBound(w, podViewReadBound)
 	result.bindings, result.bindingErr = s.Deps.PodView.Bindings(ctx)
 	if result.bindingErr != nil {
 		if !errors.Is(result.bindingErr, podview.ErrNoLocations) {
@@ -391,7 +393,7 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	for index, session := range matched {
 		matchedIDs[index] = session.SessionID
 	}
-	visibility, err := s.agentRosterVisibility(r.Context(), matchedIDs, false)
+	visibility, err := s.agentRosterVisibility(r.Context(), w, matchedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

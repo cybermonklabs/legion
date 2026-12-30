@@ -108,7 +108,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, name, _ = strings.Cut(repository, "/")
 	warn := func(message string, err error) {
-		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
+		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClientOrDeadline(w, err) {
 			slog.Warn(message, "repository", repository, "blob", query.Blob, "error", err)
 		}
 	}
@@ -161,6 +161,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
+		httpanswer.DeclareReadBound(w, snippetReadBound)
 		if err := s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict); err != nil {
 			warn("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})

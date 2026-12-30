@@ -555,7 +555,7 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	if !summary {
 		httpanswer.DeclareReadBound(w, priorityReadBound)
 	}
-	body, live, err := s.readPriorities(r.Context(), projects, summary)
+	body, live, err := s.readPriorities(r.Context(), w, projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

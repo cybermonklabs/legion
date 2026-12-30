@@ -1,6 +1,7 @@
 package accesslog
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -10,6 +11,12 @@ import (
 // context when the read's bound passes before its answer's header goes to net/http. The row of
 // such a request names cut=read_deadline and never StatusClientClosed.
 var ErrReadDeadline = errors.New("the read ran past its bound")
+
+// EndedByReadDeadline reports whether the read deadline ended a request's context (ErrReadDeadline).
+// The client of such a request gets the boundary's 503, whatever the handler writes.
+func EndedByReadDeadline(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), ErrReadDeadline)
+}
 
 // Outcome is how an answer under the answer boundary ended, as its request's row reads it. Each
 // outcome outranks the ones declared before it (Record).

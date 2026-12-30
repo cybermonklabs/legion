@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -244,6 +246,54 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 	t.Run("backfill complete", check)
 	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
 	t.Run("backfill unfinished", check)
+}
+
+type slowPodReader struct {
+	apitest.FakePodReader
+	clock *clocktest.Fake
+	waits int
+}
+
+func (s *slowPodReader) Bindings(ctx context.Context) (map[string]podview.Binding, error) {
+	s.wait()
+	return s.FakePodReader.Bindings(ctx)
+}
+
+func (s *slowPodReader) Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error) {
+	s.wait()
+	return s.FakePodReader.Read(ctx, sessions)
+}
+
+func (s *slowPodReader) wait() {
+	s.waits++
+	s.clock.Advance(apitest.AlmostDeclaredFor(podview.SeriesTimeout))
+}
+
+func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
+	t.Parallel()
+	const own = "fresh-pod-session"
+	listener := agentPodTestServer(t, `[{"session_id":"`+own+`","host":"wrong-pod","machine_label":"control-devpods","topics":["notifications.dispatch.issue.>"]}]`)
+	reader := &slowPodReader{clock: clocktest.New(time.Now())}
+	reader.BindingsField = map[string]podview.Binding{own: {Pod: "fresh-pod", Owner: apitest.SightControl}}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	for _, row := range []struct {
+		target string
+		waits  int
+	}{
+		{"/api/v2/agents", 1},
+		{"/api/v2/agents/states?id=" + own, 1},
+		{"/api/v2/issues/" + f.Seen.Issue + "/subscribers", 1},
+		{"/api/v2/agents/pods?id=" + own, 2},
+	} {
+		reader.waits = 0
+		response := apitest.ReadOnClock(f.Rig.Handler, reader.clock, apitest.NewDispatchRequest(t, http.MethodGet, row.target, nil, apitest.SightControl))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), own) {
+			t.Errorf("GET %s, each of whose waits on the pod view takes all of its own bound, answered %d %s, want 200 with %s", row.target, response.Code, response.Body.String(), own)
+		}
+		if reader.waits != row.waits {
+			t.Errorf("GET %s waited on the pod view %d times, want %d", row.target, reader.waits, row.waits)
+		}
+	}
 }
 
 func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {

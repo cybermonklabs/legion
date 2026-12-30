@@ -18,18 +18,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -292,30 +289,29 @@ func TestAFileVersionWhoseOpenOutlivesTheDefaultSendsItsFile(t *testing.T) {
 	}
 }
 
-func TestEachDeclaredReadBoundEndsAfterTheBoundItCovers(t *testing.T) {
+func TestAVersionReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name            string
-		declared, after time.Duration
-	}{
-		{"the issue read at a past time", api.IssueReadAtCutReadBoundForTest, api.IssueReadAtCutStatementTimeoutForTest + httpanswer.OwnBoundMargin},
-		{"the priority read", api.PriorityReadBoundForTest, api.PriorityReadStatementTimeoutForTest + httpanswer.OwnBoundMargin},
-		{"the file-store open", core.FileOpenReadBoundForTest, files.OpenTimeout + httpanswer.OwnBoundMargin},
-		{"the forward-merge read", api.ServerForwardMergeBoundForTest(testserver.DirectServer(core.Deps{})), conflicts.ClientTimeout + httpanswer.OwnBoundMargin},
-		{"the snippet read", apiMoveGithub.SnippetReadBoundForTest, store.GitHubSnippetReadTimeout + httpanswer.OwnBoundMargin},
-		{"the token refresh of a snippet read", apiMoveGithub.SnippetRefreshReadBoundForTest, githuboauth.Timeout + httpanswer.OwnBoundMargin},
-		{"the agents' pods read", api.AgentPodsReadBoundForTest, 30*time.Second + httpanswer.OwnBoundMargin},
-		{"the issue read", api.IssueReadReadBoundForTest, 2 * 33252 * time.Millisecond},
-		{"the issue listing at a past time", api.IssueListingAtCutReadBoundForTest, 2 * 38109 * time.Millisecond},
-		{"the comments at a past time", api.CommentsAtCutReadBoundForTest, 2 * 58839 * time.Millisecond},
-		{"the check results", api.CheckResultsReadBoundForTest, 2 * 103685 * time.Millisecond},
-		{"the references", api.ReferencesReadBoundForTest, 2 * 22161 * time.Millisecond},
-		{"the merge bot's shadow", api.MergeBotShadowReadBoundForTest, 2 * 50326 * time.Millisecond},
-		{"a document version by id", core.ArtifactVersionReadBoundsForTest["/api/v1/artifacts/{id}/versions/{number}"], 2 * 36985 * time.Millisecond},
-		{"an issue's document version", core.ArtifactVersionReadBoundsForTest["/api/v1/issues/{key}/artifacts/{slug}/versions/{number}"], 2 * 29345 * time.Millisecond},
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	issue := testserver.FileIssue(t, handler)
+	upload := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "slow.md"}, "slow.md", "text/markdown", []byte("# Slow\n"), "alice")
+	if upload.Code != http.StatusCreated {
+		t.Fatalf("upload = %d %s", upload.Code, upload.Body.String())
+	}
+	document := apitest.DecodeBody[struct {
+		Artifact struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+	}](t, upload).Artifact
+	for path, logged := range map[string]time.Duration{
+		"/api/v1/artifacts/" + document.ID + "/versions/1":                        36985 * time.Millisecond,
+		"/api/v1/issues/" + issue + "/artifacts/" + document.Slug + "/versions/1": 29345 * time.Millisecond,
 	} {
-		if row.declared < row.after {
-			t.Errorf("%s declares %s, before %s", row.name, row.declared, row.after)
+		request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice")
+		response := statements.Read(t, handler, request, map[string]time.Duration{"where v.artifact_id = $1::uuid and v.number = $2": 2 * logged})
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "# Slow") {
+			t.Errorf("GET %s, whose version statement takes %s, answered %d %s, want 200 with the document", path, 2*logged, response.Code, response.Body.String())
 		}
 	}
 }

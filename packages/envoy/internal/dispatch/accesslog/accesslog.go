@@ -542,7 +542,11 @@ func (rec *recorder) observeNow() {
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+	status := rec.status
+	if EndedByReadDeadline(rec.request) {
+		status = http.StatusServiceUnavailable
+	}
+	rec.observer.observe(rec.method, rec.route, status, rec.clock.Now().Sub(rec.start))
 }
 
 type sourceRead struct {
@@ -1458,24 +1462,23 @@ type RefusalHolder interface {
 	HoldRefusal(name string)
 }
 
-func closedRecorder(w http.ResponseWriter) *recorder {
+func requestRecorder(w http.ResponseWriter) (rec *recorder, part bool) {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if layer.answer.outranksClientClose() || !endedByClient(layer.request) {
-				return nil
-			}
-			return layer
+			return layer, part
+		case Part:
+			w, part = layer.PartOf(), true
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
-			return nil
+			return nil, part
 		}
 	}
 }
 
 func endedByClient(ctx context.Context) bool {
-	return errors.Is(ctx.Err(), context.Canceled) && !errors.Is(context.Cause(ctx), ErrReadDeadline)
+	return errors.Is(ctx.Err(), context.Canceled) && !EndedByReadDeadline(ctx)
 }
 
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
@@ -1512,25 +1515,21 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 }
 
 func markClosedByClient(w http.ResponseWriter) *recorder {
-	for {
-		switch layer := w.(type) {
-		case *recorder:
-			if layer.answer.outranksClientClose() || !endedByClient(layer.request) || layer.timedOut() {
-				return nil
-			}
-			layer.closedByClient = true
-			if layer.answer != nil {
-				layer.answer.Record(ClientClosed)
-			}
-			return layer
-		case Part:
-			return closedRecorder(layer.PartOf())
-		case interface{ Unwrap() http.ResponseWriter }:
-			w = layer.Unwrap()
-		default:
-			return nil
-		}
+	rec, part := requestRecorder(w)
+	if rec == nil || rec.answer.outranksClientClose() || !endedByClient(rec.request) {
+		return nil
 	}
+	if part {
+		return rec
+	}
+	if rec.timedOut() {
+		return nil
+	}
+	rec.closedByClient = true
+	if rec.answer != nil {
+		rec.answer.Record(ClientClosed)
+	}
+	return rec
 }
 
 const closedByClientMessage = "dispatch: request closed by its client"
@@ -1576,25 +1575,10 @@ func ClosedByClientOrDeadline(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, context.Canceled) {
 		return false
 	}
-	if rec := requestRecorder(w); rec != nil && errors.Is(context.Cause(rec.request), ErrReadDeadline) {
+	if rec, _ := requestRecorder(w); rec != nil && EndedByReadDeadline(rec.request) {
 		return true
 	}
 	return ClosedByClient(w, err)
-}
-
-func requestRecorder(w http.ResponseWriter) *recorder {
-	for {
-		switch layer := w.(type) {
-		case *recorder:
-			return layer
-		case Part:
-			w = layer.PartOf()
-		case interface{ Unwrap() http.ResponseWriter }:
-			w = layer.Unwrap()
-		default:
-			return nil
-		}
-	}
 }
 
 // Member writes the line of one member of a read of several single reads (api's

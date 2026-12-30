@@ -180,7 +180,7 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	if !summary {
 		httpanswer.DeclareReadBound(w, priorityReadBound)
 	}
-	body, _, err := s.readPriorities(r.Context(), projects, summary)
+	body, _, err := s.readPriorities(r.Context(), w, projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"time"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -12,4 +14,5 @@ type ServerDeliveryState struct {
 	EventRelay            *EventStreamRelay  `json:"-" dispatch:"private"`
 	Detached              duty.Work          `json:"-" dispatch:"private"`
 	BeforeTreeStore       func()             `json:"-" dispatch:"private"`
+	ForwardMergeReadBound time.Duration      `json:"-" dispatch:"private"`
 }

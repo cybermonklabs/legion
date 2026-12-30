@@ -6,17 +6,20 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestAStreamedListingOutlivesTheDefaultFromItsStart(t *testing.T) {
@@ -50,13 +53,36 @@ func TestAStreamedListingOutlivesTheDefaultFromItsStart(t *testing.T) {
 	}
 }
 
-func TestTheStreamedListingDeclaresMoreThanItsBoundAndItsRollback(t *testing.T) {
+func TestThePersonLookupOfAPinnedListingTakesNoneOfTheStreamsBound(t *testing.T) {
 	t.Parallel()
-	for _, setting := range []time.Duration{0, 300 * time.Second} {
-		served := testserver.DirectServer(core.Deps{IssueStreamBound: setting})
-		own := api.ServerIssueStreamBoundForTest(served)
-		if got := api.ServerIssueStreamReadBoundForTest(served); got <= own+api.IssueListRollbackBoundForTest {
-			t.Errorf("with DISPATCH_ISSUE_STREAM_BOUND at %s, the listing declares %s, not more than its %s bound and its %s rollback", setting, got, own, api.IssueListRollbackBoundForTest)
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	const bound = time.Minute
+	setIssueStreamBound(served, bound)
+	setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, _ pgx.Tx) error {
+		if fetch == 1 {
+			statements.Clock.Advance(bound)
+		}
+		return nil
+	})
+	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues?pinned=true&session=pinned-reader", nil, "")
+	request.Header.Set("Authorization", "Bearer "+testserver.PersonalTokenHolding(t, database, model.ScopePerson))
+	response := statements.Read(t, handler, request, map[string]time.Duration{access.SessionOfAnotherPersonSQL("$1", "$2"): bound})
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
+		t.Fatalf("a pinned listing whose person lookup and first fetch take %s each answered %d %s, want 200 with no issue", bound, response.Code, response.Body.String())
+	}
+}
+
+func TestThePrioritiesStatementHasItsWholeBoundAfterTheListRead(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	takes := apitest.AlmostDeclaredFor(api.PriorityReadStatementTimeoutForTest)
+	for _, path := range []string{"/api/v1/priorities", "/api/v2/priorities"} {
+		response := statements.Read(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice"),
+			map[string]time.Duration{"from priority_nodes": takes, api.PriorityReadQueryForTest: takes})
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s, whose two statements take %s each, answered %d %s, want 200", path, takes, response.Code, response.Body.String())
 		}
 	}
 }

@@ -3,6 +3,7 @@ package core
 import (
 	"net/http"
 	"reflect"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
@@ -68,7 +69,7 @@ type Policy struct {
 	NoCommand               string
 	DataChecks              []DataCheck
 	Freshness               Freshness
-	Deadline                Deadline
+	Deadline                time.Duration
 	StatusChangeForm        bool
 	AnswersLatency          bool
 	RefusesCut              bool
@@ -78,9 +79,6 @@ type Policy struct {
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
 type Freshness int
-
-// Deadline is how long a route's request may run. Its zero value is every route's today.
-type Deadline int
 
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection

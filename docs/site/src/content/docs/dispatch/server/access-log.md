@@ -122,13 +122,14 @@ A route declares its own bound where its code bounds the work before its answer 
 | Read | Declared bound | From |
 | --- | --- | --- |
 | `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` at a past time | 145 s | the handler's start |
-| `GET /api/v1/priorities` and `GET /api/v2/priorities`, unless `summary` | 75 s | before the priority read |
+| `GET /api/v1/priorities` and `GET /api/v2/priorities`, unless `summary` | 75 s | before the read of the live priorities, and again before the statement that reads the work under them |
 | a file version's file-store open | 35 s | right before the open |
 | `GET /api/v2/repositories/{owner}/{repo}/forward-merge` | 305 s | the handler's start and again before the conflict worker's call |
 | the GitHub proxy's reads, `GET /api/github/rest/...` | 35 s | before the shared read |
-| `GET /api/v2/agents/pods` | 35 s | before the pods' series read |
-| `GET /api/v2/repositories/{owner}/{repo}/snippet` | 35 s | before the refresh of a linked GitHub token that has expired, and again before the file's read |
-| the unpaged issue listing | its own bound plus 10 s | the listing's start |
+| `GET /api/v2/agents/pods` | 35 s | before the read of the pods' bindings, and again before the pods' series read |
+| the agents list, `GET /api/v2/agents/states` and the subscribers reads, where the caller's sight of an agent depends on its pod | 35 s | before the read of the pods' bindings |
+| `GET /api/v2/repositories/{owner}/{repo}/snippet` | 35 s | before the refresh of a linked GitHub token that has expired, and again before that refresh's request to GitHub, before the file's read and before each new check of the repository's authority |
+| the unpaged issue listing | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |
 
 A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read:
 
@@ -147,6 +148,7 @@ A declaration after the deadline has passed changes nothing: the handler's answe
 So does whatever a handler answers after the deadline, a `200` among them, since the boundary cannot tell a complete answer from one whose reads the deadline cut.
 A handler that does not watch its context runs on until it returns, and the 503 goes out then.
 A panic keeps the fixed 500 below, with its ERROR line and counter.
+An abort with `http.ErrAbortHandler` after the 503 has taken the answer's place, as compression aborts where its write is refused, leaves the 503 whole.
 
 The access-log line records `"status":503` and `"cut":"read_deadline"`, never `499` and with no `aborted`.
 In the `cut` field, `read_deadline` takes the place of a past-time read's `as_of` or `token`.
@@ -188,7 +190,7 @@ Recovery adds no access-log line to a mount that writes none.
 
 Each unexpected panic writes one ERROR line, `dispatch: a handler panicked`, with the method, route, clipped panic text and stack.
 It increments `envoy_dispatch_handler_panics_total` once, with `answer="500"` for a precommit 500 or `answer="aborted"` after commitment or upgrade.
-A panic with `http.ErrAbortHandler` retains net/http's connection-abort behavior and writes no panic ERROR line or counter increment.
+A panic with `http.ErrAbortHandler` writes no panic ERROR line or counter increment, and retains net/http's connection-abort behavior except after the read deadline's 503 (above).
 The process continues serving other requests.
 Recovery does not cover a panic on another goroutine.
 

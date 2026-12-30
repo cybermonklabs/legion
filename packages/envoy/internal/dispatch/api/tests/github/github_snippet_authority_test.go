@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,19 +17,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,7 +50,7 @@ type snippetAuthorityGitHub struct {
 	denied     map[string]bool
 	arrivals   []snippetAuthorityArrival
 	holdToken  string
-	refresh    time.Duration
+	slow       func(path string)
 	arrived    chan struct{}
 	release    chan struct{}
 }
@@ -57,6 +58,12 @@ type snippetAuthorityGitHub struct {
 func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		g.mu.Lock()
+		slow := g.slow
+		g.mu.Unlock()
+		if slow != nil {
+			slow(r.URL.Path)
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/installation"):
 			fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read"}}`)
@@ -64,13 +71,6 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_authority","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case r.URL.Path == "/login/oauth/access_token":
-			if g.refresh > 0 {
-				select {
-				case <-time.After(g.refresh):
-				case <-r.Context().Done():
-					return
-				}
-			}
 			fmt.Fprint(w, `{"access_token":"ghu_refreshed","expires_in":28800,"refresh_token":"ghr_rotated","refresh_token_expires_in":15897600,"token_type":"bearer"}`)
 		case r.URL.Path == "/graphql":
 			var query struct {
@@ -129,6 +129,16 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 			}
 		default:
 			githubtest.Unexpected(t, w, r)
+		}
+	}
+}
+
+func (g *snippetAuthorityGitHub) Slow(clock *clocktest.Fake, path string, takes time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.slow = func(asked string) {
+		if asked == path {
+			clock.Advance(takes)
 		}
 	}
 }
@@ -347,16 +357,55 @@ func TestASnippetReadWhoseTokenRefreshOutlivesTheDefaultSendsItsLines(t *testing
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PRIVATE")
 	rig.connectExpired(t)
-	rig.github.refresh = apitest.ApiReadBound + apitest.ApiReadBound/2
-	server, _ := apitest.AnswerSocketServer(t, rig.handlers[0], httpanswer.Options{Bounds: httpanswer.Bounds{Read: apitest.ApiReadBound}})
-	read := apitest.ReadThroughBoundary(t, server, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12))
-	var answer apiMoveGithub.GitHubSnippetAnswerForTest
-	if err := json.Unmarshal(read.Body, &answer); read.Status != http.StatusOK || err != nil {
-		t.Fatalf("a snippet whose token refresh outlives the default answered %d %q after %s, want its lines", read.Status, read.Body, read.Took)
-	}
+	clock := clocktest.New(time.Now())
+	takes := apitest.AlmostDeclaredFor(githuboauth.Timeout)
+	rig.github.Slow(clock, "/login/oauth/access_token", takes)
+	release := apitest.HoldLock(t, rig.database, `select from github_connections for update`)
+	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- apitest.ReadOnClock(rig.handlers[0], clock, request) }()
+	apitest.WaitForLockWait(t, rig.database, "%set refresh_claimant%", answered)
+	clock.Advance(takes)
+	release()
+	answer, _ := snippetAnswer(t, apitest.AwaitAnswer(t, answered, "the snippet whose token was refreshed"))
 	requireLines(t, answer, snippetCommit, 10, 12)
-	if read.Took < rig.github.refresh {
-		t.Errorf("the snippet took %s, less than its %s refresh, so it does not show the declaration", read.Took, rig.github.refresh)
+}
+
+func TestASnippetReadThatTheReadDeadlineEndsWritesNoWarnLine(t *testing.T) {
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.Connect(t, "alice", 10)
+	arrived, release := rig.github.Hold("*")
+	defer release()
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	clock := clocktest.New(time.Now())
+	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- apitest.ReadOnClock(rig.handlers[0], clock, request) }()
+	testwait.Receive(t, "GitHub's read of the snippet's file", arrived)
+	clock.Advance(time.Minute)
+	response := apitest.AwaitAnswer(t, answered, "the snippet that the read deadline ended")
+	if response.Code != http.StatusServiceUnavailable || strings.Contains(logged.String(), "the file of a GitHub snippet could not be read") {
+		t.Fatalf("the snippet that the read deadline ended answered %d and logged %q, want 503 and no line of a failed file read", response.Code, logged.String())
+	}
+}
+
+func TestEachRecheckOfASnippetsAuthorityHasItsWholeBound(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
+	apitest.SeedExec(t, rig.database, "expired proof", `update github_reader_proofs set validated_at = now() - interval '25 hours'`)
+	clock := clocktest.New(time.Now())
+	rig.github.Slow(clock, "/graphql", apitest.AlmostDeclaredFor(store.GitHubSnippetReadTimeout))
+	before := rig.github.Count()
+	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+	answer, _ = snippetAnswer(t, apitest.ReadOnClock(rig.handlers[0], clock, request))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if got := rig.github.Count() - before; got != 2 {
+		t.Errorf("the read asked GitHub %d times, want one recheck of the visibility and one of the proof", got)
 	}
 }
 

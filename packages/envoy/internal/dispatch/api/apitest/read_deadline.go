@@ -3,17 +3,24 @@
 package apitest
 
 import (
+	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -48,6 +55,74 @@ func ReadThroughBoundary(t *testing.T, server *httptest.Server, method, path str
 	}
 	return ReadAnswerForTest{Status: response.StatusCode, Header: response.Header, Body: body, Took: time.Since(sent), Request: method + " " + path}
 }
+
+// ReadOnClock serves request under production's answer bounds, counted on fake alone.
+func ReadOnClock(handler http.Handler, fake *clocktest.Fake, request *http.Request) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	httpanswer.Wrap(handler, httpanswer.Options{Clock: fake}).ServeHTTP(response, request)
+	return response
+}
+
+// AlmostDeclaredFor is the longest that work bounded by own may take under the read bound that its
+// route declares for it.
+func AlmostDeclaredFor(own time.Duration) time.Duration {
+	return own + httpanswer.OwnBoundMargin - time.Millisecond
+}
+
+type SlowStatements struct {
+	Clock *clocktest.Fake
+	mu    sync.Mutex
+	slow  map[string]time.Duration
+}
+
+// Read serves request on the clock, which moves by slow's time as the first statement that contains
+// its text starts.
+func (s *SlowStatements) Read(t *testing.T, handler http.Handler, request *http.Request, slow map[string]time.Duration) *httptest.ResponseRecorder {
+	t.Helper()
+	s.mu.Lock()
+	s.slow = maps.Clone(slow)
+	s.mu.Unlock()
+	response := ReadOnClock(handler, s.Clock, request)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for text := range s.slow {
+		t.Errorf("%s %s sent no statement that contains %q", request.Method, request.URL, text)
+	}
+	return response
+}
+
+func (s *SlowStatements) start(sql string) {
+	var takes time.Duration
+	s.mu.Lock()
+	for text, by := range s.slow {
+		if strings.Contains(sql, text) {
+			takes += by
+			delete(s.slow, text)
+		}
+	}
+	s.mu.Unlock()
+	if takes > 0 {
+		s.Clock.Advance(takes)
+	}
+}
+
+func (s *SlowStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.start(data.SQL)
+	return ctx
+}
+
+func (*SlowStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (s *SlowStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		s.start(queued.SQL)
+	}
+	return ctx
+}
+
+func (*SlowStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*SlowStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func RequireReadTimeoutAnswer(t *testing.T, answer ReadAnswerForTest, bound time.Duration, head bool) {
 	t.Helper()

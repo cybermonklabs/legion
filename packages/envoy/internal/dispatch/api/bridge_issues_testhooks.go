@@ -87,8 +87,6 @@ type IssueListReadFieldsForTest struct {
 	Tx pgx.Tx
 }
 
-const IssueListRollbackBoundForTest = issueListRollbackBound
-
 const IssueListRowColumnsForTest = issueListRowColumns
 
 type IssueMapArrowForTest = issueMapArrow
@@ -362,10 +360,6 @@ func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, f
 func ServerIssueStreamBlockCapForTest(v *server) *int { return &v.IssueStreamBlockCap }
 
 func ServerIssueStreamBlockSizeForTest(v *server) *int { return &v.IssueStreamBlockSize }
-
-var ServerIssueStreamBoundForTest = (*server).issueStreamBound
-
-var ServerIssueStreamReadBoundForTest = (*server).issueStreamReadBound
 
 func ServerIssueStreamRunForTest(v *server) *int { return &v.IssueStreamRun }
 

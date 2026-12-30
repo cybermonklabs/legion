@@ -19,7 +19,9 @@
 // upgrade, and when the answer's header goes to net/http, where the bound of the answer's kind
 // takes over. A route's own bound (DeclareReadBound) moves it. When the deadline has passed before
 // the answer's header went out, the boundary sends its 503 in place of whatever the handler
-// answers or declares, but a recovered panic keeps its fixed 500.
+// answers or declares, but a recovered panic keeps its fixed 500. Once the 503 has taken the
+// answer's place, an http.ErrAbortHandler counts as the handler's return: a layer aborts where its
+// write is refused, and the 503 still goes out whole.
 package httpanswer
 
 import (
@@ -65,10 +67,7 @@ const (
 // WholeBound is a whole answer's production write budget, counted from its header.
 const WholeBound = 25 * time.Second
 
-// ReadBound is a GET's or HEAD's production read bound: the longest the boundary waits, from the
-// moment it receives the request, for the answer's header, unless the route declares a bound of its
-// own (DeclareReadBound) or an answer of another kind.
-const ReadBound = 20 * time.Second
+const readBound = 20 * time.Second
 
 // OwnBoundMargin is how long a route's declared read bound (DeclareReadBound) outlasts a bound
 // that the route sets in code for the same work, so that the route's own bound ends that work
@@ -112,7 +111,7 @@ func (b Bounds) defaults() Bounds {
 		b.EventFrame = 10 * time.Second
 	}
 	if b.Read == 0 {
-		b.Read = ReadBound
+		b.Read = readBound
 	}
 	return b
 }
@@ -296,8 +295,10 @@ func (w *writer) endRead() {
 }
 
 func (w *writer) readEnded() (readDeadlineCause, bool) {
+	w.stopRead()
 	var cause readDeadlineCause
-	return cause, w.read != nil && errors.As(context.Cause(w.read), &cause)
+	ended := w.read != nil && errors.As(context.Cause(w.read), &cause)
+	return cause, ended
 }
 
 func (w *writer) readCutErr() error {
@@ -367,6 +368,9 @@ func (w *writer) SetReadDeadline(at time.Time) error {
 
 func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Counter) bool {
 	if recovered == http.ErrAbortHandler {
+		if w.readCut {
+			return true
+		}
 		w.observation.Record(accesslog.Aborted)
 		return false
 	}
@@ -510,7 +514,6 @@ func (w *writer) WriteHeader(status int) {
 		return
 	}
 	if status == http.StatusSwitchingProtocols {
-		w.stopRead()
 		if _, ended := w.readEnded(); ended {
 			return
 		}
@@ -530,7 +533,6 @@ func (w *writer) commit() error {
 	if w.observation.Status != 0 || w.status < http.StatusOK {
 		return nil
 	}
-	w.stopRead()
 	if cause, ended := w.readEnded(); ended && w.observation.Outcome != accesslog.Panic500 {
 		w.answerReadDeadline(cause)
 	}
@@ -644,7 +646,6 @@ func (w *writer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err := w.commit(); err != nil {
 		return nil, nil, err
 	}
-	w.stopRead()
 	if _, ended := w.readEnded(); ended {
 		return nil, nil, w.readCutErr()
 	}

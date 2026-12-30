@@ -1338,7 +1338,6 @@ func ParseVersionNumber(text string) (int, bool) {
 }
 
 func (s *Server) GetArtifactVersion(w http.ResponseWriter, r *http.Request) {
-	declareArtifactVersionReadBound(w, r)
 	number, valid := ParseVersionNumber(r.PathValue("number"))
 	if !valid {
 		WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("version number must be from 1 to %d", MaxIntegerColumn))

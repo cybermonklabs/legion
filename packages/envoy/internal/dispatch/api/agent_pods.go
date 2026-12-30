@@ -65,7 +65,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			delete(named, session.SessionID)
 		}
 	}
-	visibility, err := s.agentRosterVisibility(r.Context(), ids, true)
+	visibility, err := s.agentRosterVisibility(r.Context(), w, ids, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -89,7 +89,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
-	httpanswer.DeclareReadBound(w, agentPodsReadBound)
+	httpanswer.DeclareReadBound(w, podViewReadBound)
 	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
 	if err != nil {
 		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series", "error", err)

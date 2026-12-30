@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,7 +32,7 @@ func (s *Server) snippetReader(w http.ResponseWriter, r *http.Request, caller mo
 	}
 	if c.State == store.GitHubConnected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
 		httpanswer.DeclareReadBound(w, snippetRefreshReadBound)
-		if c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth); err != nil {
+		if c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, declaringProvider{s.Deps.GitHubOAuth, w}); err != nil {
 			slog.Warn("dispatch: a linked GitHub account's token was not refreshed", "github_user_id", c.GitHubUserID, "state", c.State, "error", err)
 		}
 	}
@@ -45,6 +46,16 @@ func (s *Server) snippetReader(w http.ResponseWriter, r *http.Request, caller mo
 	}
 	reader.Linked = true
 	return reader, githubapp.UserCredential(token, c.GitHubUserID), nil
+}
+
+type declaringProvider struct {
+	store.GitHubProvider
+	w http.ResponseWriter
+}
+
+func (p declaringProvider) Refresh(ctx context.Context, refreshToken string) (githuboauth.Tokens, error) {
+	httpanswer.DeclareReadBound(p.w, snippetRefreshReadBound)
+	return p.GitHubProvider.Refresh(ctx, refreshToken)
 }
 
 func accessExpired(c store.GitHubConnection) bool {

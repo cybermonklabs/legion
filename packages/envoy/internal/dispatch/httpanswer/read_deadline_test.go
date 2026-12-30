@@ -337,6 +337,12 @@ func TestAHandlerThatIgnoresItsContextGetsThe503(t *testing.T) {
 			_, _ = io.WriteString(w, `{"answer":"complete but late"}`)
 		}},
 		{"it writes nothing after the bound", func(http.ResponseWriter) { ignore() }},
+		{"it aborts where its late answer, too long to hold, is refused, as the gzip layer does", func(w http.ResponseWriter) {
+			ignore()
+			if _, err := io.WriteString(w, strings.Repeat("x", accesslog.BufferBeforeChunkingSize+1)); err != nil {
+				panic(http.ErrAbortHandler)
+			}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -408,6 +414,7 @@ func TestTheReadBoundEndsWithItsRequest(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		served++
 		if served == 1 {
+			DeclareReadBound(w, readBoundForTest)
 			awaitReadEnd(r)
 			return
 		}
@@ -420,7 +427,7 @@ func TestTheReadBoundEndsWithItsRequest(t *testing.T) {
 		alive <- context.Cause(r.Context())
 		_, _ = io.WriteString(w, "the second read")
 	})
-	_, listener := startTransport(t, handler, Options{Bounds: Bounds{Read: readBoundForTest, Whole: time.Minute}})
+	_, listener := startTransport(t, handler, Options{Bounds: Bounds{Read: time.Minute, Whole: time.Minute}})
 	client, _ := dialTransport(t, listener)
 	reader := bufio.NewReader(client)
 	for index, want := range []int{http.StatusServiceUnavailable, http.StatusOK} {

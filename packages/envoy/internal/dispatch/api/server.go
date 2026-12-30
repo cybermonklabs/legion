@@ -806,6 +806,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeOwnHandler(route)
+	if route.Deadline != 0 {
+		handler = withReadBound(route.Deadline, handler)
+	}
 	for _, layer := range layers {
 		if layer.applies(route) {
 			handler = layer.wrap(s, route, handler)

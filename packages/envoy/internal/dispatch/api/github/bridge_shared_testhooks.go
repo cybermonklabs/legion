@@ -8,7 +8,3 @@ package github
 type AppInstallationResponseForTest = appInstallationResponse
 
 type GitHubSnippetAnswerForTest = gitHubSnippetAnswer
-
-const SnippetReadBoundForTest = snippetReadBound
-
-const SnippetRefreshReadBoundForTest = snippetRefreshReadBound
