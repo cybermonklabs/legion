@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -156,27 +157,124 @@ func TestPlanDependencyKeepsRemovedDocumentlessWait(t *testing.T) {
 	}
 }
 
-func TestAPlanningTaskTakesAClosedBlockerAsAdmissionDoes(t *testing.T) {
+type planningBlocker struct {
+	tour    *testserver.RouteTour
+	blocker testserver.TaskWorkflowRig
+	waiter  testserver.TaskWorkflowRig
+}
+
+func closedPlanningBlocker(t *testing.T, planned bool) planningBlocker {
+	t.Helper()
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
-	blocker := testserver.DefaultDependencyIssue(t, tour)
-	waiter := testserver.DefaultDependencyIssue(t, tour)
-	waiter.SetPlan(t, map[string]any{"id": "planner", "role": "planner", "needs": []string{}, "merges": false}, apitest.GraphTask("work"))
-	apitest.WantStatus(t, "link the waiter to its blocker", waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]any{"blocked_by": []string{blocker.Issue.Key}}), http.StatusOK)
+	c := planningBlocker{tour: tour, blocker: testserver.DefaultDependencyIssue(t, tour), waiter: testserver.DefaultDependencyIssue(t, tour)}
+	if planned {
+		c.blocker.SetPlan(t, apitest.GraphTask("work"))
+	}
+	plan, err := workflowstore.NewestPlan(t.Context(), tour.Database.Pool, c.blocker.Issue.Key)
+	if err != nil || (plan != nil) != planned {
+		t.Fatalf("premise: the plan of %s is %+v (err %v); want a plan %t", c.blocker.Issue.Key, plan, err, planned)
+	}
+	c.waiter.SetPlan(t, map[string]any{"id": "planner", "role": "planner", "needs": []string{}, "merges": false}, apitest.GraphTask("work"))
+	apitest.WantStatus(t, "link the waiter to its blocker", c.waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]any{"blocked_by": []string{c.blocker.Issue.Key}}), http.StatusOK)
 	for _, task := range []string{"planner", "work"} {
-		if slot := defaultTaskSlot(t, waiter, task); slot.Ready {
-			t.Fatalf("%s/%s is ready while its blocker %s is open: %+v", waiter.Issue.Key, task, blocker.Issue.Key, slot)
+		if slot := defaultTaskSlot(t, c.waiter, task); slot.Ready {
+			t.Fatalf("%s/%s is ready while its blocker %s is open: %+v", c.waiter.Issue.Key, task, c.blocker.Issue.Key, slot)
 		}
 	}
-	apitest.WantStatus(t, "close the blocker administratively", blocker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+	apitest.WantStatus(t, "a person closes the blocker done", c.blocker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 		map[string]string{"status": "done"}), http.StatusOK)
-	if slot := defaultTaskSlot(t, waiter, "planner"); !slot.Ready || len(slot.DependencyInputs) != 0 {
-		t.Fatalf("%s/planner = %+v once %s was closed done; want it ready with no input, as admission admits the waiter",
-			waiter.Issue.Key, slot, blocker.Issue.Key)
+	var actor, disposition string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `
+		select actor->>'kind', payload #>> '{close,disposition}' from events
+		where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, c.blocker.Issue.Key).Scan(&actor, &disposition); err != nil {
+		t.Fatal(err)
 	}
-	if slot := defaultTaskSlot(t, waiter, "work"); slot.Ready || len(slot.DependencyInputs) != 0 {
-		t.Fatalf("%s/work started to rely on an unverified close of %s: %+v", waiter.Issue.Key, blocker.Issue.Key, slot)
+	if actor != "user" || disposition != model.IssueCloseOrdinary {
+		t.Fatalf("premise: the close of %s recorded actor kind %q and disposition %q; want a person's ordinary close", c.blocker.Issue.Key, actor, disposition)
+	}
+	return c
+}
+
+func (c planningBlocker) rewriteClose(t *testing.T, change string, args ...any) {
+	t.Helper()
+	if _, err := c.tour.Database.Pool.Exec(t.Context(), `update events set `+change+`
+		where id = (select id from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1)`,
+		append([]any{c.blocker.Issue.Key}, args...)...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c planningBlocker) admissionUnmet(t *testing.T) []string {
+	t.Helper()
+	var unmet []string
+	if err := c.tour.Database.Pool.QueryRow(t.Context(), `select `+store.IssueUnmetBlockersOf("$1"), c.waiter.Issue.Key).Scan(&unmet); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("admission's unmet blockers of %s: %v", c.waiter.Issue.Key, unmet)
+	return unmet
+}
+
+func (c planningBlocker) wantWaiting(t *testing.T, why string) {
+	t.Helper()
+	for _, task := range []string{"planner", "work"} {
+		if slot := defaultTaskSlot(t, c.waiter, task); slot.Ready || len(slot.DependencyInputs) != 0 {
+			t.Fatalf("%s/%s = %+v once %s %s; want it waiting", c.waiter.Issue.Key, task, slot, c.blocker.Issue.Key, why)
+		}
+	}
+}
+
+func TestAPlanningTaskTakesAPersonsCloseOfAPlanlessBlockerAsAdmissionDoes(t *testing.T) {
+	c := closedPlanningBlocker(t, false)
+	if unmet := c.admissionUnmet(t); len(unmet) != 0 {
+		t.Fatalf("admission holds %s on %v once a person closed its planless blocker done; want it admitted", c.waiter.Issue.Key, unmet)
+	}
+	if slot := defaultTaskSlot(t, c.waiter, "planner"); !slot.Ready || len(slot.DependencyInputs) != 0 {
+		t.Fatalf("%s/planner = %+v once a person closed %s, which has no plan, done; want it ready with no input, as admission admits the waiter",
+			c.waiter.Issue.Key, slot, c.blocker.Issue.Key)
+	}
+	if slot := defaultTaskSlot(t, c.waiter, "work"); slot.Ready || len(slot.DependencyInputs) != 0 {
+		t.Fatalf("%s/work started to rely on an unverified close of %s: %+v", c.waiter.Issue.Key, c.blocker.Issue.Key, slot)
+	}
+}
+
+func TestAPlanningTaskWaitsOnACancelledCloseOfAPlanlessBlocker(t *testing.T) {
+	c := closedPlanningBlocker(t, false)
+	c.rewriteClose(t, `payload = jsonb_set(payload, '{close,disposition}', to_jsonb($2::text))`, model.IssueCloseCancelled)
+	c.admissionUnmet(t)
+	c.wantWaiting(t, "was closed cancelled by a person")
+}
+
+func TestAPlanningTaskWaitsOnAnUnverifiedCloseOfPlannedWork(t *testing.T) {
+	c := closedPlanningBlocker(t, true)
+	c.admissionUnmet(t)
+	c.wantWaiting(t, "closed its planned work done unverified")
+}
+
+func TestAPlanningTaskWaitsOnAnAgentsCloseOfAPlanlessBlocker(t *testing.T) {
+	c := closedPlanningBlocker(t, false)
+	agent := `{"kind":"session","id":"session-closer"}`
+	c.rewriteClose(t, `actor = $2::text::jsonb, payload = jsonb_set(payload - 'closed_by_person', '{close,actor}', $2::text::jsonb)`, agent)
+	c.admissionUnmet(t)
+	c.wantWaiting(t, "was closed done by an agent's session")
+}
+
+func TestAPlanningTaskTakesADeliveredBlockerAsItsInput(t *testing.T) {
+	c := closedPlanningBlocker(t, false)
+	c.rewriteClose(t, `payload = jsonb_set(jsonb_set(payload, '{close,disposition}', to_jsonb($2::text)), '{close,request_id}', to_jsonb($3::text))`,
+		model.IssueCloseVerified, uuid.NewString())
+	c.admissionUnmet(t)
+	var evidence string
+	for _, task := range []string{"planner", "work"} {
+		slot := defaultTaskSlot(t, c.waiter, task)
+		if !slot.Ready || len(slot.DependencyInputs) != 1 || slot.DependencyInputs[0].Issue != c.blocker.Issue.Key || slot.DependencyInputs[0].Evidence == "" {
+			t.Fatalf("%s/%s = %+v once %s was closed verified; want it ready with the evidence of that close", c.waiter.Issue.Key, task, slot, c.blocker.Issue.Key)
+		}
+		if evidence != "" && slot.DependencyInputs[0].Evidence != evidence {
+			t.Fatalf("%s's tasks read different evidence of %s: %s and %s", c.waiter.Issue.Key, c.blocker.Issue.Key, evidence, slot.DependencyInputs[0].Evidence)
+		}
+		evidence = slot.DependencyInputs[0].Evidence
 	}
 }
