@@ -448,6 +448,11 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
         "b remove r/l; a write r/d1/z n; a list r/ll; a remove r/d1/z; b symlink d1 r/l",
         "a write r/d1/x f; b remove r/d1/x; b write r/d1/y 0; a read r/l/y; b link r/d1/y r/d1/x",
         "a symlink x r/d1/t/n; b write r/d1/t 1; a lstat r/d1/t/n; b remove r/d1/t",
+        // The kernel refuses to take the link away like that, and it still leads there.
+        "a symlink d2 r/d1/z; b write r/d1/z n; a rmdir r/d1/z; a stat r/d1/z; b remove r/d1/d2; a remove r/d1/z",
+        // It has the file open and reads it once another one wrote there.
+        "a open r/d1/y; b write r/d1/y 1; a get; b write r/d1/y 0",
+        "a write r/d2/../d1/y 1; b remove r/d1/x; b write r/d1/x 0; a read r/d1/x; b remove r/d1/x; b link r/d1/y r/d1/x",
         "a stat r/d1/t/n; b mkdir r/d1/t; b new r/d1/t/n; a lstat r/d1/t/n; b remove r/d1/t/n; b rmdir r/d1/t",
         // It lists a name that is another one's, and makes that name itself once it is gone.
         "b write r/d1/z n; a list r/l; b remove r/d1/z; a new r/l/z",

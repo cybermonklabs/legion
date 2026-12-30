@@ -190,7 +190,8 @@ impl Owned {
     /// Where a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
         // What the work made is no link unless it made one, so nobody has to look.
-        if follow && self.made.contains_key(path) && !self.links.contains(path) {
+        // Where it was to be taken away, the kernel can have refused that.
+        if follow && self.made.contains_key(path) && !self.links.contains(path) && !self.taken.contains_key(path) {
             let place = self.names.place(path, false);
             if place.name == path && place.by.is_empty() {
                 return place;

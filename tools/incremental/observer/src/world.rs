@@ -25,8 +25,9 @@ use libc::*;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::net::SocketAddr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -1035,13 +1036,19 @@ impl World {
     }
 
     /// The call takes away what is at `path`.
-    fn take_away(&self, tid: i32, path: &[u8]) {
+    fn take_away(&self, tid: i32, path: &[u8], is_rmdir: bool) {
         self.means(tid, path, false);
         self.look_at(tid, path);
         let Ok(there) = answer::stat(path, false) else { return };
         self.right_beside(tid, path);
-        if there.st_mode & S_IFMT == S_IFDIR {
+        let is_dir = there.st_mode & S_IFMT == S_IFDIR;
+        if is_dir && is_rmdir {
             self.names(tid, path); // only an empty directory goes
+        }
+        // What the kernel refuses takes nothing away: `rmdir` anything but an empty directory, and `unlink` a directory.
+        let is_full = || std::fs::read_dir(OsStr::from_bytes(path)).is_ok_and(|mut names| names.next().is_some());
+        if is_dir != is_rmdir || is_dir && is_full() {
+            return;
         }
         let name = self.way(tid, path, false).name;
         let mut state = self.state();
@@ -1732,8 +1739,12 @@ impl World {
                     self.rename(tid, &from, &to);
                 }
             }
-            SYS_unlink | SYS_rmdir => with(cwd, args[0], &|path| self.take_away(tid, path)),
-            SYS_unlinkat => with(args[0], args[1], &|path| self.take_away(tid, path)),
+            SYS_unlink | SYS_rmdir => {
+                with(cwd, args[0], &|path| self.take_away(tid, path, call.nr as c_long == SYS_rmdir));
+            }
+            SYS_unlinkat => {
+                with(args[0], args[1], &|path| self.take_away(tid, path, args[2] as i32 & AT_REMOVEDIR != 0));
+            }
             SYS_lchown => with(cwd, args[0], &|path| {
                 self.write_at(tid, path);
                 self.sets_rights(tid, path);
