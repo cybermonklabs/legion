@@ -85,13 +85,17 @@ func projectAccessWithoutReports(t *testing.T) (address, token string) {
 	}
 	proxy := httputil.NewSingleHostReverseProxy(behind)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/privacy-state/acks/") {
-			t.Errorf("an auth process reported %s to Dispatch, and this release reports none", r.URL.Path)
-		}
+		requireNoReport(t, r)
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
 	return server.URL, dispatch.Token
+}
+
+func requireNoReport(t *testing.T, r *http.Request) {
+	if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/privacy-state/acks/") {
+		t.Errorf("an auth process reported %s to Dispatch, and this release reports none", r.URL.Path)
+	}
 }
 
 func (s *peopleStand) startBoth(t *testing.T) {
@@ -115,7 +119,7 @@ func (s *peopleStand) eachAddress(visit func(hub *testnats.HubProcess, address s
 	}
 }
 
-func (s *peopleStand) nativeToken(t *testing.T, p pathSession) string {
+func (s *pathStand) nativeToken(t *testing.T, p pathSession) string {
 	t.Helper()
 	token, path, problem := p.token(t, s.brokers[0])
 	if path != "native" || problem != "" {
@@ -145,7 +149,7 @@ const admittedSession = `outcome="admitted"`
 
 func refusedFor(reason string) string { return `reason="` + reason + `"` }
 
-func (s *peopleStand) decided(t *testing.T, decision string) []float64 {
+func (s *pathStand) decided(t *testing.T, decision string) []float64 {
 	t.Helper()
 	counts := make([]float64, len(s.brokers))
 	for i, broker := range s.brokers {
@@ -158,7 +162,7 @@ func (s *peopleStand) decided(t *testing.T, decision string) []float64 {
 	return counts
 }
 
-func (s *peopleStand) untilEachCopyDecides(t *testing.T, decision string, signIn func()) {
+func (s *pathStand) untilEachCopyDecides(t *testing.T, decision string, signIn func()) {
 	t.Helper()
 	decided := make([]bool, len(s.brokers))
 	testwait.WithinPolling(t, 30*time.Second, time.Millisecond, "each auth process to decide "+decision, func() bool {

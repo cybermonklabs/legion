@@ -49,31 +49,38 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 			return Decision{}, err
 		}
 	}
-	var member rights.Member
-	if valid.right != nil {
-		member = valid.right.Subject.Member
+	recordsBy := func(state *people.State) []record {
+		return sessionRecords(valid.answer, admission.Link, memberBy(valid.right, state))
 	}
-	labels, err := deps.labels(sessionRecords(valid.answer, admission.Link, member)...)
+	labels, err := deps.labels(recordsBy(admission.Access)...)
 	if err != nil {
 		return Decision{}, err
 	}
 	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
-		held, ends, err := holdList(ctx, deps, valid, admission.Access, decision.Expires)
+		held, state, ends, err := holdList(ctx, deps, valid, admission.Access, decision.Expires)
 		if err != nil {
 			return Decision{}, err
 		}
 		decision.Expires = ends
-		list, err := deps.labels(record{"list", held})
-		if err != nil {
+		if labels, err = deps.labels(append(recordsBy(state), record{"list", held})...); err != nil {
 			return Decision{}, err
 		}
-		labels = append(labels, list...)
 		if refused := valid.refusal(deps.clock().Now()); refused != nil {
 			return Decision{}, refused
 		}
 	}
 	decision.Labels = labels
 	return decision, nil
+}
+
+func memberBy(right *sessionpath.Right, state *people.State) rights.Member {
+	switch {
+	case right == nil:
+		return rights.MemberUnknown
+	case state == nil:
+		return right.Subject.Member
+	}
+	return state.Source.Rights.Judged(right.Subject).Member
 }
 
 func admitPath(ctx context.Context, deps Deps, valid answerDeadline) (sessionpath.Admission, error) {
@@ -111,18 +118,16 @@ func withinContact(deps Deps, valid answerDeadline, state *people.State, asked, 
 	return ends, nil
 }
 
-func holdList(ctx context.Context, deps Deps, valid answerDeadline, state *people.State, ends time.Time) (string, time.Time, error) {
+func holdList(ctx context.Context, deps Deps, valid answerDeadline, state *people.State, ends time.Time) (id string, by *people.State, until time.Time, err error) {
 	answer := valid.answer
 	if deps.Lists == nil {
-		return "", time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))
+		return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))
 	}
 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
 	defer cancel()
 	list := sessionlist.Of(answer)
-	if valid.right != nil {
-		list.Member = valid.right.Subject.Member
-	}
 	for {
+		list.Member = memberBy(valid.right, state)
 		if state != nil {
 			list.Judged = state.Hash
 		}
@@ -133,24 +138,24 @@ func holdList(ctx context.Context, deps Deps, valid answerDeadline, state *peopl
 		case errors.As(err, &changed):
 			state = &changed.State
 			if valid.right == nil {
-				return "", time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+				return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
 			}
 			ends, err = withinContact(deps, valid, state, asked, ends)
 			if err != nil {
-				return "", time.Time{}, err
+				return "", nil, time.Time{}, err
 			}
 			if refused := valid.refusal(deps.clock().Now()); refused != nil {
-				return "", time.Time{}, refused
+				return "", nil, time.Time{}, refused
 			}
 			continue
 		case err != nil:
-			return "", time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+			return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
 		case len(differs) > 0:
 			refused := refuse(labelPathAnotherList, "session path: another connection of the session holds another list of projects, which differs in: "+strings.Join(differs, ", "))
 			refused.Session = answer.Session
-			return "", time.Time{}, refused
+			return "", nil, time.Time{}, refused
 		}
-		return id, ends, nil
+		return id, state, ends, nil
 	}
 }
 
