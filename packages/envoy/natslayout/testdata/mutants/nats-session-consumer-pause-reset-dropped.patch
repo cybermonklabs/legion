@@ -1,8 +1,8 @@
-# nats-session-consumer-pause-reset-dropped: at the containment cut CLIENTS imports neither the pause nor the reset of a session consumer of the notification stream.
+# nats-session-consumer-pause-reset-dropped: at the step session CLIENTS imports neither the pause nor the reset of a session consumer of the notification stream.
 # package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/session
 # package: ./infra/core/
-# must fail: TestEachStepRendersItsGolden/containment
+# must fail: TestEachStepRendersItsGolden/session
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -434,12 +434,6 @@

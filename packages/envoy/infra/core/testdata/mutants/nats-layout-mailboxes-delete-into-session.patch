@@ -1,0 +1,13 @@
+# nats-layout-mailboxes-delete-into-session: SESSION also imports the stored-message delete of ENVOY_MAILBOXES.
+# package: ./infra/core/
+# must fail: TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts/session/mailboxes-delete
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -353,6 +353,7 @@
+ 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
+ 
+ 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
++	b.service(holder(native.MailboxStream), SessionAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+ 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
+ 
+ 	targets := catchupTargets()

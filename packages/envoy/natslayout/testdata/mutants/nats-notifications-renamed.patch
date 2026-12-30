@@ -1,22 +1,14 @@
-# nats-notifications-renamed: the containment cut moves the notification stream into a new account, NOTIFICATIONS, in place of keeping it in JETSTREAM.
+# nats-notifications-renamed: the step moves the notification stream out of $G into MAILBOXES.
 # package: ./natslayout/
-# must fail: TestNotificationsIsJETSTREAMInEveryStep
+# must fail: TestNotificationsIsTheGlobalAccountInEveryStep
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -73,7 +73,7 @@
- 
  func stores() []store {
+ 	deliveries, bodies, _ := intakeStores()
  	rows := []store{
--		{bus.Stream, JetStreamAccount, todaysCalls},
-+		{bus.Stream, "NOTIFICATIONS", todaysCalls},
- 		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
- 		{native.MailboxStream, MailboxesAccount, flowReplies},
- 	}
-@@ -161,6 +161,7 @@
- 	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
- 	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
- 	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
-+	"NOTIFICATIONS":       "The notification stream alone.",
- }
- 
- func why(account string) string {
+-		{bus.Stream, GlobalAccount, readerCalls},
++		{bus.Stream, MailboxesAccount, readerCalls},
+ 		{topology.MeasureStream, GlobalAccount, readCalls},
+ 		{topology.CIEventsStream, GlobalAccount, readCalls},
+ 		{topology.CICopiesStream, GlobalAccount, readCalls},

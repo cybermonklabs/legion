@@ -1,0 +1,14 @@
+# nats-verify-static-user-in-the-sessions-account: static-user-account takes a static user in the sessions' account.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/static-user-in-the-sessions-account
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -118,7 +118,7 @@
+ 			continue
+ 		}
+ 		for _, account := range []string{o.account, j.l.CalloutAccount} {
+-			if account != natslayout.GlobalAccount {
++			if account != natslayout.GlobalAccount && account != natslayout.SessionAccount {
+ 				j.refuse(RuleStaticUserAccount, account, occupantName(o.Occupant), "a static user sits only in %s, where the hub's authorization block puts each", natslayout.GlobalAccount)
+ 			}
+ 		}

@@ -1,6 +1,6 @@
 # nats-reader-jsread-drops-consumer-info: the JetStream reader's grant (natsgrant.JSRead) loses its consumer-info pattern, and with it each reader account's import of that read.
 # package: ./infra/core/
-# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/jetstream/reads
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/notifications/reads
 # must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes/reads
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go

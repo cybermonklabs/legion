@@ -1,10 +1,10 @@
 # nats-readiness-export-stream: the readiness get is exported with the stream response type.
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/parsed-export
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/session/parsed-export
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -248,7 +248,7 @@
- 			}
+@@ -239,7 +239,7 @@
+ 			b.service(st.account, ClientsAccount, call.subject, call.response)
  		}
  	}
 -	b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
@@ -12,7 +12,7 @@
  	for _, read := range natsgrant.DispatchControlReads() {
  		b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
  	}
-@@ -349,7 +349,7 @@
+@@ -339,7 +339,7 @@
  	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
  
  	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})

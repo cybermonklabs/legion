@@ -1,6 +1,6 @@
 # nats-render-undeclared-alias: the render writes a local alias, the subject's own, on every import the declaration holds same-name.
 # package: ./infra/core/
-# must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/containment
+# must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/session
 # must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/context-rows
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
