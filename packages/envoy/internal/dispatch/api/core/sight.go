@@ -333,10 +333,10 @@ func ViewerReadRefusal(err error) error {
 }
 
 func (s *Server) HoldOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
-	return HoldForFullMembers(message, s.RequestViewerOf, s.WriteAuthenticationError, next)
+	return s.HoldForFullMembers(message, s.RequestViewerOf, s.WriteAuthenticationError, next)
 }
 
-func HoldForFullMembers(message string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
+func (s *Server) HoldForFullMembers(message string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
 	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r, viewer, resolved, err := viewerOf(r)
@@ -344,15 +344,27 @@ func HoldForFullMembers(message string, viewerOf func(*http.Request) (*http.Requ
 			refuse(w, r, err)
 			return
 		}
-		if resolved && viewer.Restricted {
-			WriteError(w, r, apicode.RestrictedMember, message)
+		if err := FullMemberRefusal(message, viewer); resolved && err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		next(w, r)
 	}
 }
 
-type sightResolver func(ctx context.Context, q Queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
+func FullMemberRefusal(message string, viewer model.Viewer) error {
+	if viewer.Restricted {
+		return &ApiError{Code: apicode.RestrictedMember, Message: message}
+	}
+	return nil
+}
+
+func AdminReachesCaller(viewer model.Viewer, caller model.Actor, ownSignIn bool, key string, admins []string) bool {
+	if viewer.Restricted || viewer.Person == "" || !slices.Contains(admins, viewer.Person) {
+		return false
+	}
+	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
+}
 
 var (
 	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
@@ -365,26 +377,25 @@ var (
 	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
-var SightStatements = map[ProjectPathForAPI]sightRow{
-	ProjectPathIssueForAPI:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
-	ProjectPathProjectForAPI:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
-	ProjectPathArtifactForAPI: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
-	ProjectPathAskForAPI:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
-	ProjectPathCommentForAPI:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
-	ProjectPathMessageForAPI:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
-	ProjectPathSessionForAPI:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
-	ProjectPathResultForAPI:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+var SightRows = map[ProjectPathForAPI]sightRow{
+	ProjectPathIssueForAPI:    {value: "key", code: apicode.IssueNotFound, noun: "issue"},
+	ProjectPathProjectForAPI:  {value: "key", code: apicode.ProjectNotFound, noun: "project"},
+	ProjectPathArtifactForAPI: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document"},
+	ProjectPathAskForAPI:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask"},
+	ProjectPathCommentForAPI:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment"},
+	ProjectPathMessageForAPI:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message"},
+	ProjectPathSessionForAPI:  {value: "session_id", code: apicode.NotFound, noun: "session"},
+	ProjectPathResultForAPI:   {value: "id", code: apicode.ResultNotFound, noun: "result"},
 }
 
 type sightRow struct {
 	value, kind string
 	code        apicode.Code
 	noun        string
-	statement   string
 }
 
 func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
-	row, held := SightStatements[of]
+	row, held := SightRows[of]
 	if !held {
 		return apicode.NotFound, "row not found"
 	}
@@ -398,19 +409,42 @@ func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	return code, message
 }
 
-func (s *Server) SightOf(of ProjectPathForAPI) (sightResolver, bool) {
-	read, held := SightStatements[of]
+func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+	read, held := SightRows[of]
 	if !held {
-		return nil, false
+		return false, false, fmt.Errorf("api: no sight rule for row kind %d", of)
 	}
-	return func(ctx context.Context, q Queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
-		var sees bool
-		if err := q.QueryRow(ctx, read.statement, r.PathValue(read.value), access.VisibilityArgument(viewer)).Scan(&sees); err != nil {
-			if Unaddressed(err) {
-				return false, false, nil
-			}
-			return false, false, fmt.Errorf("read whether the caller sees what %s names: %w", r.URL.Path, err)
+	value := path.PathValue(read.value)
+	if read.value == "id" {
+		var valid bool
+		value, valid = PostgresUUID(value)
+		if !valid || HidesID(ctx, value) {
+			return false, false, nil
 		}
-		return true, sees, nil
-	}, true
+	} else if of == ProjectPathIssueForAPI && HidesIssue(ctx, value) {
+		return false, false, nil
+	}
+	var row pgx.Row
+	visibility := access.VisibilityArgument(viewer)
+	switch of {
+	case ProjectPathIssueForAPI:
+		row = q.QueryRow(ctx, sightIssueStatement, value, visibility)
+	case ProjectPathProjectForAPI:
+		row = q.QueryRow(ctx, sightProjectStatement, value, visibility)
+	case ProjectPathArtifactForAPI:
+		row = q.QueryRow(ctx, sightArtifactStatement, value, visibility)
+	case ProjectPathAskForAPI:
+		row = q.QueryRow(ctx, sightAskStatement, value, visibility)
+	case ProjectPathCommentForAPI:
+		row = q.QueryRow(ctx, sightCommentStatement, value, visibility)
+	case ProjectPathMessageForAPI:
+		row = q.QueryRow(ctx, sightMessageStatement, value, visibility)
+	case ProjectPathSessionForAPI:
+		row = q.QueryRow(ctx, sightSessionStatement, value, visibility)
+	case ProjectPathResultForAPI:
+		row = q.QueryRow(ctx, sightResultStatement, value, visibility)
+	default:
+		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
+	}
+	return ScanSeen(row, "the "+read.noun+" "+value)
 }

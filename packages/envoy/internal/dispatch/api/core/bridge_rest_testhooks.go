@@ -12,13 +12,11 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ApproveOnlyRequestForTest = approveOnlyRequest
+var ArtifactKindForTest = artifactKind
 
 const AskOwnerForTransitionQueryForTest = askOwnerForTransitionQuery
 
 var BeginSearchTermRefreshForTest = beginSearchTermRefresh
-
-const BodyUploadForTest = BodyUploadForAPI
 
 const BroadcastResolveTimeoutForTest = broadcastResolveTimeout
 
@@ -28,7 +26,11 @@ const CheckWhenAfterMergeForTest = CheckWhenAfterMerge
 
 const CheckWhenDefaultBranchForTest = CheckWhenDefaultBranch
 
-type CliBindingForTest = cliBinding
+var ChooseGoingRouteForTest = ChooseGoingRoute
+
+type CliBindingForTest = CliBinding
+
+var CommandUUIDForTest = CommandUUID
 
 var CommentThreadPageQueryForTest = commentThreadPageQuery
 
@@ -67,6 +69,14 @@ var GitHubCommitRefForTest = gitHubCommitRef
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var IsUniqueViolationForTest = IsUniqueViolation
+
+type JudgedRouteForTest = judgedRoute
+
+func JudgedRouteJudgeForTest(v *judgedRoute) CapabilityJudge { return v.Judge }
+
+var LensAddressForTest = LensAddress
+
+var LensKindNamedForTest = LensKindNamed
 
 var LimitToTransactionBoundForTest = limitToTransactionBound
 
@@ -120,6 +130,8 @@ const NoRequirementsGapForTest = NoRequirementsGap
 
 var NoSetterRecordedForTest = NoSetterRecorded
 
+var OneFileOfEachKindForTest = oneFileOfEachKind
+
 var OpenApprovalAsksAtCutStatementForTest = openApprovalAsksAtCutStatement
 
 var OpenApprovalAsksStatementForTest = openApprovalAsksStatement
@@ -150,6 +162,8 @@ type PersonMarksLockForTest = personMarksLock
 
 const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
 
+type ProjectResolverForTest = ProjectResolver
+
 func PutChangesNothingForTest[T any](sent, current T, setter PutSetter, caller string) bool {
 	return PutChangesNothing[T](sent, current, setter, caller)
 }
@@ -161,8 +175,6 @@ var QueueLocalSettingForTest = QueueLocalSetting
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
 var ReadJSONBodyForTest = ReadJSONBody
-
-var ReadOnlyCredentialForTest = readOnlyCredential
 
 var ReaderArtifactAsksQueryOpenForTest = readerArtifactAsksQueryOpen
 
@@ -180,7 +192,17 @@ var ReviewerActorForTest = ReviewerActor
 
 var RouteRowPolicyForTest = RouteRow.policy
 
+var RuleAtCallOfForTest = RuleAtCallOf
+
+func RuleCallerViewerForTest(v *RuleCaller) model.Viewer { return v.Viewer }
+
+func RuleStepDecodedForTest(v *RuleStep) *V2Request { return v.Decoded }
+
+func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
+
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
+
+const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
 
 var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
 

@@ -46,8 +46,6 @@ var CloneActorForTest = cloneActor
 
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type ComponentsScanForTest = ComponentsScan
 
 var ComponentsScanResolveForTest = ComponentsScan.Resolve
@@ -81,8 +79,6 @@ const DuplicateMinTermsForTest = duplicateMinTerms
 const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
 
 var EventPayloadJSONForTest = eventPayloadJSON
-
-var ExternalURLForTest = externalURL
 
 func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.lockKey }
 
@@ -492,7 +488,5 @@ var V2OrdersForTest = v2Orders
 var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 
 var V2PersonScopeForTest = V2PersonScope
-
-var WriteIssueClaimForTest = writeIssueClaim
 
 var WriteIssueComponentsForTest = writeIssueComponents
