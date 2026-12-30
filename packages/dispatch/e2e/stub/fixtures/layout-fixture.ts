@@ -8,6 +8,7 @@ import type {
   CommentWithTrees,
   IssueDetails,
 } from "../../../web/src/api/types";
+import { keepTodaysConversation } from "../../conversation-option";
 import {
   type Ask,
   answers,
@@ -376,10 +377,9 @@ const layoutShellEndpoints = shellEndpoints
 
 export function layoutFixture(given: LayoutInput) {
   const issue = `${given.project.key}-${given.issue.number}`;
-  return {
-    scene: { comment: given.comment.id, issue },
-    test: fixtured([...layoutShellEndpoints, ...layoutEndpoints(given, issue)], {
-      projects: [given.project],
-    }),
-  };
+  const test = fixtured([...layoutShellEndpoints, ...layoutEndpoints(given, issue)], {
+    projects: [given.project],
+  });
+  test.beforeEach(({ context, world }) => keepTodaysConversation(context, world.signedInAs.login));
+  return { scene: { comment: given.comment.id, issue }, test };
 }

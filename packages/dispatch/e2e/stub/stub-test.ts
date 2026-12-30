@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Route } from "@playwright/test";
 
+import { keepTodaysConversation } from "../conversation-option";
 import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
 import {
   type KnownMisses,
@@ -81,6 +82,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         const replayed = retargeted(readFileSync(har, "utf8"), origin);
         const retargetedHar = test.outputPath("recording.har");
         writeFileSync(retargetedHar, JSON.stringify(replayed));
+        await keepTodaysConversation(context, "alice");
         await answerTheLiveSocket(page);
         const unanswered: SentRequest[] = [];
         const refuse = (route: Route) => {

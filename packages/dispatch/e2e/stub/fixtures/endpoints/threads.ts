@@ -52,7 +52,7 @@ function previewLine(body: string): string {
   return characters.length > 160 ? `${characters.slice(0, 159).join("")}…` : preview;
 }
 
-function row(thread: AskThread, login: string): MyReplyRow | undefined {
+function row(thread: AskThread, login: string) {
   if (thread.answer === null) return undefined;
   const answer = {
     at: answeredAt(thread),
@@ -118,10 +118,10 @@ function row(thread: AskThread, login: string): MyReplyRow | undefined {
     unread: unread > 0,
     unread_count: unread,
     version: replies.length,
-  };
+  } satisfies MyReplyRow;
 }
 
-function replyRows(world: World, issue?: string): MyReplyRow[] {
+function replyRows(world: World, issue?: string) {
   const login = canonicalLogin(world.signedInAs.login);
   return world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)

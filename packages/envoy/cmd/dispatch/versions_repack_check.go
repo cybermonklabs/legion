@@ -22,8 +22,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -219,18 +219,15 @@ func connectSource(ctx context.Context, sourceURL string, bound, wait time.Durat
 			return conn, nil
 		}
 		refused := pgdsn.ConnectError(sourceURLSetting, sourceURL, err)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.TooManyConnections {
+		if !store.ReadSQLState(err).Is(pgerrcode.TooManyConnections) {
 			return nil, refused
 		}
 		if time.Since(began)+wait > bound {
 			return nil, fmt.Errorf("gave up connecting to the source after %d tries over %s, as --connect-for %s bounds it: %w", tries, time.Since(began).Round(time.Second), bound, refused)
 		}
 		repackSay(errOut, "versions-repack-check: the source refused try %d for the login's connection limit; trying again in %s\n", tries, wait)
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(wait):
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return nil, err
 		}
 	}
 }
