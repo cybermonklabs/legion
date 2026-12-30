@@ -192,8 +192,6 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 	requireAgentMarkEventsReadBy(t, rig.Served, store.Viewer{Person: "dave", Open: true, Sees: []string{apitest.BrokerTestProject}}, hidden, 0)
 }
 
-// markAgent stores the event of a mark that person set on session, as the routes for marks do, and publishes it. The routes
-// themselves know no agent that the person does not see.
 func markAgent(t *testing.T, served *api.ServerForTest, person, session string) {
 	t.Helper()
 	ctx := store.WithSystemWork(t.Context())
@@ -216,7 +214,6 @@ func markAgent(t *testing.T, served *api.ServerForTest, person, session string) 
 	api.ServerPublishForTest(served, ctx, event)
 }
 
-// limitMember makes login a limited member whom project's access list names.
 func limitMember(t *testing.T, database *store.Store, login, project string) {
 	t.Helper()
 	apitest.SeedExec(t, database, "the limited member "+login, `insert into people (email, member_kind) values ($1, 'restricted')

@@ -275,7 +275,6 @@ func VisibleVersionAuthors(ctx context.Context, source string, authors []model.A
 	if !slices.ContainsFunc(authors, hidden) {
 		return authors
 	}
-	// The decoder shares author backing arrays between versions.
 	return slices.DeleteFunc(slices.Clone(authors), hidden)
 }
 

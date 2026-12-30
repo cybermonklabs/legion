@@ -213,12 +213,6 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
 
-// eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
-// /api/v2/events) adds to its statement for caller: prefix before the statement and condition
-// after its where. A workflow record follows the project of its issue (workflowRecordVisibleSQL),
-// and an event of a direct conversation the person rule of the conversation's read
-// (directConversationEventVisibleSQL). A person's mark on an agent follows ownAgentMarkVisibleSQL. A caller none of them
-// judges adds nothing.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
 	args = arguments
 	if caller.Credential != nil || !core.ViewerFrom(ctx).All {
@@ -238,9 +232,6 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 	return prefix, condition, args, nil
 }
 
-// ownAgentMarkVisibleSQL is the condition, over events e, that leaves out a person's own mark on an agent that the reader does
-// not see. The events table shows a person every mark of theirs (store's policy dispatch_own_agent_mark_read), and an agent
-// that reads for the person must not learn from one of an agent hidden from it. A credential with the person scope reads them all.
 func ownAgentMarkVisibleSQL(viewer model.Viewer, caller model.Actor, arguments *[]any) (string, bool) {
 	if access.SeesEveryRow(viewer) || caller.Credential.Holds(model.ScopePerson) {
 		return "", false
@@ -251,15 +242,8 @@ func ownAgentMarkVisibleSQL(viewer model.Viewer, caller model.Actor, arguments *
 		or ` + access.SessionClause("e.payload->>'session_id'", param) + `)`, true
 }
 
-// directConversationEventSQL is true of an event of a direct conversation: a message event
-// (message.created, .answered, .edited, .deleted, .delivery, .accepted, .withdrawn) of no issue.
-// Each names the conversation's session (directConversationSessionSQL); message.created,
-// .answered and .edited carry its words (a body, and a reply the first line of what it answers),
-// and the others what became of a message: its deletion, delivery, acceptance or withdrawal.
 const directConversationEventSQL = `(e.issue_key is null and e.type like 'message.%')`
 
-// directConversationEventsText is what the event log's routes say of the person rule they hold a
-// reader to (directConversationEventVisibleSQL).
 const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
 	"without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a " +
 	"direct conversation (a message event on no issue) with a session a secrets-broker token proved last for another " +
@@ -267,19 +251,8 @@ const directConversationEventsText = "A credential that names a person and lacks
 	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."
 
-// directConversationSessionSQL is the session a direct conversation's event names as the one the
-// conversation is with: its root's target, which a reply's event carries as thread_target and every
-// other event as target, `session:<id>`; null for an event that names none.
 const directConversationSessionSQL = `substring(coalesce(nullif(e.payload->>'thread_target', ''), e.payload->>'target') from '^session:(.+)$')`
 
-// directConversationReader is the person rule of a direct conversation's read
-// (RefuseNamedConversationSession) for a reader of the event log or the live socket's events: a
-// credential that names a person and lacks the person scope - a personal token without it, or a
-// broker-issued token that names a person and holds no person scope - is judged, as login, the
-// canonical login of its person. own is the session the credential proved, a broker-issued
-// token's, "" for any other. A credential with the person scope, a browser's and a person-scoped
-// broker token's among them, reads every direct conversation, and the shared token and a
-// service-account token name no person: none of them is judged.
 func directConversationReader(caller model.Actor) (login, own string, judged bool) {
 	if caller.Owner == nil || caller.Credential.Holds(model.ScopePerson) {
 		return "", "", false
@@ -294,13 +267,6 @@ func directConversationReader(caller model.Actor) (login, own string, judged boo
 	return login, own, true
 }
 
-// directConversationEventVisibleSQL is the condition, over events e, that holds a judged reader
-// (directConversationReader) to the person rule: an event of a direct conversation whose session
-// acts for another person (access.SessionOfAnotherPersonSQL) is left out, unless the reader's own
-// session took part in it - the conversation is with that session, the event's writer is that
-// session, or that session took a delivery of the event's message. Every other event, and every
-// conversation with a session no broker token proved, is kept. It appends the condition's
-// arguments to arguments and answers false, adding nothing, for a reader the rule does not judge.
 func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (string, bool) {
 	login, own, judged := directConversationReader(caller)
 	if !judged {
@@ -319,10 +285,6 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 			` or exists (select 1 from message_deliveries d where d.session_id = ` + session +
 			` and d.message_id::text = coalesce(e.payload->>'message_id', e.payload->>'id'))`
 	}
-	// The case keeps the rule's subqueries off every event but a direct conversation's. An event
-	// whose target names no session (a role's or a broadcast's) names no person's session, so the
-	// rule keeps it. coalesce makes an exception it cannot judge (an actor with no kind or act) a
-	// leave-out, false rather than null, which the live socket scans into a bool.
 	return `(case when ` + directConversationEventSQL + ` then coalesce((` + kept + `), false) else true end)`, true
 }
 
