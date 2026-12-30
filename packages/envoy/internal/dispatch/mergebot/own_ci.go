@@ -52,5 +52,5 @@ func ownCIReadiness(ci *OwnCI, ciRequired bool) (Readiness, bool) {
 	case ci.State == OwnCIUnread:
 		return notRead(LeftOutFactOwnCI), true
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: CICheck}, true
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: CICheck, Copied: false}, true
 }
