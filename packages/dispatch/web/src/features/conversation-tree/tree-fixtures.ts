@@ -49,11 +49,13 @@ export function answered(
   node: ConversationNode,
   answer: Partial<NodeAnswer> = {}
 ): ConversationNode {
+  const at = answer.at ?? "2026-12-20T11:00:00Z";
   return {
     ...node,
     answer: {
-      at: "2026-12-20T11:00:00Z",
+      at,
       by: READER,
+      first_at: at,
       selected: [],
       text: "",
       ...answer,
