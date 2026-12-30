@@ -1,0 +1,14 @@
+# nats-level-role-keys-raise-nothing: --role-lease-keys does not raise the needed level, so a hub below the level that promises their denies passes.
+# package: ./infra/barrierread/
+# must fail: TestLoginLevelTheRoleLeaseKeysRaiseTheNeededLevel
+--- a/packages/envoy/infra/barrierread/level.go
++++ b/packages/envoy/infra/barrierread/level.go
+@@ -92,7 +92,7 @@
+ 		return nil
+ 	}
+ 	judged := core.RequiredDenySubjects()
+-	if in.RoleLeaseKeys {
++	if in.RoleLeaseKeys && false {
+ 		judged = append(judged, natsgrant.RoleLeaseKeys()...)
+ 	}
+ 	for _, subject := range judged {
