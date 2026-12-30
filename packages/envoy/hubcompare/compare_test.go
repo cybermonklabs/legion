@@ -243,6 +243,10 @@ func TestPairJudgesTheLastMinute(t *testing.T) {
 		{"a hole at the closest ends more than a minute ago", []reading{
 			{0, aged(1, 100, 90), aged(2, 100, 85)}, {5, aged(1, 110, 95), aged(4, 110, 93)}, {65, aged(5, 120, 97), aged(3, 122, 98)},
 		}, true},
+		{"an hour without a reading", []reading{
+			{0, State{First: 1, Last: 100000, Messages: 100000}, State{First: 1, Last: 90000, Messages: 90000}},
+			{3600, State{First: 1, Last: 280000, Messages: 280000}, State{First: 1, Last: 270000, Messages: 270000}},
+		}, false},
 		{"one of two equally close readings shows a hole", []reading{{0, aged(1, 100, 80), aged(2, 101, 84)}, {60, aged(2, 101, 84), aged(1, 100, 83)}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

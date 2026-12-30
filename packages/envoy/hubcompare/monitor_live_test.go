@@ -31,7 +31,7 @@ func TestMonitorOnRealThreeReplicaStoreAndWatch(t *testing.T) {
 			snapshots = append(snapshots, snapshot)
 			names = append(names, server.Name())
 		}
-		if unmet := current.Observe(snapshots, names); len(unmet) != 0 {
+		if unmet := current.Observe(time.Now(), snapshots, names); len(unmet) != 0 {
 			return unmet[0], false
 		}
 		if unmet := comparison.Observe(time.Now(), snapshots[0].Reading, snapshots[1].Reading); len(unmet) != 0 {

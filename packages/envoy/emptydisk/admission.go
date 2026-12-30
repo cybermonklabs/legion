@@ -215,7 +215,7 @@ func (a *Admission) Observe(now time.Time, server string, servers []string, evid
 		return append(unmet, "monitor readings do not name both other servers")
 	}
 	stores := a.comparison.Observe(now, left.Reading, right.Reading)
-	groups := a.current.Observe(evidence.Peers, peers)
+	groups := a.current.Observe(now, evidence.Peers, peers)
 	if len(groups) != 0 {
 		stores = hubcompare.Differing(stores, left.Reading, right.Reading)
 	}

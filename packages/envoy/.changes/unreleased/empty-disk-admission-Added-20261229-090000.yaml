@@ -5,10 +5,12 @@ body: |-
   current peers, using a shared store-comparison package for recovery commands.
   Require actual metadata log or snapshot data instead of peer identities alone.
   Keep evidence across failed reads, judge each store by the readings of the last
-  minute, compare also while a lacking-server entry refuses, ask a group again once it
-  has no leader, and refuse a ConfigMap that changes while it is read. The alarm shows
-  both servers' figures of each store that differs, and names a group without a leader
-  with the server that still fills. The flag --other-servers names another hub's servers.
+  minute, begin a store anew after more than a minute without a reading, compare also
+  while a lacking-server entry refuses, ask a group again once it has no leader, and
+  refuse a ConfigMap that changes while it is read. The alarm shows both servers' figures
+  of each store that differs, and names a group without a leader, with the server that
+  still fills where the stores show it. The flag --other-servers names another hub's
+  servers.
 time: 2026-12-29T09:00:00Z
 custom:
   Issue: INFRA-7052

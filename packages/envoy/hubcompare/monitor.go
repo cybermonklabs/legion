@@ -290,24 +290,30 @@ const NoLeader = "no leader although"
 // Current retains each group's successful leader reading until a required server restarts,
 // or until the group is read without a leader or cannot be read.
 type Current struct {
-	starts map[string]time.Time
-	passed map[string]bool
+	starts   map[string]time.Time
+	passed   map[string]bool
+	at       time.Time
+	readings []Reading
 }
 
-// Reset discards every previously observed group pass.
+// Reset discards every previously observed group pass and reading.
 func (c *Current) Reset() { *c = Current{} }
 
 // Observe requires full health now and a leader's current, online, zero-lag evidence per group.
 // A group without a leader loses its pass and has to show it again: after a minute without one NATS
 // calls the group healthy, although one server's log can hold the only copy of a confirmed message.
-// The reason of such a group names the one server that fails its full health check.
+// The reason of such a group names the server that still fills by what the two servers' stores hold,
+// since the server with every message can fail its full health check too while a group has no leader.
+// The servers are read one after the other, so a server counts as behind only where it has not reached
+// what the other held in the reading before. After more than a minute without a reading none is named.
 // NATS lists the replicas also of a group without a leader, so a group without either was not read.
-func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
+func (c *Current) Observe(at time.Time, snapshots []Snapshot, servers []string) []string {
 	if c.starts == nil {
 		c.starts = make(map[string]time.Time)
 		c.passed = make(map[string]bool)
 	}
-	var unmet, unhealthy []string
+	var unmet []string
+	var readings []Reading
 	running := 0
 	for _, server := range servers {
 		found := false
@@ -316,13 +322,13 @@ func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 				continue
 			}
 			found = true
+			readings = append(readings, snapshot.Reading)
 			start := snapshot.Reading.Start
 			if old, exists := c.starts[server]; exists && !old.Equal(start) {
 				clear(c.passed)
 			}
 			c.starts[server] = start
 			if !snapshot.Healthy || start.IsZero() {
-				unhealthy = append(unhealthy, server)
 				unmet = append(unmet, server+": full healthz or process start is unavailable")
 			}
 		}
@@ -372,9 +378,16 @@ func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 			}
 		}
 	}
-	noLeader := ": " + NoLeader + " " + strings.Join(servers, " and ") + " run"
-	if len(unhealthy) == 1 {
-		noLeader += "; " + unhealthy[0] + " still fills"
+	filling := ""
+	if at.Sub(c.at) <= time.Minute {
+		filling = serverBehind(c.readings, readings)
+	}
+	c.at, c.readings = at, readings
+	noLeader := ": " + NoLeader + " " + strings.Join(servers, " and ") + " run; "
+	if filling != "" {
+		noLeader += filling + " still fills"
+	} else {
+		noLeader += "the stores don't show which server lacks messages: compare the two as the README says before you stop one (README section: Compare the two servers)"
 	}
 	groups["metadata"] = true
 	for name := range groups {

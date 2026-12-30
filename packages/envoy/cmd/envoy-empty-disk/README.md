@@ -90,6 +90,8 @@ After the first replacement starts, a recovery must read the survivor's explicit
 A missing value is not zero.
 Initial installation and a wholly lost hub need their own explicit permissions.
 
+### Compare the two servers
+
 Two servers count as still running only while every group with three copies has a leader.
 Then neither is restarted.
 While one of the two still fills, the empty server waits, and it joins by itself once that one is whole.
@@ -98,7 +100,10 @@ The comparison by content of the store that the alarm names shows whether they a
 
 The server that still fills counts as lost as well in two cases:
 
-- A group has no leader although both servers run.
+- A group has had no leader for ten minutes although both servers run.
+  The order for two lost servers starts from the alarm, `envoy_empty_disk_alarm`, and only where the lines of the ten minutes before it name the same group.
+  It never starts from one line of the log, since each election shows such a line for some seconds.
+  One alarm line alone does not show it either: the alarm counts how long the empty server has waited, not how long the group has had no leader.
   The log of the server that still fills can then hold the only copy of a confirmed message.
   A server confirms a message once it is in its log of the group, which can be before its store has it.
 - Its filling has stopped: it still lacks messages of at least one store that the survivor has, and in ten minutes it has made up none of them in any such store.
@@ -134,6 +139,8 @@ Neither this repository nor `nats-server` 2.15.4 has a command that reads such a
 The message stands there in the group's log, `<root>/jetstream/<system-account>/_js_/<group>`.
 In the test runs a small program read it back: it gave a copy of that folder to a separate `nats-server` as a stream's store, and decoded the log entries in it.
 
+### Recovery, admission and log lines
+
 `RecoveryPermissions` operates through the recovery's `PermissionStore` adapter.
 The adapter reads `PermissionConfigMap` and writes its data with the resource version it read; a conflict is an error.
 `Permit(StartPermission)` replaces the prior ordered permission with exactly one server.
@@ -159,7 +166,19 @@ While a server's health or a group is unmet, both messages also name each store 
 So a server that still fills shows whether it goes on: in the lines of ten minutes, compare how many messages it lacks of each store.
 A store that is not named held the same figures on both servers in that reading, unless the line says that items were omitted.
 A group without a leader has a text of its own, `<group>: no leader although <server> and <server> run; <server> still fills`.
-The server that still fills is the one of the two that does not answer 200 on its full `/healthz`; where neither or both do, the text names none.
+The server that still fills is the one that is behind in at least one store while the other is behind in none.
+The gate reads the two servers one after the other, so it compares each with the other's reading before, about five seconds earlier.
+A server is behind in a store in these cases only:
+
+- It does not have the store, and the other had it in the reading before.
+- Its last sequence is lower than the other's was in the reading before.
+- The last sequence is the same on both servers in both readings, and it held fewer messages in the reading before than the other holds now.
+
+In every other case the text names none.
+That is also so in a first reading, after a restart, after more than a minute without a reading, where a store cannot be read, and where a store was deleted or made again since the reading before.
+It then ends with `the stores don't show which server lacks messages: compare the two as the README says before you stop one (README section: Compare the two servers)`.
+Steps 2 to 4 under [Compare the two servers](#compare-the-two-servers) are that comparison.
+The full `/healthz` never decides the name, since the server with every message can fail it too while a group has no leader; an unhealthy server is still a reason to wait.
 Each line limits its unmet text to 8 KiB and its reader reasons to 32, with an omitted-item count when needed, and keeps groups without a leader first.
 The process keeps waiting and rereading every five seconds; the alarm is not a timeout or an admission permission.
 Deployment alerts consume this fixed signal and distinguish this init container from other unready pods.
@@ -173,6 +192,7 @@ A store keeps its pass while each later minute agrees, and loses it once one doe
 The gate opens in the first reading in which both servers are healthy and every store and group has its pass.
 It asks for no second such reading.
 A transient failed monitoring read prevents admission on that read but keeps the readings before it.
+After more than a minute without a reading, each store's comparison begins anew.
 `Current.Observe` retains the leader's replicated-group passes until a required process has a new start, or until the group has no leader or cannot be read.
 `Pair.Observe` is the reusable two-server, one-store rule for a recovery that supplies its own monitoring evidence.
 `Comparison.ObserveAtLeast(at, candidate, reference)` is directional for one-disk recovery, by the same readings.
@@ -183,7 +203,7 @@ The recovery resets every related comparison when either required surviving serv
 Unreadable or unclassified stores are named and do not pass.
 
 For each store and pair, compare `first`, `last`, `messages` and `last-first+1-messages`.
-The readings that count are those of the last minute and the newest one that is at least a minute old.
+The readings that count are those of the last minute and the newest one that is at least a minute old, and none from before a pause of more than a minute.
 Equal figures in one of them pass the store.
 Otherwise they must span a minute, and each figure's ranges must overlap.
 For a store with `max_age` above zero, the reading with the nearest ends must also have a count difference no greater than the differences in the two ends added together.

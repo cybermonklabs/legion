@@ -2,6 +2,7 @@
 //
 // A comparison judges a store by the readings of the last minute and the newest reading
 // that is at least a minute old. Older readings do not count, so a loss that begins late is seen.
+// After more than a minute without a reading a store begins anew, so no pause stretches that minute.
 //
 // Symmetric comparisons use first sequence, last sequence, message count and the gap
 // last-first+1-messages. A store passes on its own, keeps its pass while each later minute
@@ -86,6 +87,9 @@ func (w *window) take(at time.Time, left, right State) error {
 	}
 	if len(*w) != 0 && at.Before((*w)[len(*w)-1].at) {
 		return errors.New("observation time moved backwards")
+	}
+	if len(*w) != 0 && at.Sub((*w)[len(*w)-1].at) > time.Minute {
+		*w = nil
 	}
 	*w = append(*w, observation{at, [2][4]uint64{a, b}})
 	for len(*w) > 1 && at.Sub((*w)[1].at) >= time.Minute {
@@ -306,6 +310,46 @@ func Differing(unmet []Unmet, left, right Reading) []Unmet {
 		unmet = append(unmet, Unmet{store, "comparison passed, but this reading differs; " + bothFigures(store, left, right)})
 	}
 	return unmet
+}
+
+func serverBehind(before, now []Reading) string {
+	if len(before) != 2 || len(now) != 2 {
+		return ""
+	}
+	for i := range now {
+		if before[i].Server != now[i].Server || !before[i].Start.Equal(now[i].Start) {
+			return ""
+		}
+		for _, is := range now[i].Stores {
+			if _, err := is.figures(); err != nil {
+				return ""
+			}
+		}
+		for store, was := range before[i].Stores {
+			_, err := was.figures()
+			is, exists := now[i].Stores[store]
+			if err != nil || !exists || is.Last < was.Last || is.Last == was.Last && is.Messages > was.Messages {
+				return ""
+			}
+		}
+	}
+	var behind [2]bool
+	for i := range behind {
+		for store, reached := range before[1-i].Stores {
+			is, exists := now[i].Stores[store]
+			was, existed := before[i].Stores[store]
+			holds := now[1-i].Stores[store]
+			still := existed && was.Last == is.Last && reached.Last == is.Last && holds.Last == is.Last
+			behind[i] = behind[i] || !exists || is.Last < reached.Last || still && was.Messages < holds.Messages
+		}
+	}
+	switch behind {
+	case [2]bool{true, false}:
+		return now[0].Server
+	case [2]bool{false, true}:
+		return now[1].Server
+	}
+	return ""
 }
 
 func storesOf(left, right Reading) []Store {

@@ -418,7 +418,7 @@ func alarmLine(t *testing.T, at time.Time, evidence ...Evidence) string {
 	gate := Gate{
 		StoreDir: t.TempDir(), Server: "n2", Servers: []string{"n0", "n1", "n2"},
 		Source: source, Log: slog.New(slog.NewJSONHandler(&output, nil)),
-		Now: func() time.Time { return at.Add(time.Duration(max(source.calls-1, 0)) * 10 * time.Minute) },
+		Now: func() time.Time { return at.Add(time.Duration(min(source.calls, 1)*9+source.calls) * time.Minute) },
 		Sleep: func(context.Context, time.Duration) error {
 			if source.calls == len(evidence) {
 				return context.Canceled
@@ -449,7 +449,8 @@ func TestGateAlarmNamesGroupWithoutLeaderAndServerThatStillFills(t *testing.T) {
 	for _, name := range []string{"metadata", "stream/$G/KV_store", "consumer/$G/KV_store/reader"} {
 		t.Run(name, func(t *testing.T) {
 			evidence := completeEvidence(at)
-			evidence.Peers[1].Healthy = false
+			evidence.Peers[0].Healthy = false
+			evidence.Peers[1].Reading.Stores[hubcompare.Store{Account: "$G", Name: "KV_store"}] = hubcompare.State{First: 1, Last: 9, Messages: 7}
 			withoutLeader(evidence, name)
 			line := alarmLine(t, at, evidence, evidence)
 			if want := name + ": no leader although n0 and n1 run; n1 still fills"; !strings.Contains(line, want) {
@@ -565,6 +566,9 @@ func TestAdmissionAsksAgainOnceAGroupHasNoLeader(t *testing.T) {
 		for range step.readings {
 			evidence := completeEvidence(start)
 			evidence.Peers[1].Healthy = !step.filling
+			if step.filling {
+				evidence.Peers[1].Reading.Stores[hubcompare.Store{Account: "$G", Name: "KV_store"}] = hubcompare.State{First: 1, Last: 9, Messages: 7}
+			}
 			for peer := range evidence.Peers {
 				evidence.Peers[peer].Groups[reader] = hubcompare.Group{Leader: "n0", Replicas: []hubcompare.Replica{{Name: "n1", Current: step.current}, {Name: "n2", Offline: true}}}
 			}
