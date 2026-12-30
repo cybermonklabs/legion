@@ -266,7 +266,8 @@ func TestTheReconcileTakesNoOwnerOfAPageWhileAnotherWriterHoldsOne(t *testing.T)
 
 // A write that changes two issues takes a slot for each, one after the other. Each step of the
 // worker here has an issue in both slots and could take the second one first. It leaves the issue
-// whose slot the write holds, so the write never waits for a worker that waits for it.
+// whose slot the write holds, so the write never waits for a worker that waits for it. A title write
+// takes its slot only while the upkeep marks, so the reconcile starts where an activation was cut.
 func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 	for _, step := range []string{"reconcile", "batch"} {
 		t.Run(step, func(t *testing.T) {
@@ -291,6 +292,7 @@ func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 					else pg_catalog.hashtext(p_kind || ':' || p_owner) & 65535 end`, second, besideSecond, first, besideFirst))
 			if step == "reconcile" {
 				olderGone(t, f, older)
+				exec(t, f.Pool, `update search_upkeep_state set marking = true where id`)
 				w.ReconcileBatchSize(2)
 			} else {
 				drain(t, w, f)
