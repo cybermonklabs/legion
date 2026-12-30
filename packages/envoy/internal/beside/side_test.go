@@ -168,7 +168,7 @@ func TestACommandThatNoPersonConfirmsGoesInAsWords(t *testing.T) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	require.Empty(t, p.runs)
-	require.Contains(t, p.texts["d1"], "!git status")
+	require.Contains(t, p.hub.texts["d1"], "!git status")
 }
 
 func TestTheCommandOfAText(t *testing.T) {
