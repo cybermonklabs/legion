@@ -6,4 +6,10 @@ body: >-
   recipients and an unreadable payload still goes to its owner's topics alone. A mention in a comment
   whose event cannot be read is sent from the stored comment, and can be retried. Before, no attempt
   of it was sent.
+
+  A person's answer, comment, new message, reply to a message or ask resolution that goes to a session
+  whose subject (`notifications.agent.` and the session's id) is longer than 2,696 bytes no longer
+  holds back the later events of its issue, document or conversation. The session gets its copy, the
+  subject stays out of `published_destinations`, and the server logs the event's id, the reason and
+  the length. Before, where such a subject did not compress, the outbox's record failed on every try.
 time: 2026-12-30T07:02:00Z
