@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,6 +146,61 @@ func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
 	}
 }
 
+type sessionThatWritesTheWindows struct {
+	*pgx.Conn
+	owed map[string]int64
+}
+
+func (s sessionThatWritesTheWindows) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	for _, table := range windowOwnerTables {
+		if query == fmt.Sprintf(sqlWindowsOwed, table) {
+			return scannedRow(func(dest any) error {
+				if err := s.Conn.QueryRow(ctx, query, args...).Scan(dest); err != nil {
+					return err
+				}
+				s.owed[table] = max(s.owed[table], *dest.(*int64))
+				_, err := s.Conn.Exec(ctx, "update public."+table+" set windows_owed_at = null where windows_owed_at is not null")
+				return err
+			})
+		}
+	}
+	return s.Conn.QueryRow(ctx, query, args...)
+}
+
+func TestSeedFinishEndsOnlyOnceDispatchOwesNoSearchWindows(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	conn, err := pgx.Connect(t.Context(), db.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(t.Context(), `
+		set session_replication_role = replica;
+		insert into document_block_versions (artifact_id, version, windows_owed_at) select gen_random_uuid(), 1, now() from generate_series(1, 4);
+		insert into comment_block_state (comment_id, windows_owed_at) select gen_random_uuid(), now() from generate_series(1, 3);
+		insert into message_block_state (message_id, windows_owed_at) select gen_random_uuid(), now() from generate_series(1, 2);
+		insert into ask_block_state (ask_id, windows_owed_at) select gen_random_uuid(), now();
+		set session_replication_role = origin`); err != nil {
+		t.Fatalf("make a seed that is owed its search windows: %v", err)
+	}
+	session := sessionThatWritesTheWindows{conn, map[string]int64{}}
+	fin := seedFinisher{timeout: time.Minute, poll: time.Millisecond, lg: log.New(io.Discard, "", 0)}
+	if err := fin.finish(t.Context(), session); err != nil {
+		t.Fatalf("seed-finish on a seed whose windows are written while it waits: %v", err)
+	}
+	want := map[string]int64{"document_block_versions": 4, "comment_block_state": 3, "message_block_state": 2, "ask_block_state": 1}
+	if !maps.Equal(session.owed, want) {
+		t.Errorf("seed-finish waited for these owed windows: %v, want %v", session.owed, want)
+	}
+	if _, err := conn.Exec(t.Context(), "alter table ask_block_state drop column windows_owed_at cascade"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fin.finish(t.Context(), session); err != nil {
+		t.Errorf("seed-finish on a build with no windows_owed_at in ask_block_state: %v", err)
+	}
+}
+
 type sessionAnswering map[string][]any
 
 type scannedRow func(dest any) error
@@ -179,8 +236,17 @@ func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {
 		want    string
 	}{
 		{"a later poll", sessionAnswering{sqlUnpublishedEvents: {int64(3)}}, "at the last answer, the outbox still holds 3 unpublished events"},
+		{"the search windows that Dispatch owes", sessionAnswering{
+			sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false},
+			fmt.Sprintf(sqlWindowsColumn, "document_block_versions"): {true},
+			fmt.Sprintf(sqlWindowsOwed, "document_block_versions"):   {int64(7)},
+		}, "at the last answer, Dispatch still owes the search windows of 7 rows of document_block_versions"},
 		{"the count after the delete", sessionAnswering{
 			sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false}, sqlRequestKeysTable: {true},
+			fmt.Sprintf(sqlWindowsColumn, "document_block_versions"): {false},
+			fmt.Sprintf(sqlWindowsColumn, "comment_block_state"):     {false},
+			fmt.Sprintf(sqlWindowsColumn, "message_block_state"):     {false},
+			fmt.Sprintf(sqlWindowsColumn, "ask_block_state"):         {false},
 		}, sqlRequestKeysCount},
 	} {
 		t.Run(c.name, func(t *testing.T) {

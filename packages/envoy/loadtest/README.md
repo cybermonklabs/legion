@@ -24,7 +24,7 @@ same step before and after its change, and compares the two rows.
 | `seed_asks.go` | `loadgen seed-asks`: plan the ask, comment, reader and inbound-reference populations, write them through Dispatch and verify them through their read routes |
 | `seed_asks_census.go`, `seed_asks_plan.go`, `seed_asks_refs.go`, `seed_asks_verify.go` | Decode the counts-only census, derive nearest-rank seed counts, write reference nodes and their inbound edges, and check the seed through Dispatch's reads. |
 | `asks-census-2026-12-03.json`, `listener-census-2026-12-03.json` | Dated production counts for asks, comments, reader threads, inbound references and listener rows. These files hold no production identifiers or text. |
-| `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the waits for the outbox and for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed`, `cluster.sh seed` and `vm.sh seed` all run |
+| `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the waits for the outbox, for the block-index backfill and for the search windows, `vacuum analyze`, the commit-time trigger), which `stack.sh seed`, `cluster.sh seed` and `vm.sh seed` all run |
 | `seedlists.go` | `loadgen seed-lists`: the list seed of [INFRA-7293](dispatch://INFRA-7293) (`listseed.Seed` at c-limits' sizes) by SQL, its stored roster made stale, then the people's agent tokens, which `seedtokens.go` mints (The ten-times corpus and the list seed, below) |
 | `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, or `Tenfold` with `-profile tenfold`, or `Tenth` with `-profile tenth`, or with `--issues <n>` `ProductionAt(n)`) by SQL, `issue-list-corpus.json`, and the counts it reads back; for `Tenfold`, the restricted reader, who sees one small project alone, and the private project, which `person-7` alone is listed on and the people's tokens do not see (The issue list's corpus, below) |
 | `seedtokens.go` | `loadgen seed-tokens`: the people's agent tokens alone, the token half of `seed-lists`, which `stack.sh seed --corpus issue-lists` and `--corpus issue-list-scale` run |
@@ -1264,6 +1264,9 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
    It waits until the outbox publishes every seed event (at most 900 s).
    Then it waits until Dispatch's block-index backfill owes nothing (`document_block_versions` with a null version and `block_grammar_owed` both empty, at most 900 s; a build older than migration 0121 has neither table and skips this wait).
    A seed that still owed the backfill would give every step about 100 s of it in its window: Dispatch indexes 20 documents every 2 s.
+   Then it waits until Dispatch owes no search windows (no row of `document_block_versions`, `comment_block_state`, `message_block_state` or `ask_block_state` has `windows_owed_at` set, at most 900 s for each table; a table of a build without that column is skipped).
+   This takes about 30 s at most after the last write: Dispatch writes 200 owed items a pass, and passes come 2 s apart while one was full and 30 s apart otherwise.
+   Without this wait, a step could time a Dispatch that still writes the windows of the seed.
    Then it deletes the idempotency keys of the reference writes (`request_keys`, a build older than migration 0137 has none), which protect retries during the seed only, and checks that none is left.
    Left in the template, Dispatch's sweep of keys older than a day would delete about 19,800 rows inside the window of every step on a seed older than that.
    Then it runs `vacuum analyze` and installs the commit-time trigger (`commit-trigger.sql`, which `loadgen trigger-sql` prints).
@@ -6030,7 +6033,7 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    is quiet, that is until 30 reads in a row, 1 s apart, see no backend of that database but the
    run's own `active` in `pg_stat_activity`; a read that sees one starts the count again. After the
    reset Dispatch's own loops can still be catching up on the seed, and a phase timed beside them
-   measures them too. `seed-finish` waits for the outbox and the block-index backfill alone, and
+   measures them too. `seed-finish` waits for the outbox, the block-index backfill and the search windows alone, and
    `loadgen box-busy` reads the whole node's `/proc/stat`, which the Job's node shares with other
    pods, so the gate reads the database itself, on the counters' connection and with their role,
    the database's owner, which sees the state and the statement of each backend of its own role

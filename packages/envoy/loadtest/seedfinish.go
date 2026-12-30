@@ -34,11 +34,15 @@ const (
 	sqlUnpublishedEvents = "select count(*) from public.events where published_at is null"
 	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
 	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
+	sqlWindowsColumn     = "select exists (select from pg_attribute where attrelid = to_regclass('public.%s') and attname = 'windows_owed_at' and not attisdropped)"
+	sqlWindowsOwed       = "select count(*) from public.%s where windows_owed_at is not null"
 	sqlVacuumAnalyze     = "vacuum analyze"
 	sqlRequestKeysTable  = "select to_regclass('public.request_keys') is not null"
 	sqlRequestKeysDel    = "delete from public.request_keys"
 	sqlRequestKeysCount  = "select count(*) from public.request_keys"
 )
+
+var windowOwnerTables = []string{"document_block_versions", "comment_block_state", "message_block_state", "ask_block_state"}
 
 type pgSession interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -179,6 +183,9 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	} else {
 		f.lg.Print("no block-index tables (a build older than migration 0121): no backfill to wait for")
 	}
+	if err := f.waitWindows(ctx, db); err != nil {
+		return err
+	}
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
@@ -212,6 +219,25 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 		return fmt.Errorf("install the commit-time trigger (commit-trigger.sql): %w", err)
 	}
 	f.lg.Print("done")
+	return nil
+}
+
+func (f seedFinisher) waitWindows(ctx context.Context, db pgSession) error {
+	f.lg.Print("waiting for Dispatch to write the search windows it owes")
+	for _, table := range windowOwnerTables {
+		column := fmt.Sprintf(sqlWindowsColumn, table)
+		var marked bool
+		if err := db.QueryRow(ctx, column).Scan(&marked); err != nil {
+			return fmt.Errorf("%s: %w", column, err)
+		}
+		if !marked {
+			f.lg.Printf("%s has no windows_owed_at (an older build): no windows to wait for there", table)
+			continue
+		}
+		if err := f.waitZero(ctx, db, fmt.Sprintf(sqlWindowsOwed, table), "Dispatch still owes the search windows of %d rows of "+table); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

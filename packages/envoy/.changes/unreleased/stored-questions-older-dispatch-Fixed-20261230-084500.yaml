@@ -1,5 +1,9 @@
 kind: Fixed
-body: The load test's seed of questions over the create's length cap (`dispatch-seed --stored-questions`, which `loadgen seed-asks` runs) works again on a database that an older Dispatch serves. It writes each whole question and its parts, and the running Dispatch writes their search windows, as it does for a new question.
+body: |-
+  The load test's seed of questions over the create's length cap (`dispatch-seed --stored-questions`, which `loadgen seed-asks` runs) works again on a database that an older Dispatch serves.
+  It writes each whole question and its parts, and the running Dispatch writes their search windows, as it does for a new question.
+  `loadgen seed-finish` now ends only when Dispatch owes no search windows, so a seed can take about 30 s longer than one an older `loadgen` made.
+  If windows are still owed after `-timeout`, it fails and names the table and how many rows are owed.
 time: 2026-12-30T08:45:00Z
 custom:
   Issue: stored-questions-older-dispatch
