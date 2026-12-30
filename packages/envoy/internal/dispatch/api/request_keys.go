@@ -427,10 +427,15 @@ func (s *server) prepareKeyedBody(
 			return r, prepared, false
 		}
 		prepared.login = requestKeyLogin(caller, human)
+		invocation := invocationOf(r)
 		if mounted.SessionOwnsKey && core.CredentialProvesSession(caller) && !caller.Credential.Delegated {
-			prepared.login = sessionLoginPrefix + caller.ID
+			if invocation == nil {
+				prepared.login = sessionLoginPrefix + caller.ID
+			} else {
+				invocation.session = caller.ID
+			}
 		}
-		storageKey, found, err := s.resolveInvocationKey(r.Context(), prepared.login, invocationOf(r), key.Logical)
+		storageKey, found, err := s.resolveInvocationKey(r.Context(), prepared.login, invocation, key.Logical)
 		if err == nil && found {
 			prepared.storageKey = storageKey
 			prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, storageKey)

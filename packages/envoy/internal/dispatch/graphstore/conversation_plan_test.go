@@ -108,7 +108,7 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 	}
 
 	var highest string
-	if err := database.Pool.QueryRow(ctx, SiblingRankSQL, conversationPlanProbe, KindMessage, probeSource).Scan(&highest); err != nil {
+	if err := database.Pool.QueryRow(ctx, SiblingRankSQL, conversationPlanProbe, KindComment, probeSource).Scan(&highest); err != nil {
 		t.Fatalf("read the highest rank under the probe's source: %v", err)
 	}
 	if want := "U" + strconv.Itoa(conversationPlanRequirements); highest != want {
@@ -172,7 +172,7 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		blinds    []string
 		nested    bool
 	}{
-		{"SiblingRankSQL", explaintest.Statement{SQL: SiblingRankSQL, Args: []any{conversationPlanProbe, KindMessage, probeSource}}, []string{"o.to_id = $1"}, false},
+		{"SiblingRankSQL", explaintest.Statement{SQL: SiblingRankSQL, Args: []any{conversationPlanProbe, KindComment, probeSource}}, []string{"o.to_id = $1"}, false},
 		{"conversationStrandedSQL", explaintest.Statement{SQL: conversationStrandedSQL, Args: keys}, []string{"n.from_id = written.id", "o.to_id = issue.key"}, false},
 		{"checksUnservedSQL", explaintest.Statement{SQL: checksUnservedSQL, Args: []any{[]string{probeCheck}}}, []string{"t.from_id = key.id", "s.from_id = key.id"}, false},
 		{"NodeRevisionSQL", explaintest.Statement{SQL: `select ` + NodeRevisionSQL("$1::text", "$2::text"), Args: checkKey}, []string{"revision.from_id = $2::text"}, false},

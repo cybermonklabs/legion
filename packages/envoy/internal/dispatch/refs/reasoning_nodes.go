@@ -120,8 +120,8 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 }
 
 func currentPlaceSQL(fromKind, fromID string) string {
-	return `select case far_end.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `'
-					when '` + ItemMessage.BlockKind() + `' then '` + ItemComment.BlockKind() + `' else far_end.to_kind end as to_kind,
+	return `select case far_end.to_kind when '` + ItemMessage.BlockKind() + `' then '` + ItemComment.BlockKind() + `'
+					else ` + graphstore.PostKindSQL("far_end.to_kind") + ` end as to_kind,
 				case when far_end.to_kind in ('` + BlockNodeKind + `', '` + ItemMessage.BlockKind() + `') and far_end.to_id like '` + string(ItemMessage) + `/%'
 					then ` + commentBlockSpelling(`far_end.to_id`) + ` else far_end.to_id end as to_id
 			from (` + CurrentFarEndSQL(fromKind, fromID, graphstore.TuplePartOf) + `) far_end`

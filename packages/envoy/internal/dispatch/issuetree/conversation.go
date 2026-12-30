@@ -81,7 +81,7 @@ var conversationWalk = `with recursive items as materialized (
 	join graph_nodes n on n.kind = placed.from_kind and n.id = placed.from_id
 	where placed.asserted
 	union all
-	select n.kind, n.id, case part.to_kind when 'message' then 'comment' else part.to_kind end, part.to_id, n.made_at, '2',
+	select n.kind, n.id, ` + graphstore.PostKindSQL("part.to_kind") + `, part.to_id, n.made_at, '2',
 		(select case when v.asserted then v.to_id end from graph_tuples v
 		where v.from_kind = n.kind and v.from_id = n.id and v.kind = '` + attributeRank + `' and v.to_kind = '` + graphstore.KindValue + `'
 		order by v.seq desc limit 1), false, false, ` + conversationNodeShown("n") + `

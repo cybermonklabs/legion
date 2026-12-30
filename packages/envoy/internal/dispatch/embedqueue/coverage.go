@@ -596,7 +596,10 @@ func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, e
 	if deltaRows > coverageDeltaBound {
 		return model.SearchCoverage{}, ErrCoverageFoldBehind
 	}
-	for _, counts := range kinds {
+	for kind, counts := range kinds {
+		if kind == "message_block" {
+			continue
+		}
 		report.Total.Items += counts.Items
 		report.Total.Current += counts.Current
 		report.Total.Lacking += counts.Lacking

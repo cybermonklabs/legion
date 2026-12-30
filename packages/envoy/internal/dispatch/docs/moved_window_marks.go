@@ -23,6 +23,7 @@ const movedWindowsNext = `
 	       )
 	from moved_posts_copy r
 	where r.done and r.windows_cursor is not null
+	  and exists (select from search_upkeep_state where activated_at is not null)
 	  and not exists (select from embedding_queue where not dead)
 	  and (select count(*) from (select from comment_block_state where windows_owed_at is not null limit $1) waiting) < $1`
 
@@ -88,8 +89,9 @@ func (s *Service) movedPostsTick(ctx context.Context) time.Duration {
 }
 
 // ReconcileMovedPosts runs one moved posts' tick: it marks one group of the copied posts owed their
-// embedding windows, while no embedding waits, and answers how many it marked (oweMovedWindows). It
-// never hurries the next tick: a group it marked is windowed and embedded before it marks another.
+// embedding windows, while the search upkeep serves the queue and no embedding waits there, and
+// answers how many it marked (oweMovedWindows). It never hurries the next tick: a group it marked is
+// windowed and embedded before it marks another.
 func (s *Service) ReconcileMovedPosts(ctx context.Context) (int, error) {
 	return s.oweMovedWindows(ctx)
 }

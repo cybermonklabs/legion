@@ -15,8 +15,16 @@ import (
 )
 
 type invocationInput struct {
-	id     string
-	digest string
+	id      string
+	digest  string
+	session string
+}
+
+func (input *invocationInput) physicalKey(generation, logicalKey string) string {
+	if input.session == "" {
+		return "/" + generation + "/" + logicalKey
+	}
+	return "/" + generation + "/" + sessionLoginPrefix + input.session + "/" + logicalKey
 }
 
 type invocationInputKey struct{}
@@ -93,7 +101,7 @@ func (s *server) resolveInvocationKey(ctx context.Context, owner string, input *
 	if digest != input.digest {
 		return "", false, invocationDigestReused(input.id)
 	}
-	return "/" + generation + "/" + logicalKey, true, nil
+	return input.physicalKey(generation, logicalKey), true, nil
 }
 
 func (s *server) claimInvocationStep(ctx context.Context, owner string, input *invocationInput, logicalKey, requestDigest, method, path string) (claim core.RequestKeyClaim, inserted bool, err error) {
@@ -147,7 +155,7 @@ func (s *server) claimInvocationStep(ctx context.Context, owner string, input *i
 	} else if err != nil {
 		return claim, false, fmt.Errorf("bind an invocation: %w", err)
 	}
-	claim = core.RequestKeyClaim{Login: owner, Key: "/" + generation + "/" + logicalKey, Logical: logicalKey, Generation: generation}
+	claim = core.RequestKeyClaim{Login: owner, Key: input.physicalKey(generation, logicalKey), Logical: logicalKey, Generation: generation}
 	err = tx.QueryRow(ctx, `
 		insert into request_keys (login, idempotency_key, request_digest, method, path, created_at, leased_at)
 		values ($1, $2, $3, $4, $5, statement_timestamp(), statement_timestamp())
@@ -156,11 +164,18 @@ func (s *server) claimInvocationStep(ctx context.Context, owner string, input *i
 	`, owner, claim.Key, requestDigest, method, path).Scan(&claim.Attempt, &claim.CreatedAt)
 	if err == nil {
 		inserted = true
-		if _, err := tx.Exec(ctx, `
+		bound, err := tx.Exec(ctx, `
 			insert into request_invocation_steps (login, generation, step_key, physical_key)
 			values ($1, $2::uuid, $3, $4)
-		`, owner, generation, logicalKey, claim.Key); err != nil {
+			on conflict do nothing
+		`, owner, generation, logicalKey, claim.Key)
+		if err != nil {
 			return claim, false, fmt.Errorf("bind an invocation step to its request key: %w", err)
+		}
+		if bound.RowsAffected() == 0 {
+			return claim, false, core.Errorf(apicode.KeyReused,
+				"%s %q already names a step that another session sent in %s %q; this request was not run: send this session's step under a key of its own",
+				contracts.IdempotencyKeyHeader, logicalKey, contracts.DispatchInvocationIDHeader, input.id)
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return claim, false, fmt.Errorf("claim an invocation step key: %w", err)

@@ -266,7 +266,7 @@ level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=document_bl
 level=ERROR msg="dispatch embedqueue: search coverage of a kind" kind=comment_block items=2 current=0 lacking=2 failed=0 oldest_lacking_seconds=AGE window_seconds=43200 over_window=true
 level=ERROR msg="dispatch embedqueue: search coverage of a kind" kind=message_block items=2 current=0 lacking=0 failed=2 window_seconds=43200 over_window=false
 level=INFO msg="dispatch embedqueue: search coverage of a kind" kind=ask_part items=4 current=4 lacking=0 failed=0 window_seconds=43200 over_window=false
-level=INFO msg="dispatch embedqueue: search coverage reported" items=12 current=6 lacking=4 failed=2 window_seconds=43200
+level=INFO msg="dispatch embedqueue: search coverage reported" items=10 current=6 lacking=4 failed=0 window_seconds=43200
 `
 	if got != want {
 		t.Errorf("the round wrote\n%s\nwant\n%s", got, want)
@@ -275,8 +275,8 @@ level=INFO msg="dispatch embedqueue: search coverage reported" items=12 current=
 	if err != nil {
 		t.Fatalf("read the report as the database's owner: %v", err)
 	}
-	if total := report.Total; total.Items != 12 || total.Current != 6 || total.Lacking != 4 || total.Failed != 2 {
-		t.Errorf("the owner's report totals %+v, want the 12, 6, 4 and 2 of the round", total)
+	if total := report.Total; total.Items != 10 || total.Current != 6 || total.Lacking != 4 || total.Failed != 0 {
+		t.Errorf("the owner's report totals %+v, want the 10, 6, 4 and 0 of the round", total)
 	}
 	for _, name := range planted {
 		if strings.Contains(logged, name) {

@@ -113,35 +113,6 @@ func RequireNoMoreWork(t *testing.T, targets []string, spare float64, read func(
 	}
 }
 
-const DeliveredPosts = `
-	with post as (
-		select gen_random_uuid() as id, gen_random_uuid() as message_id, g, $4 || case when $5 then '-' || g else '' end as session,
-			$3::timestamptz + g * interval '1 millisecond' as at,
-			case when $5 then '{"kind":"session","id":"another-author"}'::jsonb else '{"kind":"user","id":"alice"}'::jsonb end as author
-		from generate_series(1, $2::int) g
-	), commented as (
-		insert into comments (id, issue_key, author, body, created_at) select id, $1, author, 'A mention.', at from post
-	), mentioned as (
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
-		select id, 'session:' || session, 1, 'btw', session, 'sent', at from post
-	), sent as (
-		insert into messages (id, issue_key, author, body, target, created_at)
-		select message_id, $1, author, 'A message.', 'session:' || session, at from post
-	), attempted as (
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-		select message_id, 1, 'btw', session, 'sent', at from post
-	)
-	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-	select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author, e.payload, false, at, at
-	from post cross join lateral (values
-		(1, 'comment.created', jsonb_build_object('id', id, 'issue_key', $1, 'author', author, 'body', 'A mention.', 'created_at', at)),
-		(2, 'comment.delivery', jsonb_build_object('comment_id', id, 'target', 'session:' || session, 'attempt', 1, 'delivery', 'btw',
-			'session_id', session, 'state', 'sent')),
-		(3, 'message.created', jsonb_build_object('id', message_id, 'issue_key', $1, 'author', author, 'body', 'A message.',
-			'target', 'session:' || session, 'created_at', at)),
-		(4, 'message.delivery', jsonb_build_object('message_id', message_id, 'target', 'session:' || session, 'attempt', 1, 'delivery', 'btw',
-			'session_id', session, 'state', 'sent'))) e(n, type, payload)`
-
 const AskedQuestions = `
 	with ask as (
 		select gen_random_uuid() as id, g, $3::timestamptz + g * interval '1 millisecond' as at,

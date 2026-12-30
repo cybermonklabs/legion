@@ -602,15 +602,15 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 	rig.WrittenIn(t, post)
 	comment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+rig.Issue+"/comments", map[string]any{"body": "A comment on the issue"}))
 	mentions := []map[string]any{{"target": "session:" + apitest.StrangerSession}}
+	question := rig.DefinitionFor(t, apitest.DirectSession, true)
 
 	for _, route := range rig.GatedRoutes(t) {
-		body, mentionsRefused := route.BodyMethod("body", "The answer", 1), ""
-		switch {
-		case !route.Answers:
-		case route.ProjectOf == core.ProjectPathMessageForTest:
-			mentionsRefused = "MESSAGE_INPUT"
-		default:
-			mentionsRefused = "MENTION_INPUT"
+		body, mentionsRefused, questionRefused := route.BodyMethod("body", "The answer", 1), "", ""
+		if route.Answers {
+			mentionsRefused, questionRefused = "MENTION_INPUT", route.Forbidden
+			if route.ProjectOf == core.ProjectPathMessageForTest {
+				mentionsRefused = "MESSAGE_INPUT"
+			}
 		}
 		for _, row := range []struct {
 			name, post, session, refused string
@@ -622,6 +622,8 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 			{name: "a session outside it on a post of an issue", post: comment, session: apitest.StrangerSession, body: body},
 			{name: "the session of the conversation with mentions", post: post, session: apitest.DirectSession, body: withMember(body, "mentions", mentions),
 				refused: mentionsRefused},
+			{name: "the writer of a side question", post: question, session: apitest.DirectSession, body: body},
+			{name: "a session a side question did not go to", post: question, session: apitest.StrangerSession, body: body, refused: questionRefused},
 		} {
 			t.Run(route.Name()+"/"+row.name, func(t *testing.T) {
 				layer.requireRefusal(t, rig, route.ApiRouteForTest, row.post, row.session, row.body, row.refused)

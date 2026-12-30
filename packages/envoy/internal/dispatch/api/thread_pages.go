@@ -28,7 +28,7 @@ var messageThreadPageQuery = `
    ` + core.MessageMentionSQL("c.id") + ` is not null as targeted
   from comments c
   where c.issue_key = $1 and c.reply_to is null and c.ask_id is null and c.anchor is null
-   and ` + core.MessageListedSQL("c") + `
+   and ` + messageListedSQL("c") + `
    and ($6 = '' or not (c.author->>'kind' = 'session' and c.author->>'id' = $7))
  ), entries as (
   select id as root_id, author, created_at from roots

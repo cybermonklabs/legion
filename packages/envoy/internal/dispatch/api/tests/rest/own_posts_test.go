@@ -317,7 +317,7 @@ func TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer(t *testing.
 // TestASessionReplyFromACallbackIsACommentReply: a session's answer to a delivery callback at the
 // message reply route is a comment of the post's conversation that answers the post, appended as
 // comment.answered with no message.answered, and it answers the post's attempt on its comment.
-// Production change that fails it: insertSessionReply writing the reply as a message.
+// Production change that fails it: the route writing the reply as a message.
 func TestASessionReplyFromACallbackIsACommentReply(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReleaseOneRig(t)

@@ -153,13 +153,10 @@ func movedPostEnds(alias, kind, id string) string {
 // MovedPostTarget is the node a stored edge that ends at (kind, id) reaches: the comment of a moved
 // post for its message, that comment's block for the message's, and (kind, id) for any other.
 func MovedPostTarget(kind, id string) (string, string) {
-	switch kind {
-	case string(ItemMessage):
-		return string(ItemComment), id
-	case ItemMessage.BlockKind():
+	if kind == ItemMessage.BlockKind() {
 		return ItemComment.BlockKind(), movedPostBlockNode(id)
 	}
-	return kind, id
+	return graphstore.PostKind(kind), id
 }
 
 // EndsAt are the kinds and the ids a stored edge that reaches (kind, id) ends at, which
@@ -855,11 +852,11 @@ func Node(ctx context.Context, q store.Queryer, who model.Actor, kind, id string
 
 // QueueItemNode queues in b the read that Node makes of the ask, comment or message id for who.
 // Once b's results close with no error, the function it returns answers what Node answers.
-func QueueItemNode(b *pgx.Batch, who model.Actor, kind ItemKind, id string) (func() (model.GraphNode, bool), error) {
+func QueueItemNode(ctx context.Context, b *pgx.Batch, who model.Actor, kind ItemKind, id string) (func() (model.GraphNode, bool), error) {
 	if _, err := readerAccess(who); err != nil {
 		return nil, err
 	}
-	read, nodes := &nodeRead{who: who, scopes: allScopes}, map[[2]string]resolvedNode{}
+	read, nodes := &nodeRead{who: who, scopes: allScopes, successorOf: confirmedSuccessorsOf(ctx)}, map[[2]string]resolvedNode{}
 	if err := nodeRegistry[string(kind)].load(read, string(kind), false, []string{id}, nodes); err != nil {
 		return nil, err
 	}

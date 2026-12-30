@@ -426,11 +426,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			return err
 		}
 		for _, was := range placed {
-			on := nodeKey{kind: was.ToKind, id: was.ToID}
-			if on.kind == graphstore.KindMessage {
-				on.kind = graphstore.KindComment
-			}
-			if on == parent {
+			if (nodeKey{kind: graphstore.PostKind(was.ToKind), id: was.ToID}) == parent {
 				return nil
 			}
 			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
@@ -570,9 +566,7 @@ func (b *batch) parseSource(key nodeKey, address string) (nodeKey, error) {
 	if !ok || ref.Block != "" || ref.Document != "" {
 		return nodeKey{}, needs()
 	}
-	if ref.Kind == graphstore.KindMessage {
-		ref.Kind = graphstore.KindComment
-	}
+	ref.Kind = graphstore.PostKind(ref.Kind)
 	switch ref.Kind {
 	case graphstore.KindAsk, graphstore.KindComment:
 		if ref.IssueKey != b.issue {

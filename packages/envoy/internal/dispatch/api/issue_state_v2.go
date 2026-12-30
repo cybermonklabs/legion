@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -93,7 +95,7 @@ func parseIssueState(input issues.StateInput) (core.StatusChange, *string, error
 	if input.Reason == nil {
 		return change, nil, nil
 	}
-	reason, err := core.MessageBody(*input.Reason)
+	reason, err := messageBody(*input.Reason)
 	if err != nil {
 		return core.StatusChange{}, nil, err
 	}
@@ -101,6 +103,17 @@ func parseIssueState(input issues.StateInput) (core.StatusChange, *string, error
 		return core.StatusChange{}, nil, apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax)
 	}
 	return change, &reason, nil
+}
+
+func messageBody(body string) (string, error) {
+	body = pmdoc.LineFeeds(body)
+	if strings.TrimSpace(body) == "" {
+		return "", core.Errorf(apicode.InvalidMessage, "message body is required")
+	}
+	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
+		return "", err
+	}
+	return body, nil
 }
 
 type issueStateRun struct {

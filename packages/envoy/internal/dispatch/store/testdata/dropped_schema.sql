@@ -30,7 +30,7 @@ begin
       v_kept := v_kept || rtrim(v_arm, E';\n ');
     end if;
   end loop;
-  execute 'create or replace view graph_edges as ' || array_to_string(v_kept, E'\nUNION ALL\n');
+  execute 'create or replace view graph_edges with (security_invoker = on) as ' || array_to_string(v_kept, E'\nUNION ALL\n');
 end $$;
 
 create or replace function embeddings_owner_project_key(p_kind text, p_id text)

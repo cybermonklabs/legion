@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue/embedqueuetest"
 	searchmodel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -105,12 +106,12 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 	}
 	requireOnly("before the edit", 0)
 	change(middleTitle, oldSpec, middleSpec, 2)
-	apitest.ApplySearchUpkeep(t, db)
+	embedqueuetest.ApplySearchUpkeep(t, db)
 	older := queued()
 	if older == "" {
 		t.Fatal("the intermediate text is not queued")
 	}
-	deps, release := apitest.HeldSearchQueue(t, db, model)
+	deps, release := embedqueuetest.HeldSearchQueue(t, embedqueue.Deps{Store: db, Embedder: model})
 	defer release()
 	model.HoldDocuments.Store(true)
 	finished := make(chan heldStore, 1)
@@ -138,7 +139,7 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 	requireOnly("after the edit, before its enqueue", 0)
 	current := older
 	if enqueued {
-		apitest.ApplySearchUpkeep(t, db)
+		embedqueuetest.ApplySearchUpkeep(t, db)
 		requireOnly("after the edit's enqueue, before the older result returns", 0)
 		if current = queued(); current == "" || current == older {
 			t.Fatalf("after the edit's enqueue the queue holds %q, want the final text's hash, not the intermediate %q", current, older)
@@ -177,7 +178,7 @@ func windowEditWhileOlderTextEmbeds(t *testing.T, schema string) {
 			t.Fatal(err)
 		}
 	}
-	apitest.ApplySearchUpkeep(t, db)
+	embedqueuetest.ApplySearchUpkeep(t, db)
 	const owner, id = "edited-window", "edited-window#1"
 	enqueue := func(windows string) string {
 		t.Helper()
@@ -204,7 +205,7 @@ func windowEditWhileOlderTextEmbeds(t *testing.T, schema string) {
 	if older == "" || older == initial {
 		t.Fatalf("the intermediate window queued %q, want a hash of its own", older)
 	}
-	deps, release := apitest.HeldSearchQueue(t, db, model)
+	deps, release := embedqueuetest.HeldSearchQueue(t, embedqueue.Deps{Store: db, Embedder: model})
 	defer release()
 	model.HoldDocuments.Store(true)
 	finished := make(chan heldStore, 1)
@@ -255,12 +256,12 @@ func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 		}
 	}
 	exec(kepttriggers.DropSQL)
-	apitest.ApplySearchUpkeep(t, db)
+	embedqueuetest.ApplySearchUpkeep(t, db)
 	written := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	exec(`select embedding_windows_enqueue('document_block','recount','[{"suffix":"1","text":"A stored window","covers":["b1"]}]')`)
 	exec(`update embedding_queue set pending_since=$1 where id='recount#1'`, written)
 	exec(`alter table embeddings disable trigger user; alter table embedding_queue disable trigger user`)
-	deps, release := apitest.HeldSearchQueue(t, db, &apitest.FakeEmbedder{})
+	deps, release := embedqueuetest.HeldSearchQueue(t, embedqueue.Deps{Store: db, Embedder: &apitest.FakeEmbedder{}})
 	if n, failed, blocked, _, err := embedqueue.ProcessBatch(ctx, deps); err != nil || n != 1 || failed != 0 || blocked {
 		t.Fatalf("the store with triggers off stored %d, failed %d, blocked %t: %v", n, failed, blocked, err)
 	}

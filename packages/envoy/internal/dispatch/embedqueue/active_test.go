@@ -73,7 +73,7 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
-	seeded := seedEveryKind(t, database.Pool, "ACTV")
+	seeded, _ := seedEveryKind(t, database.Pool, "ACTV")
 	first := liveProcess(t, database, configuredIdentity, 2*time.Minute)
 	liveProcess(t, database, foreignIdentity, time.Minute)
 

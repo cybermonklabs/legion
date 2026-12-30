@@ -72,7 +72,7 @@ func compareCoverage(t *testing.T, marker string, report model.SearchCoverage, s
 		compareCoverageCounts(t, marker+" "+kind, actual, source[kind])
 	}
 	var total model.SearchCoverageCounts
-	for _, kind := range []string{"issue", "document_block", "comment_block", "message_block", "ask_part"} {
+	for _, kind := range []string{"issue", "document_block", "comment_block", "ask_part"} {
 		n := source[kind]
 		total.Items += n.Items
 		total.Current += n.Current

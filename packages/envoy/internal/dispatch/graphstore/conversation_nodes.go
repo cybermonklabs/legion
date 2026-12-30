@@ -725,7 +725,7 @@ const NewestWritersSQL = `
 // that the in-direction indexes of the tuple log cover, and reads each one's place and rank
 // through the out-direction indexes, never by what points at the parent. A post is one parent under
 // both its names, so a comment also counts the nodes an older build placed under the message.
-const SiblingRankSQL = `
+var SiblingRankSQL = `
 	select coalesce(max(placed.rank collate "C"), '')
 	from graph_tuples o
 	cross join lateral (
@@ -742,7 +742,7 @@ const SiblingRankSQL = `
 	  and coalesce((
 		select p.asserted from graph_tuples p
 		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind = '` + TuplePartOf + `'
-		  and (p.to_kind = $2 or $2 = '` + KindComment + `' and p.to_kind = '` + KindMessage + `')
+		  and ` + PostKindSQL("p.to_kind") + ` = $2
 		  and p.to_kind <> '` + KindValue + `' and p.to_id = $3
 		order by p.seq desc
 		limit 1), false)`

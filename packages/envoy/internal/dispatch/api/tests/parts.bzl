@@ -142,8 +142,10 @@ _NO_DATABASE = {
     "tags": ["resources:memory:4000"],
 }
 
-# The tests of release 1 of the move of the messages to the comments. //packages/envoy/internal/dispatch/api/tests:api_release_one_test
-# runs them all, and release 2 deletes them by these groups.
+# The tests of release 1 of the move of the messages to the comments, which release 2 deletes by these groups.
+# //packages/envoy/internal/dispatch/api/tests:api_release_one_test runs them all, but
+# TestReleaseOneSendsNoStatementThatNamesAMessageTable stands in the group pg_stat, which
+# //packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test runs.
 _RELEASE_ONE_GROUPS = [
     "release_one_acceptances_and_answer_routes",
     "release_one_agent_lists",

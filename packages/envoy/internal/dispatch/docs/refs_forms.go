@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const RefsFormsLease = "refs-forms-one-source"
@@ -30,6 +32,13 @@ func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Le
 	duties := newFormsDuty()
 	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, func(ctx context.Context) time.Duration {
 		return s.refsFormsTick(ctx, duties)
+	})
+}
+
+func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), func(ctx context.Context, _ time.Duration) time.Duration {
+		return cmp.Or(interval, tick(ctx))
 	})
 }
 
@@ -231,7 +240,7 @@ func (s *Service) reconcileRefsForms(ctx context.Context, queue refs.OwedQueue, 
 rows:
 	for index, source := range owed {
 		switch source.Kind {
-		case "comment", "ask", "message":
+		case "comment", "ask":
 			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
 			switch {
 			case ctx.Err() != nil:

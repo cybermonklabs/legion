@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -35,7 +36,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 		if c.Issue != key || c.Branch != "" || c.Node == nil || c.Node.Kind == "" || c.Node.ID == "" {
 			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
-		after = c.Node
+		after = &displaymodel.IssueTreeEnd{Kind: graphstore.PostKind(c.Node.Kind), ID: c.Node.ID}
 	}
 	page, err := source.Conversation(ctx, after, issuetree.ConversationLimit, conversationProjection(ctx))
 	if err != nil {

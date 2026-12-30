@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -27,14 +28,16 @@ import (
 // are not (judgeStep).
 //
 // linked is the owner that the link in the call's path names. The command looks for the link's
-// short id on that owner alone. closing is the answer of a close that the call's own route cannot
-// judge, since the command sends more than the call gives.
+// short id on that owner alone. route is that of a call which the command makes only where no call
+// before it is made, nil where the action's own rows name the route. unjudged is the answer of a
+// call that its route's judge cannot decide, since the command sends more than the call gives.
 type commandCall struct {
 	arguments map[string]any
 	ignored   []string
 	standIns  []core.StandIn
 	linked    refs.Scope
-	closing   *core.CapabilityStepAnswer
+	route     *core.GoingRoute
+	unjudged  *core.CapabilityStepAnswer
 	file      bool
 }
 
@@ -52,20 +55,31 @@ var actsOnADocument = map[string]string{
 
 // commandCallsOf is each call that the command may make: one, except for a reply that names its
 // comment alone. The command reads that comment and replies on the issue or the document that holds
-// it, so such a reply has a call on the route of each, and the comment, once its caller is known to
-// read it, rules one out (errCallNotMade).
+// it, or on the comment itself where a direct conversation does. So such a reply has a call on each
+// of the three routes, and the comment, once its caller is known to read it, rules out the others
+// (errCallNotMade).
 func commandCallsOf(command string, given map[string]any) []commandCall {
 	comment, bare := bareReply(command, given)
 	if !bare {
 		return []commandCall{commandCallOf(command, given)}
 	}
 	holders := []string{"issue", "artifact"}
-	calls := make([]commandCall, len(holders))
+	calls := make([]commandCall, len(holders), len(holders)+1)
 	for index, holder := range holders {
 		calls[index] = commandCallOf(command, given)
 		calls[index].arguments[holder] = calls[index].named(core.NamedTarget{Comment: comment, Holder: holder})
 	}
-	return calls
+	return append(calls, directReplyCall(command, given, comment))
+}
+
+func directReplyCall(command string, given map[string]any, comment string) commandCall {
+	call := commandCallOf(command, given)
+	maps.DeleteFunc(call.arguments, func(argument string, _ any) bool { return argument != "body" })
+	call.arguments["reply_to"] = comment
+	call.route = &core.GoingRoute{Method: http.MethodPost, Pattern: "/api/v2/comments/{id}/direct-replies", Path: map[string]string{"id": "reply_to"}}
+	call.unjudged = new(inputNotResolvedStep("attempt",
+		"the command answers the newest delivery attempt of the direct post, which it reads before it calls"))
+	return call
 }
 
 // bareReply is the comment that a call answers where the call names no place for the answer, the
@@ -264,7 +278,7 @@ func (call *commandCall) sendLinks() {
 	}
 	call.arguments["external_links"] = eachAs("url", sent)
 	if call.arguments["status"] == "done" {
-		call.closing = new(inputNotResolvedStep("external_links",
+		call.unjudged = new(inputNotResolvedStep("external_links",
 			"the command sends these links beside the ones the issue holds, and a close is judged on all of them: ask about the links and the close apart"))
 	}
 }
@@ -389,9 +403,8 @@ func issueNamed(ctx context.Context, q core.Queryer, viewer model.Viewer, ref st
 var errCallNotMade = errors.New("the comment that the call answers is held by a row of another kind than the call's route takes")
 
 // holderOfComment is the issue or the document, as holder says, that holds the comment. It is
-// errCallNotMade where the other of the two holds it, and "" where the caller does not read the
-// comment or neither holds it, which leaves both calls at call: a check with every call ruled out
-// would have no step to deny or to wait for, and so answer allowed.
+// errCallNotMade where a row of another kind holds it, and "" where the caller does not read the
+// comment, which leaves the calls on an issue and on a document at call.
 func holderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, comment, holder string) (string, error) {
 	_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathCommentForAPI, core.StepPath{"id": comment}, viewer)
 	if err != nil || !sees {
@@ -401,17 +414,14 @@ func holderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, c
 	if err := q.QueryRow(ctx, `select issue_key, artifact_id::text from comments where id = $1::uuid`, comment).Scan(&issue, &document); err != nil {
 		return "", err
 	}
-	held, other := issue, document
+	held := issue
 	if holder == "artifact" {
-		held, other = document, issue
+		held = document
 	}
-	switch {
-	case held != nil:
-		return *held, nil
-	case other != nil:
+	if held == nil {
 		return "", errCallNotMade
 	}
-	return "", nil
+	return *held, nil
 }
 
 // documentOfNoIssue is id, or "" where the caller reads the document and an issue holds it.

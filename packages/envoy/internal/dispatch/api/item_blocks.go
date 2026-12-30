@@ -81,7 +81,7 @@ func (s *server) queueItemBlocks(ctx context.Context, b *pgx.Batch, who model.Ac
 		return err
 	})
 	var err error
-	if read.item, err = refs.QueueItemNode(b, who, kind, id); err != nil {
+	if read.item, err = refs.QueueItemNode(ctx, b, who, kind, id); err != nil {
 		return nil, err
 	}
 	refs.QueueBlockEmbeddingStates(b, kind.WindowKind(), kind.WindowOwnerKey(id), &read.embedding)

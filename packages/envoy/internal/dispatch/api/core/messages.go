@@ -14,10 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type CreateMessageInput struct {
@@ -32,17 +29,6 @@ type CreateMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 }
 
-func MessageBody(body string) (string, error) {
-	body = pmdoc.LineFeeds(body)
-	if strings.TrimSpace(body) == "" {
-		return "", Errorf(apicode.InvalidMessage, "message body is required")
-	}
-	if err := BlockBoundError(itemblocks.Check("body", body)); err != nil {
-		return "", err
-	}
-	return body, nil
-}
-
 func MessageReplyInputRefusal(inReplyTo, block, quote *string, occurrence *int) error {
 	if block != nil && inReplyTo == nil {
 		return Errorf(apicode.InvalidMessage, "in_reply_to_block requires in_reply_to, the message whose block it names")
@@ -54,30 +40,20 @@ func (s *Server) MessageReplyParentRefusal(ctx context.Context, q Queryer, inRep
 	if inReplyTo == nil {
 		return nil
 	}
-	refusal := Errorf(apicode.MessageInput, "in_reply_to must identify a message on this issue")
+	owner, refusal := IssueOwner(key), Errorf(apicode.MessageInput, "in_reply_to must identify a message on this issue")
 	if key == "" {
+		owner = SessionOwner(session)
 		refusal = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
 	}
 	if !isRowID(*inReplyTo) {
 		return refusal
 	}
-	var found bool
-	var err error
-	if key == "" {
-		err = q.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and direct_session_id = $2)`,
-			*inReplyTo, session).Scan(&found)
-		if err == nil && found {
-			found, err = s.seesNamedDirectPost(ctx, q, *inReplyTo)
-		}
-	} else {
-		err = q.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and issue_key = $2)`,
-			*inReplyTo, key).Scan(&found)
+	_, err := s.loadNamedPost(ctx, q, owner, *inReplyTo)
+	if errors.Is(err, errReplyOutsideOwner) {
+		return refusal
 	}
 	if err != nil {
 		return fmt.Errorf("read the post in_reply_to names: %w", err)
-	}
-	if !found {
-		return refusal
 	}
 	return nil
 }
@@ -187,11 +163,6 @@ func ValidateMessageDelivery(target *string, delivery *string) (*string, string,
 	}
 	canonical := parsed.Kind + ":" + parsed.ID
 	return &canonical, *delivery, nil
-}
-
-func MessageListedSQL(row string) string {
-	return `(` + row + `.moved or exists (
-		    select 1 from comment_deliveries sent where sent.comment_id = ` + row + `.id and sent.queues_unknown_session))`
 }
 
 func (s *Server) RefuseNamedConversationSession(ctx context.Context, q Queryer, caller model.Actor, session string) error {

@@ -207,12 +207,14 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 			*oldest = max(*oldest, 0)
 		}
 		want := model.SearchCoverageCounts{Items: items, Current: current, Lacking: items - current - failed, Failed: failed, OldestLackingSeconds: oldest}
-		total.Items += want.Items
-		total.Current += want.Current
-		total.Lacking += want.Lacking
-		total.Failed += want.Failed
-		if oldest != nil && (total.OldestLackingSeconds == nil || *oldest > *total.OldestLackingSeconds) {
-			total.OldestLackingSeconds = oldest
+		if kind != "message_block" {
+			total.Items += want.Items
+			total.Current += want.Current
+			total.Lacking += want.Lacking
+			total.Failed += want.Failed
+			if oldest != nil && (total.OldestLackingSeconds == nil || *oldest > *total.OldestLackingSeconds) {
+				total.OldestLackingSeconds = oldest
+			}
 		}
 		got, ok := kinds[kind]
 		if !ok {

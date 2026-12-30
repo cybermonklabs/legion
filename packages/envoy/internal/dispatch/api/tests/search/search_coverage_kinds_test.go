@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue/embedqueuetest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,14 +50,14 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	testserver.WindowOwedOwners(t, deps)
 
 	ctx := context.Background()
-	apitest.ApplySearchUpkeep(t, database)
+	embedqueuetest.ApplySearchUpkeep(t, database)
 	if _, err := database.Pool.Exec(ctx, "delete from embedding_queue where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's queue row: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, "delete from embeddings where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's old shape: %v", err)
 	}
-	held, release := apitest.HeldSearchQueue(t, database, embedder)
+	held, release := embedqueuetest.HeldSearchQueue(t, embedqueue.Deps{Store: database, Embedder: embedder})
 	if err := embedqueue.Cover(ctx, held); err != nil {
 		t.Fatalf("the coverage pass: %v", err)
 	}

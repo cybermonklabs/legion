@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue/embedqueuetest"
 	searchmodel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -45,7 +46,7 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 			second := apitest.CreateInteractionIssue(t, writer, "DSND", "Second title", "Two body.")
 			apitest.ProcessAllPending(t, source, embedder)
 			pending := apitest.CreateInteractionIssue(t, writer, "DUMP", "Pending title", "Still waiting.")
-			apitest.ApplySearchUpkeep(t, source)
+			embedqueuetest.ApplySearchUpkeep(t, source)
 			if _, err := source.Pool.Exec(ctx, `create function public.now() returns timestamptz
 				language sql stable as $$select timestamptz '2100-01-01 00:00:00Z'$$`); err != nil {
 				t.Fatal(err)
@@ -103,7 +104,7 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 			if !slices.Equal(wantQueue, []string{"issue/" + pending.Key}) || !slices.Equal(gotQueue, wantQueue) {
 				t.Fatalf("waiting before dump %v, after restore %v, want only %s in both", wantQueue, gotQueue, pending.Key)
 			}
-			deps, release := apitest.HeldSearchQueue(t, restored, embedder)
+			deps, release := embedqueuetest.HeldSearchQueue(t, embedqueue.Deps{Store: restored, Embedder: embedder})
 			defer release()
 			if n, failed, blocked, _, err := embedqueue.ProcessBatch(ctx, deps); err != nil || n != 1 || failed != 0 || blocked {
 				t.Fatalf("the restored queue stored %d, failed %d, blocked %t: %v", n, failed, blocked, err)

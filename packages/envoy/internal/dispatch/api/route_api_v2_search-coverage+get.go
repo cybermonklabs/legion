@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with none configured; then, in total and for each kind (issue, document_block, comment_block, " +
 			"message_block, ask_part), the searchable items, how many carry a current vector from that identity, how " +
 			"many lack one, how many failed for good, and how many seconds the oldest lacking item has waited (null " +
-			"when none lacks). not_indexed names every kind of node neither leg of search holds a row of - component, " +
+			"when none lacks). total leaves out message_block, whose posts comment_block counts. " +
+			"not_indexed names every kind of node neither leg of search holds a row of - component, " +
 			"session, document_version, result and handoff - items being how many of it the " +
 			"database holds. Every number reads one database snapshot under a 10 s statement_timeout. " +
 			"With the fleet gate on, the report combines applied counts with committed marks the upkeep worker " +

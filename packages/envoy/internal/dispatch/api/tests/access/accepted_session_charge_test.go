@@ -63,8 +63,10 @@ import (
 // cuts it. A keyed role-holder write by the shared token and a keyed
 // controller write by a token without the person scope, each naming a session its gate refuses,
 // are charged as the credential at both calls: the shared token to its address, the token to
-// itself. A keyed write that a broker token's session sent, repeated by a personal token of the
-// same person, is charged to that session where the request names it, in its actor or in the
+// itself. So is a keyed answer to a direct post by a token without the person scope whose body
+// names a session outside the conversation. A keyed write that a broker token's session sent,
+// repeated by a personal token of the same person, is charged to that session where the request
+// names it, in its actor or in the
 // session parameter its route reads, and to the personal token where the request names none. Every
 // answer to a repeat that the key matched, once the run committed, is charged to the session the run
 // stored as it committed: KEY_IN_FLIGHT, KEY_COMMITTED, the 404 of a replay whose post is not found, a replay that fails,
@@ -259,6 +261,25 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			measured.Send(t, pathWrite(t, target, token.Token, "a-gated-"+key), token.ID)
 		})
 	}
+
+	t.Run("both calls of a refused keyed answer to a direct post of another session than its body names", func(t *testing.T) {
+		rig := newRig(t)
+		rig.options.EnvoyURL = apitest.NewReadAsBeforeListener(t, nil, nil).Url
+		handler, database, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
+		token := apitest.MintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
+		const post = "7a1e0000-0000-4000-8000-000000000001"
+		apitest.SeedExec(t, database, "a direct post", `insert into comments (id, direct_session_id, author, body)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A question of the conversation.')`, post, pathSession)
+		answer := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v2/comments/"+post+"/direct-replies", token.Token,
+				map[string]any{"attempt": 1, "body": "Not the session's to answer.", "actor": map[string]any{"kind": "session", "id": bodySession}})
+			req.Header.Set("Idempotency-Key", "a-refused-direct-answer")
+			return req
+		}
+		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusForbidden)
+		measured.Send(t, answer(), token.ID)
+		measured.Send(t, answer(), token.ID)
+	})
 
 	t.Run("both calls of a keyed follower write by the session its path names", func(t *testing.T) {
 		rig := newRig(t)

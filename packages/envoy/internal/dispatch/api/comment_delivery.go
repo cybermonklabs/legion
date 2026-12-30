@@ -888,28 +888,34 @@ type commentReplyPlan struct {
 	stored core.CommentStoreWrite
 }
 
+// answeredThread is the thread that a reply to comment joins, with the block that the reply names.
+func (s *server) answeredThread(
+	ctx context.Context, q core.Queryer, who model.Actor, comment model.Comment, replyToBlock, quote *string, occurrence *int,
+) (core.CommentThreadTarget, refs.ItemRepair, error) {
+	thread, err := s.ThreadHeadOf(ctx, q, core.CommentOwner(comment), comment)
+	if err != nil || replyToBlock == nil {
+		return thread, refs.ItemRepair{}, err
+	}
+	repair, block, err := s.PlanReplyBlock(ctx, q, who, core.AnsweredComment(comment), *replyToBlock, "reply_to_block", apicode.InvalidComment, quote, occurrence)
+	thread.ReplyBlock = block
+	return thread, repair, err
+}
+
 func (s *server) planCommentReply(
 	ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment, body string, replyToBlock, quote *string, occurrence *int,
 ) (commentReplyPlan, error) {
 	var plan commentReplyPlan
 	var err error
-	owner := core.CommentOwner(comment)
-	if plan.thread, err = s.ThreadHeadOf(ctx, core.LockedDirectPosts{Tx: tx}, owner, comment); err != nil {
+	if plan.thread, plan.parentIndex, err = s.answeredThread(ctx, core.LockedDirectPosts{Tx: tx}, who, comment, replyToBlock, quote, occurrence); err != nil {
 		plan.refusal, err = deferredRefusal(err)
 		return plan, err
 	}
 	if replyToBlock != nil {
-		repair, block, err := s.PlanReplyBlock(ctx, tx, who, core.AnsweredComment(comment), *replyToBlock, "reply_to_block", apicode.InvalidComment, quote, occurrence)
-		if err != nil {
-			plan.refusal, err = deferredRefusal(err)
-			return plan, err
-		}
-		plan.parentIndex, plan.thread.ReplyBlock = repair, block
-		issueKey, project, slug, err := s.OwnerAddress(ctx, tx, owner)
+		issueKey, project, slug, err := s.OwnerAddress(ctx, tx, core.CommentOwner(comment))
 		if err != nil {
 			return plan, err
 		}
-		plan.replyBlock = block.ReplyBlock(issueKey, project, slug)
+		plan.replyBlock = plan.thread.ReplyBlock.ReplyBlock(issueKey, project, slug)
 	}
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, clock_timestamp()`).Scan(&plan.id, &plan.createdAt); err != nil {
 		return plan, err

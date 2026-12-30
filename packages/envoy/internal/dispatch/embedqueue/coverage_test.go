@@ -170,7 +170,7 @@ func enqueueWindow(t *testing.T, q querier, kind, ownerKey, suffix, text string,
 	mustExec(t, q, `select embeddings_enqueue_window($1, $2, $3, $4)`, kind, ownerKey+"#"+suffix, text, covers)
 }
 
-func seedEveryKind(t *testing.T, q querier, project string) int {
+func seedEveryKind(t *testing.T, q querier, project string) (rows, counted int) {
 	t.Helper()
 	items := seedItems(t, q, project)
 	enqueueWindow(t, q, "document_block", items.document, "b1", "notes.md\n\n# Latest — naïve café", "b1")
@@ -180,7 +180,7 @@ func seedEveryKind(t *testing.T, q querier, project string) int {
 	enqueueWindow(t, q, "ask_part", "ask/"+items.answered, "b1",
 		"Which region?\n\nWhich region?\n\nus\n\neu\n\neu — eu, for latency", "b1", "b2", "b3", "b4")
 	enqueueWindow(t, q, "message_block", "message/"+items.message, "b1", "Ünïcödé title — 日本語 ✓ 🚀\n\nMessage — ✉", "b1")
-	return 6
+	return 6, 5
 }
 
 func seedWindowsAgain(t *testing.T, database *store.Store) {
@@ -315,12 +315,12 @@ func TestRunWithNoEmbedderDoesNothing(t *testing.T) {
 func TestCoverChangesNothingTheTriggersAlreadyEnqueued(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seeded := seedEveryKind(t, database.Pool, "PARI")
+	_, counted := seedEveryKind(t, database.Pool, "PARI")
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
 	drain(t, deps)
-	if items, current, _, _, _ := coverage(t, database, configuredIdentity); items != int64(seeded) || current != items {
-		t.Fatalf("after the drain: items %d current %d, want %d current", items, current, seeded)
+	if items, current, _, _, _ := coverage(t, database, configuredIdentity); items != int64(counted) || current != items {
+		t.Fatalf("after the drain: items %d current %d, want %d current", items, current, counted)
 	}
 	before := snapshotRows(t, database)
 	calls := len(embedder.calls)
@@ -1245,7 +1245,7 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seeded := seedEveryKind(t, database.Pool, "EMPT")
+	_, counted := seedEveryKind(t, database.Pool, "EMPT")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
 	report, err := Coverage(context.Background(), database, foreignIdentity)
 	if err != nil {
@@ -1254,8 +1254,8 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	if report.Place == nil || *report.Place != "bedrock" || report.Model == nil || *report.Model != foreignIdentity {
 		t.Errorf("place %v model %v, want bedrock and %q", report.Place, report.Model, foreignIdentity)
 	}
-	if got := report.Total; got.Items != int64(seeded) || got.Current != got.Items || got.Lacking != 0 || got.Failed != 0 || got.OldestLackingSeconds != nil {
-		t.Errorf("total %+v, want %d items all current and no oldest age", got, seeded)
+	if got := report.Total; got.Items != int64(counted) || got.Current != got.Items || got.Lacking != 0 || got.Failed != 0 || got.OldestLackingSeconds != nil {
+		t.Errorf("total %+v, want %d items all current, without the message's window, and no oldest age", got, counted)
 	}
 	for kind, counts := range map[string]int64{
 		"issue": report.Kinds.Issue.Items, "document_block": report.Kinds.DocumentBlock.Items,
@@ -1284,7 +1284,7 @@ func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]in
 func TestCoverageNamesEveryKindItCoversNothingOfWithItsCount(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seeded := seedEveryKind(t, database.Pool, "NIDX")
+	_, counted := seedEveryKind(t, database.Pool, "NIDX")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 	ctx := context.Background()
 
@@ -1292,8 +1292,8 @@ func TestCoverageNamesEveryKindItCoversNothingOfWithItsCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Coverage: %v", err)
 	}
-	if got := report.Total; got.Items != int64(seeded) || got.Current != got.Items || got.Lacking != 0 || got.Failed != 0 {
-		t.Fatalf("total %+v, want the %d seeded items all current, so an uncovered kind is the only gap", got, seeded)
+	if got := report.Total; got.Items != int64(counted) || got.Current != got.Items || got.Lacking != 0 || got.Failed != 0 {
+		t.Fatalf("total %+v, want the %d counted items all current, so an uncovered kind is the only gap", got, counted)
 	}
 	empty := notIndexedCountsOf(t, report)
 	for _, kind := range []string{"component", "session", "result", "handoff"} {
@@ -1345,7 +1345,7 @@ func TestCoverageNamesEveryKindItCoversNothingOfWithItsCount(t *testing.T) {
 func TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seeded := seedEveryKind(t, database.Pool, "RTRD")
+	_, counted := seedEveryKind(t, database.Pool, "RTRD")
 	items := snapshotRows(t, database)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
@@ -1363,8 +1363,8 @@ func TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows(t *testing.T) {
 			t.Errorf("the pass added %s, a row no indexer wrote", key)
 		}
 	}
-	if got, current, _, _, _ := coverage(t, database, configuredIdentity); got != int64(seeded) || current != got {
-		t.Errorf("coverage = %d items, %d current; want the %d windows and the issue, all current", got, current, seeded)
+	if got, current, _, _, _ := coverage(t, database, configuredIdentity); got != int64(counted) || current != got {
+		t.Errorf("coverage = %d items, %d current; want the %d counted windows and the issue, all current", got, current, counted)
 	}
 }
 

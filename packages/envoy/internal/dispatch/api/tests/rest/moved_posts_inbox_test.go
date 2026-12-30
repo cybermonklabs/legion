@@ -252,7 +252,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 // wrote as messages among them. person=in answers the threads a person wrote in. Neither answers a
 // thread whose root the issue project's daemon wrote on no text, also once a person replied in it,
 // so each other thread is on one of the two pages. Production change that fails it: the route
-// refusing person=none (parseThreadPage taking "in" alone), which answers 400 INVALID_QUERY.
+// refusing person=none (threadpage.Parse taking "in" alone), which answers 400 INVALID_QUERY.
 func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

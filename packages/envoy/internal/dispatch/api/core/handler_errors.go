@@ -131,7 +131,7 @@ func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
 // finds out whether its index holds it.
 const indexedBytes = 2500
 
-// recipientBytes is indexedBytes for the session id of a direct message. Its index holds the
+// recipientBytes is indexedBytes for the session id of a direct post. Its index holds the
 // author's login in the same row, an email address of at most 254 bytes.
 const recipientBytes = 2000
 
@@ -151,8 +151,15 @@ func longValueOf(pattern string, path PathValues, body any, human bool) *longVal
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{"actor.id", apicode.ActorKind}
 	}
-	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > recipientBytes {
-		return &longValue{"the session id", apicode.MessageInput}
+	switch pattern {
+	case http.MethodPost + " /api/v2/agents/{session_id}/messages":
+		if len(path.PathValue("session_id")) > recipientBytes {
+			return &longValue{"the session id", apicode.MessageInput}
+		}
+	case http.MethodPost + " /api/v2/agents/{session_id}/comments":
+		if len(path.PathValue("session_id")) > recipientBytes {
+			return &longValue{"the session id", apicode.InvalidComment}
+		}
 	}
 	if message, ok := body.(CreateMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
 		return &longValue{"target", apicode.MessageInput}

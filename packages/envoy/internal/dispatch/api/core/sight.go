@@ -289,26 +289,6 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 	return slices.DeleteFunc(slices.Clone(descendants), func(key string) bool { return !seen[key] }), nil
 }
 
-func DirectPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := q.Query(ctx, `select c.id::text from comments c
-		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
-	if err != nil {
-		return nil, fmt.Errorf("read which references are direct posts: %w", err)
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which references are direct posts: %w", err)
-	}
-	direct := make(map[string]bool, len(found))
-	for _, id := range found {
-		direct[id] = true
-	}
-	return direct, nil
-}
-
 func ReferenceSeen(ctx context.Context) func(project string) bool {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {

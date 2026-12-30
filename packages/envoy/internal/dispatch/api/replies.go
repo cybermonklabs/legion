@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -55,10 +56,10 @@ const myRepliesPage = `
 	with recursive picked as (
 		select u.thread_id `
 
-const myRepliesPageRows = `
+var myRepliesPageRows = `
 	),
 	page as (
-		select p.thread_id, case kept.kind when 'message' then 'comment' else kept.kind end as kind,
+		select p.thread_id, ` + graphstore.PostKindSQL("kept.kind") + ` as kind,
 		       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 		       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread,
 		       kept.version

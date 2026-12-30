@@ -3,14 +3,19 @@ package api
 import (
 	"context"
 	apiMoveContext "context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
+	_ = core.DeclareCapabilityJudge("POST /api/v2/agents/{session_id}/comments", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeAgentComment(arg0, arg1, arg2, arg3)
+	})
 	_ = core.DeclareCapabilityJudge("POST /api/v2/agents/{session_id}/messages", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
 		return (&server{Server: apiMoveServer}).judgeAgentMessage(arg0, arg1, arg2, arg3)
 	})
@@ -25,6 +30,14 @@ var (
 	})
 )
 
+func (s *server) judgeAgentComment(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	actor, err := stepActingPerson(ctx, q, caller, step)
+	if err != nil {
+		return nil, err
+	}
+	return s.judgeDirectPostWrite(ctx, q, caller, step, actor, step.Decoded.Body.(directPostInput))
+}
+
 func (s *server) judgeAgentMessage(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	actor, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
@@ -35,13 +48,23 @@ func (s *server) judgeAgentMessage(ctx context.Context, q core.Queryer, caller c
 		if err := s.agentMessageRefusal(ctx, q, step.Path.PathValue("session_id"), input); err != nil {
 			return nil, err
 		}
-		session, err := core.RequestSessionID(step.Path)
-		if err != nil {
-			return nil, err
-		}
-		return s.JudgeCommentWrite(ctx, q, caller, core.SessionOwner(session), input.directPost().comment(), step.MemberSent("body"),
-			&core.DirectPost{Actor: actor, Session: session})
+		return s.judgeDirectPostWrite(ctx, q, caller, step, actor, input.directPost())
 	})
+}
+
+// judgeDirectPostWrite judges writeDirectPost.
+func (s *server) judgeDirectPostWrite(
+	ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, actor model.Actor, input directPostInput,
+) (*core.RuleAtCall, error) {
+	session, err := core.RequestSessionID(step.Path)
+	if err != nil {
+		return nil, err
+	}
+	if err := input.urgencyRefusal(); err != nil {
+		return nil, err
+	}
+	return s.JudgeCommentWrite(ctx, q, caller, core.SessionOwner(session), input.comment(), step.MemberSent("body"),
+		&core.DirectPost{Actor: actor, Session: session})
 }
 
 func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
@@ -133,16 +156,15 @@ func (s *server) judgeCommentReply(
 // plannedReplyRefusal is what planCommentReply finds against a reply: the refusal it keeps until the
 // attempt takes the reply, or the one it answers at once.
 func (s *server) plannedReplyRefusal(ctx context.Context, q core.Queryer, actor model.Actor, comment model.Comment, input commentReplyInput) (kept, err error) {
-	if _, err := s.ThreadHeadOf(ctx, q, core.CommentOwner(comment), comment); err != nil {
+	if _, _, err := s.answeredThread(ctx, q, actor, comment, input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return deferredRefusal(err)
 	}
-	if input.ReplyToBlock != nil {
-		if _, _, err := s.PlanReplyBlock(ctx, q, actor, core.AnsweredComment(comment), *input.ReplyToBlock, "reply_to_block",
-			apicode.InvalidComment, input.Quote, input.Occurrence); err != nil {
-			return deferredRefusal(err)
-		}
-	}
-	return nil, core.CommentIndexRefusal(*input.Body, s.Deps.Origins)
+	return nil, commentIndexRefusal(*input.Body, s.Deps.Origins)
+}
+
+func commentIndexRefusal(body string, origins text.Origins) error {
+	_, err := refs.PlanItemIndex(refs.ItemIndex{}, refs.ItemComment, "", body, origins, time.Time{}, nil, nil)
+	return err
 }
 
 func (s *server) judgeMessageEdit(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {

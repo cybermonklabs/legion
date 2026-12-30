@@ -63,7 +63,8 @@ type SearchFilters struct {
 // it; all three are null when no embedder is configured, and then nothing is current.
 //
 // Kinds and Total cover what the index holds; NotIndexed names what it does not, so a reader
-// can tell a kind that is covered and complete from one nothing indexes at all.
+// can tell a kind that is covered and complete from one nothing indexes at all. Total leaves out
+// MessageBlock: each message is a comment, whose windows CommentBlock counts.
 type SearchCoverage struct {
 	Identity   *string                    `json:"identity"`
 	Place      *string                    `json:"place"`
@@ -91,7 +92,7 @@ type SearchCoverageKinds struct {
 // its own would read there as items 0, current 0, lacking 0, which is what a covered kind with
 // nothing left to embed reads as, and the two mean opposite things. A row here carries no
 // current, lacking or failed, because none of those is defined for a kind nothing indexes, and
-// its Items is in no total: Total sums the covered kinds alone.
+// its Items is in no total.
 type SearchCoverageNotIndexed struct {
 	Kind  string `json:"kind"`
 	Items int64  `json:"items"`

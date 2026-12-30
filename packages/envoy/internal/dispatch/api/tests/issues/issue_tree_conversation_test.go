@@ -557,12 +557,16 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stale api.TreeCursorForTest
-	if err := json.Unmarshal(raw, &stale); err != nil || stale.Node == nil {
-		t.Fatalf("decode the first page's cursor %s: %v", raw, err)
+	var cursor api.TreeCursorForTest
+	if err := json.Unmarshal(raw, &cursor); err != nil || cursor.Node == nil || cursor.Node.Kind != "comment" {
+		t.Fatalf("decode the first page's cursor %s, want one after a comment: %v", raw, err)
 	}
-	stale.Node.ID = uuid.NewString()
-	refused := c.request(*api.TreeCursorEncodeForTest(stale), asReader("alice", false))
+	cursor.Node.Kind = "message"
+	if older := c.read("alice", *api.TreeCursorEncodeForTest(cursor), false); !slices.Equal(cvIDs(older.Nodes), cvIDs(second.Nodes)) {
+		t.Errorf("a cursor after the comment under its old message address reads %v, want the page after the comment %v", cvIDs(older.Nodes), cvIDs(second.Nodes))
+	}
+	cursor.Node.ID = uuid.NewString()
+	refused := c.request(*api.TreeCursorEncodeForTest(cursor), asReader("alice", false))
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "read the first page again") {
 		t.Fatalf("a cursor after a node the issue does not hold: status=%d body=%s, want 400", refused.Code, refused.Body.String())
 	}

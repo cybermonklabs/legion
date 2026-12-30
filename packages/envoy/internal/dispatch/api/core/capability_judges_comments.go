@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -80,6 +81,9 @@ func (s *Server) JudgeCommentWrite(
 		return nil, err
 	}
 	thread, _, err := s.normalizeCommentThreadTarget(ctx, q, actor, owner, input)
+	if errors.Is(err, errReplyOutsideOwner) {
+		return nil, judgedReplyOutsideOwner(ctx, q, caller, owner, actor, *input.ReplyTo)
+	}
 	if err != nil {
 		return nil, err
 	}

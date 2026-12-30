@@ -127,7 +127,7 @@ func requireHeadAnswer(t *testing.T, db *store.Store, stage string) {
 		}
 		total := coverageRow{kind: "total", indexed: true}
 		for _, row := range source {
-			if !row.indexed {
+			if !row.indexed || row.kind == "message_block" {
 				continue
 			}
 			total.items, total.current, total.failed = total.items+row.items, total.current+row.current, total.failed+row.failed

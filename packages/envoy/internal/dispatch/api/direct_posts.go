@@ -53,8 +53,8 @@ func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if input.Urgency != nil && !core.ValidMessageUrgency(*input.Urgency) {
-		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
+	if err := input.urgencyRefusal(); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	direct := &core.DirectPost{
@@ -67,6 +67,13 @@ func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		direct.SendRequestKey = &claim.Logical
 	}
 	s.ValidateAndWriteComment(w, r, core.SessionOwner(session), input.comment(), direct)
+}
+
+func (input directPostInput) urgencyRefusal() error {
+	if input.Urgency == nil || core.ValidMessageUrgency(*input.Urgency) {
+		return nil
+	}
+	return core.Errorf(apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 }
 
 func (input directPostInput) comment() core.CommentInput {
@@ -253,8 +260,13 @@ func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		actor, ok := s.RequireActor(w, r, answer.Actor)
+		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
+			return
+		}
+		actor, _, err := s.ResolveRecordedActor(r, caller, human, answer.Actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if asked {
@@ -303,9 +315,20 @@ func (answer deliveryAnswer) refusal(route core.ApiRoute, original bool) error {
 // judgeDeliveryAnswer judges gateDeliveryAnswer. A session that neither owns the conversation nor
 // wrote in it answers there only as the owner's successor, which the listener alone knows.
 func (s *server) judgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {
-	direct, owner, head, _, err := core.DirectPostOwner(ctx, q, step.Path.PathValue("id"))
-	if err != nil || !direct {
+	id := step.Path.PathValue("id")
+	direct, owner, head, found, err := core.DirectPostOwner(ctx, q, id)
+	if err != nil {
 		return layerJudgement{}, err
+	}
+	var asker string
+	var asked bool
+	if !found && answersSideQuestion(*step.Route) {
+		if asker, asked, err = sideQuestionWriter(ctx, q, id, caller.Viewer); err != nil {
+			return layerJudgement{}, err
+		}
+	}
+	if !direct && !asked {
+		return layerJudgement{}, nil
 	}
 	var answer deliveryAnswer
 	if err := json.Unmarshal(body, &answer); err != nil {
@@ -314,6 +337,12 @@ func (s *server) judgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller
 	writer, err := core.IssueWriterOf(ctx, q, caller, answer.Actor)
 	if err != nil {
 		return layerJudgement{refusal: err}, nil
+	}
+	if asked {
+		if writer.Actor.ID != asker {
+			return layerJudgement{refusal: core.Errorf(apicode.ReplyForbidden, notTheSideQuestionsWriter)}, nil
+		}
+		return layerJudgement{}, nil
 	}
 	spoke, err := core.SpokeInDirectConversation(ctx, q, owner, head, writer.Actor.ID)
 	if err != nil {

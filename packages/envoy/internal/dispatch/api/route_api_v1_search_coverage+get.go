@@ -17,7 +17,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		" The report counts every project and answers only a caller that may read every project; "+
 		"any other caller receives 404 NOT_FOUND and no counts."+
 		" total and kinds report items, current, failed, lacking, and oldest_lacking_seconds. The covered "+
-		"kinds are issue, document_block, comment_block, message_block, and ask_part. items counts searchable "+
+		"kinds are issue, document_block, comment_block, message_block, and ask_part. total leaves out "+
+		"message_block, whose posts comment_block counts. items counts searchable "+
 		"entries and excludes text with nothing to embed. current counts entries embedded at their current "+
 		"text by the configured identity. failed counts dead entries that are not current. lacking counts the "+
 		"rest. oldest_lacking_seconds is the age of the oldest lacking entry, or null if none lacks a vector. "+

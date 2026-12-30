@@ -736,7 +736,8 @@ Where a build that does not know `embedding_queue` deletes a message, the bridge
 A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector from either build.
 The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, marks the copied posts owed their windows once the copy is done, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
 Its owner locks share the same 500 ms server-enforced bound and retry pauses as the copy and the block-text drain.
-It marks only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
+It marks only while the search upkeep serves `embedding_queue` (`search_upkeep_state.activated_at`), no embedding waits there and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
+The upkeep does not serve while a build that fills `embeddings` alone runs, whose waiting text the queue does not hold.
 It runs in `worker`, in the job `block index reconciliation`, on that job's one lease connection.
 Its lease is its own, `moved-posts`, which the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold the marks back for as long as it serves.
 
@@ -1051,3 +1052,4 @@ Before shipping it, provide the embeddings cleanup, a 104 GiB database tier and 
 The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector.
 The meaning arm's pull request must demonstrate that the cold path meets the search bound, or keep the meaning half answering by keyword when that path would exceed it.
 In the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
+

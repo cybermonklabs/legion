@@ -60,6 +60,20 @@ func AddressKindSQL(kindExpr, idExpr string) string {
 		KindLensBlock + `' else ` + kindExpr + ` end)`
 }
 
+// PostKind is the kind of the post that an address of this kind reaches: a post that was a message
+// is the comment with its id. Any other kind stands as it is.
+func PostKind(kind string) string {
+	if kind == KindMessage {
+		return KindComment
+	}
+	return kind
+}
+
+// PostKindSQL is PostKind in SQL, over the kind that kindExpr reads.
+func PostKindSQL(kindExpr string) string {
+	return `(case ` + kindExpr + ` when '` + KindMessage + `' then '` + KindComment + `' else ` + kindExpr + ` end)`
+}
+
 func FindingID(lens, blockID string) string { return KindLens + "/" + lens + "#" + blockID }
 
 func ParseFindingID(id string) (lens, blockID string, ok bool) {

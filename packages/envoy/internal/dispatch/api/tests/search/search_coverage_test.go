@@ -37,10 +37,12 @@ func requireEveryKindCovered(t *testing.T, report model.SearchCoverage) int64 {
 		if counts.Items < 1 {
 			t.Fatalf("%s items = %d, want at least one: %+v", kind, counts.Items, report)
 		}
-		total += counts.Items
+		if kind != "message_block" {
+			total += counts.Items
+		}
 	}
 	if report.Total.Items != total {
-		t.Fatalf("total items = %d, want the kinds' %d: %+v", report.Total.Items, total, report)
+		t.Fatalf("total items = %d, want the %d of the kinds without message_block: %+v", report.Total.Items, total, report)
 	}
 	return total
 }
@@ -137,8 +139,8 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 			t.Errorf("%s = %+v, want lacking 1 with an oldest age", kind, counts)
 		}
 	}
-	if report.Total.Current != items-3 || report.Total.Failed != 1 || report.Total.Lacking != 2 || report.Total.OldestLackingSeconds == nil {
-		t.Errorf("total = %+v, want current %d, failed 1, lacking 2 and an oldest age", report.Total, items-3)
+	if report.Total.Current != items-2 || report.Total.Failed != 1 || report.Total.Lacking != 1 || report.Total.OldestLackingSeconds == nil {
+		t.Errorf("total = %+v, want current %d, failed 1, lacking 1 and an oldest age", report.Total, items-2)
 	}
 }
 

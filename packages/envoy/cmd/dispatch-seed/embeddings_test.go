@@ -119,6 +119,9 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			}
 			var total model.SearchCoverageCounts
 			for kind := range actual {
+				if kind == "message_block" {
+					continue
+				}
 				n := counts[kind]
 				total.Items += n.Items
 				total.Current += n.Current

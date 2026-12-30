@@ -415,6 +415,7 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/upkeep/**"
+            - "**/internal/dispatch/embedqueue/embedqueuetest/**"
             - "!$test"
           # refs, a package of graph, is not denied: search reads its list of window kinds there until
           # that list moves below search.
@@ -1265,6 +1266,7 @@ linters:
             - "!**/internal/dispatch/githubreads/**"
             - "!**/internal/dispatch/joblogrefusals/**"
             - "!**/internal/dispatch/upkeep/**"
+            - "!**/internal/dispatch/embedqueue/embedqueuetest/**"
             - "!**/internal/dispatch/inbox/threads/**"
             - "!**/internal/dispatch/boardrank/**"
             - "!**/internal/dispatch/deliveryrank/**"

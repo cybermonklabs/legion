@@ -471,6 +471,9 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 					t.Fatalf("%s: the refusal is %s, want it to name the 2 matches and ask for an occurrence, with no candidates",
 						refusal.name, response.Body.String())
 				}
+				if named := "block b1 of " + strings.ToLower(strings.TrimPrefix(route.code, "INVALID_")) + " "; strings.HasPrefix(code, "TARGET_") && !strings.Contains(answer.Error, named) {
+					t.Fatalf("%s: the refusal says %q, want it to name %q", refusal.name, answer.Error, named)
+				}
 				var stored int
 				if err := database.Pool.QueryRow(context.Background(), `
 					select (select count(*) from comments where body = $1) + (select count(*) from messages where body = $1)
@@ -830,6 +833,10 @@ func TestABlockThatNamesAHiddenIssueTakesNoQuote(t *testing.T) {
 			}
 		}
 	}
+	onMessage := as(colleague, http.MethodPost, "/api/v1/issues/"+parent+"/messages",
+		apitest.WithQuote(map[string]any{"body": "On these words.", "in_reply_to": generated}, "in_reply_to_block", blocks[generated][summary], hidden, -1))
+	apitest.RequireRefusal(t, "a quote of a hidden issue on the message route", onMessage,
+		"INVALID_MESSAGE", "block "+blocks[generated][summary]+" of message "+generated+" names an issue you may not see")
 
 	for _, taken := range []struct {
 		login, comment string

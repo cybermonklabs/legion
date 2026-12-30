@@ -236,6 +236,53 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	}
 }
 
+func TestAnInvocationHoldsTheStepsWhoseKeysASessionOwns(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	s, w := rig.SessionToken(apitest.DirectSession, false), rig.SessionToken(apitest.ConversationWriter, false)
+	post := rig.Post(t, "v1", apitest.DirectSession, "A direct post to S")
+	rig.WrittenIn(t, post)
+	const id, answer = "an-answer-and-more", "S's answer, sent as a step."
+	digest := strings.Repeat("a", 64)
+	send := func(token, digest, key string, attempt int) *httptest.ResponseRecorder {
+		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/comments/"+post+"/direct-replies", token, map[string]any{"attempt": attempt, "body": answer})
+		request.Header.Set("Dispatch-Invocation-Id", id)
+		request.Header.Set("Dispatch-Invocation-Digest", digest)
+		request.Header.Set("Idempotency-Key", key)
+		response := httptest.NewRecorder()
+		rig.Handler.ServeHTTP(response, request)
+		return response
+	}
+	answered := send(s, digest, "answer", 1)
+	requireGatePassed(t, "S's answer", answered)
+	if repeat := send(s, digest, "answer", 1); repeat.Code != answered.Code || !apitest.Replayed(repeat) {
+		t.Errorf("S's repeat: %d replayed=%t %s, want its stored %d", repeat.Code, apitest.Replayed(repeat), repeat.Body, answered.Code)
+	}
+	testserver.RequireInvocationRead(t, rig.AsSession(t, s, http.MethodGet, "/api/v2/me/invocations/"+id, nil), id, &digest,
+		[]string{"answer"}, []string{"answered"}, []*int{&answered.Code})
+
+	for _, refused := range []struct {
+		name, token, digest, key string
+	}{
+		{"S's step under another digest", s, strings.Repeat("b", 64), "another-digest"},
+		{"W's step under the key of S's", w, digest, "answer"},
+	} {
+		response := send(refused.token, refused.digest, refused.key, 1)
+		apitest.RequireDirectRefusal(t, refused.name, response, http.StatusUnprocessableEntity, "KEY_REUSED", answer)
+	}
+
+	missing := send(s, digest, "missing-attempt", 7)
+	var refusal struct {
+		Steps []struct{ Key string }
+	}
+	if err := json.Unmarshal(missing.Body.Bytes(), &refusal); err != nil {
+		t.Fatal(err)
+	}
+	if missing.Code != http.StatusNotFound || len(refusal.Steps) != 1 || refusal.Steps[0].Key != "answer" {
+		t.Errorf("S's answer of an attempt the post has not: %d %s, want 404 naming the step before it", missing.Code, missing.Body)
+	}
+}
+
 func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusCreated, http.StatusTemporaryRedirect, http.StatusInternalServerError} {

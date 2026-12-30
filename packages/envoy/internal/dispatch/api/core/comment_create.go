@@ -1,7 +1,6 @@
 package core
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -121,7 +120,7 @@ func ValidateCommentMentions(input CommentInput, body []text.Located) (string, t
 	}
 	if !parties.Named {
 		if input.Delivery != nil {
-			return "", threads.Parties{}, Errorf(apicode.MentionInput, "delivery requires mentions")
+			return "", threads.Parties{}, InputErrorf("body", apicode.MentionInput, "delivery requires mentions")
 		}
 		return "", threads.Parties{}, nil
 	}
@@ -275,14 +274,9 @@ func (s *Server) normalizeCommentThreadTarget(
 		if !isRowID(*input.ReplyTo) {
 			return CommentThreadTarget{}, refs.ItemRepair{}, Errorf(apicode.InvalidComment, "reply_to must be a full comment id")
 		}
-		parent, err := s.loadOwnedComment(ctx, q, owner, *input.ReplyTo)
+		parent, err := s.loadNamedPost(ctx, q, owner, *input.ReplyTo)
 		if err != nil {
 			return CommentThreadTarget{}, refs.ItemRepair{}, err
-		}
-		if owner.SessionID != nil {
-			if sees, err := s.seesNamedDirectPost(ctx, q, parent.ID); err != nil || !sees {
-				return CommentThreadTarget{}, refs.ItemRepair{}, cmp.Or(err, error(errReplyOutsideOwner))
-			}
 		}
 		if parent.DeletedAt != nil {
 			return CommentThreadTarget{}, refs.ItemRepair{}, DeletedPostError(refs.ItemComment)

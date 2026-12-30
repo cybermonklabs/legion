@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue/embedqueuetest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -289,8 +290,8 @@ var PostReaders = []postReader{
 
 func coverSearch(t *testing.T, rig *ReleaseOneRig, embedder *apitest.FakeEmbedder) {
 	t.Helper()
-	apitest.ApplySearchUpkeep(t, rig.Database)
-	deps, release := apitest.HeldSearchQueue(t, rig.Database, embedder)
+	embedqueuetest.ApplySearchUpkeep(t, rig.Database)
+	deps, release := embedqueuetest.HeldSearchQueue(t, embedqueue.Deps{Store: rig.Database, Embedder: embedder})
 	defer release()
 	if err := embedqueue.Cover(context.Background(), deps); err != nil {
 		t.Fatalf("the coverage pass: %v", err)

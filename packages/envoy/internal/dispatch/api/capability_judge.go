@@ -139,7 +139,7 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 		answer.Path = step.KnownPath()
 		return answer, nil
 	}
-	if planned.call.closing != nil {
+	if planned.call.unjudged != nil {
 		judge = core.CapabilityJudge(func(*core.Server, context.Context, core.Queryer, core.RuleCaller, core.RuleStep) (*core.RuleAtCall, error) {
 			return nil, nil
 		})
@@ -147,7 +147,7 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge, routeLayerTable())
 	pending := step.Pending()
 	if pending == nil {
-		pending = planned.call.closing
+		pending = planned.call.unjudged
 	}
 	refused := answer.Verdict == verdictDenied || answer.Reason == reasonTargetNotReadable || answer.Reason == reasonInputRefused
 	switch {

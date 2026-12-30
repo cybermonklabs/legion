@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -48,7 +50,27 @@ func directPostLinks(ctx context.Context, q store.Queryer, lists ...[]model.Refe
 			}
 		}
 	}
-	return core.DirectPostIDs(ctx, q, ids)
+	return directPostIDs(ctx, q, ids)
+}
+
+func directPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	direct := make(map[string]bool, len(found))
+	for _, id := range found {
+		direct[id] = true
+	}
+	return direct, nil
 }
 
 func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []model.OutgoingReference {
@@ -69,7 +91,7 @@ func seenReferencedBy(ctx context.Context, q store.Queryer, referencedBy []model
 			ids = append(ids, edge.ID)
 		}
 	}
-	direct, err := core.DirectPostIDs(ctx, q, ids)
+	direct, err := directPostIDs(ctx, q, ids)
 	if err != nil {
 		return nil, err
 	}

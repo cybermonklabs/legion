@@ -1659,7 +1659,7 @@ func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSea
 
 func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
 	t.Helper()
-	filters := core.SearchAsOfPostFiltersForTest(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut.Literal())
+	filters := core.SearchAsOfPostFiltersForTest(askrows.Judged(askrows.ID, askrows.EditedAt), cut.Literal())
 	if count := strings.Count(search.live.SQL, filters); count != 1 {
 		t.Fatalf("%s: the head's statement holds %d of the ask arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
 			label, count, filters)

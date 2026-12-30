@@ -296,6 +296,7 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAMessage(t *testing
 	t.Parallel()
 	rig, person := newHiddenPairRig(t, fixture, "person-broker")
 	posted, message := matrixMessagedKey(matrixMessagedIssue), matrixMessageID(matrixRootMessage)
+	direct := matrixMessageID(matrixSessionConversationMessage)
 	requireCommandFormsJudged(t, rig, []commandForm{
 		{name: "a message in reply to a link", command: "dispatch_message", class: person,
 			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By its link.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
@@ -326,6 +327,16 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAMessage(t *testing
 			want: apitest.WantDenied("INVALID_MESSAGE"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
 				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b9"}}},
+		{name: "a reply that names only a direct post", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "In its conversation.", "reply_to": direct},
+			want:   wantInputNotResolved("attempt"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/comments/" + direct + "/direct-replies",
+				body: map[string]any{"body": "In its conversation.", "attempt": 1}}},
+		{name: "a reply on an issue to a direct post", command: "dispatch_comment", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On the issue.", "reply_to": direct},
+			want: apitest.WantDenied("INVALID_COMMENT"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/comments",
+				body: map[string]any{"body": "On the issue.", "reply_to": direct}}},
 	})
 }
 

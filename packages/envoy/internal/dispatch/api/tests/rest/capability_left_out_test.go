@@ -326,6 +326,8 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 			body: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha", "with": "beta"}},
 				"precondition": map[string]any{"document": matrixStaleToken}}},
 		{route: "POST /api/v2/issues/{key}/messages", values: issue, body: map[string]any{"body": "A message."}, prose: []string{"body"}},
+		{route: "POST /api/v2/agents/{session_id}/comments", values: core.StepPathForTest{"session_id": apitest.UnreadableRowRecipient},
+			body: map[string]any{"body": "A direct post."}, prose: []string{"body"}},
 		{route: "POST /api/v2/agents/{session_id}/messages", values: core.StepPathForTest{"session_id": apitest.UnreadableRowRecipient},
 			body: map[string]any{"body": "A message.", "delivery": "btw"}, defers: []string{"delivery"}, prose: []string{"body"}},
 		{route: "POST /api/v2/messages/{id}/replies", values: core.StepPathForTest{"id": matrixMessageID(matrixTargetedIssueMessage)},

@@ -159,9 +159,10 @@ func IndexBaseMessage(ctx context.Context, w BaseMessageWriter, id string, at ti
 
 // WindowBaseMessage writes in w the windows of message id that a base build's window arm writes
 // from the blocks its index holds: its body's blocks under the title of its issue, or under none
-// for a message of no issue, each window enqueued to be embedded (embedding_windows_enqueue), the
-// windows it no longer holds deleted, its window state stamped with the sum its blocks are indexed
-// at, and the marker that owed them cleared.
+// for a message of no issue, the windows it no longer holds deleted, its window state stamped with
+// the sum its blocks are indexed at, and the marker that owed them cleared. It writes each window
+// through this tree's embedding_windows_enqueue, which also fills embedding_queue; the pinned base
+// build fills embeddings alone.
 func WindowBaseMessage(ctx context.Context, w BaseMessageWriter, id string) error {
 	var body, title string
 	if err := w.QueryRow(ctx, `

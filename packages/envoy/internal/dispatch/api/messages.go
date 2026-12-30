@@ -299,9 +299,14 @@ var listIssueMessageRootsQuery = `
 		select ` + inboxsql.CommentColumns + `
 		from comments
 		where issue_key = $1 and reply_to is null and ask_id is null and anchor is null
-		  and ` + core.MessageListedSQL("comments") + `
+		  and ` + messageListedSQL("comments") + `
 		order by created_at, id
 	`
+
+func messageListedSQL(row string) string {
+	return `(` + row + `.moved or exists (
+		    select 1 from comment_deliveries sent where sent.comment_id = ` + row + `.id and sent.queues_unknown_session))`
+}
 
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	r = core.AsMessageRoute(r, true)
@@ -370,7 +375,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 var agentMessageRootsQuery = agentCommentRoots + `,
 	message_roots as (
 		select roots.* from roots join comments c using (id)
-		where (c.issue_key is null and c.artifact_id is null) or ` + core.MessageListedSQL("c") + `
+		where (c.issue_key is null and c.artifact_id is null) or ` + messageListedSQL("c") + `
 	)`
 
 func (s *server) agentMessageRoots(w http.ResponseWriter, r *http.Request, unread bool) (model.Actor, model.Actor, []any, bool) {

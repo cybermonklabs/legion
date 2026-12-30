@@ -641,6 +641,30 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 				},
 			},
 		},
+		"POST /api/v2/agents/{session_id}/comments": {
+			tool:            "dispatch_comment",
+			pathArgs:        map[string]any{"body": "A direct post."},
+			refused:         map[string]any{"body": apitest.TheDecisionBlock},
+			pathRefusedOnly: true,
+			bodyTargets: []judgedBodyTarget{
+				{
+					name:     "reply_to",
+					argument: "reply_to",
+					pair:     commentPair,
+					valueOf:  asString,
+					base:     map[string]any{"session": apitest.UnreadableRowRecipient, "body": "A reply."},
+					refused:  map[string]any{"body": apitest.TheDecisionBlock},
+				},
+				{
+					name:     "reply_to-of-anothers-conversation",
+					argument: "reply_to",
+					pair:     directPair,
+					valueOf:  asString,
+					base:     map[string]any{"session": apitest.UnreadableRowRecipient, "body": "A reply."},
+					refused:  map[string]any{"body": apitest.TheDecisionBlock},
+				},
+			},
+		},
 		"POST /api/v2/agents/{session_id}/messages": {
 			tool:            "dispatch_send_to_agent",
 			pathArgs:        map[string]any{"delivery": "btw"},

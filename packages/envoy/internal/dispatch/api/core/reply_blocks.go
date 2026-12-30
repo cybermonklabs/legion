@@ -17,6 +17,7 @@ import (
 
 type namedBlock struct {
 	kind       refs.ItemKind
+	noun       string
 	node       string
 	item       string
 	id         string
@@ -79,7 +80,10 @@ func (s *Server) PlanReplyBlock(
 	ctx context.Context, q Queryer, who model.Actor, post AnsweredPost, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *namedBlock, error) {
-	kind, itemID := post.kind, post.id
+	kind, noun, itemID := post.kind, string(post.kind), post.id
+	if kind == refs.ItemComment && OnMessageRoute(ctx) {
+		field, noun = "in_reply_to_block", "message"
+	}
 	repair, err := refs.PlanItemIfOwed(ctx, q, kind, itemID, s.Deps.Origins)
 	if err != nil {
 		return refs.ItemRepair{}, nil, err
@@ -91,13 +95,9 @@ func (s *Server) PlanReplyBlock(
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
-		noun := string(kind)
-		if kind == refs.ItemComment && OnMessageRoute(ctx) {
-			field, noun = "in_reply_to_block", "message"
-		}
 		return refs.ItemRepair{}, nil, Errorf(code, "%s %s is not a block of %s %s", field, blockID, noun, itemID)
 	}
-	block := &namedBlock{kind: kind, node: node, item: itemID, id: blockID, excerpt: excerpt}
+	block := &namedBlock{kind: kind, noun: noun, node: node, item: itemID, id: blockID, excerpt: excerpt}
 	if quote == nil {
 		return repair, block, nil
 	}
@@ -110,7 +110,7 @@ func (s *Server) PlanReplyBlock(
 	if ShownCommentBody(ctx, post.author, text) != text {
 		return refs.ItemRepair{}, nil, Errorf(code,
 			"block %s of %s %s names an issue you may not see, so its words cannot be quoted; leave quote out to answer the whole block",
-			blockID, kind, itemID)
+			blockID, noun, itemID)
 	}
 	if err := block.setQuote(text, quote, occurrence); err != nil {
 		return refs.ItemRepair{}, nil, err
@@ -153,13 +153,13 @@ func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) e
 	case errors.As(err, &ambiguous):
 		return Errorf(apicode.TargetAmbiguous,
 			"quote %q matches %d places in block %s of %s %s; send occurrence, counted from 0, to name one",
-			*quote, len(ambiguous.Candidates), block.id, block.kind, block.item)
+			*quote, len(ambiguous.Candidates), block.id, block.noun, block.item)
 	case errors.As(err, &missing) && missing.Matches > 0:
 		return Errorf(apicode.TargetNotFound,
 			"occurrence %d is past the last of the %d matches of quote %q in block %s of %s %s, counted from 0",
-			*occurrence, missing.Matches, *quote, block.id, block.kind, block.item)
+			*occurrence, missing.Matches, *quote, block.id, block.noun, block.item)
 	case errors.As(err, &missing):
-		return Errorf(apicode.TargetNotFound, "quote %q is not in the text of block %s of %s %s", *quote, block.id, block.kind, block.item)
+		return Errorf(apicode.TargetNotFound, "quote %q is not in the text of block %s of %s %s", *quote, block.id, block.noun, block.item)
 	}
 	return fmt.Errorf("find the quote in block %s of %s %s: %w", block.id, block.kind, block.item, err)
 }

@@ -71,7 +71,7 @@ var itemBlockHeld = func() string {
 			) item_block (kind, id) on true`
 }()
 
-var targetNode = `coalesce(item_block.kind, case r.to_kind when 'block' then 'artifact' when '` + string(ItemMessage) + `' then 'comment' else r.to_kind end),
+var targetNode = `coalesce(item_block.kind, case r.to_kind when 'block' then 'artifact' else ` + graphstore.PostKindSQL("r.to_kind") + ` end),
 				       coalesce(item_block.id, ` + documentOfTarget + `)`
 
 func oneRowPerNode(leftOut, moved string) string {
@@ -227,7 +227,7 @@ func linksIn(viewer func() string) string {
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
 	byKeys := func(columns, from, names string) string {
-		return `select r.*, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id
+		return `select r.*, ` + graphstore.PostKindSQL("r.to_kind") + `, r.to_id
 			from keys k
 			cross join lateral (
 				select ` + columns + `

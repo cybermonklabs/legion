@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue/embedqueuetest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -148,8 +149,9 @@ func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 // (kepttriggers.DropSQL).
 //
 // Production change that fails it: marking the next group while the last one waits (movedWindowsNext
-// without its tests of the queue and of the owed comments), every old post at once, or asking a
-// dropped column whether text waits.
+// without its tests of the queue and of the owed comments), marking while the search upkeep does not
+// serve the queue, so that a build which fills embeddings alone may hold text that waits, every old
+// post at once, or asking a dropped column whether text waits.
 func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
 	t.Parallel()
 	for _, schema := range []struct {
@@ -179,7 +181,10 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 		indexBaseMessage(t, database, movedID(n+1), false)
 	}
 	migrateMovedPosts(t, database)
-	queueCommittedTexts(t, database)
+	if owed := reconcileMovedPosts(t, process.service); owed != 0 {
+		t.Errorf("a tick marked %d old posts before the search upkeep served the queue, want none", owed)
+	}
+	embedqueuetest.ApplySearchUpkeep(t, database)
 	reshape(t, database)
 	if owed := reconcileMovedPosts(t, process.service); owed != 0 {
 		t.Errorf("a tick marked %d old posts while issue %s waits for its vector, want none", owed, movedIssue)

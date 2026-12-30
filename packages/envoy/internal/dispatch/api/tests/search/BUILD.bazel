@@ -188,6 +188,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/embedqueue/embedqueuetest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",

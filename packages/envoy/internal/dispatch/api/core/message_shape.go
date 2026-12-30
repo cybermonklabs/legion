@@ -180,7 +180,7 @@ func messageMentionOf(comment model.Comment) *string {
 	return comment.AnswerTarget
 }
 
-// messageMentionSQL is messageMentionOf in SQL for the post whose id is the expression post, but for
+// MessageMentionSQL is messageMentionOf in SQL for the post whose id is the expression post, but for
 // an agent's answer, whose target answerTargets reads.
 func MessageMentionSQL(post string) string {
 	return `coalesce(` + addressedToSQL(post) + `,

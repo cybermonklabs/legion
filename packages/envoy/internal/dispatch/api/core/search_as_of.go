@@ -395,10 +395,10 @@ func searchAsOfIssueStatusOf(key, cut string) string {
 		" from public.issues present_issue where present_issue.key = " + key + ")"
 }
 
-func searchAsOfPostFilters(posts, post, cut string) string {
-	return searchStatusFilter(searchAsOfIssueStatusOf(post+".issue_key", cut)) + `
-                 and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
-                           when ` + post + `.edited_at >= q.updated_since then ` + searchAsOfEditedAt(posts, post+".id") + ` >= q.updated_since
+func searchAsOfPostFilters(posts, cut string) string {
+	return searchStatusFilter(searchAsOfIssueStatusOf("k.issue_key", cut)) + `
+                 and (case when q.updated_since is null or k.created_at >= q.updated_since then true
+                           when k.edited_at >= q.updated_since then ` + searchAsOfEditedAt(posts, "k.id") + ` >= q.updated_since
                            else false end)`
 }
 

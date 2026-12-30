@@ -116,6 +116,15 @@ func TestTheDroppedSchemaReplacesEveryFunctionThatReadsAMessageTable(t *testing.
 	for _, reader := range messageReaders(t, database) {
 		t.Errorf("after the dropped schema's script the catalog still holds %s, which reads a message table: replace or drop it in internal/dispatch/store/testdata/dropped_schema.sql", reader)
 	}
+	var asCaller bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce((select option_value::boolean from pg_options_to_table(reloptions) where option_name = 'security_invoker'), false)
+		from pg_class where oid = 'public.graph_edges'::regclass`).Scan(&asCaller); err != nil {
+		t.Fatalf("read the options of graph_edges: %v", err)
+	}
+	if !asCaller {
+		t.Error("after the dropped schema's script graph_edges reads with its owner's rights: make it with (security_invoker = on)")
+	}
 }
 
 // TestTheStampedHeadAnnouncesItReadsNoMessageTable: this tree's stamped server reaches its fleet's

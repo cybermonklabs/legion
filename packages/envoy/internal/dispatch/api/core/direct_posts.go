@@ -192,14 +192,34 @@ func (s *Server) InDirectConversation(r *http.Request, owner, head, session stri
 }
 
 func (s *Server) replyOutsideOwner(r *http.Request, owner Owner, actor model.Actor, id string) error {
-	if owner.SessionID != nil {
+	if owner.SessionID == nil {
+		DropKeyedAnswer(r.Context())
+	}
+	return replyOutsideOwnerRefusal(owner, actor, id, func() (bool, error) {
+		return s.sessionReadsDirectPost(r, id, actor.ID)
+	})
+}
+
+// judgedReplyOutsideOwner is replyOutsideOwner for a check. A check asks no listener, so a session that
+// only the listener names as the conversation's successor is not told how to answer the post.
+func judgedReplyOutsideOwner(ctx context.Context, q Queryer, caller RuleCaller, owner Owner, actor model.Actor, id string) error {
+	return replyOutsideOwnerRefusal(owner, actor, id, func() (bool, error) {
+		direct, session, head, _, err := DirectPostOwner(ctx, q, id)
+		if err != nil || !direct {
+			return false, err
+		}
+		if spoke, err := SpokeInDirectConversation(ctx, q, session, head, actor.ID); err != nil || !spoke {
+			return false, err
+		}
+		return SeesDirectPost(ctx, q, id, caller.Viewer)
+	})
+}
+
+func replyOutsideOwnerRefusal(owner Owner, actor model.Actor, id string, readsDirectPost func() (bool, error)) error {
+	if owner.SessionID != nil || actor.Kind != "session" {
 		return errReplyOutsideOwner
 	}
-	DropKeyedAnswer(r.Context())
-	if actor.Kind != "session" {
-		return errReplyOutsideOwner
-	}
-	reads, err := s.sessionReadsDirectPost(r, id, actor.ID)
+	reads, err := readsDirectPost()
 	if err != nil {
 		slog.Warn("dispatch: read whether a comment's reply_to names a direct post of its session; the refusal leaves out how to answer one",
 			"post", id, "error", err)
@@ -230,14 +250,25 @@ func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bo
 	return SeesDirectPost(r.Context(), s.Database(), id, viewer)
 }
 
-// seesNamedDirectPost says whether the request's caller reads the direct post that a reply names. One
-// that the caller does not read answers as an id that no post holds.
-func (s *Server) seesNamedDirectPost(ctx context.Context, q Queryer, id string) (bool, error) {
+// loadNamedPost loads the post of the owner that a reply names. A direct post that the request's caller
+// does not read answers as an id that no post holds.
+func (s *Server) loadNamedPost(ctx context.Context, q Queryer, owner Owner, id string) (model.Comment, error) {
+	post, err := s.loadOwnedComment(ctx, q, owner, id)
+	if err != nil || owner.SessionID == nil {
+		return post, err
+	}
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
-		return false, ViewerReadRefusal(err)
+		return model.Comment{}, ViewerReadRefusal(err)
 	}
-	return SeesDirectPost(ctx, q, id, viewer)
+	sees, err := SeesDirectPost(ctx, q, id, viewer)
+	if err != nil {
+		return model.Comment{}, err
+	}
+	if !sees {
+		return model.Comment{}, errReplyOutsideOwner
+	}
+	return post, nil
 }
 
 func SeesDirectPost(ctx context.Context, q Queryer, id string, viewer model.Viewer) (bool, error) {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"time"
 
@@ -109,23 +108,21 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // rebuild-refs marks - every document holding this build's own mark (store_owed_at, migration
 // 20261116221539), which the backfill and every debt this build owes beside the null version set,
 // whose blocks' nodes, part_of tuples and parent_block_id are this release's to state and which
-// the release before this one never clears - every comment, ask and issue message whose text
-// holds `#b-`, owed an
+// the release before this one never clears - every comment and ask whose text holds `#b-`, owed an
 // index with the block grammar (block_grammar_owed, migrations 0123-0126), which a build older
 // than the block grammar indexes without, every source owed an index with this build's whole
 // grammar (refs_grammar_owed, migrations 20261103205037-20261103205042), which a build older than
-// the bare issue keys, `#id`s and short ids indexes without, and every comment, message and ask
-// owed a block index
-// of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
-// migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
-// a build older than item blocks leaves owed.
+// the bare issue keys, `#id`s and short ids indexes without, and every comment and ask owed a block
+// index of its own blocks (comment_block_state and ask_block_state owed_at, set by migrations
+// 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which a build older
+// than item blocks leaves owed.
 // One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
 // blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is. The same loop,
 // on the same goroutine and its one lease connection, makes the moved posts' ticks
 // (ReconcileMovedPosts) under MovedPostsLease in the same way, each at the wait its own last tick
 // asked for.
 //
-// The ticks are duty.RunLeasedPassesAfterEach's, each one the wait the tick of its lease before it
+// The ticks are duty.RunLeasedPassesAfterEachTo's, each one the wait the tick of its lease before it
 // asked for after that tick returned, and so is the period each runs under: a tick inside it is one
 // some process already made. With a zero interval, a tick that could not run waits
 // BlockIndexReconcileInterval. With a nonzero interval, it waits that interval instead. Under
@@ -151,13 +148,6 @@ func (s *Service) blockIndexPasses(interval time.Duration) []duty.LeasedPass {
 			return cmp.Or(interval, s.movedPostsTick(ctx))
 		}},
 	}
-}
-
-func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
-	ctx = poolguard.WithTransactionTracking(ctx)
-	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), func(ctx context.Context, _ time.Duration) time.Duration {
-		return cmp.Or(interval, tick(ctx))
-	})
 }
 
 func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments, logged *BlockIndexTick) (time.Duration, BlockIndexCursors) {
@@ -638,7 +628,7 @@ func (s *Service) owedDocuments(ctx context.Context, after string) ([]owedDocume
 
 func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, error) {
 	switch source.Kind {
-	case "comment", "ask", "message":
+	case "comment", "ask":
 		return refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
 	case "artifact":
 		return s.drainOwedDocument(ctx, source)

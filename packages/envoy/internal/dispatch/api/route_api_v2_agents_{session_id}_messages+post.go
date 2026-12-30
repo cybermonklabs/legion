@@ -22,7 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session running now and fails the attempt with \"the session is stopped\", nothing stored, as a person's own " +
 			"Send or Aside whose whole body is one /model or /effort line always does. A repeat under its Idempotency-Key " +
 			"answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a " +
-			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
+			"message it refuses, the second for an in_reply_to outside this session's conversation, or one the person " +
+			"may not read, among others. " +
 			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&server{Server: s}).createAgentMessageV2,
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",

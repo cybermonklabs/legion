@@ -47,7 +47,8 @@ func CommentOwner(comment model.Comment) Owner {
 
 // LockedDirectPosts is the transaction of a write in a direct conversation: a post of the thread that
 // the write loads through it is locked before it is read. A check of what the write would answer loads
-// the same posts through a plain Queryer and locks none.
+// the same posts through a plain Queryer and locks none. A write that passes its plain transaction also
+// locks none.
 type LockedDirectPosts struct {
 	pgx.Tx `dispatch:"private"`
 }

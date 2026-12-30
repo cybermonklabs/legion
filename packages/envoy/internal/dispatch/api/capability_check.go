@@ -65,6 +65,9 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		Command: request.Command, Steps: make([]core.CapabilityStepAnswer, 0, len(planned)), Gaps: gaps,
 	}
 	for _, step := range planned {
+		if step.call.route != nil && len(answer.Steps) > 0 {
+			continue
+		}
 		verdict, err := s.judgeStep(ctx, tx, r, caller, step, core.JudgedRoutes[step.route.Method+" "+step.route.Pattern].Judge)
 		if errors.Is(err, errCallNotMade) {
 			continue

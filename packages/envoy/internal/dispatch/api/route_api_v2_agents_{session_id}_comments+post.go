@@ -14,7 +14,8 @@ var routePostAgentsSessionIdComments = core.DeclareRow(func(s *core.Server) core
 		Sight: core.SightUntilPrivateForAPI,
 		Description: "Post to one session's direct conversation, which needs the person scope: a comment the session " +
 			"owns, whose direct_session_id names it, and, with reply_to, the person's next post in that conversation, " +
-			"which keeps the thread's head in reply_to and the post it answers in answers. delivery is btw, aside or " +
+			"which keeps the thread's head in reply_to and the post it answers in answers. A reply_to that names a " +
+			"post the person may not read is refused as an id no post has: 400 INVALID_COMMENT. delivery is btw, aside or " +
 			"steer (default steer), urgency low, med, high or blocking, and connected_only asks for a session running " +
 			"now. It goes to that session alone: a mentions list that names anybody, also the session itself, is 400 " +
 			"MENTION_INPUT and stores nothing, and a party the body names stays a plain reference. The person is recorded with the " +

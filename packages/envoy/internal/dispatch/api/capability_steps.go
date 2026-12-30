@@ -76,7 +76,7 @@ func (s *server) planCapabilitySteps(caller core.RuleCaller, request capabilityC
 	judged := make([]plannedStep, 0, len(steps))
 	for _, step := range steps {
 		name := step.route.Method + " " + step.route.Pattern
-		if _, declared := core.JudgedRoutes[name]; !declared {
+		if _, declared := core.JudgedRoutes[name]; !declared && step.call.unjudged == nil {
 			gaps = append(gaps, noDeclarationGap(name, "no judge of the capability route runs this route's rules yet, so no verdict here says whether its call would be refused"))
 			continue
 		}
@@ -147,9 +147,13 @@ func goingSteps(routes []core.ApiRoute, entry core.GoingAction, arguments map[st
 }
 
 // goingStep is the step of one call, nil where the call's arguments fill no route of its action.
+// A call with a route of its own takes that one alone.
 func goingStep(routes []core.ApiRoute, entry core.GoingAction, call commandCall, session string) (*plannedStep, []capabilityGapAnswer, error) {
 	var gaps []capabilityGapAnswer
 	called := call.arguments
+	if call.route != nil {
+		entry.Routes = []core.GoingRoute{*call.route}
+	}
 	for _, name := range call.ignored {
 		gaps = append(gaps, inputNotDeclaredGap(name))
 	}
