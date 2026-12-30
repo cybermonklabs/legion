@@ -125,6 +125,12 @@ export class WishJudge {
   hears({ id, news }: NewsEntry, off: readonly string[]): void {
     this.#wishes = [...(news.changes ?? []), ...this.#wishes];
     for (const answered of news.answered) this.#settled.add(answered);
+    const followed = new Set(news.list?.topics);
+    for (const [before, refused] of this.#refusals)
+      this.#refusals.set(
+        before,
+        refused.filter(({ topic }) => !followed.has(topic))
+      );
     if (off.length > 0) this.#unsaved.set(id, off);
     this.#refusals.set(id, news.refused);
   }

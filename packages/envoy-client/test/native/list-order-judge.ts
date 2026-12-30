@@ -3,7 +3,7 @@ import type { ListCall } from "../../src/native/follows";
 import type { NewsEntry, TopicChange } from "../../src/native/session-news";
 import { CallJudge } from "./list-order-call";
 import { Debts } from "./list-order-debts";
-import type { Outside, Place, Sent, Taking } from "./list-order-facts";
+import type { OpenCall, Outside, Place, Sent, Taking } from "./list-order-facts";
 import { type ListHost, takenOffByService } from "./list-order-host";
 import { MarkJudge } from "./list-order-marks";
 import type { Answer, KnownMail } from "./list-order-service";
@@ -194,7 +194,7 @@ export class ListJudge {
   beats(
     mail: KnownMail,
     sent: { readonly at: number; readonly answers: number },
-    call: { readonly since: number; readonly adds: ReadonlySet<string> } | undefined,
+    call: OpenCall | undefined,
     now: number
   ): void {
     if (sent.answers !== this.#answers) return;
@@ -203,7 +203,7 @@ export class ListJudge {
       topics: adds,
       isAbandoned: this.#debts.isAbandoned(since),
     });
-    this.#debts.beats(mail, this.topics.known, call?.since ?? 0, now);
+    this.#debts.beats(mail, this.topics.known, call, now);
   }
 
   hearsOtherLog(log: string, now: number): boolean {

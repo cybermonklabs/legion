@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { BEAT, CALL, type Event, SAVE } from "../../test/native/list-order-events";
 import { playOrder, searchLists } from "../../test/native/list-order-search";
 
+const OUT: readonly Event[] = ["the list is asked", "the list is judged"];
+const HEARD: readonly Event[] = ["the list is judged", "the list is answered"];
 const REMOVED: readonly Event[] = ["the service takes t off", ...BEAT];
 const BACK: Event = "t is open again, and another program follows it";
 const MARK_ENDS: readonly Event[] = [
@@ -11,14 +13,14 @@ const MARK_ENDS: readonly Event[] = [
   "a page is past the gaps",
   "the log comes back under another name",
   "a live copy names another log",
-  "the list is asked",
-  "the list is judged",
+  ...OUT,
   "the save goes out",
 ];
 const LOST: readonly Event[] = [
   "the list is lost",
   "the program starts again without its saved list",
 ];
+const LOWER: readonly Event[] = [...CALL, ...SAVE, "the log goes far back", ...BEAT, ...CALL];
 const NOT_KNOWN: readonly Event[] = [...CALL, ...SAVE, "the host does not know its list"];
 
 test.each([
@@ -53,8 +55,7 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
   {
     name: "a new follow in a whole list that is stored under another log",
     order: [
-      "the list is asked",
-      "the list is judged",
+      ...OUT,
       "both stores come back under another name",
       "the program starts again without its saved list",
       ...CALL,
@@ -113,8 +114,7 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
       "a heartbeat goes out",
       "the list is lost",
       "the heartbeat is answered",
-      "the list is asked",
-      "the list is judged",
+      ...OUT,
       BACK,
       "the service takes t off",
     ],
@@ -130,8 +130,7 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
       "the host ends u",
       "the host gives its whole list",
       "both stores come back under another name",
-      "the list is asked",
-      "the list is judged",
+      ...OUT,
       BACK,
     ],
   },
@@ -140,9 +139,7 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
     order: [
       "t cannot be judged",
       "the list is lost",
-      "the list is asked",
-      "the newest try is judged",
-      "the list is answered",
+      ...CALL,
       ...SAVE,
       "another program follows t",
       "the service takes t off",
@@ -169,8 +166,7 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
       ...BEAT,
       "another program follows t",
       "the service takes t off",
-      "the list is judged",
-      "the list is answered",
+      ...HEARD,
       ...BEAT,
     ],
   },
@@ -181,10 +177,8 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
       "the list is asked",
       ...BEAT,
       "the log comes back under another name",
-      "the list is judged",
-      "the list is answered",
-      "the list is asked",
-      "the list is judged",
+      ...HEARD,
+      ...OUT,
       "another program signs in",
       ...BEAT,
       "the list is answered",
@@ -194,14 +188,12 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
     name: "a number in a heartbeat after a changed that does not reach the one before",
     order: [
       "another program ends t",
-      "the list is asked",
-      "the list is judged",
+      ...OUT,
       "another program follows u",
       ...BEAT,
       "the list is answered",
       "the log goes back by one list",
-      "the list is asked",
-      "the list is judged",
+      ...OUT,
       "another program follows u",
       ...BEAT,
       "the list is answered",
@@ -212,8 +204,7 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
     order: [
       ...CALL,
       "the host follows u",
-      "the list is asked",
-      "the list is judged",
+      ...OUT,
       "the records of the session are restored",
       ...BEAT,
       "the list is asked once more",
@@ -228,8 +219,66 @@ test.each<{ readonly name: string; readonly order: readonly Event[] }>([
       ...BEAT,
       "the list is asked",
       ...BEAT,
-      "the list is judged",
+      ...HEARD,
+    ],
+  },
+  {
+    name: "the same refusal of a second whole list, with the topic back in between",
+    order: [
+      "both stores come back under another name",
+      ...OUT,
+      "another program follows t",
       "the list is answered",
+      "the service takes t off",
+      ...SAVE,
+      "the host follows u",
+      "both stores come back under another name",
+      ...CALL,
+      BACK,
+      ...OUT,
+      "the service takes t off",
+      "both stores come back under another name",
+    ],
+  },
+  {
+    name: "a number in a heartbeat after one that named no list",
+    order: [
+      "the list is lost",
+      "a heartbeat goes out",
+      "the list is asked",
+      "the heartbeat is answered",
+      "another program follows u",
+      ...HEARD,
+      ...OUT,
+      "the service takes u off",
+      ...BEAT,
+    ],
+  },
+  {
+    name: "a number in a heartbeat after one that came while the host was asked",
+    order: [
+      ...LOWER,
+      "another program signs in",
+      "a heartbeat goes out",
+      "the log goes back by one list",
+      "the heartbeat is answered",
+      "the host does not know its list",
+      "the host follows u",
+      ...OUT,
+      "another program signs in",
+      ...BEAT,
+    ],
+  },
+  {
+    name: "a sign-in that a heartbeat wanted while the host was asked, and wants again",
+    order: [
+      ...LOWER,
+      "the records of the session are restored",
+      ...BEAT,
+      "the host does not know its list",
+      "the list is asked",
+      ...BEAT,
+      "the list is asked once more",
     ],
   },
   { name: "the end of the mark is saved while a list waits", order: MARK_ENDS },

@@ -1,6 +1,6 @@
 import type { SessionList } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
-import type { Owed, Place, Sent, Taking } from "./list-order-facts";
+import type { OpenCall, Owed, Place, Sent, Taking } from "./list-order-facts";
 import type { KnownMail } from "./list-order-service";
 import type { TopicJudge } from "./list-order-topics";
 
@@ -30,6 +30,7 @@ export class Debts {
     readonly seq: bigint | null;
     readonly base: bigint;
     readonly at: number;
+    readonly isSure: boolean;
   };
   #doubtful = 0;
   #owedAt = 0;
@@ -90,6 +91,7 @@ export class Debts {
     else if (status === "changed" || heard.seq === null) {
       this.query = "may";
       if (heard.log !== list.log_id) this.#heardNumber = undefined;
+      else if (heard.seq === null) this.#heardNumber = { ...heard, isSure: false };
     }
   }
 
@@ -112,16 +114,21 @@ export class Debts {
     this.nullBase = "no";
   }
 
-  beats(mail: KnownMail, known: Place | undefined, since: number, now: number): void {
+  beats(mail: KnownMail, known: Place | undefined, call: OpenCall | undefined, now: number): void {
     if (this.lost !== undefined) return;
     const isOther = known !== undefined && mail.log_id !== known.log;
     if (isOther) this.#isInOtherLog(mail.log_id, now);
-    if (mail.replaces_wanted) this.#owesStart(REPLACES, now);
-    if (isOther || known === undefined || this.#isNumberAsked(since)) return;
-    if (mail.list_seq !== known.seq) {
-      this.query = this.question === undefined ? "yes" : "may";
-      this.#heardNumber = { log: mail.log_id, seq: mail.list_seq, base: known.seq, at: now };
-    }
+    if (mail.replaces_wanted && !this.#isReplacing(call)) this.#owesStart(REPLACES, now);
+    if (isOther || known === undefined || mail.list_seq === known.seq) return;
+    const isAsked = this.#isNumberAsked(call?.since ?? 0);
+    if (isAsked && this.#heardNumber?.isSure) return;
+    const isSure = this.question === undefined && !isAsked;
+    this.query = isSure ? "yes" : "may";
+    this.#heardNumber = { log: mail.log_id, seq: mail.list_seq, base: known.seq, at: now, isSure };
+  }
+
+  #isReplacing(call: OpenCall | undefined): boolean {
+    return this.#owedFor === REPLACES && (call?.signInAt ?? 0) > this.#doubtful;
   }
 
   hearsOtherLog(log: string, known: Place | undefined, now: number): boolean {

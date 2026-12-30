@@ -1,6 +1,6 @@
 import type { ListMoment } from "../../src/native/follows";
 import type { TopicChange } from "../../src/native/session-news";
-import type { Sent } from "./list-order-facts";
+import type { OpenCall, Sent } from "./list-order-facts";
 import { type Disk, ListHost } from "./list-order-host";
 import { ListJudge } from "./list-order-judge";
 import { ListLibrary } from "./list-order-library";
@@ -31,7 +31,7 @@ export class ListOrder {
   #now = 0;
   #isBegun = false;
   #tries: readonly Try[] = [];
-  #call?: { readonly since: number; readonly adds: Set<string> };
+  #call?: OpenCall & { readonly adds: Set<string>; signInAt?: number };
   #beats: readonly Beat[] = [];
 
   get faults(): readonly string[] {
@@ -156,6 +156,7 @@ export class ListOrder {
     const call = this.#library.sends(isAgain);
     if (call === undefined) return false;
     this.#call ??= { since: this.#now, adds: new Set() };
+    if (call.start) this.#call.signInAt ??= this.#now;
     for (const topic of call.add) this.#call.adds.add(topic);
     const wishes = new Set(this.#judge.topics.wishes.waiting.map(({ id }) => id));
     const given = call.whole ? this.#judge.given : new Set<string>();

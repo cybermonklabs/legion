@@ -20,6 +20,13 @@ export interface Sent {
   readonly given: ReadonlySet<string>;
 }
 
+/** The call that is out: when its first try went, and its first try that signs in. */
+export interface OpenCall {
+  readonly since: number;
+  readonly adds: ReadonlySet<string>;
+  readonly signInAt?: number;
+}
+
 /** The topics that the call adds that is out, and whether a sign-in is owed since that takes its place. */
 export interface Adds {
   readonly topics: ReadonlySet<string>;
