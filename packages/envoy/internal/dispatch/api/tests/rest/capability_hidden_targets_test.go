@@ -227,11 +227,7 @@ func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) 
 	check, call := testserver.CapabilityTwins(t, fixture, options)
 	for _, twin := range []*testserver.BrokerTokenRig{check, call} {
 		testserver.SeedMember(t, twin.Database, twin.Deps, apitest.UnlistedPerson, "full", "")
-		apitest.SeedExec(t, twin.Database, "mark session pairs filled",
-			`insert into session_projects_filled default values on conflict do nothing`)
-		apitest.SeedExec(t, twin.Database, "place the hidden session in the private project",
-			`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
-			capabilityPairHiddenSession, apitest.PrivateTestProject)
+		apitest.PlaceSession(t, twin.Database, capabilityPairHiddenSession, apitest.PrivateTestProject, apitest.BrokerTestPerson)
 		apitest.SeedExec(t, twin.Database, "tie the hidden session to the private project owner",
 			`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`,
 			capabilityPairHiddenSession, apitest.BrokerTestPerson)

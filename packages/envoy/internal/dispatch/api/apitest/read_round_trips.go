@@ -66,7 +66,7 @@ func OnRequestPool(stages ...ReadStage) []ReadStage {
 
 var (
 	askCountsStage      = ReadStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
-	AskDetailsStage     = slices.Concat(ReadStage{"openedEventIDsStatement", "asks.Rewordings"}, askCountsStage)
+	AskDetailsStage     = slices.Concat(ReadStage{"events.OpenedEventIDsSQL", "asks.Rewordings"}, askCountsStage)
 	AskThreadStage      = ReadStage{"inboxsql.AskReplyChains", "asks.Edits", "asks.Followers", "asks.Reaches"}
 	AnsweredThreadStage = slices.Concat(AskThreadStage, ReadStage{"asks.Answers"})
 	ReadReplySides      = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}

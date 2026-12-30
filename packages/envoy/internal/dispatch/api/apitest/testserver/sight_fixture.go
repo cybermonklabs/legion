@@ -58,6 +58,7 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 		map[string]any{"project": apitest.SightHidden, "title": "A HIDDEN child", "parent": fixture.Seen.Issue, "force": true})).Key
 	fixture.SeenWaiting = apitest.CreatedIssue(t, "file SEEN's issue blocked by HIDDEN's", rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightSeen, "title": "Waiting on another", "blocked_by": []string{fixture.Hidden.Issue}, "force": true})).Key
+	apitest.PlaceSession(t, rig.Database, apitest.SightHiddenSession, apitest.SightHidden, "")
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'hidden-png', 'HIDDEN.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
@@ -65,9 +66,6 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 	`, apitest.SightHiddenSession).Scan(&fixture.HiddenFile); err != nil {
 		t.Fatalf("store HIDDEN's session's file: %v", err)
 	}
-	apitest.SeedExec(t, rig.Database, "place the session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
-		apitest.SightHiddenSession, apitest.SightHidden)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	if seed != nil {
 		seed(fixture)
 	}

@@ -91,6 +91,7 @@ func (target ArtifactTarget) RefPrefix() string {
 	return target.Project
 }
 
+// AtSlug is the condition that finds the target's document by its slug, on the relation that table names in the statement.
 func (target ArtifactTarget) AtSlug(slug, table string) (where string, args []any) {
 	refKey := target.RefPrefix() + "/" + slug
 	switch {

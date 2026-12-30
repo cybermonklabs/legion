@@ -1704,6 +1704,23 @@ func (s *Server) AppendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 	return s.Deps.Events.Append(ctx, tx, event)
 }
 
+// AppendMarkEvent is AppendEvent for a person's own marks. The event of a mark on an agent is appended as the tables'
+// owner, since the person may not read it back where the agent is hidden from them.
+func (s *Server) AppendMarkEvent(ctx context.Context, tx pgx.Tx, event model.Event) (model.Event, error) {
+	if event.Type != AgentMarkEvent {
+		return s.AppendEvent(ctx, tx, event)
+	}
+	var appended model.Event
+	err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		var err error
+		store.QueueAsOwner(batch, store.OwnerRecordsAgentMarkEvent, func(batch *store.WriteBatch) {
+			err = s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { appended = written })
+		})
+		return err
+	})
+	return appended, err
+}
+
 // appendCausingEvent is appendEvent for an event that causes a write of the node and tuple store
 // made before it existed (graphstore.Uncaused): the event's append and the append of what that
 // write stated under it, in one batch, the second naming the event's id as the id sequence left it
