@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
@@ -146,6 +147,12 @@ cipher_reference(
     name = "broker_reference",
     srcs = _BROKER_SRCS,
     deps = _BROKER_COMMANDS,
+)
+
+build_test(
+    name = "broker_reference_test",
+    size = "small",
+    targets = [":broker_reference"],
 )
 
 cipher_refusals_test(

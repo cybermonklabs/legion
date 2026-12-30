@@ -507,6 +507,39 @@ service_test rule {target}
         rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
 
+    def test_envoy_changes_select_the_broker_reference_checks(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        site = 'docs/site'
+        checks = {f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test'}
+        trees = {'with': {site: '100644'}, 'without': {}}
+        for package in ('packages/envoy', 'packages/envoy/internal/cipher/config', 'packages/envoy/cmd/cipherd',
+                        'packages/envoy/cmd/cipher-refgen', 'packages/envoy/natsholdwire', 'packages/envoy/internal/oidc'):
+            with self.subTest(package=package):
+                self.assertEqual(checks, related({package}, trees['with'], set()))
+                self.assertEqual(set(), related({package}, trees['without'], set()))
+        for package in ('packages/envoy-client', 'packages/daemon/internal/config', ''):
+            with self.subTest(package=package):
+                self.assertEqual(set(), related({package}, trees['with'], set()))
+
+        holdwire = 'packages/envoy/natsholdwire'
+        for package in (site, holdwire):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(holdwire + '/read.go')
+        head = self.commit()
+        rows = f'source file //{holdwire}:BUILD.bazel\ngo_test rule //{holdwire}:unit\nsource file //{site}:BUILD.bazel\n'
+        rows += ''.join(f'sh_test rule {label}\n' for label in sorted(checks) + [f'//{site}:typecheck'])
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual(sorted(checks | {f'//{holdwire}:unit', '//packages/envoy:go_vet_darwin',
+                                          '//packages/envoy:go_vet_linux'}), result.stdout.splitlines())
+        self.assertNotIn(f'Changed package: //{site}', result.stderr)
+        self.assertEqual('', self.select(head, f'source file //{holdwire}:BUILD.bazel\n', mode=('larger',)).stdout)
+        target = f'//{site}:broker_reference_test'
+        self.results(f'source file //{site}:BUILD.bazel\nsh_test rule {target}\n', path='present')
+        rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
+        self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
         self.write('packages/envoy/infra/sub/other')

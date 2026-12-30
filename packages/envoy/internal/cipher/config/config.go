@@ -56,8 +56,47 @@ import (
 
 type Config struct {
 	PolicyConfiguration policy.Configuration
-	BoxRequesterRoles   map[identity.Account]string
-	PodRequesterRoles   map[[2]string]string
+	// BROKER_REQUESTER_PLACEMENTS: where a request must come from to receive a secret whose source
+	// carries the requester-role tag (policy.TagRequesterRole), which only a group-owned agent-tier
+	// google-service-account source may carry and which each profile served from that source
+	// inherits. Whitespace-separated entries of two forms, <role>=box=<Google service account> and
+	// <role>=pod=<issuer URL>=<service-account subject>, such as
+	// engineering=box=example-box@example-project.iam.gserviceaccount.com and
+	// research=pod=https://cluster.example.com/oidc=system:serviceaccount:research:agent-session.
+	// A role is the label the tag holds: lowercase letters, digits and hyphens, at most 64, and no
+	// hyphen first or last (policy.ValidRequesterRole). Several entries may name one role.
+	//
+	// Besides the secret's other rules, the policy refuses a request for such a secret
+	// requester-not-listed unless the request acts for a person and comes from a placement this
+	// setting maps to the tag's role (policy.Set.RequesterRestriction). The broker reads the
+	// placement again when it decides, approves and releases a request for such a secret, when it
+	// reuses a grant of one, and at each airlock connection of such a grant, which ends the grant
+	// once the session's placement no longer maps to that role; an airlock connection refused
+	// before that check, for a stale roster or a pod that acts for nobody, leaves the grant live.
+	//
+	// A box entry maps a person's live session enrollment whose unexpired, unrevoked launcher
+	// credential is that person's sign-in (google.PersonSubject) with an unrevoked sign-in record
+	// whose machine account is that Google service account. A pod entry maps a person's live pod
+	// enrollment, made under the login service podperson.LoginService, whose issuer URL and subject
+	// are the entry's, with an unrevoked launcher credential of the same issuer, subject, person and
+	// pod UID, while the roster group of the pod's namespace lists the person in a read two hours
+	// old or newer. Only a person's pod of BROKER_PERSON_ROSTER_GROUPS qualifies, so a pod entry
+	// matches only the URL of the issuer BROKER_PERSON_POD_ISSUER names and a subject
+	// system:serviceaccount:<roster namespace>:agent-session (podperson.Persons.NotRostered); an
+	// entry for another issuer or subject maps no pod (requests.Machine.placementRole).
+	//
+	// Unset or blank, the setting maps no placement, so the policy refuses every request for such
+	// a secret. The broker checks each entry's form at start and looks nothing up. It refuses to
+	// start on an entry of neither form or whose role is no such label; on a box account that is
+	// not a user-managed service account, <account id>@<project id>.iam.gserviceaccount.com, in
+	// lowercase, or that is a project's default service account or a Google-managed service agent;
+	// on a pod issuer that is not an absolute http(s) URL, or that holds a user name, a password,
+	// an "@" after its host, a query or a fragment; on a subject that is not
+	// system:serviceaccount:<namespace>:<name> or that is a namespace's default account, or on a
+	// pod entry where the build holds no identity provider that reads a service account; and on one
+	// box account, or one pod issuer and subject pair, in two entries, even of one role.
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
