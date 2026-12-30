@@ -1468,6 +1468,10 @@ function terminalMarker(answer: WriteAnswer): boolean {
   );
 }
 
+function checkStatesUnsettled(answer: WriteAnswer): boolean {
+  return answer.response.status === 503 && answer.code === CHECK_STATES_UNSETTLED;
+}
+
 function replyRefusalEnds(answer: WriteAnswer, url: string): boolean {
   if (answer.proxy !== undefined) return false;
   const { status } = answer.response;
@@ -1521,12 +1525,7 @@ function answerEvent(
   if (status === 409 && answer.code === IDEMPOTENCY_KEY_IN_FLIGHT) {
     return answer.echoed ? "in-flight" : "unjudged";
   }
-  if (
-    status === 503 &&
-    answer.code === CHECK_STATES_UNSETTLED &&
-    answer.echoed &&
-    answer.replayed
-  ) {
+  if (checkStatesUnsettled(answer) && answer.echoed && answer.replayed) {
     return "unjudged";
   }
   if (!answer.response.headers.has(TEXT_REFUSAL_HEADER) && retriesUnderKey(status, answer.code)) {
@@ -5147,6 +5146,7 @@ export class DispatchClient {
     const neutral =
       response.status < 400 ||
       terminalMarker(answer) ||
+      checkStatesUnsettled(answer) ||
       tokenNotCheckedAnswer(response.status, answer.code) ||
       (response.status === 409 && safe === IDEMPOTENCY_KEY_IN_FLIGHT) ||
       (response.status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE);

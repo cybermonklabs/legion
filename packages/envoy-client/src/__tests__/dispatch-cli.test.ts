@@ -1249,6 +1249,9 @@ describe("the dispatch CLI", () => {
     }
     expect(ended?.code, ended?.stdout).toBe(1);
     expect(ended?.stdout).toContain(`${CHECK_STATES_UNSETTLED}: `);
+    expect(ended?.stdout).toContain("read the write back before you send it again");
+    expect(ended?.stdout).not.toContain("nothing was recorded");
+    expect(ended?.stdout).not.toContain("write the handoff again");
     expect({ attempts: keys.length, keys: new Set(keys).size }).toEqual({ attempts: 3, keys: 1 });
     expect(handoffs).toEqual([]);
 
