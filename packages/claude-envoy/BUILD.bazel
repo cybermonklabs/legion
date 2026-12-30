@@ -18,11 +18,14 @@ _PACKAGE_FILES = glob(
 # LICENSE*, LICENCE*, COPYING* and NOTICE* file there into THIRD_PARTY_NOTICES
 # (scripts/third-party-notices.ts), so every target that builds the package reads them. Prepack
 # (scripts/pack-skills.sh) lists LICENSE* and LICENCE*, and `bun pm pack` ships the LICENSE and
-# LICENCE files whatever package.json's `files` names.
+# LICENCE files whatever package.json's `files` names. _CODE takes this list, so it leaves out the
+# `*.test.ts` files of a root directory such as licensing/, as _CODE's glob does: each of them
+# reaches only the one Bun test target whose `srcs` hold it.
 _LICENSES = [
     path
     for path in _PACKAGE_FILES
-    if path.split("/")[0].lower().startswith(("licen", "copying", "notice"))
+    if (path.split("/")[0].lower().startswith(("licen", "copying", "notice")) and
+        not path.endswith(".test.ts"))
 ]
 
 # The READMEs at the package root, in any case: prepack (scripts/pack-skills.sh) lists README*,
