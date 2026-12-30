@@ -233,6 +233,7 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 	issues := board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", nil))
 	const block = `PATCH DEMO-1 {"needs_add":["DEMO-2"]}`
 	for name, tc := range map[string]struct {
+		words   string
 		titles  string
 		scores  map[string]float64
 		choices map[string]string
@@ -250,6 +251,7 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.95, "op:priority": 0.6},
 		},
 		"the status of a new issue": {
+			words:  "DEMO-1, DEMO-2 and DEMO-3, and file a new one that is in progress",
 			titles: `{"issues":[{"title":"Search is slow"}]}`, scores: map[string]float64{"op:create": 1, "op:status": 1},
 			want: "Left out: a new issue cannot get its status in the plan that makes it",
 		},
@@ -262,7 +264,11 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 			t.Parallel()
 			var notes, left []string
 			source := scripted{issues: issues, titles: tc.titles, scores: tc.scores, choices: tc.choices, notes: &notes}
-			planned(t, source, Request{Words: "DEMO-1, DEMO-2 and DEMO-3", Project: "DEMO"})
+			words := tc.words
+			if words == "" {
+				words = "DEMO-1, DEMO-2 and DEMO-3"
+			}
+			planned(t, source, Request{Words: words, Project: "DEMO"})
 			for _, note := range notes {
 				if strings.HasPrefix(note, "Left out: ") {
 					left = append(left, note)

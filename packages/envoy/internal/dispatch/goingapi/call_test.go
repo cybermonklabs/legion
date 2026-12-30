@@ -159,6 +159,15 @@ func TestAWriteWaitsForThePersonUnlessItsRouteSaysOtherwise(t *testing.T) {
 			t.Errorf("a catalogue took %s declared to run in Auto-review: %v", own, err)
 		}
 	}
+	unkept := write
+	unkept.Auto = true
+	if _, err := New([]Operation{unkept}, nil, nil); err == nil || !strings.Contains(err.Error(), "checks again inside the write") {
+		t.Errorf("a catalogue took a write declared to run in Auto-review that keeps no issue change: %v", err)
+	}
+	unkept.Kept = KeptFields
+	if _, err := New([]Operation{unkept}, nil, nil); err != nil {
+		t.Errorf("a catalogue refused a kept issue change declared to run in Auto-review: %v", err)
+	}
 	operation := write
 	operation.Own = "gossip"
 	if _, err := New([]Operation{operation}, nil, nil); err == nil {
@@ -182,5 +191,21 @@ func TestAKeptIssueChangeNamesNoUndoOrSinceReadOfItsOwn(t *testing.T) {
 		if _, err := New([]Operation{operation}, nil, nil); err == nil {
 			t.Errorf("a catalogue took a kept issue change with %s", name)
 		}
+	}
+}
+
+func TestAWriteTakesIfMatchOnlyFromTheReadItsSinceNames(t *testing.T) {
+	t.Parallel()
+	read := Operation{Name: "GET /api/v2/comments/{id}/body", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}/body"}
+	write := Operation{
+		Name: "PUT /api/v2/comments/{id}/body", Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/body",
+		Since: Since{Read: "GET /api/v2/comments/{id}/body", Members: []string{"body"}, Match: true},
+	}
+	if _, err := New([]Operation{read, write}, nil, nil); err != nil {
+		t.Fatalf("a catalogue refused a write that takes the ETag of its Since read: %v", err)
+	}
+	write.Since = Since{Match: true}
+	if _, err := New([]Operation{read, write}, nil, nil); err == nil {
+		t.Error("a catalogue took a write that takes If-Match and names no read to take the ETag from")
 	}
 }

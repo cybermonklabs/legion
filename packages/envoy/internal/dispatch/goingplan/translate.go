@@ -11,23 +11,26 @@ import (
 // Lookups is a read-only view bound to the authenticated person by the caller.
 // Read resolves references with that person's visibility and returns the canonical issue or
 // project record. Catalogue is the server's catalogue of the operations a dispatch call may name,
-// and Get reads one path of it as the person, through the server's own router.
+// and Get reads one path of it as the person, through the server's own router, and answers the
+// status, the body and the ETag.
 type Lookups struct {
 	Person    Holder
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
 	Catalogue *goingapi.Catalogue
-	Get       func(ctx context.Context, target string) (int, json.RawMessage, error)
+	Get       func(ctx context.Context, target string) (int, json.RawMessage, string, error)
 	Sights    Sights
 }
 
 // Call describes a request; Translate never sends it. A nil Body means no body. Keyed says the
 // route keeps its answer under an Idempotency-Key, so the request may be sent again under the key
-// it was first sent with.
+// it was first sent with. IfMatch is the ETag the request sends as If-Match, where its route takes
+// one.
 type Call struct {
-	Method string
-	Path   string
-	Body   json.RawMessage
-	Keyed  bool
+	Method  string
+	Path    string
+	Body    json.RawMessage
+	Keyed   bool
+	IfMatch string
 }
 
 // Translate prepares a row's call. The runner must substitute the keys of successfully created,

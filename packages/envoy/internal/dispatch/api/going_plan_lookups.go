@@ -48,12 +48,12 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	return b, nil
 }
 
-func (b *planBackend) get(ctx context.Context, target string) (int, json.RawMessage, error) {
+func (b *planBackend) get(ctx context.Context, target string) (int, json.RawMessage, string, error) {
 	answer := b.server.serveAgentRead(ctx, resolvedCaller{actor: b.person, human: b.person.Credential == personCredential}, target)
 	if answer.Cut {
-		return 0, nil, fmt.Errorf("the read of a change's target ran past %d bytes", agentwire.CallBodyLimit)
+		return 0, nil, "", fmt.Errorf("the read of a change's target ran past %d bytes", agentwire.CallBodyLimit)
 	}
-	return answer.Status, answer.Body, nil
+	return answer.Status, answer.Body, answer.ETag, nil
 }
 
 func goingVisibilityActor(actor model.Actor) model.Actor {

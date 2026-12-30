@@ -387,12 +387,6 @@ func TestAutoReviewWaitsForAChangeASessionWouldHear(t *testing.T) {
 			listener.watch(issue, "s-watcher")
 			return autoReviewRename(t, issue, "Renamed while watched")
 		}, reviewAgentSession, true},
-		{"a follow of an ask, which the following session hears", func(t *testing.T, w commandWitness, _ *autoReviewListener, issue string) agentwire.PlanChange {
-			res := dispatchRequest(t, w.alice, http.MethodPost, "/api/v2/issues/"+issue+"/asks",
-				map[string]any{"question": "Which rope?", "options": []map[string]string{{"label": "Nylon"}, {"label": "Hemp"}}}, "")
-			requireCommandStatus(t, "open an ask", res, http.StatusCreated)
-			return commandCall(t, http.MethodPut, "/api/v2/asks/"+decodeBody[struct{ ID string }](t, res).ID+"/followers/s-rope", nil)
-		}, reviewAgentSession, false},
 		{"a rename of an issue nobody listens to", func(t *testing.T, _ commandWitness, _ *autoReviewListener, issue string) agentwire.PlanChange {
 			return autoReviewRename(t, issue, "Renamed unheard")
 		}, reviewAsked, true},
@@ -763,27 +757,12 @@ func TestAutoReviewWaitsForACreateWithTextAndEveryRowThatNamesNoOpenRoute(t *tes
 // TestAutoReviewRunsOnlyAChangeWhoseRouteSaysItMay: a row goes on to the judgment only where the
 // route it calls says that Auto-review may run it (goingapi.Declared.Auto), whatever the row's
 // class. The same field change waits once its route says nothing, and on a server that mounted no
-// catalogue; a claim and its release call two routes and are each held to their own. The routes
-// that say so are those of a field change, a follow and its end, a claim and its release, and a
-// plain create, and no other.
+// catalogue; a claim and its release call two routes and are each held to their own. A follow of
+// an ask, whose route keeps no issue change the bar checks again inside the write, says nothing and
+// waits.
 func TestAutoReviewRunsOnlyAChangeWhoseRouteSaysItMay(t *testing.T) {
 	t.Parallel()
 	routes := servedV2Routes()
-	var declared []string
-	for _, route := range routes {
-		if route.Going.Auto {
-			declared = append(declared, route.Method+" "+route.Pattern)
-		}
-		for _, arm := range route.Going.Arms {
-			if arm.Auto {
-				declared = append(declared, route.Method+" "+route.Pattern+" "+arm.Value)
-			}
-		}
-	}
-	slices.Sort(declared)
-	if want := slices.Sorted(slices.Values(goingUnattended)); !slices.Equal(declared, want) {
-		t.Fatalf("the routes that say Auto-review may run them are %v, want %v", declared, want)
-	}
 	saying := func(silent string) *server {
 		table := slices.Clone(routes)
 		for index, route := range table {
@@ -805,8 +784,7 @@ func TestAutoReviewRunsOnlyAChangeWhoseRouteSaysItMay(t *testing.T) {
 	}{
 		{"a field change on a route that says so", "", field, ""},
 		{"a field change on a route that says nothing", "PATCH /api/v2/issues/{key}", field, reviewAlwaysWaits},
-		{"a follow on a route that says so", "", follow, ""},
-		{"a follow on a route that says nothing", "PUT /api/v2/asks/{id}/followers/{session_id}", follow, reviewAlwaysWaits},
+		{"a follow, whose route says nothing", "", follow, reviewAlwaysWaits},
 		{"a release on a route that says so", "", release, ""},
 		{"a release on a route that says nothing", "DELETE /api/v2/issues/{key}/claim", release, reviewAlwaysWaits},
 		{"a claim beside a release route that says nothing", "DELETE /api/v2/issues/{key}/claim", claim, ""},

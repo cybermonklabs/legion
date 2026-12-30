@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -152,5 +153,104 @@ func TestADispatchCallRowIsUndoneByTheCallItsRouteDeclares(t *testing.T) {
 	if err := c.w.db.Pool.QueryRow(t.Context(), `select deleted_at is not null from comments where id = $1::uuid`,
 		landings[0].Effect.Item).Scan(&deleted); err != nil || !deleted {
 		t.Fatalf("the Undo left the comment the run made in place (deleted %t, %v)", deleted, err)
+	}
+}
+
+func startCommentEdit(t *testing.T) (commandCallRun, string) {
+	t.Helper()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
+	posted := dispatchRequest(t, w.alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Old words."}, "")
+	requireCommandStatus(t, "post the comment the run edits", posted, http.StatusCreated)
+	comment := decodeBody[struct{ ID string }](t, posted).ID
+	change := agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: commandJSON(t, map[string]any{
+		"method": http.MethodPut, "path": "/api/v2/comments/" + comment + "/body", "body": map[string]any{"body": "New words."},
+	})}
+	path, client := w.propose(t, "Edit the comment", change)
+	plan := w.readPlan(t, path)
+	if row := plan.Rows[0]; row.Class != "call" || !row.Undoable || !strings.Contains(row.Says, "New words.") {
+		t.Fatalf("the comment edit row shows class %q, undoable %t, says %q; want its route's declaration", row.Class, row.Undoable, row.Says)
+	}
+	requireCommandStatus(t, "approve the comment edit", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	id := strings.TrimPrefix(path, commandBarRuns+"/")
+	run, step := claimCommandRows(t, client, id, []int{0})
+	return commandCallRun{w: w, issue: issue, id: id, path: path, client: client, run: run, step: step}, comment
+}
+
+func (c commandCallRun) commentBody(t *testing.T, comment string) string {
+	t.Helper()
+	res := dispatchRequest(t, c.w.alice, http.MethodGet, "/api/v2/comments/"+comment+"/body", nil, "")
+	requireCommandStatus(t, "read the comment body", res, http.StatusOK)
+	return decodeBody[struct{ Body string }](t, res).Body
+}
+
+func (c commandCallRun) editBeforeTheWrite(t *testing.T, comment, words string) *atomic.Int32 {
+	t.Helper()
+	canonical, edits, edited := c.w.server.goingWrites, new(atomic.Int32), http.NewServeMux()
+	edited.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		if edits.Add(1) == 1 {
+			requireCommandStatus(t, "Alice edits the comment after the bar checked it", dispatchRequest(t, c.w.alice, http.MethodPatch,
+				"/api/v2/comments/"+comment, map[string]any{"body": words}, ""), http.StatusOK)
+		}
+		canonical.ServeHTTP(rw, r)
+	})
+	c.w.server.goingWrites = edited
+	return edits
+}
+
+func (c commandCallRun) undo(t *testing.T) goingplan.UndoLine {
+	t.Helper()
+	if err := c.client.End(t.Context(), agentwire.EndRequest{Run: c.run.ID, LeaseToken: c.run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	res := reverseCommand(c.w.alice, c.path)
+	requireCommandStatus(t, "Undo the run", res, http.StatusOK)
+	outcome := decodeBody[goingplan.Undo](t, res)
+	if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) != 1 {
+		t.Fatalf("the Undo answered %s, want one line with one field", res.Body)
+	}
+	return outcome.Lines[0]
+}
+
+func TestACommentEditRowWritesOverTheBodyItCheckedAndItsUndoPutsTheBodyBack(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	if answer := c.carryOut(t, c.step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
+	}
+	if body := c.commentBody(t, comment); body != "New words." {
+		t.Fatalf("the comment holds %q after the approved edit, want the row's words", body)
+	}
+	if line := c.undo(t); !line.Fields[0].OK {
+		t.Fatalf("the Undo kept the edit: %+v", line)
+	}
+	if body := c.commentBody(t, comment); body != "Old words." {
+		t.Fatalf("the comment holds %q after the Undo, want its words from before the run", body)
+	}
+}
+
+func TestAnEditMadeBetweenTheCheckAndTheWriteIsNotWrittenOver(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	edits := c.editBeforeTheWrite(t, comment, "Alice's later words.")
+	c.carryOut(t, c.step)
+	if body := c.commentBody(t, comment); edits.Load() != 1 || body != "Alice's later words." {
+		t.Fatalf("after %d edits the comment holds %q, want the words written after the check kept", edits.Load(), body)
+	}
+	plan := c.w.readPlan(t, c.path)
+	if row := plan.Rows[0]; row.State != "failed" || row.Reason != goingRowMovedWords {
+		t.Fatalf("the row reads %s (%q), want it failed because the comment changed after the approval", row.State, row.Reason)
+	}
+
+	undone, comment := startCommentEdit(t)
+	if answer := undone.carryOut(t, undone.step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
+	}
+	edits = undone.editBeforeTheWrite(t, comment, "Bob's words, which Alice copied in.")
+	if line := undone.undo(t); line.Fields[0].OK || line.Fields[0].Message != keptGoingField("", nil).Message {
+		t.Fatalf("an Undo whose comment changed after its check answered %+v, want the field kept", line)
+	}
+	if body := undone.commentBody(t, comment); edits.Load() != 1 || body != "Bob's words, which Alice copied in." {
+		t.Fatalf("after %d edits the Undo left the comment holding %q, want the later words kept", edits.Load(), body)
 	}
 }

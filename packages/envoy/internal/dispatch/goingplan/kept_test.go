@@ -28,9 +28,9 @@ func keptLookups(t *testing.T, reads *[]string) Lookups {
 	}
 	return Lookups{
 		Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &catalogue,
-		Get: func(_ context.Context, target string) (int, json.RawMessage, error) {
+		Get: func(_ context.Context, target string) (int, json.RawMessage, string, error) {
 			*reads = append(*reads, "router "+target)
-			return http.StatusOK, json.RawMessage(`{}`), nil
+			return http.StatusOK, json.RawMessage(`{}`), "", nil
 		},
 		Read: func(_ context.Context, kind, ref string) (json.RawMessage, error) {
 			*reads = append(*reads, kind+" "+ref)

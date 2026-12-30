@@ -227,11 +227,6 @@ func TestTheGoingCatalogueChecksABodyAgainstTheSchemaItsRouteNames(t *testing.T)
 
 const goingAddedRoute = "POST /api/v2/issues/{key}/notes"
 
-var goingUnattended = []string{
-	"DELETE /api/v2/asks/{id}/followers/{session_id}", "DELETE /api/v2/issues/{key}/claim", "PATCH /api/v2/issues/{key}",
-	"POST /api/v2/issues", "PUT /api/v2/asks/{id}/followers/{session_id}", "PUT /api/v2/issues/{key}/claim",
-}
-
 func goingRouteNamed(t *testing.T, routes []apiRoute, name string) apiRoute {
 	t.Helper()
 	at := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == name })
@@ -291,9 +286,9 @@ func goingWriteFaults(routes []apiRoute, catalogue goingapi.Catalogue) (faults [
 			}
 			walked++
 			auto, undo := goingDeclaredFor(route, operation)
-			if operation.Waits() == "" && (!auto || !slices.Contains(goingUnattended, operation.Name)) {
-				faults = append(faults, fmt.Sprintf("%s may run in Auto-review on the bar's own judgment (declared %t), "+
-					"and it is not on the list of operations a person has agreed may run so", operation.Name, auto))
+			if operation.Waits() == "" && !auto {
+				faults = append(faults, fmt.Sprintf("%s may run in Auto-review on the bar's own judgment, and its route does not say so",
+					operation.Name))
 			}
 			if operation.Undo.Made() != undo.Made() || undo.Made() &&
 				(operation.Undo.Method != undo.Method || operation.Undo.Pattern != goingAPIServed(undo.Pattern)) {
@@ -330,8 +325,8 @@ func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T)
 		t.Errorf("%s, which declares nothing, offers an Undo", goingAddedRoute)
 	}
 
-	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, error) {
-		return http.StatusOK, json.RawMessage(`{}`), nil
+	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+		return http.StatusOK, json.RawMessage(`{}`), "", nil
 	}}
 	for path, undoes := range map[string]bool{"/api/v2/issues/FERRY-1/notes": false, "/api/v2/issues/FERRY-1/comments": true} {
 		arguments, _ := json.Marshal(map[string]any{"method": http.MethodPost, "path": path, "body": map[string]any{"body": "Late."}})
@@ -345,15 +340,18 @@ func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T)
 		}
 	}
 
-	planted := goingWithAddedRoute(t, served, goingapi.Declared{Auto: true}, callerSignedIn)
-	withAuto, err := buildGoingAPI(planted)
-	if err != nil {
-		t.Fatalf("%s with an added route that says it may run in Auto-review: %v", goingCatalogueFor, err)
+	if _, err := buildGoingAPI(goingWithAddedRoute(t, served, goingapi.Declared{Auto: true}, callerSignedIn)); err == nil ||
+		!strings.Contains(err.Error(), "checks again inside the write") {
+		t.Errorf("%s took an added route that says it may run in Auto-review and keeps no issue change: %v", goingCatalogueFor, err)
 	}
-	if faults, _ := goingWriteFaults(planted, withAuto); !slices.ContainsFunc(faults, func(fault string) bool {
+	withAuto, err := buildGoingAPI(goingWithAddedRoute(t, served, goingapi.Declared{Auto: true, Kept: goingapi.KeptFields}, callerSignedIn))
+	if err != nil {
+		t.Fatalf("%s with an added kept route that says it may run in Auto-review: %v", goingCatalogueFor, err)
+	}
+	if faults, _ := goingWriteFaults(routes, withAuto); !slices.ContainsFunc(faults, func(fault string) bool {
 		return strings.HasPrefix(fault, goingAddedRoute+" may run in Auto-review")
 	}) {
-		t.Errorf("the control: a route that says it may run in Auto-review and is on no list passed the walk (%q)", faults)
+		t.Errorf("the control: an operation that may run in Auto-review while its route says nothing passed the walk (%q)", faults)
 	}
 	undone := goingWithAddedRoute(t, served, goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"}}, callerSignedIn)
 	withUndo, err := buildGoingAPI(undone)

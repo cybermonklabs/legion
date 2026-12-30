@@ -535,6 +535,7 @@ api.createGoingRequestInput context.block none
 api.createGoingRequestInput context.issue issue
 api.createGoingRequestInput context.path none
 api.createGoingRequestInput context.project none
+api.createGoingRequestInput context.session none
 api.createGoingRequestInput project none
 api.createGoingRequestInput words none
 api.createHandoffInput actor.act.agent none
@@ -974,6 +975,7 @@ api.goingRunInput context.block none
 api.goingRunInput context.issue issue
 api.goingRunInput context.path none
 api.goingRunInput context.project none
+api.goingRunInput context.session none
 api.goingRunInput continues none
 api.goingRunInput kind none
 api.goingRunInput level none

@@ -14,7 +14,7 @@ import (
 // goes, the member or path parameter it fills, the value, the type the route's schema gives it, the
 // values that schema allows where it lists them, and whether the person may change it at review.
 type Value struct {
-	In       string          `json:"in" enum:"path,body"`
+	In       string          `json:"in" enum:"path,body,query"`
 	Name     string          `json:"name"`
 	Value    json.RawMessage `json:"value"`
 	Type     string          `json:"type,omitempty" enum:"string,integer,number,boolean,array"`
@@ -38,10 +38,12 @@ func (o Operation) Says() string {
 }
 
 // Values are the values the call gives the operation: its path parameters, which the person
-// never changes at review, then its body members by name. A body member is editable where the
-// route's schema gives it a type a value of the row can take, a string, a number, a boolean or a
-// list of them, and it fills neither the member that picks the operation nor an earlier row's
-// result.
+// never changes at review, then its body members by name, then each query key the call sends, its
+// own value or the route's default, in the order the route declares them. A body member is editable
+// where the route's schema gives it a type a value of the row can take, a string, a number, a
+// boolean or a list of them, and it fills neither the member that picks the operation nor an
+// earlier row's result; a query value where its schema gives it a type and no body member has its
+// name.
 func (c Catalogue) Values(operation Operation, call Call, path map[string]string) []Value {
 	var values []Value
 	for _, name := range slices.Sorted(maps.Keys(path)) {
@@ -63,7 +65,43 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 		value.Editable = value.Type != "" && !picks && !refers(call.Body[name])
 		values = append(values, value)
 	}
+	for _, parameter := range operation.Query {
+		sent, given := call.Query[parameter.Name]
+		if !given {
+			sent, given = operation.QueryDefaults[parameter.Name]
+		}
+		if !given {
+			continue
+		}
+		value := Value{In: "query", Name: parameter.Name}
+		var member map[string]any
+		if json.Unmarshal(parameter.Schema, &member) == nil {
+			value.Type, value.Allowed = c.valueType(member)
+		}
+		value.Value = queryValue(sent, value.Type)
+		_, named := call.Body[parameter.Name]
+		value.Editable = value.Type != "" && value.Type != "array" && !named
+		values = append(values, value)
+	}
 	return values
+}
+
+func queryValue(sent, kind string) json.RawMessage {
+	var parsed any
+	if kind != "string" && json.Unmarshal([]byte(sent), &parsed) == nil {
+		switch parsed.(type) {
+		case float64:
+			if kind == "integer" || kind == "number" {
+				return json.RawMessage(sent)
+			}
+		case bool:
+			if kind == "boolean" {
+				return json.RawMessage(sent)
+			}
+		}
+	}
+	raw, _ := json.Marshal(sent)
+	return raw
 }
 
 func (c Catalogue) valueType(schema map[string]any) (string, []any) {

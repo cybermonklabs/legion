@@ -87,10 +87,14 @@ func (u Undo) Made() bool { return u.Method != "" }
 
 // Since is how the bar sees that the record a row names moved between the row being shown and the
 // person approving it. Read is the method and pattern of the read whose answer the row holds, and
-// Members are the members of that answer which must still hold what the row showed.
+// Members are the members of that answer which must still hold what the row showed. Match says
+// the route takes If-Match: the ETag that read answered, and refuses 409 PRECONDITION_FAILED once
+// the record moved past it; the bar sends the ETag of the read it checked, so a change made between
+// its check and the write, or between the check and the write of its Undo, is not written over.
 type Since struct {
 	Read    string
 	Members []string
+	Match   bool
 }
 
 // Kept says whether the declaration states such a read at all.
@@ -183,8 +187,13 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		case operation.Own != "" && operation.Auto:
 			return Catalogue{}, fmt.Errorf("%s says it may run in Auto-review, and it is %s, which waits for the person",
 				operation.Name, ownWords[operation.Own])
+		case operation.Auto && operation.Writes() && operation.Kept == "":
+			return Catalogue{}, fmt.Errorf("%s says it may run in Auto-review, and its route keeps no issue change "+
+				"that the bar checks again inside the write, so no agent session told of it could stop it", operation.Name)
 		case operation.Kept != "" && !slices.Contains([]Kept{KeptFields, KeptClaim, KeptMade}, operation.Kept):
 			return Catalogue{}, fmt.Errorf("%s names %q, which is no kept issue change", operation.Name, operation.Kept)
+		case operation.Since.Match && !operation.Since.Kept():
+			return Catalogue{}, fmt.Errorf("%s takes If-Match and names no Since read whose ETag it takes", operation.Name)
 		case operation.Kept != "" && (operation.Undo.Made() || operation.Since.Kept()):
 			return Catalogue{}, fmt.Errorf("%s keeps its own issue change and also names an Undo or a Since read", operation.Name)
 		case operation.Undo.Answer != "" && (len(operation.Undo.Body) != 0 || len(operation.Undo.Earlier) != 0):
