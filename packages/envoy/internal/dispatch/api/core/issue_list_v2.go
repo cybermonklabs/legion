@@ -90,7 +90,7 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	if project := r.PathValue("key"); project != "" && !ViewerReads(viewer, project) {
+	if project := r.PathValue("key"); project != "" && !viewer.Reads(project) {
 		return ctx, model.Viewer{}, ErrProjectNotFound()
 	}
 	return ctx, viewer, nil
@@ -1480,7 +1480,7 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	keys = slices.DeleteFunc(keys, func(key string) bool { return !ViewerReads(viewer, LegionProjectOf(key)) })
+	keys = slices.DeleteFunc(keys, func(key string) bool { return !viewer.Reads(LegionProjectOf(key)) })
 	if read.keys != nil {
 		keys = intersectKeySlices(read.keys, keys)
 	}

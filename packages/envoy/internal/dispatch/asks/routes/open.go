@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,9 +17,6 @@ import (
 )
 
 const MaxOptions = 8
-
-// Urgencies are the urgencies of an ask.
-var Urgencies = []string{"low", "med", "high", "blocking"}
 
 // Owner is the issue or the document that a route opens an ask on, or lists the asks of.
 type Owner struct {
@@ -38,7 +34,7 @@ type CreateAskInput struct {
 	Kind     string             `json:"kind"`
 	Options  []model.AskOption  `json:"options"`
 	Multiple *bool              `json:"multiple"`
-	Urgency  string             `json:"urgency"`
+	Urgency  string             `json:"urgency" closedset:"urgency"`
 	Anchor   *model.AnchorInput `json:"anchor"`
 	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
 	Actor    *model.Actor       `json:"actor"`
@@ -85,22 +81,15 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		return refused(err)
 	}
 	h.Kit.ChargeWriter(r, session, input.Actor)
-	ask, err := newAsk(input, true)
+	ask, err := NewAskOf(input, true)
 	if err != nil {
 		return refused(err)
 	}
 	ask.Owner, ask.Quote = owner.Owner, input.Anchor
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
-	ask.Multiple = input.Multiple != nil && *input.Multiple
-	if ask.Urgency, err = askUrgency(input.Urgency); err != nil {
-		return refused(err)
-	}
 	if input.AskedOf != nil {
 		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
-			if access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key")) {
-				return "", nil
-			}
 			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
 		})
 		if err != nil {
@@ -122,26 +111,20 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	return opened, offered(opened.Ask, committed), true
 }
 
-// RefuseNewAsk refuses the form of a new ask. questionSent is false for a check of a request that is still
-// to say its question: what depends on the words of the question is not judged then.
-func RefuseNewAsk(input CreateAskInput, questionSent bool) error {
-	if _, err := newAsk(input, questionSent); err != nil {
-		return err
+// NewAskOf is the ask that a request opens, or why its form is refused. questionSent is false for a
+// check of a request that is still to say its question: an empty one is not refused then.
+func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
+	ask := asking.NewAsk{
+		Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Multiple: input.Multiple != nil && *input.Multiple,
 	}
-	_, err := askUrgency(input.Urgency)
-	return err
-}
-
-func newAsk(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
-	ask := asking.NewAsk{Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options)}
 	var err error
 	if ask.Kind, err = askKind(input.Kind); err != nil {
 		return asking.NewAsk{}, err
 	}
+	if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
+		return asking.NewAsk{}, err
+	}
 	if questionSent {
-		if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
-			return asking.NewAsk{}, err
-		}
 		if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
 			return asking.NewAsk{}, err
 		}
@@ -149,10 +132,11 @@ func newAsk(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
 	if err := refuseOptions(ask.Options); err != nil {
 		return asking.NewAsk{}, err
 	}
-	if questionSent {
-		if err := asking.RefuseLongWording(ask.Question, ask.Options); err != nil {
-			return asking.NewAsk{}, err
-		}
+	if err := asking.RefuseLongWording(ask.Question, ask.Options); err != nil {
+		return asking.NewAsk{}, err
+	}
+	if ask.Urgency, err = askUrgency(input.Urgency); err != nil {
+		return asking.NewAsk{}, err
 	}
 	return ask, nil
 }
@@ -190,7 +174,7 @@ func askUrgency(value string) (string, error) {
 	switch urgency := strings.TrimSpace(value); {
 	case urgency == "":
 		return "med", nil
-	case slices.Contains(Urgencies, urgency):
+	case slices.Contains(pmdoc.AskUrgencyChoices, urgency):
 		return urgency, nil
 	}
 	return "", apicode.Refuse(apicode.InvalidAsk, "ask urgency must be low, med, high, or blocking")

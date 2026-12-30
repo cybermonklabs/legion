@@ -61,8 +61,6 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	return true
 }
 
-func ViewerReads(viewer model.Viewer, project string) bool { return viewer.Reads(project) }
-
 func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {

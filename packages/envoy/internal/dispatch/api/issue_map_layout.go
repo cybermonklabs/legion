@@ -55,7 +55,7 @@ type issueMapLane struct {
 type issueMapHead struct {
 	Key              string            `json:"key"`
 	Title            string            `json:"title"`
-	Status           string            `json:"status"`
+	Status           string            `json:"status" closedset:"issue_status"`
 	Priority         *int              `json:"priority"`
 	ResolvedPriority *int              `json:"resolved_priority"`
 	PriorityFrom     *string           `json:"priority_from"`
@@ -81,7 +81,7 @@ type issueMapArrow struct {
 type issueMapOutside struct {
 	Key          string   `json:"key"`
 	Title        string   `json:"title"`
-	Status       string   `json:"status"`
+	Status       string   `json:"status" closedset:"issue_status"`
 	WaitedOnBy   []string `json:"waited_on_by"`
 	PlanNeededBy []string `json:"plan_needed_by,omitempty"`
 }

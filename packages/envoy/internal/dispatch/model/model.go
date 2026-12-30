@@ -513,7 +513,7 @@ type Issue struct {
 	Project          string   `json:"project"`
 	Number           int      `json:"number"`
 	Title            string   `json:"title"`
-	Status           string   `json:"status"`
+	Status           string   `json:"status" closedset:"issue_status"`
 	Priority         *int     `json:"priority"`
 	ResolvedPriority *int     `json:"resolved_priority"`
 	PriorityFrom     *string  `json:"priority_from"`
@@ -854,10 +854,10 @@ type Ask struct {
 	Question        string             `json:"question"`
 	Options         []AskOption        `json:"options"`
 	Multiple        bool               `json:"multiple"`
-	Urgency         string             `json:"urgency"`
+	Urgency         string             `json:"urgency" closedset:"urgency"`
 	Anchor          *Anchor            `json:"anchor"`
 	AnchorPosition
-	State             string             `json:"state"`
+	State             string             `json:"state" closedset:"ask_state"`
 	Answer            *AskAnswer         `json:"answer"`
 	Resolution        *AskResolution     `json:"resolution,omitempty"`
 	OpenedEventID     *int64             `json:"opened_event_id,omitempty"`
@@ -958,7 +958,7 @@ type AskEditPrevious struct {
 	Question string      `json:"question"`
 	Options  []AskOption `json:"options"`
 	Multiple bool        `json:"multiple"`
-	Urgency  string      `json:"urgency"`
+	Urgency  string      `json:"urgency" closedset:"urgency"`
 }
 
 // NewAskEditPrevious is the mutable content ask asks as it stands: what an edit records as the
@@ -1045,7 +1045,7 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 //
 // NamedTargets is the route of each agent (`session:<id>`) and each role (`role:<token>`) the
 // answer's text names, each once and in the order the text names them, read by the rules of a
-// comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
+// comment's body (asking.Answer.Named): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
 // as it sends it to a follower, and every copy carries the list, the
 // outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever
