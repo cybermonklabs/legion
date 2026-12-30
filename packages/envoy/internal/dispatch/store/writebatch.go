@@ -51,6 +51,15 @@ func NewWriteBatch(ctx context.Context) WriteBatch {
 
 func (b *WriteBatch) Run() string { return b.run }
 
+// WithoutRun runs step while the batch names no run, so that no write step queues names one: a
+// batch can carry the close that a run made beside the edits of other people that the close saves.
+func (b *WriteBatch) WithoutRun(step func(*WriteBatch) error) error {
+	run := b.run
+	b.run = ""
+	defer func() { b.run = run }()
+	return step(b)
+}
+
 const LatestEventID = `(select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id')))`
 
 type Queued struct {

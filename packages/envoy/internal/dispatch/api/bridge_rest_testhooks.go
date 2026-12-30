@@ -95,6 +95,12 @@ const IndexRetirementHeldLineForTest = indexRetirementHeldLine
 
 const IndexesRetiredLineForTest = indexesRetiredLine
 
+func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }
+
+type InvocationRefusalWriterForTest = invocationRefusalWriter
+
+func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
+
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
 func LayerJudgementAtCallForTest(v *layerJudgement) *core.RuleAtCall { return v.atCall }
