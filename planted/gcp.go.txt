@@ -1,0 +1,16 @@
+package gcp_test
+
+import (
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/gcp"
+)
+
+func TestZZWriteCloudConfig(t *testing.T) {
+	_, text, err := gcp.CloudConfigOf(exampleArgs())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile("testdata/cloud-config.golden", []byte(text), 0o644))
+}
