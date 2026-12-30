@@ -449,7 +449,7 @@ func TestAnOutsiderSavesTheDeliverySettingsAsTheyRead(t *testing.T) {
 	}
 	cut := workflow
 	outsider := core.WithHeldViewer(t.Context(), model.Viewer{Person: apitest.AccessFull, Open: true, AnyPrivate: true, Sees: []string{"PUTOPEN"}})
-	if err := testserver.DirectServer(f.Deps).ProjectRelationshipText(outsider, f.Database.Pool, &cut); err != nil {
+	if err := testserver.DirectServer(f.Deps).ProjectRelationshipText(outsider, f.Database.Pool, []*string{&cut}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cut == workflow {
