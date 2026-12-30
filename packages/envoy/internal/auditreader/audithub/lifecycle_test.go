@@ -10,12 +10,16 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -276,4 +280,26 @@ func TestAFatalServerErrorFailsAReadyHub(t *testing.T) {
 
 	h.StopServers(2)
 	require.NoError(t, h.AwaitReady(ctx), "a stopped server's fatal error outlived it")
+}
+
+func TestAnAuditLoginIsCappedFromItsReceipt(t *testing.T) {
+	t.Parallel()
+	services, err := config.ParseNATSServices("audit-read/-/*=system:serviceaccount:example-ns:audit-reader", boot.Settings{})
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	service := services[0]
+	h := &Hub{
+		settings: Settings{Services: services, UserLife: 30 * time.Second},
+		secret:   []byte("audit hub test key"),
+	}
+	now := time.Now().Truncate(time.Second)
+	deps := natscallout.Deps{ServiceToken: h.verify, Now: func() time.Time { return now }}
+	req := natscallout.Request{
+		User:     service.User(),
+		Password: h.Token(service, 2*time.Minute),
+		Received: now.Add(-time.Second),
+	}
+	decision, err := h.decide(t.Context(), deps, services, req)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(29*time.Second), decision.Expires, "the login lasts 30 seconds from the receipt")
 }

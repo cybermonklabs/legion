@@ -335,7 +335,7 @@ func TestAUserCarriesTheLoginLevelAloneWithoutALabel(t *testing.T) {
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, req)
 	require.NoError(t, err)
 	require.Nil(t, decision.Labels)
-	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil)
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now)
 	require.Nil(t, refused)
 	require.Equal(t, jwt.TagList{natslevel.Tag(natslevel.Newest())}, user.Tags)
 }
