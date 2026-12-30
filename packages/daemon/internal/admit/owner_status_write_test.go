@@ -224,7 +224,7 @@ func (issueWorkerHold) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (
 		}
 		by = held.StoppedBy
 	}
-	_, err = records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
+	_, err = records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.BySeq)
 	return intake.Result{}, err
 }
 
