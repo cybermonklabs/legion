@@ -1867,7 +1867,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	response.Query.Broadened = read.broadened
 	if s.SearchScanned != nil {
-		s.SearchScanned(response)
+		if parameters.Display != nil && len(response.Results) > 0 {
+			parameters.Display.noteScanned(response)
+		} else {
+			s.SearchScanned(response)
+		}
 	}
 	response.Degraded = degraded
 	response.TookMS = time.Since(started).Milliseconds()
@@ -1914,8 +1918,9 @@ type searchSnippetRead struct {
 }
 
 type searchDocumentDisplay struct {
-	index int
-	read  searchSnippetRead
+	index    int
+	read     searchSnippetRead
+	document bool
 }
 
 func scanSearchRowsWithDocuments(rows pgx.Rows, q string, limit, offset int, trees bool, documents *[]searchDocumentDisplay) (displaymodel.SearchResponse, error) {
@@ -1982,8 +1987,8 @@ func scanSearchRowsWithDocuments(rows pgx.Rows, q string, limit, offset int, tre
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: *name}
 		}
 		documentSource := result.Kind == "document" || result.Kind == "issue" && Deref(display.originText) != Deref(ownerTitle)
-		if documents != nil && documentSource && strings.Contains(Deref(display.originText), savedPlanTaskOpener) {
-			*documents = append(*documents, searchDocumentDisplay{index: len(response.Results), read: display})
+		if documents != nil {
+			*documents = append(*documents, searchDocumentDisplay{index: len(response.Results), read: display, document: documentSource})
 		} else {
 			display.draw(&result, trees)
 		}
@@ -2039,7 +2044,7 @@ type searchSnippetQuery struct {
 func (s *Server) scanVisibleSearchRows(ctx context.Context, tx pgx.Tx, rows pgx.Rows, parameters SearchParameters, snippet searchSnippetQuery) (displaymodel.SearchResponse, error) {
 	var documents []searchDocumentDisplay
 	response, err := scanSearchRowsWithDocuments(rows, parameters.Text, parameters.Limit, parameters.Offset, parameters.Trees, &documents)
-	if err != nil || len(documents) == 0 {
+	if err != nil {
 		return response, err
 	}
 	rows.Close()
@@ -2051,34 +2056,21 @@ func (s *Server) scanVisibleSearchRows(ctx context.Context, tx pgx.Tx, rows pgx.
 	} else {
 		reads.tx = tx
 	}
-	ctx = asof.WithoutCut(ctx)
-	sources := make([]string, len(documents))
-	for i, document := range documents {
-		sources[i] = Deref(document.read.originText)
-	}
-	projected, err := s.visiblePlanMarkdowns(ctx, reads, sources)
+	captured, err := s.captureSearchDisplay(asof.WithoutCut(ctx), reads, documents, snippet)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	var changedTexts []string
-	var changedResults []int
-	for i, document := range documents {
-		if projected[i] == sources[i] {
-			if !strings.Contains(Deref(document.read.source), pmdoc.TaskFormComment) {
-				document.read.originText = nil
-			}
-			document.read.draw(&response.Results[document.index], parameters.Trees)
-		} else {
-			changedTexts = append(changedTexts, projected[i])
-			changedResults = append(changedResults, document.index)
-		}
+	if parameters.Display != nil {
+		parameters.Display.add(response.Results, captured)
+		return response, nil
 	}
-	if len(changedTexts) != 0 {
-		if err := drawProjectedSearchSnippets(ctx, reads, parameters, snippet, changedTexts, changedResults, response.Results); err != nil {
-			return displaymodel.SearchResponse{}, err
-		}
-	}
-	return response, nil
+	prepared, _, err := texttrees.UnderDisplaySchema(ctx, func(attempt context.Context, _ pmdoc.Schema) (displaymodel.SearchResponse, error) {
+		answer := response
+		answer.Results = slices.Clone(response.Results)
+		err := s.drawSearchCapture(attempt, reads, captured, parameters, answer.Results)
+		return answer, err
+	})
+	return prepared, err
 }
 
 var projectedSearchSnippetSQL = `

@@ -320,7 +320,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	trees, artifact := texttrees.Wanted(r), held.artifact
 	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version, Coverage: coverage, CoverageUnread: coverageUnread, SpecForm: formSummary}
 	if requesting.Ask == nil {
-		answer.Approval = newArtifactApprovalRead(*artifact.Approval, trees)
+		answer.Approval = newArtifactApprovalRead(r.Context(), *artifact.Approval, trees)
 		return http.StatusOK, answer, true
 	}
 	ask := *requesting.Ask
@@ -331,8 +331,19 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
 		status = http.StatusCreated
 	}
-	read := texttrees.NewShapedAsk(ask.Wire(), trees)
-	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
+	type shapedApproval struct {
+		ask      displaymodel.ShapedAsk
+		approval displaymodel.ArtifactApprovalWithTree
+	}
+	shaped, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (shapedApproval, error) {
+		return shapedApproval{ask: texttrees.NewShapedAsk(ctx, ask.Wire(), trees),
+			approval: newArtifactApprovalRead(ctx, approvalAfterRequest(*artifact.Approval, ask), trees)}, nil
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return 0, approvalRequestResponse{}, false
+	}
+	answer.Ask, answer.Approval = &shaped.ask, shaped.approval
 	return status, answer, true
 }
 

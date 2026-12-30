@@ -21,6 +21,8 @@ var AppendActorJSONForTest = appendActorJSON
 
 type ArtifactReferenceV2ForTest = artifactReferenceV2
 
+var BoundedBlockTreeUnderForTest = boundedBlockTreeUnder
+
 type BroadcastForTest = broadcast
 
 var ControllerRuleFaultsForTest = controllerRuleFaults
@@ -97,6 +99,8 @@ type IssueMapCardFieldsForTest struct {
 
 type IssueMapCardForTest = issueMapCard
 
+type IssueMapHeadForTest = issueMapHead
+
 type IssueMapLaneForTest = issueMapLane
 
 type IssueMapLinkForTest = issueMapLink
@@ -164,6 +168,10 @@ var IssueSummaryJoinsForTest = issueSummaryJoins
 var IssueSummaryReadForTest = issueSummaryRead
 
 type IssueTreeQueryForTest = issueTreeQuery
+
+type IssueTreeTextSourceFieldsForTest struct {
+	Trees bool
+}
 
 var LayoutIssueMapForTest = layoutIssueMap
 
@@ -239,6 +247,10 @@ var NewIssueRunForTest = newIssueRun
 
 func NewIssueStreamForTest(f IssueStreamFieldsForTest) *issueStream {
 	return &issueStream{reader: f.Reader, s: f.S}
+}
+
+func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *issueTreeTextSource {
+	return &issueTreeTextSource{trees: f.Trees}
 }
 
 func NewStatusChangeRunForTest(f StatusChangeRunFieldsForTest) *statusChangeRun {

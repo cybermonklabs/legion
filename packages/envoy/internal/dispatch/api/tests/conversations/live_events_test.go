@@ -841,7 +841,7 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	t.Parallel()
 	event := apitest.LiveFixtureEvent()
 	sent := event
-	sent.Trees = core.EventDisplayTreesForTest(event)
+	sent.Trees = testserver.EventDisplayTrees(event)
 	encoded, err := json.Marshal(sent)
 	if err != nil {
 		t.Fatalf("encode the event: %v", err)

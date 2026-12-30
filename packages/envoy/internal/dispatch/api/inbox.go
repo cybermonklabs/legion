@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -36,13 +37,20 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	asks, err := s.readInboxAsks(ctx, caller, credential, project, assignee, unassigned, texttrees.Wanted(r), reader)
+	trees := texttrees.Wanted(r)
+	asks, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]core.InboxAsk, error) {
+		reader := s.ReadDisplayTrees(ctx, trees)
+		asks, err := s.readInboxAsks(ctx, caller, credential, project, assignee, unassigned, trees, reader)
+		if err != nil {
+			return nil, err
+		}
+		reader.Resolve()
+		return asks, nil
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader.Resolve()
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		at := asof.ElementsOf("")
 		for index := range asks {

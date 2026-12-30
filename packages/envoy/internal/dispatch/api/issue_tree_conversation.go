@@ -19,15 +19,6 @@ import (
 
 const conversationView = "conversation"
 
-func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) {
-	answer, err := s.issueConversationPage(r, tx, who, key, source, query)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, answer)
-}
-
 func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	var after *displaymodel.IssueTreeEnd
@@ -67,7 +58,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
 		return (treeCursor{Issue: key, View: conversationView, Reader: query.reader, Placement: page.Placement,
-			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).encode()
+			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).encode(nil)
 	}
 	frame, err := json.Marshal(answer)
 	if err != nil {

@@ -10,8 +10,9 @@ import (
 )
 
 type RenderStamp struct {
-	Token    *string
-	Renderer *int
+	Token        *string
+	Renderer     *int
+	SchemaDigest string
 }
 
 const RenderStampHead = `with head as (select ` + headVersion + ` as version)`
@@ -22,7 +23,7 @@ const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
-func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
+func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, schema pmdoc.Schema) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
@@ -33,7 +34,7 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 		return RenderStamp{}
 	}
 	renderer := pmdoc.RendererVersion
-	return RenderStamp{Token: &token, Renderer: &renderer}
+	return RenderStamp{Token: &token, Renderer: &renderer, SchemaDigest: schema.Digest()}
 }
 
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
@@ -45,18 +46,23 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 
 var storedVersionSQL = `
 		select v.text, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
-			coalesce(v.declared, 0), s.version, s.row_xmin
+			coalesce(v.declared, 0), s.version, s.row_xmin, v.schema_digest
 		from (` + documentStampSQL + `
 		) s
 		left join lateral (
 			select ` + versions.TextOf("latest") + ` as text, latest.document_token, latest.head_version,
-				latest.doc_update_row, latest.renderer_version, ` + versions.SchemaVersionOf("latest") + ` as declared
+				latest.doc_update_row, latest.renderer_version, ` + versions.SchemaVersionOf("latest") + ` as declared,
+				` + versions.SchemaDigestOf("latest") + ` as schema_digest
 			from artifact_versions latest where latest.artifact_id = $1 order by latest.number desc limit 1
 		) v on true`
 
 func (s *Service) storedText(ctx context.Context, artifactID string) (versions.Stored, string, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
 		return versions.Stored{}, "", false, nil
+	}
+	schema, _ := ctx.Value(pinnedSchemaKey{}).(pmdoc.Schema)
+	if schema == (pmdoc.Schema{}) {
+		schema = pmdoc.ServedSchema()
 	}
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return versions.Stored{}, "", false, err
@@ -68,17 +74,19 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	var markdown, token, row *string
 	var head *int64
 	var renderer *int
+	var schemaDigest *string
 	var declared int
 	var stamp DocumentStamp
 	if err := s.store.Pool.QueryRow(ctx, storedVersionSQL, artifactID).Scan(
-		&markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row,
+		&markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row, &schemaDigest,
 	); err != nil {
 		return versions.Stored{}, "", false, fmt.Errorf("read the document's stored version: %w", err)
 	}
-	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil {
+	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil || schemaDigest == nil {
 		return versions.Stored{}, "", false, nil
 	}
-	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
+	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row ||
+		!schema.MatchesStoredDigest(*schemaDigest) {
 		return versions.Stored{}, "", false, nil
 	}
 	rendering := s.renderingOf(live)
@@ -92,8 +100,8 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if cursor := s.cursorOf(live); cursor == nil || cursor.heldThrough() != *head {
 		return versions.Stored{}, "", false, nil
 	}
-	// The row does not say which schema its text was made under, so the room's own rendering, which
-	// its load made, proves it.
+	// A version that an earlier release stored names no schema, so the room's own rendering, which its
+	// load made, proves the text.
 	read, _, err := rendering.residentRead(ctx, live, false)
 	if err != nil || read == nil || read.markdown != *markdown || read.token != *token {
 		return versions.Stored{}, "", false, nil

@@ -153,6 +153,8 @@ const CodeVisibilityWiderThanParentForTest = codeVisibilityWiderThanParent
 
 func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
 
+type CommentBodyBlockV2ForTest = commentBodyBlockV2
+
 var CommentBodyV2EtagForTest = commentBodyV2.etag
 
 type CommentBodyV2ForTest = commentBodyV2
@@ -179,6 +181,8 @@ type ConstraintReadForTest = constraintRead
 var DecisionEntriesReadForTest = decisionEntriesRead
 
 type DecisionEntryForTest = decisionEntry
+
+type DecisionReadingForTest = decisionReading
 
 var DecodeV2RequestForTest = decodeV2Request
 

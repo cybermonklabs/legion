@@ -25,13 +25,11 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, who, issueKey, trees)
+	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, who, issueKey, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees.Resolve()
 	core.WriteJSON(w, http.StatusOK, coverage)
 }
 
@@ -60,7 +58,7 @@ func (s *server) approvalCoverage(ctx context.Context, q core.Queryer, who model
 	if !core.IsSpecDocument(artifact) {
 		return []string{}, false, nil
 	}
-	coverage, err := s.IssueCoverage(ctx, q, who, *artifact.IssueKey, nil)
+	coverage, err := s.IssueCoverageUnder(ctx, q, who, *artifact.IssueKey, nil)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
 		return []string{}, true, nil

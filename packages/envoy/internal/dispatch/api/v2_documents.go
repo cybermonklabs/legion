@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -294,12 +295,12 @@ type artifactCommentsV2Query struct {
 
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
+func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis core.CommentListBasis, query core.PageQuery, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
 	core.WriteReader(hash, who)
-	return s.ListETag(hash, trees)
+	return s.ListETagUnder(hash, trees, schema)
 }
 
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
@@ -313,34 +314,40 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
-	basis, err := s.ReadCommentListBasis(r.Context(), owner)
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+		return s.readArtifactCommentsV2Response(r.WithContext(ctx), who, artifact.ID, owner, query, schema)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := texttrees.Wanted(r)
-	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	if core.AnswerNotModified(w, r, etag) {
-		return
+	s.WritePreparedListAnswer(w, answer)
+}
+
+func (s *server) readArtifactCommentsV2Response(r *http.Request, who model.Actor, artifactID string, owner core.Owner, query core.PageQuery, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+	basis, err := s.ReadCommentListBasis(r.Context(), owner)
+	if err != nil {
+		return core.PreparedListAnswer{}, err
 	}
-	kept := core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
-	if s.ListAnswers.Answer(w, kept) {
-		return
+	trees := texttrees.Wanted(r)
+	etag := s.artifactCommentsV2ETag(who, artifactID, basis, query, trees, schema)
+	answer, held := s.PrepareListAnswer(r, core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifactID, etag))
+	if held {
+		return answer, nil
 	}
 	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.PreparedListAnswer{}, err
 	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	reads := texttrees.ShapedComments(listed.Items, reader)
 	reader.Resolve()
-	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := texttrees.DisplayError(r.Context()); err != nil {
+		return core.PreparedListAnswer{}, err
 	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	answer.Body, err = core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
+	answer.Keep = basis.Keeps()
+	return answer, err
 }
 
 func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -438,7 +445,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		}
 	}
 	listed := core.PageOf(items, query.PageQuery)
-	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), func(reader *texttrees.Reader) {
 		for index := range listed.Items {
 			row := &listed.Items[index]
 			reader.TextIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)

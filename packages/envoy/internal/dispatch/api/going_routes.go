@@ -145,7 +145,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
 	})
 	answer := request
-	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
+	texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), answer.shape)
 	s.StoreDisplayTrees(r.Context(), request.ID, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
@@ -369,7 +369,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		if len(frames) != 0 {
 			read = frames[len(frames)-1].Sequence
 		}
-		if err := answer.Streamed(frames); err != nil {
+		if err := answer.Streamed(ctx, frames); err != nil {
 			slog.Warn("dispatch going: read an answer for its tree", "request", id, "error", err)
 			return
 		}

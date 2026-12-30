@@ -18,7 +18,7 @@ import (
 
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
-	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), func(reader *texttrees.Reader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
 				reader.FirstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)

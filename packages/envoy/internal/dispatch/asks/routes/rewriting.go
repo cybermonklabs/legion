@@ -95,7 +95,7 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 		return
 	}
 	answer := AskRewriteAnswer{AskID: id, Started: requested.Run != nil, Rewrite: texttrees.AskRewriteOf(requested.Rewrite)}
-	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), func(reader *texttrees.Reader) {
 		reader.RewriteOriginal(&answer.Rewrite, requested.Rewrite.Original)
 	})
 	h.Kit.Answer(w, http.StatusAccepted, answer)

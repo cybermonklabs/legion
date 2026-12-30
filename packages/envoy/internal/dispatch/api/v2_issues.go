@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -356,7 +357,7 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links
 			ids = append(ids, link.Node.ID)
 		}
 	}
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		for index := range rows {
 			reader.TextIn(core.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
@@ -640,13 +641,11 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), key, trees)
+	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), key, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees.Resolve()
 	core.WriteJSON(w, http.StatusOK, coverage)
 }
 
@@ -656,33 +655,37 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueDecisionsV2Query](r)
-	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	_, decisions, err := s.decisionEntries(r.Context(), s.RequestReader(r), key, reader)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	document, err := s.standingDecisionsDocument(r.Context(), key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader.Resolve()
-	answer := issueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
-	if slices.Contains(query.Include, "open_questions") {
-		questions := []displaymodel.AskV2{}
-		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (issueDecisionsV2, error) {
+		attempt := r.WithContext(ctx)
+		spec, specFound, err := s.issueSpecDocument(ctx, key)
+		if err != nil {
+			return issueDecisionsV2{}, err
 		}
-		answer.OpenQuestions = &questions
+		reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(attempt))
+		_, decisions, err := s.decisionEntries(ctx, s.RequestReader(attempt), key, reader)
+		if err != nil {
+			return issueDecisionsV2{}, err
+		}
+		document, err := s.standingDecisionsDocument(ctx, key)
+		if err != nil {
+			return issueDecisionsV2{}, err
+		}
+		reader.Resolve()
+		answer := issueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
+		if slices.Contains(query.Include, "open_questions") {
+			questions := []displaymodel.AskV2{}
+			if specFound {
+				if questions, err = s.openIssueAsksV2(ctx, attempt, key, spec.ID); err != nil {
+					return issueDecisionsV2{}, err
+				}
+			}
+			answer.OpenQuestions = &questions
+		}
+		return answer, nil
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
@@ -795,13 +798,11 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{QueueWriters: true})
+	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, texttrees.Wanted(r), core.ResultsView{QueueWriters: true})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees.Resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}

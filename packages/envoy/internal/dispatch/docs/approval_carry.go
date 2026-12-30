@@ -439,7 +439,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 }
 
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	stored, stamp, declared, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
+	stored, stamp, declared, _, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
 		return false, err
 	}

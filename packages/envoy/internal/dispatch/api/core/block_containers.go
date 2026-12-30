@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"math/bits"
 	"math/rand/v2"
 	"strings"
@@ -175,7 +176,7 @@ func (index *containerIndex) place(text string, left *int) (prefix string, ambig
 	return prefix, false, false
 }
 
-const placementWorkMax = 3_000_000
+const PlacementWorkMax = 3_000_000
 
 const placementHashModulus = 1<<61 - 1
 
@@ -230,21 +231,21 @@ func fencePrefix(whole string) string {
 }
 
 type blockPlacement struct {
-	prefix              string
-	ambiguous, unplaced bool
+	Prefix              string `json:"-" dispatch:"private"`
+	Ambiguous, Unplaced bool   `json:"-" dispatch:"private"`
 }
 
 func documentBlockPrefix(container *containerIndex, whole string, left *int) blockPlacement {
 	if container != nil {
 		prefix, ambiguous, unplaced := container.place(whole, left)
 		if unplaced {
-			return blockPlacement{prefix: fencePrefix(whole), unplaced: true}
+			return blockPlacement{Prefix: fencePrefix(whole), Unplaced: true}
 		}
 		if prefix != "" || ambiguous {
-			return blockPlacement{prefix: prefix, ambiguous: ambiguous}
+			return blockPlacement{Prefix: prefix, Ambiguous: ambiguous}
 		}
 	}
-	return blockPlacement{prefix: fencePrefix(whole)}
+	return blockPlacement{Prefix: fencePrefix(whole)}
 }
 
 func heldContainer(outer string, held bool) *containerIndex {
@@ -254,7 +255,22 @@ func heldContainer(outer string, held bool) *containerIndex {
 	return newContainerIndex(outer)
 }
 
-func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, texts []string, left *int) []blockPlacement {
+func (s *Server) DocumentBlockPlacements(ctx context.Context, blocks []refs.DocumentBlock, texts []string) ([]blockPlacement, error) {
+	var held []refs.DocumentBlock
+	for at, block := range blocks {
+		if strings.Contains(texts[at], "\n") {
+			held = append(held, block)
+		}
+	}
+	outermost, err := refs.OutermostContainers(ctx, s.Deps.Store.Pool, held)
+	if err != nil {
+		return nil, err
+	}
+	left := PlacementWorkMax
+	return ContainerPlacements(outermost, blocks, texts, &left), nil
+}
+
+func ContainerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, texts []string, left *int) []blockPlacement {
 	placed := make([]blockPlacement, len(blocks))
 	var containers []refs.DocumentBlock
 	held := map[refs.DocumentBlock][]int{}
@@ -285,7 +301,7 @@ func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, 
 	return placed
 }
 
-func withoutPrefix(whole, prefix string) string {
+func WithoutPrefix(whole, prefix string) string {
 	if prefix == "" {
 		return whole
 	}

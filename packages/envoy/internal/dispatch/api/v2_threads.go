@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -446,7 +447,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if core.GoingMutation(r.Context()) == nil && commentStateUnchanged(comment, sent, actor) {
 		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
-		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
+		shaped := texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r))
 		if sent.State == "accepted" {
 			core.WriteJSON(w, http.StatusOK, core.AcceptedComment{ShapedComment: shaped})
 			return
@@ -493,7 +494,7 @@ func commentStateRefusal(comment model.Comment, state string) error {
 	return nil
 }
 
-func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
+func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, query core.PageQuery, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		key, basis.CreatedAt.UnixMicro(), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
@@ -501,7 +502,7 @@ func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string
 	if basis.Sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
 	}
-	return s.ListETag(hash, trees)
+	return s.ListETagUnder(hash, trees, schema)
 }
 
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
@@ -512,39 +513,44 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+		return s.readIssueCommentsV2Response(r.WithContext(ctx), who, key, artifact, query.PageQuery, schema)
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WritePreparedListAnswer(w, answer)
+}
+
+func (s *server) readIssueCommentsV2Response(r *http.Request, who model.Actor, key, artifact string, query core.PageQuery, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
 	owner := core.IssueOwner(key)
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.PreparedListAnswer{}, err
 	}
 	if !basis.OwnerHeld {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
-		return
+		return core.PreparedListAnswer{}, core.Errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.PageQuery, trees)
-	if core.AnswerNotModified(w, r, etag) {
-		return
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query, trees, schema)
+	answer, held := s.PrepareListAnswer(r, core.ListAnswerKeyFor(r, commentListV2Route, key, etag))
+	if held {
+		return answer, nil
 	}
-	kept := core.ListAnswerKeyFor(r, commentListV2Route, key, etag)
-	if s.ListAnswers.Answer(w, kept) {
-		return
-	}
-	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
+	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.PreparedListAnswer{}, err
 	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	reads := texttrees.ShapedComments(listed.Items, reader)
 	reader.Resolve()
-	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query.PageQuery))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := texttrees.DisplayError(r.Context()); err != nil {
+		return core.PreparedListAnswer{}, err
 	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	answer.Body, err = core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
+	answer.Keep = basis.Keeps()
+	return answer, err
 }
 
 func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -858,7 +864,7 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if withBody && texttrees.Wanted(r) {
-		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
+		texttrees.ShapeBuilt(r.Context(), true, func(reader *texttrees.Reader) {
 			for index := range handoffs {
 				core.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}

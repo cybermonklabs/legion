@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -155,6 +155,13 @@ func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHe
 }
 
 func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include) ([]ArtifactV2, error) {
+	rows, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]ArtifactV2, error) {
+		return s.artifactRowsV2Under(ctx, r.WithContext(ctx), artifacts, heads, include)
+	})
+	return rows, err
+}
+
+func (s *Server) artifactRowsV2Under(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include) ([]ArtifactV2, error) {
 	rows := make([]ArtifactV2, len(artifacts))
 	var textRows []int
 	var ids []string

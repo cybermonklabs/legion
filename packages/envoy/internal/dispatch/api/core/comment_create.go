@@ -882,7 +882,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 	}
 	comment.Deliveries = attempts
 	WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(CommentWriteResponse{
-		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
+		ShapedComment: texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
 		JoinedThread: joinedThread,
 	}, advice))
 }

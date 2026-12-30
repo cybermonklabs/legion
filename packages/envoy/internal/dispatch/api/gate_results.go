@@ -104,7 +104,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := g.s.readIssueChecks(counted, issueKey, head, false, gate, nil)
+	body, _, err := g.s.readIssueChecks(counted, issueKey, head, false, gate)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}

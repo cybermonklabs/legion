@@ -213,7 +213,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.Publish(r.Context(), *event)
-	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r)))
 }
 
 func reopenRefusal(comment model.Comment) error {
@@ -285,6 +285,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		input.BaseRevision = &present.revision
 		if commentBodyUnchanged(actor, comment, input, present) {
+			texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), present.shape)
 			writeCommentBody(w, present)
 			return
 		}
@@ -424,6 +425,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		s.Publish(r.Context(), *event)
 		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+		texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), written.shape)
 		writeCommentBody(w, written)
 		return
 	}
@@ -455,7 +457,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), *event)
 	s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r)))
 }
 
 func editCommentRefusal(input editCommentInput, preconditioned bool) error {
@@ -591,7 +593,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+			core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r)))
 			return
 		}
 		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
@@ -672,7 +674,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 						s.WriteHandlerError(w, r, err)
 						return
 					}
-					core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+					core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r)))
 					return
 				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -807,7 +809,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	s.Publish(r.Context(), core.AppendedEvents(events...)...)
 	if action == "accept" {
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := core.AcceptedComment{ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r))}
+		accepted := core.AcceptedComment{ShapedComment: texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r))}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
@@ -815,7 +817,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r)))
 }
 
 func suggestionActionRefusal(ctx context.Context, q core.Queryer, comment model.Comment, action string) (model.Artifact, error) {

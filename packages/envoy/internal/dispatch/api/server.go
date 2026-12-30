@@ -868,6 +868,9 @@ func routeLayerTable() []routeLayer {
 		{applies: everyRoute, wrap: func(_ *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return varyOnDisplayTrees(next)
 		}, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.GuardDisplayAnswer(next)
+		}, judge: (*server).judgesNothing},
 		// Every layer above may answer before the body is read; the answer waits for the body.
 		//
 		// A client that asked to be told to continue before it sends its body (Expect:

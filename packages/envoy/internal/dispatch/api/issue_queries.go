@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -908,6 +909,13 @@ type issueRead struct {
 }
 
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (core.IssueDetail, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (core.IssueDetail, error) {
+		return s.readIssueUnder(ctx, who, key, trees, requested)
+	})
+	return answer, err
+}
+
+func (s *server) readIssueUnder(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (core.IssueDetail, error) {
 	parts, err := s.readIssueParts(ctx, who, key, requested)
 	if err != nil {
 		return core.IssueDetail{}, err

@@ -50,6 +50,7 @@ backlink_pending server repositories
 block_grammar_owed server content
 block_index_event_cursors none content
 block_refs link repositories
+block_schema_baseline none content
 branch_commits owned repositories
 broadcasts link content
 browser_principals none issues

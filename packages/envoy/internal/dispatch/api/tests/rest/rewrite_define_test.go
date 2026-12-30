@@ -943,7 +943,7 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 		requireRewriteOriginalTrees(t, "the event log's "+event.Type, "payload.rewrite.original.", event.Trees, want)
 		live := event
 		live.Trees = nil
-		requireRewriteOriginalTrees(t, "a live frame of "+event.Type, "payload.rewrite.original.", core.EventDisplayTreesForTest(live), want)
+		requireRewriteOriginalTrees(t, "a live frame of "+event.Type, "payload.rewrite.original.", testserver.EventDisplayTrees(live), want)
 	}
 	if counts["ask.rewriting"] != 2 || counts["ask.rewrite_failed"] != 2 {
 		t.Fatalf("the event log carried %v, want two ask.rewriting and two ask.rewrite_failed", counts)

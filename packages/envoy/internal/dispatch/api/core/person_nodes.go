@@ -233,8 +233,8 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	return response, true, rows.Err()
 }
 
-func PersonNodeTitleTrees(rows []PersonNode, trees bool) {
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+func PersonNodeTitleTrees(ctx context.Context, rows []PersonNode, trees bool) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		for index := range rows {
 			row := &rows[index]
 			reader.FirstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)

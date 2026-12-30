@@ -882,23 +882,25 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 	var stored string
 	var stamp *int
 	var declared int
+	var digest string
 	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.text, v.renderer_version, v.declared, v.created_at,
+		select v.number, v.text, v.renderer_version, v.declared, v.schema_digest, v.created_at,
 		       `+owedBlockIndexCondition+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
 			select latest.number, `+versions.TextOf("latest")+` as text, latest.renderer_version,
-			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.created_at
+			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared,
+			       `+versions.SchemaDigestOf("latest")+` as schema_digest, latest.created_at
 			from artifact_versions latest
 			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
 			order by latest.number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &digest, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -920,7 +922,7 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		markdown, blocks = stored, nil
 	case markedAt != nil && markdown != stored:
 		return false, true, nil
-	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
+	case markedAt == nil && !holdsRenderingUnder(schema, stored, stamp, declared, digest, markdown):
 		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
 			"artifact", document.id, "version", version)
 		return false, false, nil

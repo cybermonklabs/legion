@@ -20,7 +20,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -138,6 +138,18 @@ func commentNotFoundV2(id string) error {
 }
 
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (core.CommentRead, *displaymodel.ItemBlocks, error) {
+	type threadRead struct {
+		comment core.CommentRead
+		blocks  *displaymodel.ItemBlocks
+	}
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (threadRead, error) {
+		read, blocks, err := s.readCommentThreadUnder(ctx, who, id, opts)
+		return threadRead{comment: read, blocks: blocks}, err
+	})
+	return answer.comment, answer.blocks, err
+}
+
+func (s *server) readCommentThreadUnder(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (core.CommentRead, *displaymodel.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)
 	first.Queue(core.CommentRowQuery, id).QueryRow(func(row pgx.Row) error {
@@ -325,7 +337,7 @@ func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteRefreshed(w, r, status, stored, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+	s.WriteRefreshed(w, r, status, stored, texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r)))
 }
 
 func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {

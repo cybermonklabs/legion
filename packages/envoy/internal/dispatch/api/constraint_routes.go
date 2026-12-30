@@ -184,7 +184,7 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		TakenWhere: namedOrNull(input.TakenWhere), Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
+	texttrees.ShapeBuilt(ctx, texttrees.Wanted(r), answer.shape)
 	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }

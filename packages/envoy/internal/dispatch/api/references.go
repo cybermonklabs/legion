@@ -87,114 +87,131 @@ func (s *server) readReferences(
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
 	}
+	var horizon referencesHorizon
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (core.GraphReferencesRead, error) {
+		return s.prepareReferences(r.WithContext(ctx), who, query, ref, unknownKinds, nodeOnly, &horizon)
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.GraphReferencesRead{}, false
+	}
+	return answer, true
+}
+
+type referencesHorizon struct {
+	observed bool
+	safe     int64
+	err      error
+}
+
+func (h *referencesHorizon) through(ctx context.Context, s *server) (int64, error) {
+	if !h.observed {
+		h.safe, h.err = s.SinceHorizon(ctx, core.ReferencesSinceWait)
+		h.observed = true
+	}
+	return h.safe, h.err
+}
+
+func (s *server) prepareReferences(
+	r *http.Request, who model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, nodeOnly bool, horizon *referencesHorizon,
+) (core.GraphReferencesRead, error) {
+	ctx := r.Context()
+	trees := texttrees.Wanted(r)
 	var node model.GraphNode
+	var err error
 	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
 		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.itemBlockReferenceNode(ctx, who, query, ref)
 		} else {
-			node, err = s.BlockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.BlockReferenceNode(ctx, who, query, ref)
 		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+			return core.GraphReferencesRead{}, err
 		}
 		if node.Pin != nil && node.Pin.State == "removed" {
-			if core.ViewerHidesRows(r.Context()) {
-				projectStatusReference(&node, core.ProjectSeen(r.Context()))
+			if core.ViewerHidesRows(ctx) {
+				projectStatusReference(&node, core.ProjectSeen(ctx))
 			}
-			trees := texttrees.Wanted(r)
-			prefixes, err := s.ReadGraphPrefixes(r.Context(), node, trees)
+			prefixes, err := s.ReadGraphPrefixes(ctx, node, trees)
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
+				return core.GraphReferencesRead{}, err
 			}
-			footnotes, err := s.ReadGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			footnotes, err := s.ReadGraphFootnotes(ctx, node, nil, trees, &prefixes)
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
+				return core.GraphReferencesRead{}, err
 			}
-			reader := s.ReadDisplayTrees(r.Context(), trees)
+			reader := s.ReadDisplayTrees(ctx, trees)
 			answer := core.GraphReferencesRead{Node: core.GraphNodeRead{GraphNode: node}, Edges: []core.GraphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.Shape(reader, footnotes, prefixes)
 			reader.Resolve()
-			return answer, true
+			return answer, nil
 		}
 	} else {
 		var found bool
 		if query.Direction == "out" && ref.Kind == "artifact" {
 			address := query.ID
-			if node, found, err = core.DocumentAtAddress(r.Context(), s.Deps.Store.Pool, who, address); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
+			if node, found, err = core.DocumentAtAddress(ctx, s.Deps.Store.Pool, who, address); err != nil {
+				return core.GraphReferencesRead{}, err
 			}
 			if !found {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no document at %s", address))
-				return core.GraphReferencesRead{}, false
+				return core.GraphReferencesRead{}, core.Errorf(apicode.NotFound, "no document at %s", address)
 			}
 			query.ID = node.ID
 		} else {
-			nodeCtx := r.Context()
+			nodeCtx := ctx
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
 			}
 			if node, found, err = refs.Node(nodeCtx, s.Deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
+				return core.GraphReferencesRead{}, err
 			}
 			if !found {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-				return core.GraphReferencesRead{}, false
+				return core.GraphReferencesRead{}, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
 			}
 			if query.Direction == "in" && ref.Kind == "artifact" {
-				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
-					s.WriteHandlerError(w, r, err)
-					return core.GraphReferencesRead{}, false
+				if node, err = s.movedDocumentNode(ctx, who, query.ID, node); err != nil {
+					return core.GraphReferencesRead{}, err
 				}
 			}
 		}
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+		safe, err := horizon.through(ctx, s)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+			return core.GraphReferencesRead{}, err
 		}
 		query.Through = &safe
 	}
-	trees := texttrees.Wanted(r)
 	edges := []refs.Edge{}
 	var listed graphEdgeList
 	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
+		read, err := s.inReferencesListRead(ctx, who, query, trees)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+			return core.GraphReferencesRead{}, err
 		}
 		listed, edges = read, read.edges
 	}
-	if core.ViewerHidesRows(r.Context()) {
-		projectStatusReference(&node, core.ProjectSeen(r.Context()))
+	if core.ViewerHidesRows(ctx) {
+		projectStatusReference(&node, core.ProjectSeen(ctx))
 	}
-	prefixes, err := s.ReadGraphPrefixes(r.Context(), node, trees)
+	prefixes, err := s.ReadGraphPrefixes(ctx, node, trees)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return core.GraphReferencesRead{}, false
+		return core.GraphReferencesRead{}, err
 	}
-	footnotes, err := s.ReadGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	footnotes, err := s.ReadGraphFootnotes(ctx, node, edges, trees, &prefixes)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return core.GraphReferencesRead{}, false
+		return core.GraphReferencesRead{}, err
 	}
-	reader := s.ReadDisplayTrees(r.Context(), trees)
+	reader := s.ReadDisplayTrees(ctx, trees)
 	answer := core.GraphReferencesRead{
 		Node:         core.GraphNodeRead{GraphNode: node},
-		Edges:        graphEdgeReads(edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(listed, trees)),
+		Edges:        graphEdgeReads(ctx, edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(listed, trees)),
 		UnknownKinds: unknownKinds,
 	}
 	answer.Node.Shape(reader, footnotes, prefixes)
 	reader.Resolve()
-	return answer, true
+	return answer, nil
 }
 
 func isGeneratedStatusReference(node *model.GraphNode) bool {
@@ -686,7 +703,7 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 			answer.Outgoing[i].Artifact = &projected
 		}
 	}
-	registerBacklinkExcerpts(answer.ReferencedBy, texttrees.Wanted(r))
+	registerBacklinkExcerpts(r.Context(), answer.ReferencedBy, texttrees.Wanted(r))
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 

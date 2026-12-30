@@ -589,8 +589,10 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if query.Limit > 0 {
 		answer.Page = core.PageOf(body.Priorities, query.PageQuery)
-		s.readPriorityTrees(r, answer.Items)
-		s.readPriorityReferences(r, answer.Items)
+		if err := s.preparePriorityRows(r, answer.Items); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if !summary {
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject

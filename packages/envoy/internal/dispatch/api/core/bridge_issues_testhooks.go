@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -26,6 +27,17 @@ var ArtifactVersionsStatementForTest = artifactVersionsStatement
 var AttachmentDispositionForTest = attachmentDisposition
 
 var BacklogMoveLateralForTest = BacklogMoveLateral
+
+const BlockIndexOwedRetryAfterForTest = BlockIndexOwedRetryAfter
+
+type BlockTreeSourceFieldsForTest struct {
+	Labels []string
+	Piece  bool
+}
+
+func BlockTreeSourceLabelsForTest(v *BlockTreeSource) []string { return v.Labels }
+
+func BlockTreeSourcePieceForTest(v *BlockTreeSource) *bool { return &v.Piece }
 
 var BuildRouteRosterForTest = buildRouteRoster
 
@@ -98,6 +110,13 @@ func DeliveryIssueComponentsForTest(v *deliveryIssue) []string { return v.compon
 
 type DocumentSummaryForTest = DocumentSummary
 
+type DrawnTextFieldsForTest struct {
+	Block refs.DocumentBlock
+	Text  string
+}
+
+type DrawnTextForTest = DrawnText
+
 const DuplicateCandidateLimitForTest = DuplicateCandidateLimit
 
 const DuplicateGateTimeoutForTest = duplicateGateTimeout
@@ -109,6 +128,10 @@ const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
 var ErrListenerSilenceForTest = errListenerSilence
 
 var EventPayloadJSONForTest = eventPayloadJSON
+
+func FootnotesCalledInForTest[K comparable](parse footnoteParse, texts map[K]DrawnText) map[K]BlockTreeSource {
+	return footnotesCalledIn[K](parse, texts)
+}
 
 func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.lockKey }
 
@@ -247,9 +270,15 @@ var LegionIssueStateOfForTest = legionIssueStateOf
 
 type LogPageForTest[T any] = LogPage[T]
 
-var NameTreeKindsForTest = nameTreeKinds
-
 var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
+
+func NewBlockTreeSourceForTest(f BlockTreeSourceFieldsForTest) *BlockTreeSource {
+	return &BlockTreeSource{Labels: f.Labels, Piece: f.Piece}
+}
+
+func NewDrawnTextForTest(f DrawnTextFieldsForTest) *DrawnText {
+	return &DrawnText{Block: f.Block, Text: f.Text}
+}
 
 func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
@@ -548,6 +577,8 @@ var V2OrdersForTest = v2Orders
 var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 
 var V2PersonScopeForTest = V2PersonScope
+
+var WithoutStandInDefinitionsForTest = WithoutStandInDefinitions
 
 var WriteIssueComponentsForTest = writeIssueComponents
 

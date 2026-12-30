@@ -162,6 +162,9 @@ func normalizeSchemaDefaults(value *BlockSchema) error {
 		attributes := value.Types[typeIndex].Attributes
 		for attrIndex := range attributes {
 			attr := &attributes[attrIndex]
+			if attr.Markdown != nil && *attr.Markdown {
+				attr.Markdown = nil
+			}
 			if (attr.Kind != BlockAttributeStringList && attr.Kind != BlockAttributeBlockList) || attr.Default == nil {
 				continue
 			}

@@ -101,6 +101,8 @@ var AskRewriteBoundForTest = AskRewriteBound
 
 type AsksWaitingCountForTest = AsksWaitingCount
 
+var AttachEventTreesForTest = AttachEventTrees
+
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
 type AuthorityWhereForTest = AuthorityWhereForAPI
@@ -244,6 +246,17 @@ const CloseOutcomeRefusedForTest = closeOutcomeRefused
 var CollectDeclaredMembersForTest = collectDeclaredMembers
 
 type CommentInputForTest = CommentInput
+
+var CommentListCacheGetForTest = (*CommentListCache).get
+
+type CommentListKeyFieldsForTest struct {
+	Filter string
+	Owner  string
+	Schema string
+	Trees  bool
+}
+
+var CommentListPlainForTest = (*commentList).plain
 
 type CommentReadForTest = CommentRead
 
@@ -436,8 +449,6 @@ type ErrorBodyForTest = ErrorBody
 
 var ErrorfForTest = Errorf
 
-var EventDisplayTreesForTest = eventDisplayTrees
-
 const EventSelectForTest = EventSelect
 
 func EventStreamRelayAroundReadForTest(v *EventStreamRelay) *func() (ended func()) {
@@ -465,6 +476,8 @@ var EveryReaderForTest = EveryReader
 var ExternalURLForTest = externalURL
 
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
+
+type FootnoteParseForTest = footnoteParse
 
 func FootnoteParseOfForTest(ctx context.Context, markdown, artifactID string, ranged bool) footnoteParse {
 	parse, err := footnoteParseOf(ctx, markdown, artifactID, ranged)
@@ -721,6 +734,10 @@ func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckSta
 	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
 }
 
+func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
+	return &CommentListKey{filter: f.Filter, owner: f.Owner, schema: f.Schema, trees: f.Trees}
+}
+
 func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {
 	return &deliveryLiveSpec{at: f.At, from: f.From, issue: f.Issue, kind: f.Kind, preset: f.Preset, project: f.Project, query: f.Query, to: f.To}
 }
@@ -973,6 +990,8 @@ func QueuedLiveEventWireForTest(v *QueuedLiveEvent) LiveEventFrame { return v.Wi
 var ReadBM25ForTest = readBM25
 
 type ReadEntryForTest = ReadEntry
+
+var ReadFootnoteParseForTest = ReadFootnoteParse
 
 var ReadIssueActorRoleForTest = ReadIssueActorRole
 
@@ -1248,6 +1267,8 @@ var SearchFusedSQLForTest = searchFusedSQL
 const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
+
+var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeywordRankForTest = searchKeywordRank
 

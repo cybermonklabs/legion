@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -42,65 +43,99 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 			return
 		}
 	}
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (commentListResponse, error) {
+		return s.readCommentListResponse(r.WithContext(ctx), who, owner, artifactFilter, name, page, schema)
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if answer.etag != "" {
+		w.Header().Set("ETag", answer.etag)
+	}
+	switch {
+	case answer.notModified:
+		w.WriteHeader(http.StatusNotModified)
+	case answer.cached != nil:
+		s.ListAnswers.writes.Add(1)
+		writeListAnswerBytes(w, answer.key.gzip, answer.cached)
+	case answer.rows != nil:
+		s.writeCommentListAnswer(w, answer.key, answer.rows, answer.keep)
+	case answer.atCut:
+		writeListAnswerBytes(w, false, answer.encoded)
+	default:
+		s.writeListAnswer(w, answer.key, answer.encoded, answer.keep)
+	}
+}
+
+type commentListResponse struct {
+	key         ListAnswerKey
+	etag        string
+	notModified bool
+	cached      ListAnswerBytes
+	rows        *commentList
+	encoded     ListAnswerBytes
+	keep        bool
+	atCut       bool
+}
+
+func (s *Server) readCommentListResponse(r *http.Request, who model.Actor, owner Owner, artifactFilter, name string, page *threadpage.Page, schema pmdoc.Schema) (commentListResponse, error) {
+	ctx := r.Context()
 	trees := texttrees.Wanted(r)
-	cut, atCut := asof.CutFrom(r.Context())
-	var key ListAnswerKey
-	var basis CommentListBasis
+	cut, atCut := asof.CutFrom(ctx)
+	answer := commentListResponse{atCut: atCut}
 	if !atCut {
-		var err error
-		basis, err = s.ReadCommentListBasis(r.Context(), owner)
+		basis, err := s.ReadCommentListBasis(ctx, owner)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return commentListResponse{}, err
 		}
-		etag := s.commentListETag(who, owner, artifactFilter, basis, trees, page)
-		if AnswerNotModified(w, r, etag) {
-			return
+		answer.keep = basis.Keeps()
+		answer.etag = s.commentListETag(who, owner, artifactFilter, basis, trees, page, schema)
+		if RequestETagMatches(r, answer.etag) {
+			answer.notModified = true
+			return answer, nil
 		}
-		key = ListAnswerKeyFor(r, commentListRoute, name, etag)
-		if s.ListAnswers.Answer(w, key) {
-			return
+		answer.key = ListAnswerKeyFor(r, commentListRoute, name, answer.etag)
+		if s.ListAnswers != nil {
+			if cached, held := s.ListAnswers.Get(answer.key); held {
+				answer.cached = cached
+				return answer, nil
+			}
 		}
 		if page == nil {
-			answer, err := s.CommentListAnswer(r.Context(), who, owner, artifactFilter, name, trees, basis)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			s.writeCommentListAnswer(w, key, answer, basis.Keeps())
-			return
+			answer.rows, err = s.CommentListAnswer(ctx, who, owner, artifactFilter, name, trees, basis)
+			return answer, err
 		}
 	}
 	var reads any
-	var err error
 	if page == nil {
-		var comments []model.Comment
-		comments, err = s.LoadOwnerComments(r.Context(), s.Deps.Store.Pool, EveryReader, who, owner, artifactFilter)
-		if err == nil {
-			_, err = s.CommentsAtTheCut(r.Context(), comments, asof.ElementsOf(""), trees)
+		comments, err := s.LoadOwnerComments(ctx, s.Deps.Store.Pool, EveryReader, who, owner, artifactFilter)
+		if err != nil {
+			return commentListResponse{}, err
 		}
-		if err == nil {
-			reader := s.ReadDisplayTrees(r.Context(), trees)
-			reads = texttrees.ShapedComments(comments, reader)
-			reader.Resolve()
+		if _, err := s.CommentsAtTheCut(ctx, comments, asof.ElementsOf(""), trees); err != nil {
+			return commentListResponse{}, err
 		}
+		reader := s.ReadDisplayTrees(ctx, trees)
+		reads = texttrees.ShapedComments(comments, reader)
+		reader.Resolve()
 	} else {
-		reads, err = s.readCommentThreadPage(r.Context(), who, *owner.IssueKey, artifactFilter, *page, trees)
+		var err error
+		reads, err = s.readCommentThreadPage(ctx, who, *owner.IssueKey, artifactFilter, *page, trees)
+		if err != nil {
+			return commentListResponse{}, err
+		}
 	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := texttrees.DisplayError(ctx); err != nil {
+		return commentListResponse{}, err
 	}
-	encoded, err := EncodeListAnswer(reads)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	var err error
+	answer.encoded, err = EncodeListAnswer(reads)
+	if err == nil && atCut {
+		answer.etag = s.PastListETag(cut, answer.encoded, trees, schema)
+		answer.notModified = RequestETagMatches(r, answer.etag)
 	}
-	if atCut {
-		s.WritePastListAnswer(w, r, cut, encoded, trees)
-		return
-	}
-	s.WriteListAnswer(w, key, encoded, basis.Keeps())
+	return answer, err
 }
 
 type CommentListBasis struct {
@@ -157,7 +192,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner Owner) (Comment
 	return basis, nil
 }
 
-func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter string, basis CommentListBasis, trees bool, page *threadpage.Page) string {
+func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter string, basis CommentListBasis, trees bool, page *threadpage.Page, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
 		Deref(owner.IssueKey), basis.CreatedAt.UnixMicro(), Deref(owner.ArtifactID), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch,
@@ -174,7 +209,7 @@ func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter st
 		_, _ = fmt.Fprintf(hash, "order=activity\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
 			page.Limit, before, page.Author, page.Person)
 	}
-	return s.ListETag(hash, trees)
+	return s.ListETagUnder(hash, trees, schema)
 }
 
 func (s *Server) LoadOwnerComments(ctx context.Context, q Queryer, who, scopeFor model.Actor, owner Owner, artifactFilter string) ([]model.Comment, error) {

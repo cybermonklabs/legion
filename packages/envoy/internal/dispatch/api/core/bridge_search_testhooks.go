@@ -338,6 +338,8 @@ const SearchCountWorkMemForTest = searchCountWorkMem
 
 const SearchCountWorkMemSizeForTest = searchCountWorkMemSize
 
+type SearchDisplayCaptureForTest = SearchDisplayCapture
+
 const SearchDocumentKindForTest = searchDocumentKind
 
 const SearchEmbedTimeoutForTest = searchEmbedTimeout
@@ -365,8 +367,6 @@ const SearchFallbackNoEmbedderForTest = SearchFallbackNoEmbedder
 var SearchFallbackReasonForTest = searchFallbackReason
 
 const SearchIssueAboveItsDocumentForTest = searchIssueAboveItsDocument
-
-var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeysInForTest = searchKeysIn
 

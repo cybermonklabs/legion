@@ -549,7 +549,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	// Not parallel: it compares the request log across consecutive reads.
 	r := newPartCIGateRig(t)
 	before := len(r.gitHubRequests())
-	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.issue, apitest.HeadCommit, false, api.NewCIGateForTest(r.repo, 70), nil)
+	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.issue, apitest.HeadCommit, false, api.NewCIGateForTest(r.repo, 70))
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}

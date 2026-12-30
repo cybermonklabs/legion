@@ -36,7 +36,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NotFound, "not found")
 		return
 	}
-	core.PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
+	core.PersonNodeTitleTrees(r.Context(), read.Rows, texttrees.Wanted(r))
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
@@ -76,6 +76,6 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
+	core.PersonNodeTitleTrees(r.Context(), read.Rows, texttrees.Wanted(r))
 	core.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
 }

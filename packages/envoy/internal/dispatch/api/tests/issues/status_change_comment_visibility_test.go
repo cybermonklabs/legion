@@ -11,14 +11,19 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestStatusChangeCommentsKeepForeignIssueDetailsPrivate(t *testing.T) {
@@ -374,6 +379,7 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible repaired issue", nil)
 	child := rig.Issue(t, apitest.PrivateTestProject, "Private issue named in repair", nil)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	rig.MakePrivate(t)
 	for _, body := range []string{
 		fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.", child),
@@ -391,5 +397,122 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 		if got := apitest.DecodeBody[core.CommentReadForTest](t, limited).Comment.Body; got != "Dispatch changed this issue because of an issue." {
 			t.Errorf("restricted repair text: %q", got)
 		}
+		apitest.RequireTaken(t, "a person answers the repair comment", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments",
+			map[string]any{"body": "Which issue is it?", "reply_to": id}), http.StatusCreated)
+		apitest.RequireTaken(t, "a person who may not see the issue answers it too", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+			"/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Which one?", "reply_to": id}, apitest.UnlistedPerson), http.StatusCreated)
+		apitest.SessionComment(t, rig.Handler, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "The one above.", "reply_to": id})
+		if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+			const session = "the-unlisted-persons-session"
+			at, by := time.Now().UTC(), model.Actor{Kind: "session", ID: session}
+			return graphstore.Write(t.Context(), tx, nil, []graphstore.Tuple{
+				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.TupleAliasOf, ToKind: graphstore.KindPerson,
+					ToID: apitest.UnlistedPerson, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
+				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.TupleDeliveredTo, ToKind: graphstore.KindSession,
+					ToID: session, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
+			})
+		}); err != nil {
+			t.Fatalf("deliver the repair comment to a session of %s: %v", apitest.UnlistedPerson, err)
+		}
+		twin := id[:8] + "-0000-4000-8000-000000000001"
+		apitest.SeedExec(t, rig.Database, "a comment whose id starts as the repair comment's does", `
+			insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'A twin.')`, twin, parent)
+		for _, read := range []struct {
+			path string
+			code int
+		}{
+			{"/api/v1/me/replies", http.StatusOK},
+			{"/api/v2/me/threads", http.StatusOK},
+			{"/api/v2/me/inbox", http.StatusOK},
+			{"/api/v1/comments/" + id[:8], http.StatusConflict},
+			{"/api/v1/people/" + apitest.UnlistedPerson + "/nodes", http.StatusOK},
+			{"/api/v2/nodes?person=" + apitest.UnlistedPerson, http.StatusOK},
+		} {
+			inside := rig.AsPerson(t, http.MethodGet, read.path, nil)
+			apitest.RequireTaken(t, "read "+read.path+" with both projects", inside, read.code)
+			if !strings.Contains(inside.Body.String(), child) {
+				t.Fatalf("%s does not name the private issue to its reader, so this case reads nothing: %s", read.path, inside.Body)
+			}
+			outside := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, read.path, nil, apitest.UnlistedPerson)
+			apitest.RequireTaken(t, "read "+read.path+" without the named project", outside, read.code)
+			if strings.Contains(outside.Body.String(), child) || !strings.Contains(outside.Body.String(), "because of an issue") {
+				t.Errorf("%s: want the repair comment without the private issue: %s", read.path, outside.Body)
+			}
+		}
+	}
+}
+
+func TestAReferenceToAStatusCommentConcealsAPrivateIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
+	child := rig.Issue(t, apitest.PrivateTestProject, "Private child", map[string]any{"parent": parent})
+	local := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent})
+	const privateMove, visibleMove = "moved from `triage` to `done`", "moved from `in_progress` to `done`"
+	comment := testserver.StoreLegacyStatusComment(t, rig, parent, fmt.Sprintf(
+		"Dispatch changed these issues.\n\n- %s %s\n- %s %s", child, privateMove, local, visibleMove))
+	rig.MakePrivate(t)
+	bodyResponse := rig.AsPerson(t, http.MethodGet, "/api/v2/comments/"+comment+"/body", nil)
+	apitest.RequireTaken(t, "read the comment's blocks", bodyResponse, http.StatusOK)
+	blocks := apitest.DecodeBody[api.CommentBodyV2ForTest](t, bodyResponse).Blocks
+	if len(blocks) != 2 {
+		t.Fatalf("want the moves in a block of their own: %s", bodyResponse.Body)
+	}
+	address := "dispatch://" + parent + "/comment/" + comment
+	block := address + "#b-" + blocks[1].ID
+	for _, route := range []string{"/api/v1/reference-targets", "/api/v2/reference-targets"} {
+		t.Run(route, func(t *testing.T) {
+			path := route + "?" + url.Values{"ref": {address, block}}.Encode()
+			read := func(request *http.Request) []displaymodel.ReferenceTarget {
+				request.Header.Set(texttrees.Header, "1")
+				response := rig.Serve(request)
+				apitest.RequireTaken(t, "read "+path, response, http.StatusOK)
+				targets := testserver.ReferenceTargetMembers(t, response)
+				if len(targets) != 2 || targets[0].Gone || targets[1].Gone || targets[0].NameTree == nil || targets[1].TextTree == nil {
+					t.Fatalf("%s names the comment and its block without their trees: %s", path, response.Body)
+				}
+				return targets
+			}
+			for _, target := range read(apitest.NewDispatchRequest(t, http.MethodGet, path, nil, apitest.BrokerTestPerson)) {
+				for _, words := range []string{target.Name, string(target.NameTree) + string(target.TextTree)} {
+					if !strings.Contains(words, child) || !strings.Contains(words, "triage") || !strings.Contains(words, local) {
+						t.Errorf("a reader who may see the child reads %s as %q, want both moves", target.Ref, words)
+					}
+				}
+			}
+			for _, target := range read(rig.Caller.Presenting(t, http.MethodGet, path, apitest.ScopedToken, nil)) {
+				for _, words := range []string{target.Name, string(target.NameTree) + string(target.TextTree)} {
+					if strings.Contains(words, child) || strings.Contains(words, "triage") || !strings.Contains(words, local) {
+						t.Errorf("a reader who may not see the child reads %s as %q, want the visible move alone", target.Ref, words)
+					}
+				}
+			}
+		})
+	}
+	apitest.SeedSearchRecords(t, rig.Database, apitest.SeededSearchRecord{
+		CallerID: apitest.BrokerTestPerson, Kinds: []string{"comment"}, Ids: []string{comment},
+		Filters: fmt.Sprintf(`{"projects": [%q], "project_count": 1}`, apitest.BrokerTestProject),
+	})
+	now := time.Now().UTC()
+	for _, path := range []string{
+		"/api/v1/issues/" + local + "/references",
+		"/api/v2/issues/" + local + "/references?relation=linked_from",
+		"/api/v2/search-records?" + url.Values{
+			"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)},
+		}.Encode(),
+	} {
+		t.Run(path, func(t *testing.T) {
+			inside := rig.AsPerson(t, http.MethodGet, path, nil)
+			apitest.RequireTaken(t, "read "+path+" with the child", inside, http.StatusOK)
+			if !strings.Contains(inside.Body.String(), child) {
+				t.Fatalf("%s does not list the comment that names the child, so this case reads nothing: %s", path, inside.Body)
+			}
+			outside := rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
+			apitest.RequireTaken(t, "read "+path+" without the child", outside, http.StatusOK)
+			if strings.Contains(outside.Body.String(), child) || strings.Contains(outside.Body.String(), "triage") ||
+				!strings.Contains(outside.Body.String(), local+" moved from") {
+				t.Errorf("%s: want the visible move alone for a reader who may not see the child: %s", path, outside.Body)
+			}
+		})
 	}
 }

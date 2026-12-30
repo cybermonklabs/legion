@@ -1073,7 +1073,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, core.NoCommitNamedForTest, false, nil, nil)
+				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, core.NoCommitNamedForTest, false, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}

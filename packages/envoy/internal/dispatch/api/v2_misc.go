@@ -163,13 +163,11 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[referenceTargetsV2Query](r)
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	targets, err := s.ReferenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
+	targets, err := s.PrepareReferenceTargets(r.Context(), caller, caller.Reader(), query.Ref, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees.Resolve()
 	answer := core.PageOf(targets, query.PageQuery)
 	if core.AnswerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return

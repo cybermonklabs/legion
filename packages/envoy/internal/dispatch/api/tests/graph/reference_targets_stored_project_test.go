@@ -31,7 +31,7 @@ func TestAReferenceTargetIsHeldToItsRecordsProjectNotItsKey(t *testing.T) {
 	for _, path := range []string{"/api/v1/reference-targets", "/api/v2/reference-targets"} {
 		owner := rig.Answer(apitest.ShortIDOwner, http.MethodGet, path+"?"+query, "", "")
 		apitest.RequireTaken(t, "GET "+path+", "+apitest.ShortIDOwner.Name, owner, http.StatusOK)
-		read := referenceTargetMembers(t, owner)
+		read := testserver.ReferenceTargetMembers(t, owner)
 		if len(read) != 2 || read[0].Gone || !strings.Contains(read[0].Name, privateWords) || read[1].Gone || !strings.Contains(read[1].Name, publicWords) {
 			t.Errorf("GET %s, %s: %s, want both comments answered with their words under the keys that are not theirs", path, apitest.ShortIDOwner.Name, owner.Body.String())
 		}
@@ -42,7 +42,7 @@ func TestAReferenceTargetIsHeldToItsRecordsProjectNotItsKey(t *testing.T) {
 				continue
 			}
 			apitest.RequireTaken(t, "GET "+path+", "+caller.Name, answer, http.StatusOK)
-			got := referenceTargetMembers(t, answer)
+			got := testserver.ReferenceTargetMembers(t, answer)
 			if len(got) != 2 {
 				t.Errorf("GET %s, %s: %d members for 2 references: %s", path, caller.Name, len(got), answer.Body.String())
 				continue

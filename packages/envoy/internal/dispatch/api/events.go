@@ -17,11 +17,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,63 +49,62 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	key := r.PathValue("key")
-	trees := texttrees.Wanted(r)
-	cut, atCut := asof.CutFrom(r.Context())
-	_, limited := core.RestrictedPersonViewer(r.Context())
-	var kept core.ListAnswerKey
-	issueHeld := false
-	if !atCut && !limited {
-		page, arguments, err := core.EventPage(r.Context(), core.IssueOwner(key), options)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		basis, err := s.issueEventBasis(r.Context(), page, arguments)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		kept = core.ListAnswerKeyFor(r, eventFeedRoute, key, "")
-		kept.Etag = s.eventFeedETag(who, basis, options, kept.Sight, trees)
-		if core.AnswerNotModified(w, r, kept.Etag) {
-			return
-		}
-		if s.ListAnswers.Answer(w, kept) {
-			return
-		}
-		issueHeld = basis.held
-	}
-	events, err := s.ReadEvents(r.Context(), who, core.IssueOwner(key), options)
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+		return s.readIssueEventsResponse(r.WithContext(ctx), who, r.PathValue("key"), options, schema)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.EventPageAtTheCut(r.Context(), events); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), trees)
-	core.AttachEventTrees(events, reader)
-	reader.Resolve()
-	if limited {
-		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
-		return
-	}
-	encoded, err := core.EncodeListAnswer(core.ScopedEvents(events))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if atCut {
-		s.WritePastListAnswer(w, r, cut, encoded, trees)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, issueHeld)
+	s.WritePreparedListAnswer(w, answer)
 }
 
-func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options core.EventListOptions, sight string, trees bool) string {
+func (s *server) readIssueEventsResponse(r *http.Request, who model.Actor, key string, options core.EventListOptions, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+	ctx := r.Context()
+	trees := texttrees.Wanted(r)
+	cut, atCut := asof.CutFrom(ctx)
+	_, limited := core.RestrictedPersonViewer(ctx)
+	answer := core.PreparedListAnswer{Private: limited}
+	if !atCut && !limited {
+		page, arguments, err := core.EventPage(ctx, core.IssueOwner(key), options)
+		if err != nil {
+			return core.PreparedListAnswer{}, err
+		}
+		basis, err := s.issueEventBasis(ctx, page, arguments)
+		if err != nil {
+			return core.PreparedListAnswer{}, err
+		}
+		kept := core.ListAnswerKeyFor(r, eventFeedRoute, key, "")
+		kept.Etag = s.eventFeedETag(who, basis, options, kept.Sight, trees, schema)
+		var held bool
+		answer, held = s.PrepareListAnswer(r, kept)
+		if held {
+			return answer, nil
+		}
+		answer.Keep = basis.held
+	}
+	events, err := s.ReadEvents(ctx, who, core.IssueOwner(key), options)
+	if err != nil {
+		return core.PreparedListAnswer{}, err
+	}
+	if err := core.EventPageAtTheCut(ctx, events); err != nil {
+		return core.PreparedListAnswer{}, err
+	}
+	reader := s.ReadDisplayTrees(ctx, trees)
+	core.AttachEventTrees(events, reader)
+	reader.Resolve()
+	if err := texttrees.DisplayError(ctx); err != nil {
+		return core.PreparedListAnswer{}, err
+	}
+	answer.Body, err = core.EncodeListAnswer(core.ScopedEvents(events))
+	if err == nil && atCut && !limited {
+		answer.Etag = s.PastListETag(cut, answer.Body, trees, schema)
+		answer.NotModified = core.RequestETagMatches(r, answer.Etag)
+	}
+	return answer, err
+}
+
+func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options core.EventListOptions, sight string, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		basis.createdAt.UnixMicro(), basis.lastSeq, options.After, options.Before, options.HasBefore, options.Descending, options.Limit)
@@ -117,7 +118,7 @@ func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options co
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
 	writeReaderScopes(hash, who, basis.scopes)
-	return s.ListETag(hash, trees)
+	return s.ListETagUnder(hash, trees, schema)
 }
 
 type eventFeedBasis struct {

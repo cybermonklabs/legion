@@ -21,7 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -429,4 +432,91 @@ func TestABrokenProjectArtifactStreamCutsItsHTTPBodyAndReleasesItsConnection(t *
 		t.Errorf("project artifact access log lacks stream_end=database: %s", line)
 	}
 	requireStreamPoolClean(t, database, 0)
+}
+
+//nolint:paralleltest // it installs the process-wide block schema.
+func TestAProjectArtifactListingAnInstallOvertakesHoldsOneSchemasTrees(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateInteractionIssue(t, handler, "APIN", "Project artifact stream", "# Spec\n")
+	const documents = 51
+	if _, err := database.Pool.Exec(t.Context(), `
+		with documents as (
+			insert into artifacts (project_key, slug, name, kind, created_by)
+			select 'APIN', 'document-' || n, 'Document ' || n, 'doc', '{"kind":"user","id":"alice"}' from generate_series(1, $1) n
+			returning id
+		), versions as (
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select id, 1, 'Text.', '[{"kind":"user","id":"alice"}]' from documents
+		)
+		insert into artifact_reviews (artifact_id, version, state, actor, reason)
+		select id, 1, 'changes_requested', '{"kind":"user","id":"bob"}', $2 from documents`, documents, apitest.SchemaCommentBody); err != nil {
+		t.Fatalf("store the reviewed documents: %v", err)
+	}
+	list := func(writer func(http.ResponseWriter) http.ResponseWriter) []string {
+		request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/projects/APIN/artifacts", nil, "alice")
+		request.Header.Set(texttrees.Header, "1")
+		response := httptest.NewRecorder()
+		func() {
+			defer func() { _ = recover() }()
+			handler.ServeHTTP(writer(response), request)
+		}()
+		var listed []struct {
+			Approval struct {
+				ReasonTree json.RawMessage `json:"reason_tree"`
+			} `json:"approval"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil || len(listed) != documents {
+			t.Fatalf("the listing answered %d with %d documents (%v), want %d whole", response.Code, len(listed), err, documents)
+		}
+		trees := make([]string, len(listed))
+		for i, document := range listed {
+			trees[i] = string(document.Approval.ReasonTree)
+		}
+		return trees
+	}
+	requireOneTree := func(what string, trees []string, noted bool) {
+		t.Helper()
+		if !strings.Contains(trees[0], "Inside the callout.") || strings.Contains(trees[0], `"kind":"note"`) != noted {
+			t.Fatalf("%s drew the first reason as %s, want the callout with a kind: %t", what, trees[0], noted)
+		}
+		for i, tree := range trees {
+			if tree != trees[0] {
+				t.Fatalf("%s drew reason %d as %s, want the first one's %s", what, i, tree, trees[0])
+			}
+		}
+	}
+
+	flushed := false
+	overtaken := list(func(w http.ResponseWriter) http.ResponseWriter {
+		return &installingFlush{ResponseWriter: w, install: func() {
+			flushed = true
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install between two blocks: %v", err)
+			}
+		}}
+	})
+	if !flushed {
+		t.Fatal("the listing sent nothing before its last block, so no install came between two blocks")
+	}
+	requireOneTree("the listing across the install", overtaken, false)
+	requireOneTree("the listing after the install", list(func(w http.ResponseWriter) http.ResponseWriter { return w }), true)
+}
+
+type installingFlush struct {
+	http.ResponseWriter
+	install func()
+}
+
+func (w *installingFlush) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *installingFlush) FlushError() error {
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err != nil {
+		return err
+	}
+	if w.install != nil {
+		w.install()
+		w.install = nil
+	}
+	return nil
 }

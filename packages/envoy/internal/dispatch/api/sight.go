@@ -24,6 +24,13 @@ func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) 
 	}
 }
 
+func statusProjectSeen(ctx context.Context) func(project string) bool {
+	if !core.ViewerHidesRows(ctx) {
+		return nil
+	}
+	return core.ProjectSeen(ctx)
+}
+
 func seenReferences(ctx context.Context, read refs.References) refs.References {
 	viewer, held := core.ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {

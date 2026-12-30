@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,7 +77,7 @@ func requireKeptListAsBuilt(t *testing.T, served *api.ServerForTest, handler htt
 	target := apitest.CommentListOf(issue)
 	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.Trees, variant.Gzip, write)
-		key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: issue, Trees: variant.Trees})
+		key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: issue, Trees: variant.Trees, Schema: pmdoc.ServedSchema().Digest()})
 		before := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)
 		kept := testserver.CommentListBody(t, testserver.ListRead(t, handler, target, variant), what)
 		if variant.Gzip {
@@ -97,7 +98,7 @@ func requireKeptListAsBuilt(t *testing.T, served *api.ServerForTest, handler htt
 func requireBrowserListBuilt(t *testing.T, world *testserver.AsOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := apitest.CommentListOf(world.Issue)
-	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true})
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true, Schema: pmdoc.ServedSchema().Digest()})
 	before := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), key)
 	read := testserver.CommentListBody(t, testserver.ListRead(t, world.Handler, target, apitest.BrowserListRead), "GET "+target+" "+what)
 	switch shared := sharesRows(before, core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), key)); {
@@ -279,7 +280,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	world.Settle(t)
 
 	target := apitest.CommentListOf(world.Issue)
-	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true})
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true, Schema: pmdoc.ServedSchema().Digest()})
 	readers := map[string]model.Actor{"alice": apitest.PrivateNodeAuthor(), "bob": apitest.PrivateNodeReader()}
 	onIssueNames := ""
 	read := func(login, want, when string) *core.CommentListForTest {
@@ -794,7 +795,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 			}
 			requireListAsReadWhole(t, world, list, "in that state")
 			testserver.CommentListBody(t, testserver.ListRead(t, world.Handler, list.target, apitest.ListReadOptions{Trees: true}), "GET "+list.target+" plain")
-			if core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: list.value, Trees: true})) != nil {
+			if core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: list.value, Trees: true, Schema: pmdoc.ServedSchema().Digest()})) != nil {
 				t.Fatalf("the server kept the list of %s, read in that state", list.target)
 			}
 			if held := (*api.ServerListAnswersForTest(world.Served)).Held(); held != 0 {

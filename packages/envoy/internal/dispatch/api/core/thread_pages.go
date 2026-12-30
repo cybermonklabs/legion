@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -51,6 +52,13 @@ const scopedCommentThreadRows = `
 var commentThreadPageQuery = commentThreadsWith + threadpage.Select
 
 func (s *Server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadpage.Page, trees bool) (CommentThreadPage, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (CommentThreadPage, error) {
+		return s.readCommentThreadPageUnder(ctx, who, key, artifact, page, trees)
+	})
+	return answer, err
+}
+
+func (s *Server) readCommentThreadPageUnder(ctx context.Context, who model.Actor, key, artifact string, page threadpage.Page, trees bool) (CommentThreadPage, error) {
 	pool := s.Deps.Store.Pool
 	selected, err := threadpage.Read(ctx, pool, commentThreadPageQuery, page.CommentArgs(key, artifact)...)
 	if err != nil {

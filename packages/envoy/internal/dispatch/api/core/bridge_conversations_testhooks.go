@@ -29,8 +29,6 @@ func CommentListCacheEvictedForTest(v *CommentListCache) int { return v.evicted 
 
 type CommentListCacheForTest = CommentListCache
 
-var CommentListCacheGetForTest = (*CommentListCache).get
-
 func CommentListCacheHeldForTest(v *CommentListCache) int64 { return v.held }
 
 func CommentListCacheItemsForTest(v *CommentListCache) map[CommentListKey]*list.Element {
@@ -53,12 +51,6 @@ type CommentListForTest = commentList
 
 var CommentListGzippedForTest = (*commentList).gzipped
 
-type CommentListKeyFieldsForTest struct {
-	Filter string
-	Owner  string
-	Trees  bool
-}
-
 func CommentListKeyFilterForTest(v *CommentListKey) string { return v.filter }
 
 func CommentListKeyOwnerForTest(v *CommentListKey) string { return v.owner }
@@ -74,8 +66,6 @@ type CommentListMarkForTest = commentListMark
 func CommentListPieceDeflatedForTest(v *commentListPiece) []byte { return v.deflated }
 
 func CommentListPiecesForTest(v *commentList) []commentListPiece { return v.pieces }
-
-var CommentListPlainForTest = (*commentList).plain
 
 func CommentListRowEncodedForTest(v *commentListRow) []byte { return v.encoded }
 
@@ -188,10 +178,6 @@ const MaxDeliveryWindowForTest = maxDeliveryWindow
 const MaxEventPageForTest = MaxEventPage
 
 var NewCommentListForTest = newCommentList
-
-func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
-	return &CommentListKey{filter: f.Filter, owner: f.Owner, trees: f.Trees}
-}
 
 func NewCommentListMarkForTest(f CommentListMarkFieldsForTest) *commentListMark {
 	return &commentListMark{comment: f.Comment, seq: f.Seq, xmin: f.Xmin}

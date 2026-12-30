@@ -141,6 +141,7 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 		t.Fatalf("rename the bronze option: %v", err)
 	}
 	want := map[string]json.RawMessage{
+		"payload.answer.selected.0":          pmdoc.DisplayJSON(chosenBrass, pmdoc.DisplayLatest),
 		"payload.previous_answer.selected.0": pmdoc.DisplayJSON(chosenBronze, pmdoc.DisplayLatest),
 		"payload.previous_answer.selected.1": pmdoc.DisplayJSON(chosenCopper, pmdoc.DisplayLatest),
 	}
@@ -166,7 +167,7 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 		requireChosenLabelEventTrees(t, "the event log", event.Trees, want)
 		live := event
 		live.Trees = nil
-		requireChosenLabelEventTrees(t, "a live frame", core.EventDisplayTreesForTest(live), want)
+		requireChosenLabelEventTrees(t, "a live frame", testserver.EventDisplayTrees(live), want)
 	}
 	if replaced != 1 {
 		t.Fatalf("the event log carried %d ask.answered events that replaced an answer, want 1", replaced)

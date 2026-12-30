@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -40,7 +41,7 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := answerHandoffBodies(ids, stored, texttrees.Wanted(r))
+	answer, err := answerHandoffBodies(r.Context(), ids, stored, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -116,7 +117,14 @@ func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string
 	return bodies, tx.Commit(ctx)
 }
 
-func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
+func answerHandoffBodies(ctx context.Context, ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (handoffBodies, error) {
+		return answerHandoffBodiesUnder(ctx, ids, stored, trees)
+	})
+	return answer, err
+}
+
+func answerHandoffBodiesUnder(ctx context.Context, ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
 	entries := make([]handoffBody, 0, len(ids))
 	sizes := make([]int, 0, len(ids))
 	count := 0
@@ -138,7 +146,7 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 	}
 	if trees {
 		reads := make([]core.HandoffRead, len(entries))
-		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
+		texttrees.ShapeBuilt(ctx, true, func(reader *texttrees.Reader) {
 			for index, entry := range entries {
 				if entry.Body != nil {
 					reads[index].Body = *entry.Body

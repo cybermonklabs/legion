@@ -615,8 +615,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	body, _, err := s.ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
+	body, _, err := s.ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, texttrees.Wanted(r), view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -624,12 +623,11 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
-	trees.Resolve()
 	core.WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate, trees *texttrees.Reader) (core.IssueCheckResults, *core.ComparisonReader, error) {
-	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, core.ResultsView{})
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate) (core.IssueCheckResults, *core.ComparisonReader, error) {
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, false, core.ResultsView{})
 }
 
 func resultRunBranch(run, reported string) (string, error) {

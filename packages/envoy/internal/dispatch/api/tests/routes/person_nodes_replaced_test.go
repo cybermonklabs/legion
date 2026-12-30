@@ -201,7 +201,7 @@ func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Ha
 			core.WriteErrorForTest(w, r, apicode.NotFound, "not found")
 			return
 		}
-		core.PersonNodeTitleTreesForTest(read.Rows, texttrees.Wanted(r))
+		core.PersonNodeTitleTreesForTest(r.Context(), read.Rows, texttrees.Wanted(r))
 		if enveloped {
 			core.WriteJSON(w, http.StatusOK, core.NewPageForTest(read.Rows, read.Total, page))
 			return

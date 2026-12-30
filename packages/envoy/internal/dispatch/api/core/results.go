@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -28,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -82,7 +82,12 @@ type ResultsView struct {
 	QueueWriters  bool   `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+type preparedIssueChecks struct {
+	IssueCheckResults `dispatch:"private"`
+	ciAtCut           []bool
+}
+
+func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees bool, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
@@ -96,7 +101,7 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 }
 
 func (s *Server) discoverIssueChecks(
-	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader,
+	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees bool,
 	view ResultsView, projection *IssueStateVerification,
 ) (IssueCheckResults, *ComparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
@@ -119,6 +124,47 @@ func (s *Server) discoverIssueChecks(
 	if !held {
 		return body, nil, nil
 	}
+	var reader *ComparisonReader
+	var readTaken bool
+	defer func() {
+		if readTaken {
+			<-s.ResultsReads
+		}
+	}()
+	prepared, _, prepareErr := texttrees.PrepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (preparedIssueChecks, error) {
+		return s.prepareIssueChecks(attempt, issueKey, at, readOnly, gate, trees, view, projection, artifact, repo, atCut, &reader, &readTaken)
+	})
+	if prepareErr == nil && atCut {
+		for index := range prepared.Checks {
+			checkAtTheCut(ctx, &prepared.Checks[index], index, prepared.ciAtCut[index])
+		}
+	}
+	return prepared.IssueCheckResults, reader, prepareErr
+}
+
+func (s *Server) prepareIssueChecks(
+	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, wantsTrees bool,
+	view ResultsView, projection *IssueStateVerification, artifact model.Artifact, repo RepositoryAnswer, atCut bool,
+	retained **ComparisonReader, readTaken *bool,
+) (preparedIssueChecks, error) {
+	trees := s.ReadDisplayTrees(ctx, wantsTrees)
+	body := preparedIssueChecks{IssueCheckResults: IssueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}}
+	reader := *retained
+	if gate != nil {
+		clear(gate.CiOKAbsent)
+		gate.Records = nil
+		gate.ListenerHeads = 0
+	}
+	if reader != nil {
+		clear(reader.docs)
+		clear(reader.applying)
+		clear(reader.bases)
+		clear(reader.linkedBases)
+		reader.words = CheckWordsMemo{}
+		reader.headCI = nil
+		reader.wholeReads = nil
+	}
+	var err error
 	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
@@ -126,15 +172,15 @@ func (s *Server) discoverIssueChecks(
 		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
-		return IssueCheckResults{}, nil, err
+		return preparedIssueChecks{}, err
 	}
 	recorded, err := LoadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return IssueCheckResults{}, nil, err
+		return preparedIssueChecks{}, err
 	}
 	retracted, err := LoadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return IssueCheckResults{}, nil, err
+		return preparedIssueChecks{}, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -148,29 +194,30 @@ func (s *Server) discoverIssueChecks(
 		}
 		checks[index].Results = results
 	}
-	var reader *ComparisonReader
 	if !atCut {
 		var finishLearning func()
-		if s.Deps.ResultsGitHubForAPI() != nil {
-			if view.QueueWriters && at == NoCommitNamed && !readOnly {
-				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
-				if err != nil {
-					return IssueCheckResults{}, nil, err
+		if reader == nil {
+			if s.Deps.ResultsGitHubForAPI() != nil {
+				if view.QueueWriters && at == NoCommitNamed && !readOnly {
+					if finishLearning, err = s.takeResultsLearning(ctx, issueKey); err != nil {
+						return preparedIssueChecks{}, err
+					}
+					defer finishLearning()
 				}
-				defer finishLearning()
+				if err := s.TakeResultsRead(ctx); err != nil {
+					return preparedIssueChecks{}, err
+				}
+				*readTaken = true
 			}
-			if err := s.TakeResultsRead(ctx); err != nil {
-				return IssueCheckResults{}, nil, err
+			reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+			reader.shareGitHubFacts(ctx)
+			*retained = reader
+			if gate != nil {
+				reader.gateHeads = gate.Heads
 			}
-			defer func() { <-s.ResultsReads }()
 		}
-		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
-		reader.shareGitHubFacts(ctx)
 		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
-			return IssueCheckResults{}, reader, err
-		}
-		if gate != nil {
-			reader.gateHeads = gate.Heads
+			return preparedIssueChecks{}, err
 		}
 		reader.learn(ctx, checks)
 		if finishLearning != nil {
@@ -178,14 +225,14 @@ func (s *Server) discoverIssueChecks(
 		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
-			return IssueCheckResults{}, nil, err
+			return preparedIssueChecks{}, err
 		}
 		reader.headCI = headCI
 	}
 	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return IssueCheckResults{}, reader, err
+				return preparedIssueChecks{}, err
 			}
 		}
 	}
@@ -197,16 +244,18 @@ func (s *Server) discoverIssueChecks(
 			checks = checks[index : index+1]
 		}
 	}
+	if atCut {
+		body.ciAtCut = make([]bool, len(checks))
+	}
 	for index := range checks {
 		check := &checks[index]
-		ciAtCut := atCut && ValidCICheck(*check, HasOrdinaryResult(check.Results))
+		if atCut {
+			body.ciAtCut[index] = ValidCICheck(*check, HasOrdinaryResult(check.Results))
+		}
 		if view.Standing && atCut {
 			keepResultsThatMayStand(check)
 		} else if view.Standing {
 			keepStandingResults(check)
-		}
-		if atCut {
-			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.NoComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
@@ -217,7 +266,8 @@ func (s *Server) discoverIssueChecks(
 		}
 	}
 	body.Checks = checks
-	return body, reader, nil
+	trees.Resolve()
+	return body, nil
 }
 
 // switchedRunBranch reads the explicit leading branch switch of a recorded command.
@@ -487,7 +537,7 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 

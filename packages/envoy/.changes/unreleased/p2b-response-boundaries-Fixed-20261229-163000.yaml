@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Past-time check results register omitted fields from the accepted schema preparation
+  before deciding the response status. Comment responses keep schema-pinned suggestion
+  replacement trees.
+time: 2026-12-29T16:30:00Z

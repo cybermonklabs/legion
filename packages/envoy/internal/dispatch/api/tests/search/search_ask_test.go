@@ -228,7 +228,7 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 			ctx, cancel := context.WithTimeout(row.ctx, 10*time.Second)
 			defer cancel()
 			parameters := core.SearchParameters{
-				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Trees: true, Display: true,
+				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Trees: true, Display: &core.SearchDisplayCapture{},
 				Deadline: time.Now().Add(time.Minute), Clock: clock.Real(),
 			}
 			reads := w.served.SearchReads(parameters)

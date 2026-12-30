@@ -13,12 +13,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -157,24 +159,28 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		}
 		list.Filter.WaitsOn = &login
 	}
-	listed, err := h.Asks.List(r.Context(), caller.Actor, list)
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (AskListV2, error) {
+		listed, err := h.Asks.List(ctx, caller.Actor, list)
+		if err != nil {
+			return AskListV2{}, err
+		}
+		rows, err := finishedV2(ctx, listed.Shown, include, h.Kit.Trees(ctx, texttrees.Wanted(r)))
+		if err != nil {
+			return AskListV2{}, err
+		}
+		answer := AskListV2{Count: listed.Total, WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}
+		if list.Source == nil {
+			answer.Page = routing.NewPage(rows, listed.Total, query.PageQuery)
+		} else {
+			answer.questions(rows, listed)
+			answer.Page = routing.PageOf(answer.Items, query.PageQuery)
+			answer.Count = answer.Total
+		}
+		return answer, nil
+	})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
-	}
-	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
-	rows, err := finishedV2(r.Context(), listed.Shown, include, reader)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	answer := AskListV2{Count: listed.Total, WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}
-	if list.Source == nil {
-		answer.Page = routing.NewPage(rows, listed.Total, query.PageQuery)
-	} else {
-		answer.questions(rows, listed)
-		answer.Page = routing.PageOf(answer.Items, query.PageQuery)
-		answer.Count = answer.Total
 	}
 	h.Kit.Answer(w, http.StatusOK, answer)
 }
@@ -245,17 +251,19 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	found, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), asks.One(id), include.showing())
+	rows, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) ([]displaymodel.AskV2, error) {
+		found, err := h.Asks.Show(ctx, nil, include.reader(caller.Actor), asks.One(id), include.showing())
+		if err != nil {
+			return nil, err
+		}
+		rows, err := finishedV2(ctx, found, include, h.Kit.Trees(ctx, texttrees.Wanted(r)))
+		if err == nil {
+			err = h.anchor(ctx, rows)
+		}
+		return rows, err
+	})
 	if errors.Is(err, asks.ErrNone) {
 		err = NoAsk(id)
-	}
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	rows, err := finishedV2(r.Context(), found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
-	if err == nil {
-		err = h.anchor(r.Context(), rows)
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -284,27 +292,35 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	}
 	show := include.showing()
 	show.Held = held
-	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor),
-		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (dispatchwire.Page[displaymodel.AskV2], error) {
+		listed, err := h.Asks.Show(ctx, nil, include.reader(caller.Actor),
+			asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
+		if err != nil {
+			return dispatchwire.Page[displaymodel.AskV2]{}, err
+		}
+		rows, err := finishedV2(ctx, listed, include, h.Kit.Trees(ctx, texttrees.Wanted(r)))
+		if err != nil {
+			return dispatchwire.Page[displaymodel.AskV2]{}, err
+		}
+		return routing.NewPage(rows, listed.Total, query.PageQuery), nil
+	})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := finishedV2(r.Context(), listed, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Answer(w, http.StatusOK, routing.NewPage(rows, listed.Total, query.PageQuery))
+	h.Kit.Answer(w, http.StatusOK, answer)
 }
 
 // RowsV2 reads the asks of a list as /api/v2 shows them, without their threads.
 func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, error) {
-	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list, asking.Showing{})
-	if err != nil {
-		return nil, err
-	}
-	return finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	rows, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]displaymodel.AskV2, error) {
+		listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list, asking.Showing{})
+		if err != nil {
+			return nil, err
+		}
+		return finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	})
+	return rows, err
 }
 
 func finishedV2(ctx context.Context, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {
@@ -404,13 +420,19 @@ func (written *Written) ReadBack(ctx context.Context, reads *asks.Reads, id stri
 
 // Row is the ask as /api/v2 shows it to its writer.
 func (written *Written) Row(r *http.Request) (displaymodel.AskWriteV2, error) {
-	if err := written.routes.anchor(r.Context(), written.rows); err != nil {
+	row, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (displaymodel.AskWriteV2, error) {
+		rows := slices.Clone(written.rows)
+		if err := written.routes.anchor(ctx, rows); err != nil {
+			return displaymodel.AskWriteV2{}, err
+		}
+		if err := finishV2(rows, written.routes.Kit.Trees(ctx, texttrees.Wanted(r))); err != nil {
+			return displaymodel.AskWriteV2{}, err
+		}
+		return rows[0].AskWriteV2, nil
+	})
+	if err != nil {
 		return displaymodel.AskWriteV2{}, err
 	}
-	if err := finishV2(written.rows, written.routes.Kit.Trees(r.Context(), texttrees.Wanted(r))); err != nil {
-		return displaymodel.AskWriteV2{}, err
-	}
-	row := written.rows[0].AskWriteV2
 	row.People = written.people
 	return row, nil
 }

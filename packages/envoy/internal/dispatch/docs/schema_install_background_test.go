@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -60,6 +62,128 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		t.Fatalf("after the next tick the queue holds %v, want the scope settled", owed)
 	}
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
+}
+
+func latestVersionDigest(t *testing.T, service *Service, id string) string {
+	t.Helper()
+	var digest string
+	if err := service.store.Pool.QueryRow(context.Background(), `select f.schema_digest from artifact_version_forms f
+		join artifact_versions v on v.id = f.version_id where v.artifact_id = $1 order by v.number desc limit 1`, id).Scan(&digest); err != nil {
+		t.Fatalf("read the stored spelling's schema: %v", err)
+	}
+	return digest
+}
+
+func stampVersion(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	tag, err := database.Pool.Exec(context.Background(), `
+		with stamped as (
+			update artifact_versions set renderer_version = $2 where artifact_id = $1 returning id
+		)
+		insert into artifact_version_forms (version_id, schema_version, schema_digest)
+		select id, $3, $4 from stamped
+	`, artifactID, pmdoc.RendererVersion, pmdoc.ServedSchema().Version(), pmdoc.ServedSchema().Digest())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("stamp the version with this renderer and the served schema: %v, %v", tag, err)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestTheNextPassRecordsAVersionAnInstallRespells(t *testing.T) {
+	type pass struct {
+		name       string
+		owe        []string
+		run        func(t *testing.T, service *Service) int
+		onRead     func(service *Service, hook func(string))
+		recordedAt func(t *testing.T, service *Service, id string) *int
+	}
+	passes := []pass{
+		{
+			name: "the block index",
+			owe:  []string{`update document_block_versions set version = null where artifact_id = $1::uuid`},
+			run: func(t *testing.T, service *Service) int {
+				return reconcileBlockIndex(t, service, "").Documents
+			},
+			onRead: func(service *Service, hook func(string)) { service.beforeIndexCheck = hook },
+			recordedAt: func(t *testing.T, service *Service, id string) *int {
+				return blockIndexAt(t, service.store, id)
+			},
+		},
+		{
+			name: "the excerpts",
+			owe: []string{
+				`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`,
+				`delete from reference_excerpt_freshness where artifact_id = $1::uuid`,
+				`delete from reference_excerpt_backoff where artifact_id = $1::uuid`,
+			},
+			run: func(t *testing.T, service *Service) int {
+				documents, _, err := service.ReconcileReferenceExcerpts(t.Context())
+				if err != nil {
+					t.Fatalf("the excerpt pass: %v", err)
+				}
+				return documents
+			},
+			onRead: func(service *Service, hook func(string)) { service.afterExcerptRead = hook },
+			recordedAt: func(t *testing.T, service *Service, id string) *int {
+				return excerptFreshnessOf(t, service.store, id)
+			},
+		},
+	}
+	for _, pass := range passes {
+		for _, row := range []struct {
+			name              string
+			closed, overtaken bool
+		}{
+			{name: "an open room"},
+			{name: "no open room", closed: true},
+			{name: "a pass the install overtakes", overtaken: true},
+		} {
+			t.Run(pass.name+"/"+row.name, func(t *testing.T) {
+				useCalloutKindUncreatable(t)
+				service, id := newResidentReadService(t, calloutsDocument+"\nRead dispatch://DOC-1 here.\n")
+				settleCurrentGeneration(t, service, id)
+				version, _ := newestVersion(t, service, id)
+				if digest := latestVersionDigest(t, service, id); digest != pmdoc.ServedSchema().Digest() {
+					t.Fatalf("the settled version names schema %q, want the served %q", digest, pmdoc.ServedSchema().Digest())
+				}
+				for _, statement := range pass.owe {
+					if _, err := service.store.Pool.Exec(t.Context(), statement, id); err != nil {
+						t.Fatalf("leave %s owed: %v", pass.name, err)
+					}
+				}
+				if row.closed {
+					closeDocumentRoom(t, service, id)
+				}
+				if row.overtaken {
+					installed := false
+					pass.onRead(service, func(owner string) {
+						if owner == id && !installed {
+							installed = true
+							installRespellingSchema(t)
+						}
+					})
+					if recorded := pass.run(t, service); !installed || recorded != 0 || pass.recordedAt(t, service, id) != nil {
+						t.Fatalf("the pass an install overtook recorded %d documents, installed %t, want nothing recorded", recorded, installed)
+					}
+				} else {
+					installRespellingSchema(t)
+				}
+				text, _, err := service.TextWithBlocks(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored := latestVersionMarkdown(t, service, id); text == stored {
+					t.Fatalf("the install left the document's text as the stored version spells it, so the row proves nothing: %q", stored)
+				}
+				if recorded := pass.run(t, service); recorded != 1 {
+					t.Fatalf("the pass after the install recorded %d documents, want the owed one", recorded)
+				}
+				if at := pass.recordedAt(t, service, id); at == nil || *at != version {
+					t.Errorf("after the pass %s stands at %v, want version %d", pass.name, at, version)
+				}
+			})
+		}
+	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).

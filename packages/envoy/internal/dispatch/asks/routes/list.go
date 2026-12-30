@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -36,7 +37,9 @@ func (h *Routes) Get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, err := h.read(r.Context(), caller.Actor, id, texttrees.Wanted(r))
+	read, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (AskRead, error) {
+		return h.read(ctx, caller.Actor, id, texttrees.Wanted(r))
+	})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -135,7 +138,9 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	shape := rowShape{who: caller.Actor, threads: threads == "1", trees: texttrees.Wanted(r)}
 	if page != nil {
-		answer, err := h.threadPage(r.Context(), key, state, *page, shape)
+		answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (AskThreadPage, error) {
+			return h.threadPage(ctx, key, state, *page, shape)
+		})
 		if err != nil {
 			h.Kit.Refuse(w, r, err)
 			return
@@ -143,14 +148,16 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Answer(w, http.StatusOK, answer)
 		return
 	}
-	list := asks.OfIssue(key, state, nil)
-	if len(document) == 1 {
-		list, err = h.Asks.Reads.AboutDocument(r.Context(), key, document[0], state, len(open) == 1)
-	}
-	var rows []displaymodel.IssueAskRow
-	if err == nil {
-		rows, err = h.rows(r.Context(), list, shape)
-	}
+	rows, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) ([]displaymodel.IssueAskRow, error) {
+		list := asks.OfIssue(key, state, nil)
+		if len(document) == 1 {
+			var err error
+			if list, err = h.Asks.Reads.AboutDocument(ctx, key, document[0], state, len(open) == 1); err != nil {
+				return nil, err
+			}
+		}
+		return h.rows(ctx, list, shape)
+	})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -227,7 +234,9 @@ func (h *Routes) ListOfOwner(w http.ResponseWriter, r *http.Request, owner Owner
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := h.rows(r.Context(), asks.OfOwner(owner.IssueKey, owner.ArtifactID, state, nil), rowShape{who: caller.Actor, trees: texttrees.Wanted(r)})
+	rows, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) ([]displaymodel.IssueAskRow, error) {
+		return h.rows(ctx, asks.OfOwner(owner.IssueKey, owner.ArtifactID, state, nil), rowShape{who: caller.Actor, trees: texttrees.Wanted(r)})
+	})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

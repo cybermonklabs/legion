@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -92,7 +94,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	core.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
-		ShapedMessage: core.NewShapedMessage(message, texttrees.Wanted(r)), People: people,
+		ShapedMessage: core.NewShapedMessage(r.Context(), message, texttrees.Wanted(r)), People: people,
 	}, advice))
 }
 
@@ -157,7 +159,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.LiveView)
-	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
+	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(r.Context(), message, texttrees.Wanted(r)))
 }
 
 func noteAgentSend(ctx context.Context, message *model.Message) {
@@ -182,7 +184,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		return
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
-	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
+	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(r.Context(), message, texttrees.Wanted(r)))
 }
 
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
@@ -243,7 +245,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteRefreshed(w, r, status, stored, core.NewShapedMessage(reply, texttrees.Wanted(r)))
+	s.WriteRefreshed(w, r, status, stored, core.NewShapedMessage(r.Context(), reply, texttrees.Wanted(r)))
 }
 
 func isSessionSwitchCommand(body string) bool {
@@ -427,6 +429,13 @@ func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id 
 }
 
 func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]messageRead, error) {
+		return s.hydrateMessageThreadsUnder(ctx, who, slices.Clone(roots), trees)
+	})
+	return answer, err
+}
+
+func (s *server) hydrateMessageThreadsUnder(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
 	deliveries, replies, err := s.HydrateMessageThreadRows(ctx, s.Deps.Store.Pool, who, roots)
 	if err != nil {
 		return nil, err
@@ -595,6 +604,18 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 }
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
+	type conversationRead struct {
+		rows  []agentConversationRead
+		total int
+	}
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (conversationRead, error) {
+		rows, total, err := s.agentConversationsUnder(ctx, actor, session, query, trees)
+		return conversationRead{rows: rows, total: total}, err
+	})
+	return answer.rows, answer.total, err
+}
+
+func (s *server) agentConversationsUnder(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
 	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, 0, err

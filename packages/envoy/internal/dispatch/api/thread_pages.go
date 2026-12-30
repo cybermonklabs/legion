@@ -8,6 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type messageThreadRow struct {
@@ -44,6 +46,13 @@ var messageThreadPageQuery = `
  )` + threadpage.Select
 
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadpage.Page, trees bool) (messageThreadPage, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (messageThreadPage, error) {
+		return s.readMessageThreadPageUnder(ctx, who, key, page, trees)
+	})
+	return answer, err
+}
+
+func (s *server) readMessageThreadPageUnder(ctx context.Context, who model.Actor, key string, page threadpage.Page, trees bool) (messageThreadPage, error) {
 	pool := s.Deps.Store.Pool
 	selected, err := threadpage.Read(ctx, pool, messageThreadPageQuery, append(page.Args(key), page.Person, core.LegionDaemonSessionOf(key))...)
 	if err != nil {

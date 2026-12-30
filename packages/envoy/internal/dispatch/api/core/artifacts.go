@@ -1019,7 +1019,9 @@ func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFo
 		WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	answer, err := s.artifactTextBody(r, artifact.ID, withBlocks)
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (ArtifactText, error) {
+		return s.readArtifactTextResponse(r.WithContext(ctx), artifact.ID, withBlocks)
+	})
 	var outside *docs.OutsideSchemaError
 	if errors.As(err, &outside) {
 		s.writeOutsideSchemaText(w, r, artifact.ID, outside, notFound)
@@ -1029,17 +1031,22 @@ func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFo
 		s.WriteHandlerError(w, r, notFound(err))
 		return
 	}
-	if answer.DeleteCount, err = s.documentDeleteCount(r.Context(), artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, notFound(err))
-		return
-	}
-	if texttrees.Wanted(r) {
-		reader := s.ReadDisplayTrees(r.Context(), true)
-		reader.Text(&answer.MarkdownTree, answer.Markdown)
-		shapeTextAsks(reader, answer.Asks)
-		reader.Resolve()
-	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) readArtifactTextResponse(r *http.Request, artifactID string, withBlocks bool) (ArtifactText, error) {
+	answer, err := s.artifactTextBody(r, artifactID, withBlocks)
+	if err != nil {
+		return ArtifactText{}, err
+	}
+	if answer.DeleteCount, err = s.documentDeleteCount(r.Context(), artifactID); err != nil {
+		return ArtifactText{}, err
+	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader.Text(&answer.MarkdownTree, answer.Markdown)
+	shapeTextAsks(reader, answer.Asks)
+	reader.Resolve()
+	return answer, nil
 }
 
 func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, artifactID string, outside *docs.OutsideSchemaError, notFound func(error) error) {
@@ -1683,12 +1690,14 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	if stored != nil {
-		markdown, err := s.visiblePlanMarkdown(ctx, pool, stored.Text)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		if options.Download {
+			markdown, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (string, error) {
+				return s.visiblePlanMarkdown(ctx, pool, stored.Text)
+			})
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -1710,26 +1719,45 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			_, _ = io.WriteString(w, markdown)
 			return
 		}
-		var blocks *[]model.ArtifactBlock
-		if options.Blocks {
-			projected := *stored
-			projected.Text = markdown
-			rendered, listed, err := docs.VersionBlocks(projected)
-			if err == nil && options.TaskIdentities {
-				err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
-			}
+		answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (ArtifactVersionText, error) {
+			projectedMarkdown, err := s.visiblePlanMarkdown(ctx, pool, stored.Text)
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return ArtifactVersionText{}, err
 			}
-			if listed == nil {
-				listed = []model.ArtifactBlock{}
+			var blocks *[]model.ArtifactBlock
+			if options.Blocks {
+				projected := *stored
+				projected.Text = projectedMarkdown
+				rendered, listed, err := docs.VersionBlocks(projected)
+				if err == nil && options.TaskIdentities {
+					err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
+				}
+				if err != nil {
+					return ArtifactVersionText{}, err
+				}
+				if listed == nil {
+					listed = []model.ArtifactBlock{}
+				}
+				projectedMarkdown, blocks = rendered, &listed
 			}
-			markdown, blocks = rendered, &listed
-		}
-		if options.Blocks || markdown != stored.Text {
-			size := len(markdown)
-			version.Size = &size
+			projectedVersion := version
+			if options.Blocks || projectedMarkdown != stored.Text {
+				size := len(projectedMarkdown)
+				projectedVersion.Size = &size
+			}
+			hash := sha256.Sum256([]byte(projectedMarkdown))
+			sha := hex.EncodeToString(hash[:])
+			projectedVersion.SHA256 = &sha
+			projectedVersion.Authors = VisibleVersionAuthors(ctx, artifact.Project, projectedVersion.Authors)
+			answer := ArtifactVersionText{Markdown: projectedMarkdown, Version: projectedVersion, Blocks: blocks}
+			reader := s.readVersionDisplayTrees(ctx, texttrees.Wanted(r))
+			reader.Text(&answer.MarkdownTree, projectedMarkdown)
+			reader.Resolve()
+			return answer, nil
+		})
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		if snapshot != nil {
 			if err := snapshot.Commit(ctx); err != nil {
@@ -1737,14 +1765,6 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 				return
 			}
 		}
-		hash := sha256.Sum256([]byte(markdown))
-		sha := hex.EncodeToString(hash[:])
-		version.SHA256 = &sha
-		reader := s.readVersionDisplayTrees(r.Context(), texttrees.Wanted(r))
-		version.Authors = VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
-		answer := ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
-		reader.Text(&answer.MarkdownTree, markdown)
-		reader.Resolve()
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}

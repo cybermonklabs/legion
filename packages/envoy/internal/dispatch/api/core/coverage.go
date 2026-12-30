@@ -26,7 +26,20 @@ const (
 	noPlanTaskReason  = "has no plan task"
 )
 
-func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
+func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees bool) (displaymodel.IssueCoverage, error) {
+	coverage, _, err := texttrees.PrepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (displaymodel.IssueCoverage, error) {
+		reader := s.ReadDisplayTrees(attempt, trees)
+		coverage, err := s.IssueCoverageUnder(attempt, q, who, issueKey, reader)
+		if err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+		reader.Resolve()
+		return coverage, nil
+	})
+	return coverage, err
+}
+
+func (s *Server) IssueCoverageUnder(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
@@ -171,7 +184,7 @@ func visitTypedBlocks(tree *pmdoc.Node, blockType string, texts map[string]strin
 		seen[id] = struct{}{}
 		var blockTree TypedBlockTree
 		if trees {
-			source := BlockTreeSource{Labels: pmdoc.CalledFootnoteLabels(node), piece: true}
+			source := BlockTreeSource{Labels: pmdoc.CalledFootnoteLabels(node), Piece: true}
 			var content string
 			if whole, held := texts[id]; held {
 				content = blockTextContent(whole, true, fencePrefix(whole))

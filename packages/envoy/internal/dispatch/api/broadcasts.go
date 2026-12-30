@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -145,7 +146,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.Publish(r.Context(), events...)
-	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
+	texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), created.attachTrees)
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
@@ -360,7 +361,7 @@ func (s *server) writeBroadcast(
 		events = append(events, event)
 		message.Deliveries = []model.MessageDelivery{attempt}
 		sent.Recipients = append(sent.Recipients, broadcastRecipient{
-			SessionID: recipient.sessionID, Message: core.NewShapedMessage(message, false), Replies: []core.ShapedMessage{},
+			SessionID: recipient.sessionID, Message: core.NewShapedMessage(ctx, message, false), Replies: []core.ShapedMessage{},
 		})
 	}
 	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
@@ -462,6 +463,13 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (broadcastRead, error) {
+		return s.readBroadcastUnder(ctx, who, id, trees, scopeFor)
+	})
+	return answer, err
+}
+
+func (s *server) readBroadcastUnder(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
 	var read broadcastRead
 	var author []byte
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `

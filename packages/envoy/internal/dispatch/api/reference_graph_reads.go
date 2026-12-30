@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,20 +25,20 @@ func (s *server) withItemBlockTrees(r *http.Request, blocks *displaymodel.ItemBl
 	reader.Resolve()
 }
 
-func registerBacklinkExcerpts(rows []displaymodel.ReferencedByWithTree, trees bool) {
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+func registerBacklinkExcerpts(ctx context.Context, rows []displaymodel.ReferencedByWithTree, trees bool) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		for index := range rows {
 			reader.TextIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].ExcerptTree, rows[index].Excerpt)
 		}
 	})
 }
 
-func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTreeSource, hidden map[int][]int) []core.GraphEdgeRead {
+func graphEdgeReads(ctx context.Context, edges []refs.Edge, trees bool, excerpts map[int]core.BlockTreeSource, hidden map[int][]int) []core.GraphEdgeRead {
 	if edges == nil {
 		return nil
 	}
 	reads := make([]core.GraphEdgeRead, len(edges))
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		for index := range edges {
 			edge, read := &edges[index], &reads[index]
 			*read = core.GraphEdgeRead{
@@ -59,9 +60,9 @@ func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTr
 	return reads
 }
 
-func newIssueReferencesRead(references model.IssueReferences, trees bool) core.IssueReferencesRead {
+func newIssueReferencesRead(ctx context.Context, references model.IssueReferences, trees bool) core.IssueReferencesRead {
 	read := core.IssueReferencesRead{Members: references.Members, Truncated: references.Truncated}
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		read.Links = referenceLinkReads(references.Links, reader)
 		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, reader)
 	})

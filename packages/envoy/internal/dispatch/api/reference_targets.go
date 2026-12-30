@@ -24,13 +24,11 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	targets, err := s.ReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
+	targets, err := s.PrepareReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees.Resolve()
 	etag := referenceTargetsETag(targets)
 	if core.AnswerNotModified(w, r, etag) {
 		return

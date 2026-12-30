@@ -57,8 +57,6 @@ func AttemptClaimClaimedAtForTest(v *attemptClaim) *time.Time { return &v.claime
 
 var CommentPostAttemptsReadForTest = commentPostAttempts.read
 
-type CommentBodyBlockV2ForTest = commentBodyBlockV2
-
 type CommentListWarmPlanFieldsForTest struct {
 	Active      time.Duration
 	Lists       int

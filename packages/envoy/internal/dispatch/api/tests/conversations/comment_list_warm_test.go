@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
@@ -38,14 +39,14 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 
 	api.ServerWarmCommentListsForTest(served, t.Context(), *api.NewCommentListWarmPlanForTest(api.CommentListWarmPlanFieldsForTest{Active: time.Hour, MinComments: 2, Lists: 10}))
 	for key, want := range map[string]bool{large: true, small: false, quiet: false} {
-		kept := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: key, Trees: true})) != nil
+		kept := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: key, Trees: true, Schema: pmdoc.ServedSchema().Digest()})) != nil
 		if kept != want {
 			t.Fatalf("after the warm-up, the list of %s is kept: %t, want %t", key, kept, want)
 		}
 	}
 
 	target := apitest.CommentListOf(large)
-	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: large, Trees: true})
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: large, Trees: true, Schema: pmdoc.ServedSchema().Digest()})
 	warmed := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)
 	warm := testserver.CommentListBody(t, testserver.ListRead(t, handler, target, apitest.BrowserListRead), "GET "+target+" after the warm-up")
 	if !sharesRows(warmed, core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)) {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
@@ -21,6 +22,8 @@ var CallsOfForTest = CallsOf
 const CheckWhenAfterMergeForTest = CheckWhenAfterMerge
 
 const CheckWhenDefaultBranchForTest = CheckWhenDefaultBranch
+
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
 
 var ChooseGoingRouteForTest = ChooseGoingRoute
 
@@ -48,7 +51,7 @@ const DelegationResolveForTest = DelegationResolveForAPI
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
-const DuplicateTitleKeyPatternForTest = duplicateTitleKeyPattern
+var DuplicateTitleKeysForTest = duplicateTitleKeys
 
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
 
@@ -57,6 +60,20 @@ var ErrSearchTimedOutForTest = ErrSearchTimedOut
 var ErrTransactionPastBoundForTest = ErrTransactionPastBound
 
 var EventPageForTest = EventPage
+
+type FootnoteParseKeyFieldsForTest struct {
+	Ranged bool
+	Schema pmdoc.Schema
+	Sum    [32]byte
+}
+
+type FootnoteParseKeyForTest = footnoteParseKey
+
+func FootnoteParseKeySumForTest(v *footnoteParseKey) [32]byte { return v.sum }
+
+var FootnoteParsesForTest = footnoteParses
+
+var FramesWithAnswerTreeForTest = framesWithAnswerTree
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
@@ -107,6 +124,10 @@ const NearCopyNotMadeFailedForTest = NearCopyNotMadeFailed
 var NearCopyNotMadeReasonForTest = nearCopyNotMadeReason
 
 var NearCopyScoreTermsForTest = nearCopyScoreTerms
+
+func NewFootnoteParseKeyForTest(f FootnoteParseKeyFieldsForTest) *footnoteParseKey {
+	return &footnoteParseKey{ranged: f.Ranged, schema: f.Schema, sum: f.Sum}
+}
 
 func NewListAnswerKeyForTest(f ListAnswerKeyFieldsForTest) *ListAnswerKey {
 	return &ListAnswerKey{Etag: f.Etag, owner: f.Owner, route: f.Route}

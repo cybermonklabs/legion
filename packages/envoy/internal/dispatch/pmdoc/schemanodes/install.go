@@ -27,11 +27,11 @@ func RegisterWake(hub *pglisten.Hub) <-chan struct{} {
 }
 
 func InstallFromStore(ctx context.Context, db Beginner) error {
-	value, err := Read(ctx, db)
+	value, baseline, err := readForInstall(ctx, db)
 	if err != nil {
 		return err
 	}
-	return pmdoc.Install(value)
+	return pmdoc.InstallWithBaseline(value, baseline)
 }
 
 func (i *Installer) Run(ctx context.Context) {
@@ -44,13 +44,13 @@ func (i *Installer) Run(ctx context.Context) {
 }
 
 func (i *Installer) reload(ctx context.Context) bool {
-	value, err := Read(ctx, i.Store)
+	value, baseline, err := readForInstall(ctx, i.Store)
 	if err != nil {
 		slog.Warn("dispatch: read the block schema from the store", "error", err)
 		return false
 	}
 	before := pmdoc.SchemaJSON()
-	if err := pmdoc.Install(value); err != nil {
+	if err := pmdoc.InstallWithBaseline(value, baseline); err != nil {
 		slog.Error("dispatch: the store's block schema was not installed; this process keeps the schema it has and reads the store again",
 			"error", err, "store_version", value.Version, "built_version", pmdoc.BuiltSchemaVersion(), "retry_in", i.retryInterval())
 		return false

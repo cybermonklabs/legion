@@ -16,9 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var (
-	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
-)
+var searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 
 func searchAppliedFilters(parameters core.SearchParameters) model.SearchFilters {
 	filters := model.SearchFilters{Project: parameters.Project, Status: parameters.Status, Author: parameters.Author}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const duplicateTitleWordsSQL = `  cross join lateral (
@@ -50,20 +50,24 @@ const (
 	duplicateMinTerms    = 3
 )
 
-var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(text.IssueKeyShape) + `$`)
+var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(keyshape.IssueKeyShape) + `$`)
 
-const duplicateTitleKeyPattern = `\m` + text.IssueKeyShape + `\M`
+const duplicateTitleKeyPattern = `\m` + keyshape.IssueKeyShape + `\M`
+
+func duplicateTitleKeys(title string) string {
+	return `regexp_matches((` + title + `) collate "C", '` + duplicateTitleKeyPattern + `', 'g')`
+}
 
 func duplicateNamesAnotherIssue(newTitle string) string {
-	return `exists (select 1 from regexp_matches(` + newTitle + `, '` + duplicateTitleKeyPattern + `', 'g'))
-     and exists (select 1 from regexp_matches(i.title, '` + duplicateTitleKeyPattern + `', 'g'))
+	return `exists (select 1 from ` + duplicateTitleKeys(newTitle) + `)
+     and exists (select 1 from ` + duplicateTitleKeys("i.title") + `)
      and not exists (
        select 1
-         from regexp_matches(` + newTitle + `, '` + duplicateTitleKeyPattern + `', 'g') named(key)
+         from ` + duplicateTitleKeys(newTitle) + ` named(key)
         where named.key[1] = i.key
            or exists (
                 select 1
-                  from regexp_matches(i.title, '` + duplicateTitleKeyPattern + `', 'g') candidate(key)
+                  from ` + duplicateTitleKeys("i.title") + ` candidate(key)
                  where candidate.key = named.key))`
 }
 

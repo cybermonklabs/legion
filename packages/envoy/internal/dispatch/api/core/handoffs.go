@@ -28,7 +28,7 @@ func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		return
 	}
 	read.HandoffSummary = summary
-	texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
+	texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), read.Shape)
 	WriteJSON(w, http.StatusOK, read)
 }
 
