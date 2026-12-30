@@ -35,17 +35,17 @@ failover_with() {
 
 part_failover_refusals() {
 
-local bad flags run_inst short=$tmp/schedule-59.json doubled=$tmp/schedule-mean-2.json
+local bad flags run_inst doubled=$tmp/schedule-mean-2.json
 local -a failover_args args
 failover_setup failover-refusals
-jq 'del(.factors[59])' "$replay_schedule_file" >"$short"
 jq '.factors |= map(. * 2)' "$replay_schedule_file" >"$doubled"
 for bad in "--instance main-db|'main-db' is not a scratch instance's name" "--harness-commit abc|--harness-commit 'abc' is not a full 40-hex commit sha" \
   "--intake-merge yes|--intake-merge 'yes' is neither none nor" "--duration 10m|--duration 10m is under --failover-lead, --failover-wait and --failover-tail together (1200 s)" \
   "--kill-at 1m --kill all|takes no --kill-at: the failover is the run's one disturbance" "--probe both|takes no --probe: the access probe's writes are not in the journal" \
   "--failover-wait soon|--failover-wait 'soon' is not a whole number" "--api-replicas 2|--layout split --api-replicas 3 --worker-replicas 2 is required" \
   "--worker-replicas 1|--layout split --api-replicas 3 --worker-replicas 2 is required" "--layout all|--layout split --api-replicas 3 --worker-replicas 2 is required" \
-  "--schedule $short|--schedule '$short' needs schema 1, 60 counts, 60 factors" "--schedule $doubled|the factors of --schedule '$doubled' have the mean 2 and not 1" \
+  "--schedule $doubled|the factors of --schedule '$doubled' have the mean 2 and not 1" \
+  "--schedule $replay_schedule_file --duration 50m|--schedule takes a --duration of 60m, the whole hour of its factors, and not 50m" \
   "--delete-after 2020-01-01T00:00:00Z|DELETE_AFTER '2020-01-01T00:00:00Z' is not a UTC time" "--reuse-copy /nowhere|--reuse-copy '/nowhere' is not a file"; do
   read -r -a flags <<<"${bad%%|*}"
   failover_with "${flags[@]}"
@@ -62,7 +62,7 @@ run_cluster "${failover_args[@]}"
 { ((RC != 0)) && grep -qF "the tool answers that $run_inst is ZONAL, so it has no standby to fail over to; give --make-regional" "$tmp/out"; } ||
   fail "failover took a zonal instance: $(cat "$tmp/out")"
 [ "$(scratch_verbs)" = "start $run_inst" ] || fail "failover of a zonal instance did more than start it: $(scratch_verbs)"
-pass "failover refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance, a schedule of 59 factors or of another mean than 1 and commits that are none, and, before it makes a clone, an instance that is not regional"
+pass "failover refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance, a schedule of another mean than 1 or for a part of its hour and commits that are none, and, before it makes a clone, an instance that is not regional"
 }
 
 part_failover_run() {
