@@ -1425,7 +1425,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       `Ask another agent through Envoy or in an issue comment. ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
       "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval. " +
       "Use dispatch plan-approve to record a plan review. Use dispatch request-approval for a person's approval of another document version. " +
-      "Use dispatch message for information a person needs now. " +
+      "Use dispatch comment --mention-person <login> for information a person needs now. " +
       `${RELATED_CHECK_RESULT} Related asks have links and show their answer state when available. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
@@ -1926,7 +1926,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       body: "Corrected: the export runs at 02:00 UTC, not 02:00 local.",
     },
     description:
-      "Correct an issue message you wrote, even on a closed issue. Use dispatch message --in-reply-to for a new point. " +
+      "Correct an issue message you wrote, even on a closed issue. Use dispatch comment --reply-to for a new point. " +
       "The edit keeps the message's ID and thread but can remove blocks earlier replies reference. Dispatch refuses edits to deleted messages. " +
       "Use dispatch read --ref dispatch://KEY/message/<id> --history for earlier bodies, who replaced them, and when. " +
       `${MESSAGE_IS_A_COMMENT} dispatch edit-comment --comment <id> edits it too.`,
@@ -1964,7 +1964,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Send once. A pending attempt can still deliver, and a new call can send a duplicate. " +
       "Check the latest attempt. The session can receive a queued message if it runs again within the time shown. " +
       "Use the returned ID with dispatch read --message <id> to check the conversation and any reply. " +
-      "To post on an issue, use dispatch message --issue. " +
+      "To post on an issue, use dispatch comment --issue. " +
       `${MESSAGE_IS_A_COMMENT} dispatch comment --session <id> --delivery <mode> posts the same post, and dispatch read --comment <id> reads it.`,
     arguments: (z) => ({
       session: z

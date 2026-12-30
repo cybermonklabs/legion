@@ -36,18 +36,20 @@ import {
   failedSendWords,
   failureGuidance,
   keptForRole,
+  MODE_LABELS,
   queuedAttemptParts,
   rowAnsweredWithError,
   withdrawnText,
   withGuidance,
 } from "../conversation/delivery";
-import { OtherModes } from "../conversation/TargetedMessageCard";
+import { capabilitiesForTarget, ResendModes, takesMode } from "../conversation/TargetedMessageCard";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { addressNames, useAgentStates } from "../refs/agent-registry";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -238,6 +240,7 @@ function AskThreadFacts({
 }
 
 interface Delivery extends DeliveryOutcome {
+  readonly capabilities: readonly string[] | undefined;
   readonly duplicate: boolean;
   readonly failure: string | null;
   readonly key: string;
@@ -322,10 +325,13 @@ function ItemControls({
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const latest = latestAttempts(comment?.deliveries ?? []);
+  const { agents, current } = useAgentStates(addressNames(latest.keys()), latest.size > 0);
+  const listed = current ? agents : undefined;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
   const actionFailure = actions.actionFailures.get(item.id);
   const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
     answeredWithError: rowAnsweredWithError(row),
+    capabilities: capabilitiesForTarget(row.target, listed),
     duplicate: row.duplicate,
     failure: row.error === null ? null : failedSendWords(row.error, row),
     key: `${row.target}:${row.attempt}`,
@@ -440,6 +446,8 @@ function ItemControls({
         <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
           {deliveries.map((delivery) => {
             const guidance = delivery.offered ? failureGuidance(delivery) : undefined;
+            const retried = delivery.offered && (delivery.state === "failed" || delivery.withdrawn);
+            const canRetry = takesMode(delivery.capabilities, delivery.mode);
             return (
               <li
                 className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
@@ -469,7 +477,7 @@ function ItemControls({
                     ? ""
                     : ` · ${guidance === undefined ? delivery.failure : withGuidance(delivery.failure, guidance)}`}
                 </span>
-                {delivery.offered && delivery.state === "failed" ? (
+                {retried && canRetry ? (
                   <PageButton
                     onClick={(event) => {
                       armHeldClick(event);
@@ -481,8 +489,8 @@ function ItemControls({
                   </PageButton>
                 ) : null}
                 {delivery.offered ? (
-                  <OtherModes
-                    capabilities={undefined}
+                  <ResendModes
+                    capabilities={delivery.capabilities}
                     onRetry={(mode) => retry.mutate({ delivery, mode })}
                     retrying={retry.isPending}
                     state={delivery.state}
@@ -491,6 +499,16 @@ function ItemControls({
                     variant="link"
                     withdrawn={delivery.withdrawn}
                   />
+                ) : null}
+                {retried && !canRetry ? (
+                  <span>
+                    <AgentParts
+                      parts={[
+                        delivery.recipient,
+                        ` no longer supports ${MODE_LABELS[delivery.mode]}.`,
+                      ]}
+                    />
+                  </span>
                 ) : null}
               </li>
             );

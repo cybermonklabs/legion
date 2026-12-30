@@ -97,24 +97,21 @@ test("Retry re-sends a steer attempt as a steer, and the mode changes stay avail
   }
 });
 
+const AGAIN = "The agent may see this again.";
+
 test.each([
   ["pending", {}, ["Use Aside instead", "Use BTW instead"], null],
   ["queued", {}, ["Use Aside instead", "Use BTW instead"], null],
   ["failed", {}, ["Retry", "Use Aside instead", "Use BTW instead"], null],
-  ["sent", {}, ["Send again as Aside", "Send again as BTW"], "The agent may see this again."],
+  ["sent", {}, ["Send again", "Send again as Aside", "Send again as BTW"], AGAIN],
+  ["sent", { delivery: "aside" }, ["Send again", "Send again as BTW", "Send again as Send"], AGAIN],
+  ["sent", { delivery: "btw" }, ["Send again", "Send again as Aside", "Send again as Send"], AGAIN],
   [
     "sent",
-    { delivery: "aside" },
-    ["Send again as BTW", "Send again"],
-    "The agent may see this again.",
+    { withdrawnAt: "2026-10-12T01:00:06Z" },
+    ["Retry", "Use Aside instead", "Use BTW instead"],
+    null,
   ],
-  [
-    "sent",
-    { delivery: "btw" },
-    ["Send again as Aside", "Send again"],
-    "The agent may see this again.",
-  ],
-  ["sent", { withdrawnAt: "2026-10-12T01:00:06Z" }, ["Use Aside instead", "Use BTW instead"], null],
 ] as const)("a %s attempt with %o offers %p", (state, more, labels, description) => {
   const view = render(card({ attempts: [attempt({ delivery: "steer", state, ...more })] }));
   try {
@@ -122,6 +119,50 @@ test.each([
     expect(buttons.map((button) => button.textContent)).toEqual([...labels]);
     expect(buttons.map((button) => button.getAttribute("aria-description"))).toEqual(
       labels.map(() => description)
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["Send again", "aside", undefined],
+  ["Retry", "steer", "2026-10-12T01:00:06Z"],
+] as const)(
+  "%s sends a sent %s, withdrawn at %p, in the same mode",
+  async (name, delivery, withdrawnAt) => {
+    const user = userEvent.setup();
+    const sent: string[] = [];
+    const view = render(
+      card({
+        attempts: [attempt({ delivery, state: "sent", withdrawnAt })],
+        onRetry: (mode) => void sent.push(mode),
+      })
+    );
+    try {
+      await user.click(screen.getByRole("button", { name }));
+      expect(sent).toEqual([delivery]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("a sent attempt whose own mode the recipient dropped holds that mode with its reason", () => {
+  const view = render(
+    card({
+      attempts: [attempt({ delivery: "aside", state: "sent" })],
+      capabilities: ["btw", "steer"],
+    })
+  );
+  try {
+    expect(screen.getByRole("button", { name: "Send again" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(screen.getByText("planner does not support Aside.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Send again as BTW" })).not.toHaveAttribute(
+      "aria-disabled"
     );
   } finally {
     view.unmount();

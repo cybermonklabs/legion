@@ -7,10 +7,12 @@ body: |-
   new one was delivered. Before, a Retry in the same mode took a waiting attempt over or repeated its
   key, and the listener dropped it where the first send had landed.
 
-  The web app offers Retry on every failed attempt and the other delivery modes, Aside among them, on
-  every post, and says beside them that a Retry is a new request. On a post its agent already has,
-  those buttons read "Send again as Aside", "Send again as BTW" and "Send again", and no longer
-  "Use … instead", since a press sends the post a second time.
+  The web app offers Retry on every failed attempt, and on one that a Stop withdrew, and the other
+  delivery modes, Aside among them, on every post, and says beside them that a Retry is a new request.
+  On a post its agent already has, the mode it went in is offered too, first, as "Send again". The
+  others read "Send again as Aside", "Send again as BTW" and "Send again as Send" there, and no longer
+  "Use … instead", since a press sends the post a second time. On the issue page too, a mode that the
+  agent does not take is held, with the reason.
 time: 2026-12-27T19:30:00Z
 custom:
     Issue: INFRA-9373

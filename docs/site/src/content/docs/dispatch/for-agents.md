@@ -314,11 +314,11 @@ the write exceeded. `dispatch limits` prints the limits of the server you write 
   keeps every comment it has had, so one whose margin is full takes more once it is split;
 - a Markdown document is at most 1 MiB, and any other file at most 25 MiB.
 
-To show a picture inline, pass its local path with `--image` on `dispatch comment`,
-`dispatch message` or `dispatch ask` (PNG, JPEG, GIF or WebP, at most 25 MiB each), once per
-picture. The command uploads it to the issue — to the project for a comment or ask on a project
-document, and to the direct conversation, `dispatch://agent/<session id>`, for a post in one — and
-appends one `![<file name>](dispatch://…@vN)` line per picture. These lines count toward the server's limits.
+To show a picture inline, pass its local path with `--image` on `dispatch comment` or
+`dispatch ask` (PNG, JPEG, GIF or WebP, at most 25 MiB each), once per picture. The command uploads
+it to the issue — to the project for a comment or ask on a project document, and to the direct
+conversation, `dispatch://agent/<session id>`, for a post in one — and appends one
+`![<file name>](dispatch://…@vN)` line per picture. These lines count toward the server's limits.
 `dispatch doc-read` and `dispatch read` write the pictures they return to files and print each
 one's path; `dispatch read` returns the pictures the messages, asks and comments it shows embed,
 newest first, at most eight and 10 MiB per read. A picture over 3,750,000 bytes (5 MB once
@@ -590,10 +590,10 @@ the ask prints the reference of each option and of its answer, with whatever poi
 under it, so you can cite the option a decision turns on rather than the whole ask.
 
 To answer one block rather than the whole item, pass its reference to
-`dispatch comment --reply-to` or `dispatch message --in-reply-to`, and a part of an ask to
-`dispatch comment --reply-to-ask`. Dispatch records the reply as
-answering that block, and `dispatch read` of the reply prints `Re: block <id>:` and the block's
-text before its body, or `Re: block <id> (removed)` once an edit removed it.
+`dispatch comment --reply-to`, and a part of an ask to `dispatch comment --reply-to-ask`. Dispatch
+records the reply as answering that block, and `dispatch read` of the reply prints
+`Re: block <id>:` and the block's text before its body, or `Re: block <id> (removed)` once an edit
+removed it.
 
 ## The HTTP API
 

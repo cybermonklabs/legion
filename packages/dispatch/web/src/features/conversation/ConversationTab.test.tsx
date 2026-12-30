@@ -911,7 +911,7 @@ test("a failed mention says why, when Dispatch first tried it and when it stoppe
       `session:untried… · failed · untried failed. Dispatch never tried to send it, and gave up at ${momentOnPage(times.stopped_at)}.${buttons}`,
       `session:earlier… · failed · earlier failed. ${retryGuidance}${buttons}`,
       "session:retried… · failed · retried failed",
-      "session:retried… · sentSend again as AsideSend again as BTW",
+      "session:retried… · sentSend againSend again as AsideSend again as BTW",
       `session:deleted… · Ended by the post's delete${buttons}`,
     ]);
   } finally {
@@ -3501,7 +3501,11 @@ test.each([
       const [worker, reviewer] = mentionRows(list);
       expect(worker?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
       expect(worker?.buttons).toEqual(["Retry", "Use Aside instead", "Use BTW instead"]);
-      expect(reviewer?.buttons).toEqual(["Send again as Aside", "Send again"]);
+      expect(reviewer?.buttons).toEqual([
+        "Send again",
+        "Send again as Aside",
+        "Send again as Send",
+      ]);
     } finally {
       view.unmount();
       stub.restore();
@@ -3544,11 +3548,31 @@ test("a mention offers its other modes whatever its latest attempt's state, unti
       [],
       ["Use Aside instead", "Use BTW instead"],
       ["Use Aside instead", "Use BTW instead"],
-      ["Use Aside instead", "Use BTW instead"],
+      ["Retry", "Use Aside instead", "Use BTW instead"],
       [],
       [],
       [],
     ]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a mention that was sent in a mode its agent no longer takes says so once", async () => {
+  const stub = stubLists({
+    agents: [agent("reviewer-session", "Reviewer", ["aside", "steer"])],
+    comments: [comment("comment-1", { deliveries: [reached] })],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await within(list).findByText(wholeText("Reviewer does not support BTW."));
+    expect(within(list).getByRole("button", { name: "Send again" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(list).not.toHaveTextContent("no longer supports");
   } finally {
     view.unmount();
     stub.restore();

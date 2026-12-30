@@ -27,6 +27,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -57,6 +58,7 @@ import type {
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { momentOnPage } from "../agents/delivery-fixture";
 import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
+import { runningAgent } from "../credentials/agent-fixture";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
@@ -2004,7 +2006,7 @@ test("the facts of a comment say what each mention's Retry is and offer its othe
       [],
       [CONTROL_LABELS.retry, "Use Aside instead", "Use Send instead"],
       ["Use Aside instead", "Use BTW instead"],
-      ["Send again as Aside", "Send again"],
+      ["Send again", "Send again as Aside", "Send again as Send"],
     ]);
     expect(rows()[1]?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
 
@@ -2029,6 +2031,56 @@ test("the facts of a comment say what each mention's Retry is and offer its othe
     facts.unmount();
     createCommentDelivery.mockRestore();
     listComments.mockRestore();
+  }
+});
+
+test("the facts of a comment hold each mode its agent does not take, and say so", async () => {
+  const mentioning = bobsComment("comment-2", {
+    deliveries: [
+      attempt("session:planner", { error: "no live session planner", state: "failed" }),
+      attempt("session:tester", { delivery: "steer" }),
+      attempt("role:reviewer", { withdrawn_at: new Date().toISOString() }),
+    ],
+  });
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      runningAgent({ capabilities: ["steer"], session_id: "planner", title: "Planner" }),
+      runningAgent({ capabilities: ["steer"], session_id: "tester", title: "Tester" }),
+    ])
+  );
+  const facts = drawCommentFacts(mentioning);
+  try {
+    await facts.landed();
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) =>
+          within(row)
+            .queryAllByRole("button")
+            .map((button) => [button.textContent, button.getAttribute("aria-disabled")])
+        )
+      ).toEqual([
+        [
+          ["Use Aside instead", "true"],
+          ["Use Send instead", null],
+        ],
+        [
+          ["Send again", null],
+          ["Send again as Aside", "true"],
+          ["Send again as BTW", "true"],
+        ],
+        [
+          ["Retry", null],
+          ["Use Aside instead", null],
+          ["Use Send instead", null],
+        ],
+      ])
+    );
+    const [failed, sent] = document.querySelectorAll<HTMLElement>("[data-deliveries] > li");
+    expect(failed).toHaveTextContent("Planner no longer supports BTW.");
+    expect(sent).toHaveTextContent("Tester does not support Aside.");
+  } finally {
+    facts.unmount();
+    agents.mockRestore();
   }
 });
 
