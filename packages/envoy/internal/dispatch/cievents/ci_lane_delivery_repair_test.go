@@ -38,8 +38,8 @@ func proofRepairProve(t *testing.T, pool *store.Pool, epoch, first, last int64, 
 func proofRepairWork(rig *laneRepairRig, first, last, retained int64, observed time.Time) int64 {
 	rig.t.Helper()
 	return laneRepairInsert(rig.t, rig.pool, `insert into ci_loss_recovery
-		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		values ($1,$2,$3,$4,$5,$6,'waiting') returning id`, rig.epoch, first, last, retained, rig.from, observed)
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,request_retained_through,request_earliest_at)
+		values ($1,$2,$3,$4,$5,$6,'waiting',$4,$5) returning id`, rig.epoch, first, last, retained, rig.from, observed)
 }
 
 // proofRepairProvedAfter reads the stage-1 position (proved_after_*) of the rig's work row
@@ -581,6 +581,7 @@ func TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied
 	t.Run("no other copy of the delivery is retained: read", func(t *testing.T) {
 		t.Parallel()
 		rig := proofRepairStageOneRig(t)
+		proofRepairStore(rig, 15, 30)
 		if got := stageOne(t, rig); got != 1 {
 			t.Errorf("the pass sent %d GitHub object reads, want the one of the debt at 12", got)
 		}
@@ -593,6 +594,7 @@ func TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied
 		t.Parallel()
 		rig := proofRepairStageOneRig(t)
 		rig.retainCopy("lost-12", 15)
+		proofRepairStore(rig, 16, 30)
 		if got := stageOne(t, rig); got != 0 {
 			t.Errorf("the pass sent %d GitHub object reads for a debt whose delivery has a copy the intake can still apply, want none", got)
 		}
@@ -687,6 +689,10 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 			}
 			proofRepairProve(t, rig.pool, rig.epoch, 16, 17, rig.from)
 			proofRepairWork(rig, 16, 17, tc.watermark, time.Now().UTC().Add(time.Hour))
+			if tc.proofOnly {
+				rig.exec(`update ci_loss_recovery set request_retained_through=null, request_earliest_at=null
+					where stream_epoch=$1 and first_seq=16 and last_seq=17`, rig.epoch)
+			}
 			cursors := laneRepairCursors(t, rig.pool)
 			if len(cursors) != 1 || !cursors[0].proved {
 				t.Fatalf("work ranges = %+v, want the proved range 16..17", cursors)
@@ -717,7 +723,9 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 				if got := laneRepairClaimed(t, rig.pool, "proved-16"); got != 0 {
 					t.Errorf("repair before the watermark claimed the debt through %d, want no claim", got)
 				}
-				proofRepairStore(rig, 19, 19)
+				if ack, err := rig.js.Publish(laneRepairCopyTopic, []byte("copy")); err != nil || ack.Sequence != 19 {
+					t.Fatalf("store copy 19: %v, %v", ack, err)
+				}
 			}
 			if tc.proofOnly {
 				durable, err := rig.client.CIConsumerInfoOn(t.Context(), cievidence.CopiesStream, bus.DispatchCIDurable)

@@ -27,6 +27,21 @@ alter table ci_event_positions add column held_jumps jsonb not null default '[]'
 alter table ci_loss_recovery add column proved_after_raw bigint not null default 0;
 alter table ci_loss_recovery add column proved_after_receipt bigint not null default 0;
 alter table ci_loss_recovery add column proved_after_guid text not null default '';
+alter table ci_loss_recovery add column request_retained_through bigint;
+alter table ci_loss_recovery add column request_earliest_at timestamptz;
+
+-- Preserve previously recorded metadata prefixes and operator purges. Other observations can
+-- provide receipt coverage without authorizing a GitHub read.
+with previous_authority as (
+    select l.id, least(l.earliest_at, min(g.gap_from)) as earliest_at
+    from ci_loss_recovery l join ci_event_gaps g using (stream_epoch, first_seq, last_seq)
+    where g.operator_purge or (not g.unmeasured and not g.durable_proved
+        and (g.reason = 'metadata_prefix' or g.reason is null))
+    group by l.id, l.earliest_at
+)
+update ci_loss_recovery l set request_retained_through = l.retained_through,
+    request_earliest_at = previous_authority.earliest_at
+from previous_authority where l.id = previous_authority.id;
 
 -- The read role dispatch_reader reads the new columns, as it reads the rest of the CI lane; none
 -- holds a credential, a key or a token.
@@ -37,6 +52,7 @@ begin
     end if;
     grant select (delivered_seq, delivered_consumer_seq, delivered_at, delivered_epoch, delivered_consumer_created, held_jumps)
         on public.ci_event_positions to dispatch_reader;
-    grant select (proved_after_raw, proved_after_receipt, proved_after_guid) on public.ci_loss_recovery to dispatch_reader;
+    grant select (proved_after_raw, proved_after_receipt, proved_after_guid, request_retained_through, request_earliest_at)
+        on public.ci_loss_recovery to dispatch_reader;
 end
 $$;

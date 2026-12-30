@@ -395,6 +395,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 			select l.id from ci_loss_recovery l
 			where not $11 and l.id = $17 and l.earliest_at = $18 and l.stream_epoch = $7 and l.phase = 'ready'
 				and $8 between l.first_seq and l.last_seq
+				and ($19 or ($9 >= l.request_retained_through and l.request_earliest_at is not null))
 			for share of l
 		)
 		update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
@@ -419,7 +420,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
 		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(),
-		d.statusCreated, d.statusID, auth.id, auth.earliest)
+		d.statusCreated, d.statusID, auth.id, auth.earliest, s.Publisher.CopyStream() == bus.Stream)
 	if err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}

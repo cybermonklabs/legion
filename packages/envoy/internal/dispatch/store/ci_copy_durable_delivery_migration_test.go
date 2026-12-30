@@ -24,7 +24,7 @@ var copyDeliveryColumns = []struct {
 	columns []string
 }{
 	{"ci_event_positions", []string{"delivered_seq", "delivered_consumer_seq", "delivered_at", "delivered_epoch", "delivered_consumer_created", "held_jumps"}},
-	{"ci_loss_recovery", []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid"}},
+	{"ci_loss_recovery", []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid", "request_retained_through", "request_earliest_at"}},
 }
 
 // copyDeliveryColumnsPresent is each column of copyDeliveryColumns the schema has, as table.column.
@@ -61,7 +61,7 @@ func copyDeliveryWorkState(t *testing.T, ctx context.Context, database *Store) s
 	t.Helper()
 	var rows string
 	if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(
-			(to_jsonb(l) - '{proved_after_raw,proved_after_receipt,proved_after_guid}'::text[])::text, '; ' order by l.id), '')
+			(to_jsonb(l) - '{proved_after_raw,proved_after_receipt,proved_after_guid,request_retained_through,request_earliest_at}'::text[])::text, '; ' order by l.id), '')
 		from ci_loss_recovery l`).Scan(&rows); err != nil {
 		t.Fatalf("read the work rows: %v", err)
 	}
