@@ -1129,7 +1129,7 @@ go_test_part(
         anchored(_CONNECTION_CUT_LIVE_TESTS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 120,
+    deadline = 60,
     services = ["postgres"],
     shared = True,
 )
@@ -1144,7 +1144,7 @@ go_test_part(
         anchored(_FROZEN_SERVER_LIVE_TESTS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 120,
+    deadline = 60,
     services = ["postgres"],
     shared = True,
 )
@@ -1159,7 +1159,7 @@ go_test_part(
         anchored(_LIST_LOOK_LIVE_TESTS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 120,
+    deadline = 60,
     services = ["postgres"],
     shared = True,
 )
