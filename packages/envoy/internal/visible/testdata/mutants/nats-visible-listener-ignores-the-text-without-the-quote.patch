@@ -1,0 +1,14 @@
+# nats-visible-listener-ignores-the-text-without-the-quote: the listener gives a message back whose quote cannot be judged yet, although it has the text without the quote.
+# package: ./cmd/listener/
+# must fail: TestThePrivateRuleCutsWhatItsReaderMayNotSee
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -30,7 +30,7 @@
+ 
+ func privateFrameVerdict(held sessionScope, private visible.PrivateList, scope copyScope) frameVerdict {
+ 	verdict := visible.Judge(privateReader(scope.reader, held), private, scope.copied())
+-	if verdict.Answer == visible.Cut || verdict.Answer == visible.NotNow && verdict.Data != nil && private.State == visible.ListWhole {
++	if verdict.Answer == visible.Cut {
+ 		projected := json.RawMessage(verdict.Data)
+ 		return frameVerdict{action: framePass, projected: &projected}
+ 	}

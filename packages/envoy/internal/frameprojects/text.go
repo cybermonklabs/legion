@@ -147,6 +147,19 @@ func dispatchEventProjects(event map[string]json.RawMessage) (owner, second stri
 	return owner, second, nil, nil
 }
 
+// UndeliveredProjects returns the projects of the event that a notice says reached no session
+// (UndeliveredEventType), with "" for one that the notice does not tell. A session that may not see each of
+// them does not get the notice. It returns nil for every other message.
+func (t Text) UndeliveredProjects() []string {
+	if roleframe.JSONText(t.Event["type"]) != UndeliveredEventType {
+		return nil
+	}
+	if len(t.Undelivered) == 0 {
+		return []string{""}
+	}
+	return t.Undelivered
+}
+
 // EventProjects returns the projects of the message's Dispatch event, and none for a message of
 // another source. An error means that the message can be of any project.
 func (t Text) EventProjects() ([]string, error) {

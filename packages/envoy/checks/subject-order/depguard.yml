@@ -37,6 +37,21 @@ linters:
   settings:
     depguard:
       rules:
+        visible:
+          list-mode: strict
+          files:
+            - "**/internal/visible/**"
+            - "!$test"
+          allow:
+            - "bytes$"
+            - "encoding/json$"
+            - "errors$"
+            - "slices$"
+            - "strings$"
+            - "github.com/sjawhar/envoy/internal/contracts$"
+            - "github.com/sjawhar/envoy/internal/frameprojects$"
+            - "github.com/sjawhar/envoy/internal/roleframe$"
+            - "github.com/sjawhar/envoy/listenerwire/native$"
         platform:
           list-mode: lax
           files:

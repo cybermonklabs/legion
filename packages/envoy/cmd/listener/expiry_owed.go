@@ -23,9 +23,6 @@ func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Durati
 	return bus.LaneMessageRefusal(stored) != "" || m.expiryNeverTold(stored, maxAge)
 }
 
-// expiryNeverTold reports whether no session is told when stored expires unread: a message on the listener's own lane,
-// a session's list, one whose sender gave it a shorter life than the stream does, and a CI copy that only refers to another
-// message.
 func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, maxAge time.Duration) bool {
 	if bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge) {
 		return true
@@ -159,8 +156,6 @@ func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, r
 	return nil
 }
 
-// expiryFloor is 0 for a session whose position cannot be read, so that its mail counts as unread. A read that was held
-// or got no answer is an error instead: it says nothing of the session, and the next cycle asks again.
 func (m *sessionRelays) expiryFloor(ctx context.Context, sessionID string) (uint64, error) {
 	floor, err := m.readExpiryPlace(ctx, sessionID)
 	noAnswer := errors.Is(err, bus.ErrStoredReadsHeld) || errors.Is(err, bus.ErrStoredReadUnanswered)
@@ -183,7 +178,7 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 			recipients = append(recipients, expiryRecipient{record: record, owed: owed})
 		}
 	}
-	if named := sessionNamedBy(stored.Subject); named != "" {
+	if named := contracts.SubjectSession(stored.Subject); named != "" {
 		matched := map[string]session.KnownSession{}
 		known.MatchEach(stored.Subject, func(record session.KnownSession) { matched[record.SessionID] = record })
 		if record, held := known.Get(named); held {
@@ -296,7 +291,6 @@ func (m *sessionRelays) reconcileTogether(ctx context.Context, streamID string, 
 	return failed
 }
 
-// reconcileExpiry judges sessionID's record by read.
 func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, read session.ExpiryRead) error {
 	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry == nil {
@@ -311,8 +305,6 @@ func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, r
 	return m.expiryJudged(ctx, sessionID, read)
 }
 
-// expiryJudged follows the write of a judgement by read. A message that the session answered after read was taken was
-// not owed yet, so its answer wrote nothing, and the judgement then recorded it as owed.
 func (m *sessionRelays) expiryJudged(ctx context.Context, sessionID string, read session.ExpiryRead) error {
 	m.expiryGone(sessionID, read)
 	record, _ := m.cfg.known.Get(sessionID)
@@ -331,7 +323,6 @@ func (m *sessionRelays) expiryJudged(ctx context.Context, sessionID string, read
 	})
 }
 
-// judgeExpiry asks where sessionID's consumer stands and judges the session's record by the answer.
 func (m *sessionRelays) judgeExpiry(ctx context.Context, sessionID string) error {
 	look, err := m.lookAtOneExpiry(ctx, sessionID)
 	if err != nil {
@@ -367,8 +358,6 @@ func (m *sessionRelays) expiryAnswerMarked(sessionID string) bool {
 	return held && record.Expiry != nil && record.Expiry.Told
 }
 
-// expiryAnswerCounts reports whether the session's answer to the message under key changes its record, or is the last
-// answer to old mail, which can close its open sets. The caller holds framesMu.
 func (m *sessionRelays) expiryAnswerCounts(sessionID string, key session.ExpiryKey) bool {
 	record, held := m.cfg.known.Get(sessionID)
 	return held && (record.Expiry.AnswerCounts(key) || record.Expiry.Unsettled() && m.lastOldAnswerLocked(sessionID, key))
