@@ -270,6 +270,85 @@ describe("a receipt counts for the mailbox that it names", () => {
   });
 });
 
+test("RC15: a live copy of a handled message takes the number that is next, and is not given", () => {
+  const run = new MailboxRun();
+  run.reads([copy(1, "x"), copy(2, "y")], 2);
+  run.handles("x");
+  expect(run.hears(copy(3, "x"))).toBe("known");
+  expect(run.hears(copy(4, "z"))).toBe("give");
+  expect(run.given).toEqual(["x", "y", "z"]);
+});
+
+describe("rule 5: only a page from the start of the same mailbox shows a lower place", () => {
+  const both = [copy(1, "a"), copy(2, "b")];
+  const waits = { through: new Map(), retry_after_ms: 1000 };
+
+  function isOut() {
+    const run = new MailboxRun();
+    run.reads(both, 2);
+    run.handles("a");
+    const receipt = run.sends();
+    run.putsOff("b");
+    return { run, receipt };
+  }
+
+  function twoFirstReads() {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(first, [copy(1, "a")], 1);
+    return { run, second };
+  }
+
+  test("one that begins right behind the place of the receipt leaves its answer", () => {
+    const { run, receipt } = isOut();
+    run.reads([copy(2, "b")], 2);
+    run.isConfirmed(receipt);
+    expect(run.sends()).toBeUndefined();
+  });
+
+  test("one that showed a lower one counts, also where a page after a number comes behind it", () => {
+    const { run, receipt } = isOut();
+    run.reads(both, 2);
+    run.beats(3);
+    run.reads([copy(3, "c")], 3);
+    run.isConfirmed(receipt);
+    expect(run.sends()?.place).toBe(1n);
+  });
+
+  test("a page after a number shows none, though it brings the copy that the receipt names", () => {
+    const run = new MailboxRun();
+    run.reads([], 1);
+    run.isConfirmed(run.sends());
+    run.beats(2);
+    const read = run.asks();
+    expect(run.hears(copy(2, "b"))).toBe("give");
+    run.handles("b");
+    const receipt = run.sends();
+    expect(receipt?.place).toBe(2n);
+    run.isAnswered(read, [copy(2, "b")], 2);
+    run.isConfirmed(receipt);
+    expect(run.sends()).toBeUndefined();
+  });
+
+  test("a dropped page of a mailbox that was left takes nothing back in the present one", () => {
+    const { run, second } = twoFirstReads();
+    run.names("m2");
+    run.reads([copy(1, "b")], 1, { mailbox_id: "m2" });
+    run.handles("b");
+    run.isConfirmed(run.sends());
+    expect(run.isAnswered(second, [copy(1, "a")], 1).kind).toBe("stale");
+    expect(run.sends()).toBeUndefined();
+  });
+
+  test("a dropped page that names no place takes nothing back", () => {
+    const { run, second } = twoFirstReads();
+    run.handles("a");
+    run.isConfirmed(run.sends());
+    expect(run.isAnswered(second, [], 0, waits).kind).toBe("stale");
+    expect(run.sends()).toBeUndefined();
+  });
+});
+
 test("a message that came live and that the first page does not show keeps its number there", () => {
   const run = new MailboxRun();
   const first = run.asks();
@@ -292,6 +371,51 @@ test("a heartbeat with a higher number leads to one read, and one with an older 
   run.reads([], 6);
   run.beats(5);
   expect(run.isReadDue()).toBe(false);
+});
+
+describe("a read names the highest number that was heard of, until the reading reaches it", () => {
+  function atFive(): MailboxRun {
+    const run = new MailboxRun();
+    run.reads([copy(5)], 5);
+    return run;
+  }
+
+  for (const [what, happens, number] of [
+    ["a heartbeat with an older number", (run) => run.beats(4), 5n],
+    ["a heartbeat with the own number", (run) => run.beats(5), 5n],
+    ["a live copy that is next", (run) => run.hears(copy(6)), 6n],
+    [
+      "a page that brings the number",
+      (run) => {
+        run.beats(6);
+        run.reads([copy(6)], 6);
+      },
+      6n,
+    ],
+  ] satisfies readonly [string, (run: MailboxRun) => unknown, bigint][])
+    test(`${what} leaves none for the next read`, () => {
+      const run = atFive();
+      happens(run);
+      const read = run.asks({ gaps: true });
+      expect(read.after).toEqual(new Map([["s", number]]));
+      expect(read.reach).toBeUndefined();
+    });
+
+  test("a live copy that is next leaves the higher one of a heartbeat, and one read goes for it", () => {
+    const run = atFive();
+    run.beats(7);
+    expect(run.hears(copy(6))).toBe("give");
+    expect(run.isReadDue()).toBe(true);
+    expect(run.asks()).toMatchObject({ after: new Map([["s", 6n]]), reach: 7n });
+  });
+
+  test("the first read of a connection names one that the connection before had reached", () => {
+    const run = new MailboxRun();
+    run.reads([], 5);
+    run.connects();
+    run.beats(5);
+    expect(run.asks()).toMatchObject({ mailbox_id: "m1", after: new Map(), reach: 5n });
+  });
 });
 
 test("a copy whose number a page names under the restored log is confirmed under that log", () => {
@@ -367,5 +491,7 @@ describe("the end of a recovery: a page is past the gaps of the own mailbox", ()
     expect(first.isPastGaps).toBe(false);
     const other = { ...copy(41), session: "s0" };
     expect(numbered(ready(), [other], 40, wait).isPastGaps).toBe(false);
+    const cut = take(askNow(newMailbox("s")), mailPage([], spot(40), { gaps: [gap], more: true }));
+    expect(cut.isPastGaps).toBe(false);
   });
 });
