@@ -360,7 +360,7 @@ export class EndedSubagentMail {
   #stopped(key: string, copy: CopyAtSubagent): void {
     if (copy.stopped) return;
     copy.stopped = true;
-    if (this.#possiblyShown.has(key)) this.#hadTwice.add(key);
+    this.#hadTwice.add(key);
     this.#possiblyShown.add(key);
   }
 
