@@ -360,7 +360,7 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			t.Cleanup(client.Close)
 			fake := newFakeGitHub(t)
 			answerGitHub(t, fake, nil)
-			answerToolsMerge(t, fake, number, head)
+			answerToolsMerge(t, fake, number)
 			github := fake.newTestClient()
 			tuning := tuningFor(t)
 			tuning.headWriteMaxDeliveries = 1
@@ -369,9 +369,8 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			awaitBoundDurable(t, client)
 
 			guid := testID(t)
-			merge := withTestIDs(closeEnvelope(number, head, true), marksRepo, number)
-			merge["head_repo"], merge["merge_commit_sha"] = "acme/fork", fmt.Sprintf("%040x", number)
-			merge["merged_at"] = "2024-01-01T02:00:00Z"
+			merge := closeEnvelope(number, head, true)
+			merge["head_repo"] = "acme/fork"
 			publishDelivery(t, client, toolsPullRequest(number), guid, merge)
 			awaitAcknowledged(t, client)
 			owed := func() bool {
@@ -444,13 +443,12 @@ func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
 			t.Cleanup(client.Close)
 			fake := newFakeGitHub(t)
 			answerGitHub(t, fake, nil)
-			answerToolsMerge(t, fake, number, head)
+			answerToolsMerge(t, fake, number)
 			if tc.denied {
 				fake.permissions["actions"] = "none"
 			}
-			merge := withTestIDs(closeEnvelope(number, head, true), marksRepo, number)
-			merge["head_repo"], merge["merge_commit_sha"] = "acme/fork", fmt.Sprintf("%040x", number)
-			merge["merged_at"] = "2024-01-01T02:00:00Z"
+			merge := closeEnvelope(number, head, true)
+			merge["head_repo"] = "acme/fork"
 			raw, err := json.Marshal(merge)
 			if err != nil {
 				t.Fatal(err)
@@ -472,20 +470,17 @@ func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
 	}
 }
 
-func answerToolsMerge(t *testing.T, fake *fakeGitHub, number int, head string) {
+func answerToolsMerge(t *testing.T, fake *fakeGitHub, number int) {
 	t.Helper()
 	fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": "feat: a tool", "html_url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", number),
-			"id": testPullRequestID("acme/tools", number), "merge_commit_sha": fmt.Sprintf("%040x", number),
 			"user": map[string]any{"login": "octocat"}, "state": "closed", "merged": true,
-			"created_at": "2024-01-01T00:00:00Z", "updated_at": "2026-12-01T10:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-			"head": map[string]any{"ref": "topic", "sha": head, "repo": headRepositoryJSON("acme/fork")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/tools"), "full_name": "acme/tools"}},
+			"created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 		})
 	})
 	fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
 			"message": "feat: a tool", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})

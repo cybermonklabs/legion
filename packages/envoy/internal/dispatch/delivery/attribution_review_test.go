@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"fmt"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -155,16 +154,12 @@ func TestTheAttributionBackfillStaysWithinItsCallBudget(t *testing.T) {
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": "feat: history", "html_url": "https://github.com/acme/widgets/pull/" + r.PathValue("number"),
-			"id": testPullRequestID("acme/widgets", number), "state": "closed", "merged": true,
-			"merged_at": merged.Format(time.RFC3339), "updated_at": merged.Format(time.RFC3339), "merge_commit_sha": fmt.Sprintf("%040x", number),
-			"body": "", "head": map[string]any{"ref": "feature", "sha": fmt.Sprintf("%040x", number), "repo": headRepositoryJSON("acme/widgets")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
+			"body": "", "head": map[string]any{"ref": "feature"},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		number, _ := strconv.Atoi(r.PathValue("number"))
-		mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040x", number), "commit": map[string]any{"message": "feat: history"}}})
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: history"}}})
 	})
 	for _, workflow := range []string{"deploy.yml", "pr-checks.yml"} {
 		fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2F"+workflow+"/runs", func(w http.ResponseWriter, r *http.Request) {

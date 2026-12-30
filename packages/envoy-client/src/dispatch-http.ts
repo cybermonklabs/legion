@@ -13,6 +13,7 @@ import type {
   ArtifactBlock,
   ArtifactReferences,
   ArtifactReview,
+  ArtifactReviewRead,
   ArtifactText,
   ArtifactUploadResponse,
   ArtifactVersionText,
@@ -183,7 +184,7 @@ import {
 } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { z, type ZodType } from "zod";
+import { type ZodType, z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
@@ -2773,6 +2774,10 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id, "events"], { after, limit }, read);
   }
 
+  async getArtifactReviews(id: string): Promise<ArtifactReviewRead[]> {
+    return this.#json("GET", ["api", "v1", "artifacts", id, "reviews"]);
+  }
+
   async getArtifactReferences(id: string): Promise<ArtifactReferences> {
     return this.#json("GET", ["api", "v1", "artifacts", id, "references"]);
   }
@@ -3033,9 +3038,17 @@ export class DispatchClient {
     try {
       answer =
         "requestKey" in request
-          ? await this.#json("PUT", path, input, undefined, signal, {}, {
-              [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
-            })
+          ? await this.#json(
+              "PUT",
+              path,
+              input,
+              undefined,
+              signal,
+              {},
+              {
+                [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
+              }
+            )
           : await this.#json(
               "GET",
               [...path, request.receiptId.toLowerCase()],

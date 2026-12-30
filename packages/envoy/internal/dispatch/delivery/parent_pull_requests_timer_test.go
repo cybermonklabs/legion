@@ -607,7 +607,7 @@ func TestAMergedParentRowLeftUnreadIsReadAgain(t *testing.T) {
 			fmt.Fprint(w, `{"message":"Server Error"}`)
 			return
 		}
-		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "fix: the popup\n\nDispatch: " + issue}}})
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix: the popup\n\nDispatch: " + issue}}})
 	})
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{parentRepo + "#96": merged})

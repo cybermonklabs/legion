@@ -72,19 +72,17 @@ func TestAPassListsNoDeployRuns(t *testing.T) {
 	}
 }
 
-func answerCutMergedPull(t *testing.T, fake *fakeGitHub, number int, merged, head string) {
+func answerCutMergedPull(t *testing.T, fake *fakeGitHub, number int, merged string) {
 	t.Helper()
-	history := servedHistory{repo: "acme/widgets", number: number, merged: true, title: "feat: a widget",
-		branch: "topic", updated: merged, history: []historyCommit{{sha: head, message: "feat: a widget"}}}
 	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
-		pull := history.pullJSON(false)
-		pull["labels"] = []any{map[string]any{"name": "non-task"}}
-		pull["created_at"], pull["merged_at"], pull["merge_commit_sha"] = "2024-01-01T00:00:00Z", merged, sha("e")
-		pull["head"].(map[string]any)["repo"] = headRepositoryJSON("acme/fork")
-		mustEncode(t, w, pull)
+		mustEncode(t, w, map[string]any{
+			"number": number, "title": "feat: a widget", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
+			"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": merged, "merged_at": merged,
+		})
 	})
 	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
 			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})
@@ -170,16 +168,14 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 		if !answer(w) {
 			mustEncode(t, w, map[string]any{
 				"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
-				"id": testPullRequestID("acme/widgets", 42), "merge_commit_sha": mergeCommit,
 				"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 				"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": merged, "merged_at": merged,
-				"head": map[string]any{"ref": "topic", "sha": "cafef00d", "repo": headRepositoryJSON("acme/fork")},
-				"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
+				"merge_commit_sha": mergeCommit,
 			})
 		}
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{map[string]any{"sha": "cafef00d", "commit": map[string]any{
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
 			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})
@@ -195,7 +191,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 			publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 				"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 				"state": "closed", "merged": "true", "merged_at": merged, "updated_at": merged,
-				"head_repo": "acme/fork", "head_ref": "topic", "head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": mergeCommit,
+				"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": mergeCommit,
 			})
 			awaitAcknowledged(t, natsClient)
 		}, func() bool {
@@ -312,7 +308,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 		"POST /graphql": refuseDeliveryRead(t, "merged pull request search"),
 		deployListing:   refuseDeliveryRead(t, "deploy run listing"),
 	})
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", "cafef00d")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
 	var runReads atomic.Int32
 	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
 		if runReads.Add(1) == 1 {
@@ -376,10 +372,9 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 	}
 	c.Advance(time.Minute)
 	webhook.Record(githubtest.Attempt{GUID: "missed-pr", Event: "pull_request", Payload: []byte(`{
-		"action":"closed","number":42,"repository":{"id":31,"full_name":"acme/widgets"},"pull_request":{
-		"id":3100042,"number":42,"state":"closed","merged":true,"merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z",
-		"merge_commit_sha":"` + sha("e") + `","user":{"login":"octocat"},"head":{"ref":"topic","sha":"cafef00d","repo":{"full_name":"acme/fork"}},
-		"base":{"ref":"main","repo":{"id":31,"full_name":"acme/widgets"}}}}`)},
+		"action":"closed","number":42,"repository":{"full_name":"acme/widgets"},"pull_request":{
+		"number":42,"state":"closed","merged":true,"merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z",
+		"user":{"login":"octocat"},"head":{"sha":"cafef00d","repo":{"full_name":"acme/fork"}},"base":{"ref":"main"}}}`)},
 		"closed", 7, http.StatusServiceUnavailable, c.Now())
 	webhook.Record(githubtest.Attempt{GUID: "missed-run", Event: "workflow_run", Payload: []byte(`{
 		"action":"completed","repository":{"full_name":"acme/widgets","default_branch":"main"},
@@ -427,7 +422,7 @@ func TestAClosedEventThatALaterEventReopenedDoesNotCount(t *testing.T) {
 			seedDeliverySettings(t, ctx, pool)
 			fake := newFakeGitHub(t)
 			const closeAt = "2024-01-01T02:00:00Z"
-			answerCutMergedPull(t, fake, 42, closeAt, "cafef00d")
+			answerCutMergedPull(t, fake, 42, closeAt)
 			natsClient := intakeTestClient(t)
 			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 			awaitBoundDurable(t, natsClient)
@@ -435,7 +430,7 @@ func TestAClosedEventThatALaterEventReopenedDoesNotCount(t *testing.T) {
 				publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 					"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 					"state": "closed", "merged": "true", "merged_at": closeAt, "updated_at": updatedAt,
-					"head_repo": "acme/fork", "head_ref": "topic", "head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": sha("e"),
+					"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
 				})
 				awaitAcknowledged(t, natsClient)
 			}
@@ -479,7 +474,7 @@ func TestAReopenSurvivesARefusedTimelineRetraction(t *testing.T) {
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
 	const closedAt = "2024-01-01T02:00:00Z"
-	answerCutMergedPull(t, fake, 42, closedAt, sha("a"))
+	answerCutMergedPull(t, fake, 42, closedAt)
 	client := intakeTestClient(t)
 	tuning := tuningFor(t)
 	tuning.headWriteMaxDeliveries = 1
@@ -491,7 +486,7 @@ func TestAReopenSurvivesARefusedTimelineRetraction(t *testing.T) {
 	payload := map[string]string{
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 		"state": "closed", "merged": "true", "merged_at": closedAt, "updated_at": closedAt,
-		"head_repo": "acme/fork", "head_ref": "topic", "head_sha": head, "base_ref": "main", "merge_commit_sha": sha("e"),
+		"head_repo": "acme/fork", "head_sha": head, "base_ref": "main",
 	}
 	publishPullRequestEnvelope(t, client, "acme", "widgets", 42, payload)
 	awaitAcknowledged(t, client)
@@ -518,7 +513,6 @@ func TestAReopenSurvivesARefusedTimelineRetraction(t *testing.T) {
 	payload["action"], payload["state"], payload["merged"] = "reopened", "open", "false"
 	payload["updated_at"] = "2024-01-01T03:00:00Z"
 	delete(payload, "merged_at")
-	delete(payload, "merge_commit_sha")
 	publishPullRequestEnvelope(t, client, "acme", "widgets", 42, payload)
 	awaitAcknowledged(t, client)
 	assertStored(true)
@@ -678,7 +672,7 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", sha("b"))
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
 	fake.answerInstallation("acme/widgets", http.StatusNotFound)
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
@@ -690,7 +684,7 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
-		"head_repo": "acme/fork", "head_ref": "topic", "head_sha": sha("b"), "base_ref": "main", "merge_commit_sha": sha("e"),
+		"head_repo": "acme/fork", "head_sha": sha("b"), "base_ref": "main",
 	})
 	awaitAcknowledged(t, natsClient)
 	if saved := owedCount(t, ctx, pool); saved != 1 {
@@ -709,7 +703,7 @@ func deployMergePayload(number int) map[string]string {
 	return map[string]string{
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": fmt.Sprint(number), "author": "octocat",
 		"state": "closed", "merged": "true", "merged_at": deployMergedAt, "updated_at": deployMergedAt,
-		"head_repo": "acme/fork", "head_ref": "topic", "head_sha": fmt.Sprintf("%040d", number), "base_ref": "main", "merge_commit_sha": sha("e"),
+		"head_repo": "acme/fork", "head_sha": fmt.Sprintf("%040d", number), "base_ref": "main",
 	}
 }
 
@@ -723,15 +717,12 @@ func answerUnlabeledMergedPull(t *testing.T, fake *fakeGitHub, number int, label
 		}
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": "feat: a widget", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-			"id": testPullRequestID("acme/widgets", number), "merge_commit_sha": sha("e"),
 			"user": map[string]any{"login": "octocat"}, "labels": labels,
 			"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": deployMergedAt, "merged_at": deployMergedAt,
-			"head": map[string]any{"ref": "topic", "sha": fmt.Sprintf("%040d", number), "repo": headRepositoryJSON("acme/fork")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040d", number), "commit": map[string]any{
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
 			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})
@@ -748,7 +739,7 @@ func TestUnlabeledMergesLeaveTheIntakeFreeForTheNextDelivery(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, deployMergedAt, fmt.Sprintf("%040d", 42))
+	answerCutMergedPull(t, fake, 42, deployMergedAt)
 	tuning := tuningFor(t)
 	const firstUnlabeled = 101
 	reads := make([]atomic.Int32, tuning.maxAckPending)
@@ -984,7 +975,7 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 	logs := captureIntakeLogs(t)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, deployMergedAt, fmt.Sprintf("%040d", 42))
+	answerCutMergedPull(t, fake, 42, deployMergedAt)
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
 	tuning.headWriteMaxDeliveries = 1
@@ -1031,6 +1022,7 @@ func newWindowCapMerge(t *testing.T) *windowCapMerge {
 	seedDeliverySettings(t, ctx, pool)
 	seedWindowRepository(t, ctx, pool)
 	m := &windowCapMerge{ctx: ctx, pool: pool, fake: newFakeGitHub(t), payload: withTestIDs(deployMergePayload(42), deliveryRepo, 42), guid: testID(t)}
+	m.payload["merge_commit_sha"] = sha("e")
 	m.head = m.payload["head_sha"]
 	answerGitHub(t, m.fake, nil)
 	var pulls atomic.Int32
@@ -1134,21 +1126,17 @@ func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
 				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
 					duringRead()
 					mustEncode(t, w, map[string]any{
-						"id": testPullRequestID("acme/widgets", 42), "merge_commit_sha": sha("e"),
 						"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
 						"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label}},
-						"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": deployMergedAt, "merged_at": deployMergedAt,
-						"head": map[string]any{"ref": "topic", "sha": fmt.Sprintf("%040d", 42), "repo": headRepositoryJSON("acme/fork")},
-						"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
+						"created_at": "2024-01-01T00:00:00Z", "merged_at": deployMergedAt,
 					})
 				})
 				fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
-					mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040d", 42), "commit": map[string]any{
+					mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
 						"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 					}}})
 				})
-				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), silentLog, pool, events.NewBroker(),
-					fake.newTestClient(), settings, deployMergePayload(42), 42, nil)
+				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, fake.newTestClient(), settings, deployMergePayload(42), 42, nil)
 			}
 			saved := settings
 			if row.savedDeployRepo != "" {
@@ -1272,7 +1260,7 @@ func TestAnEnvelopeTheOwedTableRefusesIsAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitAcknowledged(t, natsClient)
-	const lost = "dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost"
+	const lost = "dispatch delivery: could not retain the owed envelope for reconcile"
 	if _, found := logtest.LineWhere(logs(), func(line map[string]any) bool { return line["msg"] == lost }); !found {
 		t.Errorf("no %q line in %v", lost, logs())
 	}
@@ -1287,7 +1275,7 @@ func TestAPassWithNoCIReaderStoresTheMergeAndKeepsItsSavedRow(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", "cafef00d")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
 	guid := testID(t)
 	oweEnvelope(t, ctx, pool, guid, "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "a refused read")
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
@@ -1312,7 +1300,7 @@ func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z", "cafef00d")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
 	fake.permissions["actions"] = "none"
 	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "")
 	records := newMergedHeadRecords(intakeTestClient(t), tuningFor(t).mergedHeadClock)
@@ -1396,8 +1384,7 @@ func TestAMisdatedReopenHoldsOffNoLaterMerge(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	mergedAt := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
-	answerCutMergedPull(t, fake, 42, mergedAt, "cafef00d")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
@@ -1408,10 +1395,11 @@ func TestAMisdatedReopenHoldsOffNoLaterMerge(t *testing.T) {
 		"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
 	})
 	awaitAcknowledged(t, natsClient)
+	mergedAt := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 		"state": "closed", "merged": "true", "merged_at": mergedAt, "updated_at": mergedAt,
-		"head_repo": "acme/fork", "head_ref": "topic", "head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": sha("e"),
+		"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
 	})
 	awaitAcknowledged(t, natsClient)
 	var stored bool
@@ -1431,16 +1419,16 @@ func TestAMisdatedReopenReceivedBeforeAMergeDoesNotRetractIt(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	mergedAt := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
-	answerCutMergedPull(t, fake, 42, mergedAt, "cafef00d")
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
+	mergedAt := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 		"state": "closed", "merged": "true", "merged_at": mergedAt, "updated_at": mergedAt,
-		"head_repo": "acme/fork", "head_ref": "topic", "head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": sha("e"),
+		"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
 	})
 	awaitAcknowledged(t, natsClient)
 	reopen, err := json.Marshal(map[string]string{
@@ -1471,8 +1459,7 @@ func TestAMisdatedReopenReceivedBeforeAMergeDoesNotRetractIt(t *testing.T) {
 const (
 	deployRun900Payload = `{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/deploy.yml","run_id":"900","run_attempt":"1"}`
 	mergeOf42Payload    = `{"kind":"pr","action":"closed","repo":"acme/widgets","number":"42","author":"octocat","state":"closed",` +
-		`"merged":"true","merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z","head_repo":"acme/fork","head_ref":"topic",` +
-		`"head_sha":"cafef00d","base_ref":"main","pull_repository_id":"31","pull_request_id":"3100042","merge_commit_sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}`
+		`"merged":"true","merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z","head_repo":"acme/fork","head_sha":"cafef00d","base_ref":"main"}`
 )
 
 var deployRun900Subject = contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "completed")
@@ -1560,7 +1547,7 @@ func refuseFirstInsert(t *testing.T, ctx context.Context, pool *store.Pool, tabl
 	}
 	return func() (int, error) {
 		var count int
-		err := pool.QueryRow(ctx, fmt.Sprintf(`select last_value from %s_test_inserts`, table)).Scan(&count)
+		err := pool.QueryRow(ctx, fmt.Sprintf(`select case when is_called then last_value else 0 end from %s_test_inserts`, table)).Scan(&count)
 		return count, err
 	}
 }

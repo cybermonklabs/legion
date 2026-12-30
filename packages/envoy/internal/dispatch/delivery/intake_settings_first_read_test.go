@@ -23,12 +23,9 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
-			"id": testPullRequestID("acme/widgets", 42), "state": "closed", "merged": true, "updated_at": "2024-01-01T02:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "topic", "sha": fmt.Sprintf("%040x", 4241), "repo": headRepositoryJSON("acme/widgets")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +34,7 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 			return
 		}
 		mustEncode(t, w, []any{
-			map[string]any{"sha": fmt.Sprintf("%040x", 4241), "commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
+			map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
 		})
 	})
 	natsClient := intakeTestClient(t)
@@ -86,8 +83,6 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42",
 		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"merged": "true", "merge_commit_sha": "abc123", "updated_at": "2024-01-01T02:00:00Z",
-		"head_sha": fmt.Sprintf("%040x", 4241), "head_ref": "topic", "head_repo": "acme/widgets", "base_ref": "main",
-		"state": "closed", "merged_at": "2024-01-01T02:00:00Z",
 	})
 	storetest.WaitForLockWaiters(t, holder, 1)
 	running := testwait.Receive(t, "the intake's Run to begin its wait for the settings cache's first read", awaiting)

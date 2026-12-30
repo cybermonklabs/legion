@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
@@ -17,14 +16,7 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 		branch: "topic", commits: []string{"Do the work"}, merged: true,
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
-	checked := time.Now()
-	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(PullRequestHead{
-		Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-		State: "merged", AttributionSource: string(sourceNone), AttributionComplete: true,
-		URL: firstSourceURL(number), CheckedAt: &checked, MergeCommitSHA: firstSourceMerge(number),
-	})); err != nil {
-		t.Fatalf("seed #%d's merged head: %v", number, err)
-	}
+	seedHeadRowIDs(t, ctx, pool, "acme/gadgets", number, "")
 	eraseFirstSourceTrailerKeys(t, ctx, pool, number)
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -13,7 +14,7 @@ var routePostV1IssuesKeyComments = core.DeclareRoute(core.RouteDecl{
 	Pattern: "/api/v1/issues/{key}/comments", TargetsPathIssue: true,
 	Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:  core.SightPathForAPI,
-	Description: "Comment on an issue, a document quote, or an ask. A reply names the comment it answers in reply_to, and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. " + core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " A reply to a deleted comment is 409 POST_DELETED: a withdrawn post takes no new text. visibility is project, the default, which writes the comment as every comment is written, for every reader its issue or document has; author is refused 400 VISIBILITY_NOT_ADMITTED, naming the kind comment, because not every read of a comment binds the visibility predicate, and 403 AUTHOR_NAMES_NOBODY on a credential that proves no author, the deployment's shared bearer; any other word is 400 INVALID_ATTRIBUTE_VALUE; and each refusal stores nothing. A comment on a quote of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. A reply to a thread on a quote of a retired document is taken, and writes nothing into the document. " + core.CommentPartiesDescription +
+	Description: "Comment on an issue, a document quote, or an ask. A reply names the comment it answers in reply_to, and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. " + core.CommentQuoteDescription() + " A reply to a deleted comment is 409 POST_DELETED: a withdrawn post takes no new text. visibility is project, the default, which writes the comment as every comment is written, for every reader its issue or document has; author is refused 400 VISIBILITY_NOT_ADMITTED, naming the kind comment, because not every read of a comment binds the visibility predicate, and 403 AUTHOR_NAMES_NOBODY on a credential that proves no author, the deployment's shared bearer; any other word is 400 INVALID_ATTRIBUTE_VALUE; and each refusal stores nothing. A comment on a quote of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. A reply to a thread on a quote of a retired document is taken, and writes nothing into the document. " + core.CommentPartiesDescription +
 		" " + core.LimitedCommentMentionDescription +
 		" Create a comment, thread reply or suggestion. A comment anchor uses the same quote or mark_id forms " +
 		"as an ask. A reply uses its root’s anchor and cannot supply a separate anchor. reply_to_block names " +
@@ -38,6 +39,6 @@ var routePostV1IssuesKeyComments = core.DeclareRoute(core.RouteDecl{
 	WriteClass: core.ScopeProjectForAPI,
 	Delegation: core.DelegationIssueCommentForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: core.CommentInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: core.CommentInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })

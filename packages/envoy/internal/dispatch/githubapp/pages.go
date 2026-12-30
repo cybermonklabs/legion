@@ -539,16 +539,11 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 }
 
 // ErrCommitPageUndecodable marks a page of commits whose body does not decode as GitHub's commit
-// list or comparison: PullRequestCommits, CompareCommits and CompareCommitList wrap it beside the
-// decoder's error, and its words open that error's text ("decode commits of PR #<n> page <p>: <the
-// decoder's error>"). A comparison's page 1 that holds no commit of a total above 0 is one too
-// (CompareCommitList), whose text says so in place of a decoder's error. The same read meets the
-// same body again, so the delivery attribution counts it among the commit reads GitHub refuses for
-// good.
+// list or comparison: PullRequestCommits and CompareCommits wrap it beside the decoder's error,
+// and its words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's
+// error>"). The same read meets the same body again, so the delivery attribution counts it among
+// the commit reads GitHub refuses for good.
 var ErrCommitPageUndecodable = errors.New("decode commits")
-
-// CommitsPerPage is the page size PullRequestCommits and CompareCommits ask GitHub for.
-const CommitsPerPage = 100
 
 // CommitList is the commits one read of GitHub listed, in commit order: their messages, the SHA
 // of the last (Last), "" where it listed none, and the pages it read, a page that failed to read
@@ -604,116 +599,13 @@ func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head str
 		})
 }
 
-// CompareCommitList reads the commits of base...head (`GET
-// /repos/{owner}/{repo}/compare/{base}...{head}`), oldest first, perPage asked to a page, each page
-// within limit and under a token of its own, and answers them only whole: their messages, the SHA
-// of the last and the pages read. It decodes only each page's status, total_commits and each
-// commit's sha and message, never the files page 1 holds. GitHub may serve fewer commits a page
-// than were asked, so the pages the walk reads are sized from the commits page 1 holds:
-// ceil(total / those). Once page 1 has answered, the walk asks pages 2 to the last in turn by their
-// numbers, never by GitHub's next-page links.
-//
-// afterFirst, where it is not nil, runs once page 1 is decoded and before any other page is asked
-// for, with the total and the pages the walk will still read, and an error it answers ends the
-// walk with that error.
-//
-// The walk answers no commit, beside the pages it read, where page 1's total passes maxCommits,
-// before afterFirst, with a wrapped PageLimitError(ceil(maxCommits / perPage)), which a caller
-// tests with errors.Is; where page 1 holds no commit of a total above 0, as
-// ErrCommitPageUndecodable, before afterFirst; where a page's total differs from page 1's; where
-// the commits its pages hold pass the total or fall short of it; on a page past limit
-// (*ResponseTooLargeError); on a page that does not decode (ErrCommitPageUndecodable); and on a
-// page that fails, which ends the walk before any later page is asked. The pages it counts are
-// each counted once however many tries the retry made: a page that failed to read is among them,
-// a token mint that failed before it is not.
-func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head string, perPage, maxCommits int, limit int64, token func() (string, error), retry PageRetry, afterFirst func(total, pagesLeft int) error) (CommitList, error) {
-	if c == nil {
-		return CommitList{}, ErrNoAppKey
-	}
-	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
-	what := fmt.Sprintf("the comparison of %s/%s %s...%s", owner, repo, base, head)
-	target, query, err := c.pageTarget(path, perPage)
-	if err != nil {
-		return CommitList{}, err
-	}
-	type comparePage struct {
-		Status  string         `json:"status"`
-		Total   int            `json:"total_commits"`
-		Commits []listedCommit `json:"commits"`
-	}
-	var read CommitList
-	readPage := func(page int) (comparePage, error) {
-		var comparison comparePage
-		current, err := token()
-		if err != nil {
-			return comparison, fmt.Errorf("mint installation token for %s page %d: %w", what, page, err)
-		}
-		read.Pages++
-		query.Set("page", strconv.Itoa(page))
-		target.RawQuery = query.Encode()
-		body, status, _, _, err := c.readListPage(ctx, current, target.String(), restOptions{scope: c.TokenScope(current), limit: limit}, retry)
-		if err == nil {
-			err = checkStatus(status, body)
-		}
-		if err != nil {
-			return comparison, fmt.Errorf("fetch %s page %d: %w", what, page, err)
-		}
-		if err := json.Unmarshal(body, &comparison); err != nil {
-			return comparison, fmt.Errorf("%w of %s page %d: %w", ErrCommitPageUndecodable, what, page, ShownErr(err))
-		}
-		return comparison, nil
-	}
-	failed := func(err error) (CommitList, error) {
-		return CommitList{Pages: read.Pages}, err
-	}
-	first, err := readPage(1)
-	if err != nil {
-		return failed(err)
-	}
-	total := first.Total
-	if total > maxCommits {
-		return failed(fmt.Errorf("%s holds %d commits, past %d: %w", what, total, maxCommits, PageLimitError((maxCommits+perPage-1)/perPage)))
-	}
-	pages := 1
-	if total > 0 {
-		if len(first.Commits) == 0 {
-			return failed(fmt.Errorf("%w of %s page 1: it holds no commit of the %d GitHub counts", ErrCommitPageUndecodable, what, total))
-		}
-		pages = (total + len(first.Commits) - 1) / len(first.Commits)
-	}
-	if afterFirst != nil {
-		if err := afterFirst(total, pages-1); err != nil {
-			return failed(err)
-		}
-	}
-	read.Messages = make([]string, 0, total)
-	read.add(first.Commits)
-	for page := 2; page <= pages; page++ {
-		comparison, err := readPage(page)
-		if err != nil {
-			return failed(err)
-		}
-		if comparison.Total != total {
-			return failed(fmt.Errorf("%s counts %d commits on page %d, and counted %d on page 1", what, comparison.Total, page, total))
-		}
-		read.add(comparison.Commits)
-	}
-	switch held := len(read.Messages); {
-	case held > total:
-		return failed(fmt.Errorf("%s lists %d commits of the %d GitHub counts (%s)", what, held, total, first.Status))
-	case held < total:
-		return failed(fmt.Errorf("%s ended with %d of the %d commits GitHub counts (%s)", what, held, total, first.Status))
-	}
-	return read, nil
-}
-
 func (c *Client) readCommits(ctx context.Context, path, what string, maxPages int, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {
 	if c == nil {
 		return CommitList{}, ErrNoAppKey
 	}
 	var list CommitList
 	var items int
-	err := c.walkPages(path, pageWalk{perPage: CommitsPerPage, maxPages: maxPages, items: &items}, func(target string, page int) (*github.Response, bool, error) {
+	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages, items: &items}, func(target string, page int) (*github.Response, bool, error) {
 		current, err := token()
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the commits of %s page %d: %w", what, page, err)

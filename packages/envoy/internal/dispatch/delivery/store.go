@@ -242,15 +242,11 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
 	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error {
-		_, _, err := upsertPullRequestRow(ctx, q, pr, false, nil, nil, false)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return err
+		return upsertPullRequestRow(ctx, q, pr, false, nil)
 	})
 }
 
-func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool, mergeEventAt, expected *time.Time, guarded bool) (string, bool, error) {
+func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		sessions = []string{}
@@ -262,9 +258,7 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
-	var written string
-	var inserted bool
-	err := q.QueryRow(ctx, `
+	_, err := q.Exec(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
@@ -301,17 +295,14 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			attribution_retry_after = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_retry_after end,
 			unfetchable_at = null,
 			unfetchable_reason = null,
-			updated_at = greatest(clock_timestamp(), delivery_pull_requests.updated_at + interval '1 microsecond')
-		where (delivery_pull_requests.partial or not excluded.partial)
-			and (not $27::boolean or delivery_pull_requests.updated_at = $26)
-		returning repo, xmax = 0
+			updated_at = now()
+		where delivery_pull_requests.partial or not excluded.partial
 	`,
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
 		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt,
-		expected, guarded,
-	).Scan(&written, &inserted)
-	return written, inserted, err
+	)
+	return err
 }
 
 func nonNil(list []string) []string {
@@ -321,65 +312,41 @@ func nonNil(list []string) []string {
 	return list
 }
 
-// StoreAttributionInputs stores one read's attribution inputs on the delivery row of repo and
-// number, where the row still stands as it was listed (updated_at = listed), and marks them read.
-// sessions replace the row's sessions; nil keeps them, for a read that took the commits' stored
-// keys and so read no message (readAttributionInputs).
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
-	_, err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, nil, "")
-	return err
+	return storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")
 }
 
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
-	if _, err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, nonNil(sessions), nil,
-		" and not attribution_inputs_stale and attribution_title_only_keys is not null and "+attributionInputsUnread); err != nil {
+	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions,
+		" and not attribution_inputs_stale and attribution_title_only_keys is not null"); err != nil {
 		return err
 	}
-	return backOffAttributionRead(ctx, pool, repo, number, listed)
-}
-
-var attributionGoneBackOff = `
-	update delivery_pull_requests
-	set attribution_gone_since = coalesce(attribution_gone_since, now()),
-		attribution_retry_after = now() + least(interval '1 day',
-			greatest(interval '15 minutes', now() - coalesce(attribution_gone_since, now())))
-	where repo = $1 and number = $2 and updated_at = $3 and (partial or ` + attributionInputsUnread + ` or ` + attributionProofMissing + `)`
-
-func backOffAttributionRead(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time) error {
 	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
 	return err
 }
 
-type deliveryCredit struct {
-	issue *string
-	stale bool
-}
+const attributionGoneBackOff = `
+	update delivery_pull_requests
+	set attribution_gone_since = coalesce(attribution_gone_since, now()),
+		attribution_retry_after = now() + least(interval '1 day',
+			greatest(interval '15 minutes', now() - coalesce(attribution_gone_since, now())))
+	where repo = $1 and number = $2 and updated_at = $3
+		and (attribution_inputs_stale or attribution_title_only_keys is null)`
 
-func storeAttributionInputs(ctx context.Context, db dbWriter, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, credit *deliveryCredit, also string) (string, error) {
-	var issue *string
-	stale := false
-	if credit != nil {
-		issue, stale = credit.issue, credit.stale
-	}
-	var written string
-	err := db.QueryRow(ctx, `
+func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
+	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
-			attribution_commit_keys = $6, sessions = coalesce($7, sessions), attribution_checked_at = null,
+			attribution_commit_keys = $6, sessions = $7, attribution_checked_at = null,
 			attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
 			attribution_head_repo = coalesce($11, attribution_head_repo),
 			attribution_title_only_keys = $12,
-			issue_key = case when $13::boolean then $14::text else issue_key end,
-			attribution_inputs_stale = $15, attribution_gone_since = null, attribution_retry_after = null,
-			updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
-		where repo = $1 and number = $2 and updated_at = $10`+also+` returning repo`,
+			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now()
+		where repo = $1 and number = $2 and updated_at = $10`+also,
 		repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
-		nonNil(inputs.CommitKeys), sessions, nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
-		inputs.HeadRepo, nonNil(inputs.TitleOnlyKeys), credit != nil, issue, stale).Scan(&written)
-	if errors.Is(err, pgx.ErrNoRows) && credit == nil {
-		return "", nil
-	}
-	return written, err
+		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
+		inputs.HeadRepo, nonNil(inputs.TitleOnlyKeys))
+	return err
 }
 
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
@@ -472,27 +439,11 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
 		where partial and unfetchable_at is null
-			and (attribution_retry_after is null or attribution_retry_after <= now())
 		order by repo, number
 	`)
 }
 
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`
-
-var attributionProofMissing = `exists (
-		select from (
-			select h.head_sha, h.base_ref, h.state, h.checked_at, h.read_via, h.credit_origin, h.pull_repository_id, h.pull_request_id
-			from pull_request_heads h
-			where lower(h.repo) = lower(delivery_pull_requests.repo) and h.number = delivery_pull_requests.number
-			order by ` + spellingOrder("h.repo", "delivery_pull_requests.repo") + ` limit 1
-		) h
-		where h.state = 'merged' and h.checked_at is not null and h.read_via is null
-			and h.credit_origin = ` + strconv.Itoa(int(creditWhole)) + `
-			and h.pull_repository_id > 0 and h.pull_request_id > 0
-			and not coalesce(attribution_keys_version = ` + strconv.Itoa(wholeHistoryKeysVersion) + `
-				and attribution_keys_head = h.head_sha and attribution_keys_base = h.base_ref
-				and attribution_keys_repository_id = h.pull_repository_id
-				and attribution_keys_pull_request_id = h.pull_request_id, false))`
 
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
@@ -503,24 +454,6 @@ func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, li
 		order by merged_at desc nulls last, repo, number
 		limit $1
 	`, limit)
-}
-
-func listUnprovedPullRequests(ctx context.Context, pool *store.Pool, read []DeliveryPullRequest, limit int) ([]DeliveryPullRequest, error) {
-	repos, numbers := make([]string, 0, len(read)), make([]int, 0, len(read))
-	for _, pr := range read {
-		repos, numbers = append(repos, pr.Repo), append(numbers, pr.Number)
-	}
-	return listPullRequests(ctx, pool, `
-		select `+PullRequestColumns+`
-		from delivery_pull_requests
-		where not `+attributionInputsUnread+` and `+attributionProofMissing+` and not partial and unfetchable_at is null
-			and (attribution_retry_after is null or attribution_retry_after <= now())
-			and not exists (
-				select from unnest($2::text[], $3::int[]) as listed(repo, number)
-				where lower(listed.repo) = lower(delivery_pull_requests.repo) and listed.number = delivery_pull_requests.number)
-		order by merged_at desc nulls last, repo, number
-		limit $1
-	`, limit, repos, numbers)
 }
 
 func listPullRequests(ctx context.Context, pool *store.Pool, query string, args ...any) ([]DeliveryPullRequest, error) {

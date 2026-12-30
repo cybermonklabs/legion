@@ -8,14 +8,12 @@ import (
 	"net/http"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,11 +48,7 @@ func testResultsCallPool(t *testing.T, readers, want int) {
 		if read == 2 {
 			reader = api.GateReaderServerForTest(api.NewGateReader(served.Deps, nil))
 		}
-		ctx, releaseRead, err := core.ServerStartResultsComputationForTest(reader.Server, t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer releaseRead()
+		ctx := reader.WithResultsCalls(t.Context())
 		for index := range 40 {
 			commit := fmt.Sprintf("%040x", 0x9000+read*100+index)
 			go func() {
@@ -85,11 +79,6 @@ func testResultsCallPool(t *testing.T, readers, want int) {
 func TestCheckRunPagesTakeTheirCallsFromThePool(t *testing.T) {
 	t.Parallel()
 	_, _, served := testserver.ResultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
-	ctx, releaseRead, err := core.ServerStartResultsComputationForTest(served.Server, t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer releaseRead()
 	pool := core.ServerResultsCallsForTest(served.Server)
 	for range cap(pool) {
 		pool <- struct{}{}
@@ -99,7 +88,7 @@ func TestCheckRunPagesTakeTheirCallsFromThePool(t *testing.T) {
 			<-pool
 		}
 	}()
-	waiting, cancel := context.WithCancel(ctx)
+	waiting, cancel := context.WithCancel(served.WithResultsCalls(t.Context()))
 	defer cancel()
 	answered := make(chan struct{}, 1)
 	go func() {
@@ -111,20 +100,40 @@ func TestCheckRunPagesTakeTheirCallsFromThePool(t *testing.T) {
 	testwait.Receive(t, "the canceled pool waiter to answer without a free slot", answered)
 }
 
-func TestResultsCallSlotWaitEndsWithItsContext(t *testing.T) {
+func TestEachResultsReadWaitsForAFreeCall(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		served := &core.Server{}
-		ctx, release, err := core.ServerStartResultsComputationForTest(served, t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer release()
-		cancelled, cancel := context.WithCancel(ctx)
-		cancel()
-		if releaseCall, err := delivery.TakeCallSlot(cancelled); err == nil {
-			releaseCall()
-			t.Fatal("a canceled read acquired a call")
-		}
-	})
+	for _, row := range []struct {
+		name, method, path string
+		body               map[string]any
+		status             int
+	}{
+		{"a results read", http.MethodGet, "/api/v1/issues/%s/results", nil, http.StatusOK},
+		{"the state of a verified close", http.MethodGet, "/api/v2/issues/%s/close", nil, http.StatusOK},
+		{"a recorded result", http.MethodPost, "/api/v1/issues/%s/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": "checker"}), http.StatusCreated},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, _, served, github := testserver.ReadThroughGitHub(t, parityRepo)
+			issue := testserver.IssueInRepository(t, handler, "POOL", parityRepo, "A read waits for a free GitHub call").Key
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.HeadCommit)
+			testserver.ForgetCommitPullReads(t, served)
+			arrived := make(chan struct{}, 16)
+			github.Answers(func(string, string) string {
+				arrived <- struct{}{}
+				return `[]`
+			})
+			pool := core.ServerResultsCallsForTest(served.Server)
+			for range cap(pool) {
+				pool <- struct{}{}
+			}
+			answered := apitest.StartJSONRequest(t, testwait.Context(t), handler, row.method, fmt.Sprintf(row.path, issue), row.body)
+			testwait.Quiet(t, "a call to GitHub while every process call is held", arrived, 500*time.Millisecond, "the request crosses real HTTP boundaries, so a read outside the pool is observable only when it reaches the stand-in")
+			for range cap(pool) {
+				<-pool
+			}
+			testwait.Receive(t, "the read's call once the process has a free one", arrived)
+			apitest.RequireTaken(t, row.name, testwait.Receive(t, "the answer to "+row.name, answered), row.status)
+		})
+	}
 }

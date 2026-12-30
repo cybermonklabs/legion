@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -26,7 +25,6 @@ const (
 type mergeAnswer struct {
 	state  mergeState
 	commit string
-	cut    bool
 }
 
 type mergeTimeFills struct {
@@ -35,7 +33,6 @@ type mergeTimeFills struct {
 	answers    *delivery.HeadAnswers
 	messages   *delivery.CommitMessageReads
 	generation uint64
-	cuts       uint64
 }
 
 type mergeRow struct {
@@ -46,7 +43,6 @@ type mergeRow struct {
 type refreshedMerge struct {
 	pull  delivery.MergedPullRequest
 	found bool
-	cut   bool
 }
 
 func (s *Server) fillMergeTimes(ctx context.Context, fills *mergeTimeFills, rows []delivery.MergeTime) (ordered bool) {
@@ -74,9 +70,6 @@ func mergeRowOf(repo string, number int) mergeRow {
 func (s *Server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int) refreshedMerge {
 	key := mergeRowOf(repo, number)
 	if learned, refreshed := fills.refreshed[key]; refreshed {
-		if learned.cut {
-			fills.cuts++
-		}
 		return learned
 	}
 	var refreshErr error
@@ -84,9 +77,6 @@ func (s *Server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 		pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), fills.messages, repo, number, s.ResultsNow(), *fills.answers)
 		fills.answers.Add(pulls)
 		refreshErr = err
-		if pulls.Cut != nil {
-			refreshErr = errors.Join(refreshErr, pulls.Cut)
-		}
 	} else {
 		refreshErr = s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, fills.messages, repo, number, s.ResultsNow())
 	}
@@ -94,18 +84,11 @@ func (s *Server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
 	}
 	var learned refreshedMerge
-	var cut *delivery.HistoryCut
-	if !errors.As(refreshErr, &cut) || !cut.Affects {
-		pull, found, err := delivery.MergedPullRequestOf(ctx, s.Deps.Store.Pool, repo, number, *fills.answers)
-		if err != nil {
-			slog.Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
-		} else {
-			learned = refreshedMerge{pull: pull, found: found}
-		}
-	}
-	if errors.As(refreshErr, &cut) && cut.Affects {
-		learned.cut = true
-		fills.cuts++
+	pull, found, err := delivery.MergedPullRequestOf(ctx, s.Deps.Store.Pool, repo, number, *fills.answers)
+	if err != nil {
+		slog.Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
+	} else {
+		learned = refreshedMerge{pull: pull, found: found}
 	}
 	if fills.refreshed == nil {
 		fills.refreshed = map[mergeRow]refreshedMerge{}
@@ -216,10 +199,7 @@ func (c *ComparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	if branch == noDefaultBranchNamed {
 		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(read)}
 	}
-	cuts := c.fills.cuts
-	merge := c.newestAfterMerge(ctx, repo, branch, set.pulls)
-	merge.cut = merge.state == mergeUnknown && c.fills.cuts != cuts
-	return afterMergeSelection{branch: branch, merge: merge}
+	return afterMergeSelection{branch: branch, merge: c.newestAfterMerge(ctx, repo, branch, set.pulls)}
 }
 
 func childContainingMerges(ctx context.Context, q Queryer, issue, repository string) ([]workflowstore.ContainingMerge, error) {
@@ -415,9 +395,7 @@ func (c *ComparisonReader) mergeOn(ctx context.Context, issueKey, repo, branch s
 	if answer, memoized := c.merges[key]; memoized {
 		return answer
 	}
-	cuts := c.fills.cuts
 	answer := c.readMergeOn(ctx, issueKey, repo, branch, linked)
-	answer.cut = answer.state == mergeUnknown && c.fills.cuts != cuts
 	c.merges[key] = answer
 	return answer
 }

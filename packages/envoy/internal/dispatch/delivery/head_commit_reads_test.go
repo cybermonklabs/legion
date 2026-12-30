@@ -62,10 +62,9 @@ func storedCommitKeysAt(t *testing.T, ctx context.Context, pool *store.Pool, num
 // reads the commit list. Where GitHub's list is of another head, xb after a force-push whose one
 // commit names GDGT-3, or does not prove itself x's, the writer reads x's own commits through
 // GitHub's compare of the base and x, so #N is credited to GDGT-1. A merged pull request's list
-// is its final head's, so it is taken as read. A writer whose base is GitHub's answer of the same
-// read, the refresh and the read-through, files the keys, and so does the intake of a merged pull
-// request, whose base moves no more; an open pull request's intake takes its base from its
-// envelope, which no list names, so it stores none (readCommitKeys).
+// is its final head's, so it is taken as read. Only a writer whose base is GitHub's answer of the
+// same read, the refresh and the read-through, files the keys; an intake's base is its envelope's,
+// which no list names, so it stores none (readCommitKeys).
 func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -157,10 +156,10 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 				t.Errorf("#%d at x is credited to %q, want %s, which x's own commit names (%s names only xb's)", number, creditedTo(got.IssueKey), own, other)
 			}
 			keys := storedCommitKeysAt(t, ctx, pool, number, headReadX)
-			if row.writer == "intake" && !row.merged && keys != nil {
+			if row.writer == "intake" && keys != nil {
 				t.Errorf("the intake filed the commit keys %v for x, want none: its event's base is no read's", keys)
 			}
-			if (row.writer != "intake" || row.merged) && !slices.Equal(keys, []string{own}) {
+			if row.writer != "intake" && !slices.Equal(keys, []string{own}) {
 				t.Errorf("the commit keys stored for x are %v, want [%s], x's own", keys, own)
 			}
 			if got := compares.Load(); got != row.compares {
@@ -223,8 +222,7 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 		})
 		client := fake.newTestClient()
 		attributor := NewAttributor()
-		list, err := fetchCommitList(ctx, attributor.waits, client, func() (string, error) { return client.RepositoryToken(ctx, "acme", "gadgets") }, "acme", "gadgets", number)
-		messages := list.Messages
+		messages, err := fetchCommitMessages(ctx, attributor.waits, client, "acme", "gadgets", number)
 		if err != nil {
 			t.Fatalf("prime #%d's conditional commit cache: %v", number, err)
 		}

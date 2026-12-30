@@ -42,7 +42,6 @@ const publicAnswer = providerFixture("graphql/public-text-at-branch.live.json");
 const notVisible = providerFixture("graphql/private-not-visible-to-token.live.json");
 
 interface FakePull {
-  readonly id?: number | null;
   readonly head_sha: string;
   readonly merged?: boolean;
   readonly state: string;
@@ -98,7 +97,7 @@ function listedPulls(
     base: {
       ref: "main",
       repo: {
-        id: repositoryIdOf(baseName) ?? undefined,
+        id: repositoryIdOf(baseName),
         name: baseName.split("/")[1] ?? baseName,
         url: `https://api.github.com/repos/${baseName}`,
       },
@@ -106,7 +105,7 @@ function listedPulls(
     head: {
       ref: `topic-${number}`,
       repo: {
-        id: repositoryIdOf(own) ?? undefined,
+        id: repositoryIdOf(own),
         name: own.split("/")[1] ?? own,
         url: `https://api.github.com/repos/${own}`,
       },
@@ -126,28 +125,10 @@ interface FakeWorkflowRun {
   readonly path: string;
 }
 
-const pullCommitsListed = 250;
-
-const comparePageMost = 250;
-
-function linkedPageOf<T>(
-  items: readonly T[],
-  url: URL,
-  most = 100
-): { readonly page: T[]; readonly headers: Record<string, string> } {
-  const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), most);
-  const page = Number(url.searchParams.get("page") ?? 1);
-  const headers: Record<string, string> = {};
-  if (page * perPage < items.length) {
-    const next = new URL(url);
-    next.searchParams.set("page", String(page + 1));
-    headers.Link = `<${next.href}>; rel="next"`;
-  }
-  return { headers, page: items.slice((page - 1) * perPage, page * perPage) };
-}
-
 function pageOf<T>(items: readonly T[], url: URL): T[] {
-  return linkedPageOf(items, url).page;
+  const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+  const page = Number(url.searchParams.get("page") ?? 1);
+  return items.slice((page - 1) * perPage, page * perPage);
 }
 
 function pullResponse(fullName: string, number: number, pull: FakePull) {
@@ -156,25 +137,18 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
   return {
     base: {
       ref: pull.base_ref ?? "main",
-      repo: {
-        archived: false,
-        full_name: baseName,
-        id: repositoryIdOf(baseName) ?? undefined,
-      },
-      ...(pull.base_sha === undefined ? {} : { sha: pull.base_sha }),
+      repo: { archived: false, full_name: baseName, id: repositoryIdOf(baseName) },
+      sha: pull.base_sha,
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
       ref: pull.head_ref ?? `branch-${number}`,
-      repo: {
-        full_name: headName,
-        id: repositoryIdOf(headName) ?? undefined,
-      },
+      repo: { full_name: headName, id: repositoryIdOf(headName) },
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,
-    id: pullIdOf(baseName, number, pull),
+    id: pullIdOf(baseName, number),
     labels: (pull.labels ?? []).map((name) => ({ name })),
     merged: pull.merged ?? false,
     merge_commit_sha: pull.merge_commit_sha ?? null,
@@ -237,31 +211,23 @@ interface FakeRepo {
   readonly source_files?: Record<string, string>;
   readonly binary_files?: readonly string[];
   readonly visibility?: "PUBLIC" | "PRIVATE" | "INTERNAL" | "omit" | "null";
-  readonly database_id?: number | null;
+  readonly database_id?: number;
   readonly node_id?: string;
   readonly parent?: string;
 }
 
-function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number | null {
+function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
   const renamed = repo === undefined ? renamedTo.get(fullName) : undefined;
   if (renamed !== undefined) return databaseIdOf(renamed, repos.get(renamed));
-  if (repo?.database_id !== undefined) return repo.database_id;
-  return hashedId(fullName);
+  return repo?.database_id ?? hashedId(fullName);
 }
 
-function repositoryIdOf(fullName: string): number | null {
+function repositoryIdOf(fullName: string): number {
   return databaseIdOf(fullName, repos.get(fullName));
 }
 
-function pullIdOf(
-  baseName: string,
-  number: number,
-  pull = repos.get(baseName)?.pulls?.[String(number)]
-): number | undefined {
-  if (pull?.id !== undefined) return pull.id ?? undefined;
-  const repositoryId = repositoryIdOf(baseName);
-  if (repositoryId === null) return undefined;
-  return repositoryId === 0 ? 0 : pullRequestIdOf(repositoryId, number);
+function pullIdOf(baseName: string, number: number): number {
+  return pullRequestIdOf(repositoryIdOf(baseName), number);
 }
 
 function currentName(fullName: string): string {
@@ -292,7 +258,6 @@ function pullIdFault(): string | undefined {
   for (const [baseName, number] of answeredPulls()) {
     const holder = `${currentName(baseName)}#${number}`;
     const id = pullIdOf(baseName, number);
-    if (id === undefined || id === 0) continue;
     const held = holders.get(id);
     if (held !== undefined && held !== holder) {
       return `pulls ${held} and ${holder} would both answer the GitHub id ${id}`;
@@ -621,7 +586,7 @@ function restRepositoryAnswer(
       default_branch: repo.default_branch ?? "main",
       fork: repo.parent !== undefined || repo.fork === true,
       full_name: fullName,
-      id: databaseIdOf(fullName, repo) ?? undefined,
+      id: databaseIdOf(fullName, repo),
       node_id: nodeIdOf(fullName, repo),
       ...(reader === undefined ? {} : { permissions: { pull: true } }),
       ...(repo.parent === undefined ? {} : { parent: { full_name: repo.parent } }),
@@ -1124,7 +1089,7 @@ const fake = {
           .filter(([, repo]) => repo.installation_id === installationId)
           .map(([fullName, repo]) => ({
             full_name: fullName,
-            id: databaseIdOf(fullName, repo) ?? undefined,
+            id: databaseIdOf(fullName, repo),
             node_id: nodeIdOf(fullName, repo),
           })),
       });
@@ -1195,10 +1160,7 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "fixture has no pull request" }, { status: 500 });
       }
-      return Response.json({
-        ...pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded),
-        commits: (seeded.messages ?? []).length,
-      });
+      return Response.json(pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded));
     }
 
     const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
@@ -1210,11 +1172,7 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      const listed = linkedPageOf(
-        pullCommitsOf(pullCommits[3] ?? "", seeded).slice(-pullCommitsListed),
-        url
-      );
-      return Response.json(listed.page, { headers: listed.headers });
+      return Response.json(pageOf(pullCommitsOf(pullCommits[3] ?? "", seeded), url));
     }
 
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
@@ -1361,15 +1319,11 @@ const fake = {
           ? Object.entries(repo.pulls ?? {}).find(([, pull]) => pull.head_sha === head)
           : undefined;
       const ahead = compared === undefined ? [] : pullCommitsOf(...compared);
-      const listed = linkedPageOf(ahead, url, comparePageMost);
-      return Response.json(
-        {
-          commits: listed.page,
-          status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
-          total_commits: ahead.length,
-        },
-        { headers: listed.headers }
-      );
+      return Response.json({
+        commits: pageOf(ahead, url),
+        status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
+        total_commits: ahead.length,
+      });
     }
 
     const branchRef = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/git\/ref\/heads\/([^/]+)$/);

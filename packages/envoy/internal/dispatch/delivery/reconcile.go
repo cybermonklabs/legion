@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,8 +106,8 @@ func (r *Reconcile) logger() *slog.Logger {
 }
 
 // FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
-// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, under
-// the test hooks). The pass takes the lease for the period its start falls in, as any tick's does:
+// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, in
+// dispatchd-test). The pass takes the lease for the period its start falls in, as any tick's does:
 // a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch. The first jittered tick
 // comes within one tick interval of the start, so it can land in that bucket and find it served.
 // A deployment never sets it: the jitter is what keeps a restart from stampeding GitHub.
@@ -118,8 +117,8 @@ func (r *Reconcile) FirstPassAtStart() *Reconcile {
 }
 
 // TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
-// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under
-// the test hooks). A non-positive interval leaves the default in place. A deployment never sets
+// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, in
+// dispatchd-test). A non-positive interval leaves the default in place. A deployment never sets
 // it.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval
@@ -168,7 +167,6 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
-	ctx = withWholeReads(ctx)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
@@ -359,7 +357,7 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list partial pull requests: %w", err)
 	}
-	if err := boundedFanOut(ctx, reconcilePartialConcurrency, rowsByPullRequest(partials), r.completePartialPullRequests); err != nil {
+	if err := boundedFanOut(ctx, reconcilePartialConcurrency, partials, r.completePartialPullRequest); err != nil {
 		return fmt.Errorf("rate-limited completing partial pull requests: %w", err)
 	}
 	return nil
@@ -390,11 +388,9 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 
 const attributionBackfillCalls = 120
 
-const maxAttributionCalls = 1 + maxCommitPages + 1
+const maxAttributionCalls = 1 + maxCommitPages
 
 const attributionBackfillRows = attributionBackfillCalls / 2
-
-var errBackfillBudgetSpent = errors.New("the pass's call budget cannot cover the rest of the pull request's history")
 
 type callBudget struct {
 	mu       sync.Mutex
@@ -424,17 +420,6 @@ func (b *callBudget) reserve(n int) bool {
 	return true
 }
 
-func (b *callBudget) tryReserve(n int) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.left < n {
-		return false
-	}
-	b.left -= n
-	b.reserved += n
-	return true
-}
-
 func (b *callBudget) settle(reserved, used int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -445,95 +430,57 @@ func (b *callBudget) settle(reserved, used int) {
 }
 
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
-	budget := newCallBudget(attributionBackfillCalls)
-	listed := 0
-	defer func() {
-		if listed > 0 {
-			slog.Info("dispatch delivery: read attribution inputs", "listed", listed, "calls", budget.spent)
-		}
-	}()
-	read := func(prs []DeliveryPullRequest) error {
-		listed += len(prs)
-		err := boundedFanOut(ctx, reconcilePartialConcurrency, rowsByPullRequest(prs), func(ctx context.Context, rows []DeliveryPullRequest) error {
-			return r.readAttributionInputs(ctx, rows, budget)
-		})
-		if err != nil {
-			return fmt.Errorf("rate-limited reading attribution inputs: %w", err)
-		}
-		return nil
-	}
 	unread, err := ListUnreadAttributionPullRequests(ctx, r.pool, attributionBackfillRows)
 	if err != nil {
 		return fmt.Errorf("list pull requests with unread attribution inputs: %w", err)
 	}
-	if err := read(unread); err != nil {
-		return err
+	budget := newCallBudget(attributionBackfillCalls)
+	err = boundedFanOut(ctx, reconcilePartialConcurrency, unread, func(ctx context.Context, pr DeliveryPullRequest) error {
+		return r.readAttributionInputs(ctx, pr, budget)
+	})
+	if len(unread) > 0 {
+		slog.Info("dispatch delivery: read attribution inputs", "listed", len(unread), "calls", budget.spent)
 	}
-	if listed == attributionBackfillRows {
-		return nil
-	}
-	unproved, err := listUnprovedPullRequests(ctx, r.pool, unread, attributionBackfillRows-listed)
 	if err != nil {
-		return fmt.Errorf("list pull requests with no whole-history proof: %w", err)
+		return fmt.Errorf("rate-limited reading attribution inputs: %w", err)
 	}
-	return read(unproved)
+	return nil
 }
 
-func rowsByPullRequest(prs []DeliveryPullRequest) [][]DeliveryPullRequest {
-	groups := make([][]DeliveryPullRequest, 0, len(prs))
-	at := make(map[pullRequestKey]int, len(prs))
-	for i := range prs {
-		key := wholeReadKey(prs[i].Repo, prs[i].Number)
-		if group, found := at[key]; found {
-			groups[group] = append(groups[group], prs[i])
-			continue
-		}
-		at[key] = len(groups)
-		groups = append(groups, prs[i:i+1:i+1])
-	}
-	return groups
-}
-
-func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPullRequest, budget *callBudget) error {
-	pr := rows[0]
+func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
 		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if failed := wholeReadOf(ctx, pr.Repo, pr.Number).deferral(); failed != nil {
-		r.leaveAttributionInputs(ctx, rows, failed)
+	if !budget.reserve(maxAttributionCalls) {
 		return nil
 	}
-	readBefore := !slices.ContainsFunc(rows, func(row DeliveryPullRequest) bool { return row.Attribution == nil })
-	reserved := maxAttributionCalls
-	if !budget.reserve(reserved) {
-		return nil
-	}
-	history, calls, err := r.attributor.fetchAttributionFacts(ctx, r.clock, r.logger(), r.github, r.pool, owner, repo, pr.Repo, pr.Number, readBefore,
-		func(pagesLeft int) error {
-			if !budget.tryReserve(pagesLeft) {
-				return errBackfillBudgetSpent
-			}
-			reserved += pagesLeft
-			return nil
-		})
-	budget.settle(reserved, calls)
+	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
+	budget.settle(maxAttributionCalls, calls)
 	if err != nil {
-		if failure := r.attributor.applyHistoryFailure(ctx, r.pool, r.events, pr.Repo, pr.Number, err); failure != nil {
-			slog.Warn("dispatch delivery: store a failed whole-history read", "repo", pr.Repo, "number", pr.Number, "error", failure)
-		}
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
 		}
-		if errors.Is(err, errBackfillBudgetSpent) || errors.Is(err, errWholeReadNotApplied) || errors.Is(err, errHistoryUnidentified) || historyRefusedForGood(err) {
-			r.leaveAttributionInputs(ctx, rows, err)
-			return nil
-		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			for _, row := range rows {
-				r.storeGoneAttributionInputs(ctx, row, err)
+			if pr.Attribution != nil {
+				inputs := *pr.Attribution
+				if inputs.HeadRepo == nil {
+					headRepo, err := goneHeadRepository(ctx, r.pool, pr.Repo, pr.Number)
+					if err != nil {
+						slog.Warn("dispatch delivery: read the head row of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
+						return nil
+					}
+					inputs.HeadRepo = &headRepo
+				}
+				if storeErr := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
+					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
+				}
+				return nil
+			}
+			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
+				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
 			}
 			return nil
 		}
@@ -541,60 +488,19 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 		githubreads.NoteFailuref(ctx, "read attribution inputs of %s PR #%d: %w", pr.Repo, pr.Number, err)
 		return nil
 	}
-	if _, err := r.attributor.applyVerifiedHistory(ctx, r.pool, r.events, history, nil, rows, nil); err != nil {
+	inputs := attributionInputsFrom(facts)
+	inputs.HeadRepo = &headRepo
+	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages)); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 	}
 	return nil
 }
 
-func (r *Reconcile) leaveAttributionInputs(ctx context.Context, rows []DeliveryPullRequest, cause error) {
-	if !errors.Is(cause, errHistoryUnidentified) && !historyRefusedForGood(cause) {
-		slog.Info("dispatch delivery: a pull request's history is left for a later pass", "repo", rows[0].Repo, "number", rows[0].Number, "error", cause)
-		return
-	}
-	slog.Info("dispatch delivery: a pull request's history is refused; its read waits for a later retry", "repo", rows[0].Repo, "number", rows[0].Number, "error", cause)
-	for _, pr := range rows {
-		if err := backOffAttributionRead(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt); err != nil {
-			slog.Warn("dispatch delivery: back off the attribution read of a pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-		}
-	}
-}
-
-func (r *Reconcile) storeGoneAttributionInputs(ctx context.Context, pr DeliveryPullRequest, cause error) {
-	if pr.Attribution == nil {
-		if err := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, cause.Error()); err != nil {
-			slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", err)
-		}
-		return
-	}
-	inputs := *pr.Attribution
-	if inputs.HeadRepo == nil {
-		headRepo, err := goneHeadRepository(ctx, r.pool, pr.Repo, pr.Number)
-		if err != nil {
-			slog.Warn("dispatch delivery: read the head row of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-			return
-		}
-		inputs.HeadRepo = &headRepo
-	}
-	if err := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); err != nil {
-		slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-	}
-}
-
-func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []DeliveryPullRequest) error {
-	pr := rows[0]
+func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryPullRequest) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
 		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
-	}
-	if failed := wholeReadOf(ctx, pr.Repo, pr.Number).deferral(); failed != nil {
-		r.leavePartialPullRequests(ctx, rows, failed)
-		return nil
-	}
-	marks, err := unreadMarksMade(ctx, r.pool)
-	if err != nil {
-		return r.partialCompletionFailed(ctx, rows, err)
 	}
 	fetched, err := FetchPullRequest(ctx, r.clock, r.github, owner, repo, pr.Number)
 	if err != nil {
@@ -603,10 +509,8 @@ func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []Deli
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			for _, row := range rows {
-				if markErr := MarkPullRequestUnfetchable(ctx, r.pool, row.Repo, row.Number, err.Error()); markErr != nil {
-					slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", row.Repo, "number", row.Number, "error", markErr)
-				}
+			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
+				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
 			}
 			return nil
 		}
@@ -614,46 +518,18 @@ func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []Deli
 		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
 		return nil
 	}
-	fetched.payload.unreadMarks = marks
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	_, err = r.attributor.completePullRequest(ctx, r.clock, r.logger(), r.pool, r.events, r.github, pr.Repo, pr.Number, fetched, rows, nil)
-	if err != nil {
-		return r.partialCompletionFailed(ctx, rows, err)
-	}
-	return nil
-}
-
-func (r *Reconcile) partialCompletionFailed(ctx context.Context, rows []DeliveryPullRequest, err error) error {
-	if limited, ok := githubapp.AsRateLimit(err); ok {
-		slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", rows[0].Repo, "number", rows[0].Number, "error", err)
-		return limited
-	}
-	if errors.Is(err, errHistoryUnidentified) {
-		r.leaveAttributionInputs(ctx, rows, err)
-		return nil
-	}
-	if historyRefusedForGood(err) {
-		r.leavePartialPullRequests(ctx, rows, err)
-		return nil
-	}
-	slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", rows[0].Repo, "number", rows[0].Number, "error", err)
-	githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", rows[0].Repo, rows[0].Number, err)
-	return nil
-}
-
-func (r *Reconcile) leavePartialPullRequests(ctx context.Context, rows []DeliveryPullRequest, cause error) {
-	if !historyRefusedForGood(cause) {
-		slog.Info("dispatch delivery: a partial pull request's history is left for a later pass", "repo", rows[0].Repo, "number", rows[0].Number, "error", cause)
-		return
-	}
-	slog.Info("dispatch delivery: a partial pull request's whole history is refused for good; it is marked unfetchable", "repo", rows[0].Repo, "number", rows[0].Number, "error", cause)
-	for _, pr := range rows {
-		if err := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, cause.Error()); err != nil {
-			slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", err)
+	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
+		if limited, ok := githubapp.AsRateLimit(err); ok {
+			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
+			return limited
 		}
+		slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", pr.Repo, "number", pr.Number, "error", err)
+		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
 	}
+	return nil
 }
 
 const runsWindow = 100

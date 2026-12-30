@@ -24,10 +24,6 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	if err != nil {
 		return PullRequestHead{}, err
 	}
-	marks, err := unreadMarksMade(ctx, pool)
-	if err != nil {
-		return PullRequestHead{}, err
-	}
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return PullRequestHead{}, err
@@ -36,7 +32,6 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	if err != nil {
 		return PullRequestHead{}, err
 	}
-	payload.unreadMarks = marks
 	if payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repository) ||
 		payload.UpdatedAt == nil || payload.Head.Ref == "" || !commitid.Valid(payload.Head.SHA) ||
 		payload.User.Login == "" || payload.Base.Ref == "" || (payload.State != "open" && payload.State != "closed") {
@@ -46,12 +41,11 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	facts := payloadFacts(repository, payload)
 	attributed, err := a.attributeHead(ctx, a.waits, slog.Default(), pool, client,
 		func(context.Context) (string, error) { return token, nil }, nil,
-		headCommitRead{at: payloadCommitHead(payload), keysRepo: repository, payload: &payload}, facts, headRepo, repository, number)
+		headCommitRead{at: payloadCommitHead(payload)}, facts, headRepo, repository, number)
 	if err != nil {
 		return PullRequestHead{}, err
 	}
 	head := headRow(repository, "", payload, attributed, &now)
-	head.unreadMarks = marks
 	if attributed.commitReadUnanswered {
 		head.CheckedAt = nil
 	}
@@ -130,7 +124,7 @@ const taskPullAttributionReason = "the selected plan binds this pull request to 
 
 // RecordTaskPullAttribution records the binding's source while the selecting transaction holds the pull and issue locks.
 func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string) error {
-	left, _, _, found, err := headIssueBefore(ctx, tx, repo, number)
+	left, found, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return err
 	}
@@ -139,23 +133,15 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	head := PullRequestHead{Repo: repo, Number: number, IssueKey: &issue,
 		AttributionSource: string(sourceTaskBinding), AttributionReason: taskPullAttributionReason, AttributionComplete: true}
-	receipt, err := scanHeadCredit(tx.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		update pull_request_heads set issue_key = $3, attribution_source = $4, attribution_complete = true
-		where repo = $1 and number = $2 returning `+headCreditColumns+`, url`,
-		repo, number, issue, head.AttributionSource), &head.URL)
-	if err != nil {
+		where repo = $1 and number = $2 returning url, state`,
+		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return err
 	}
-	if !receipt.found {
-		return pgx.ErrNoRows
-	}
-	head.HeadSHA, head.BaseRef, head.State = receipt.head, receipt.base, receipt.state
 	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, broker != nil && left == nil); err != nil {
 		return err
 	}
-	if err := certifyCreditOrigin(ctx, tx, number, receipt, creditDirect); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue, false, nil, nil, nil, nil, nil)
+	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)
 	return err
 }

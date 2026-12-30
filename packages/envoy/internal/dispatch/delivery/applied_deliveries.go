@@ -54,10 +54,6 @@ func withDeliveryID(ctx context.Context, delivery string) context.Context {
 	return context.WithValue(ctx, deliveryIDKey{}, delivery)
 }
 
-func withoutDeliveryID(ctx context.Context) context.Context {
-	return context.WithValue(ctx, deliveryIDKey{}, "")
-}
-
 func deliveryIDOf(ctx context.Context) string {
 	delivery, _ := ctx.Value(deliveryIDKey{}).(string)
 	return delivery

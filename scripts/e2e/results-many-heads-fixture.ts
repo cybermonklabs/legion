@@ -5,6 +5,7 @@ export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
 const linkB = "acme/many-heads-linked-b";
 export const repos = [own, linkA, linkB] as const;
+type Repository = (typeof repos)[number];
 
 export const installations: Readonly<Record<string, number>> = {
   [linkA]: 802,
@@ -34,7 +35,7 @@ function sha(label: string): string {
 
 export interface Pull {
   readonly issue: IssueRole;
-  readonly repo: string;
+  readonly repo: Repository;
   readonly number: number;
   readonly state: "open" | "merged" | "closed";
   readonly announced: boolean;
@@ -409,7 +410,6 @@ export function githubSeedOf(
           String(each.number),
           {
             base_ref: "main",
-            base_sha: mainHead,
             body: each.body,
             messages: each.commit_messages,
             head_ref: each.head_ref,
@@ -430,7 +430,7 @@ export function githubSeedOf(
 }
 
 export interface CIRun {
-  readonly repo: string;
+  readonly repo: Repository;
   readonly number: number;
   readonly head: string;
   readonly id: number;
@@ -577,160 +577,23 @@ export function envelopeOf(pull: Pull): Record<string, string> {
   return payload;
 }
 
-function checkBlockOf(key: string, check: Pick<CheckPlan, "id" | "when" | "ci">): string {
-  const attributes = [
-    `#${check.id}`,
-    ...(check.when === "before_merge" ? [] : [`when="${check.when}"`]),
-    `serves="dispatch://${key}/spec#b-r1"`,
-    'surface="cli"',
-    ...(check.ci === undefined
-      ? ['run="bash scripts/e2e/results-many-heads.sh"']
-      : [`ci_check="${check.ci}"`]),
-    'negative_control="Break what the check proves and its run fails."',
-  ];
-  return `:::check{${attributes.join(" ")}}\nThe synthetic check ${check.id}.\n:::\n`;
-}
-
 export function verificationOf(key: string, issue: IssueRole): string {
   const blocks = checksOf()
     .filter((check) => check.issue === issue)
-    .map((check) => checkBlockOf(key, check));
+    .map((check) => {
+      const attributes = [
+        `#${check.id}`,
+        ...(check.when === "before_merge" ? [] : [`when="${check.when}"`]),
+        `serves="dispatch://${key}/spec#b-r1"`,
+        'surface="cli"',
+        ...(check.ci === undefined
+          ? ['run="bash scripts/e2e/results-many-heads.sh"']
+          : [`ci_check="${check.ci}"`]),
+        'negative_control="Break what the check proves and its run fails."',
+      ];
+      return `:::check{${attributes.join(" ")}}\nThe synthetic check ${check.id}.\n:::\n`;
+    });
   return `How ${key} is proved.\n\n${blocks.join("\n")}`;
-}
-
-export type HistoryRole = "own" | "bystander" | "unrelated";
-
-export const historyRoles: readonly HistoryRole[] = ["own", "bystander", "unrelated"];
-
-export const historyCheck = "w-history";
-
-export const historyAuthor = "cache-keeper";
-
-const historyLength = 300;
-const ownTrailerAt = 20;
-const bystanderTrailerAt = 280;
-
-export interface HistoryPull {
-  readonly id: number;
-  readonly repository_id: number;
-  readonly repo: string;
-  readonly number: number;
-  readonly head: string;
-  readonly head_ref: string;
-  readonly base_sha: string;
-  readonly merge_commit: string;
-  readonly merged_at: string;
-  readonly labeled_at: string;
-  readonly title: string;
-  readonly body: string;
-  readonly messages: readonly string[];
-}
-
-export function historyPullOf(keys: Readonly<Record<HistoryRole, string>>): HistoryPull {
-  return {
-    base_sha: sha("whole-history-base"),
-    body: "Moves every cache file into one layout.",
-    head: sha("whole-history-head"),
-    head_ref: "work/cache-layout",
-    id: pullRequestIdOf(repositoryId(own), 3001),
-    labeled_at: at(50_010),
-    merge_commit: sha("whole-history-merge"),
-    merged_at: at(50_000),
-    messages: Array.from({ length: historyLength }, (_, index) => {
-      const step = `Lay out the cache, step ${index + 1}`;
-      if (index + 1 === ownTrailerAt) return `${step}\n\nDispatch: ${keys.own}`;
-      if (index + 1 === bystanderTrailerAt) return `${step}\n\nDispatch: ${keys.bystander}`;
-      return step;
-    }),
-    number: 3001,
-    repo: own,
-    repository_id: repositoryId(own),
-    title: "Lay out the cache",
-  };
-}
-
-export function historyResultOf(role: HistoryRole): string {
-  return sha(`whole-history-${role}-result`);
-}
-
-export function historyVerificationOf(key: string): string {
-  return `How ${key} is proved.\n\n${checkBlockOf(key, { id: historyCheck, when: "before_merge" })}`;
-}
-
-const historyLabels = { closed: ["non-task"], labeled: ["non-task", "follow-up"] } as const;
-
-export function historyRepoPatchOf(
-  seed: Record<string, unknown>,
-  pull: HistoryPull,
-  labeled: boolean
-): Record<string, unknown> {
-  const repo = seed[pull.repo] as {
-    readonly commits: readonly string[];
-    readonly pulls: Readonly<Record<string, unknown>>;
-  };
-  return {
-    commits: [...repo.commits, ...historyRoles.map(historyResultOf)],
-    database_id: pull.repository_id,
-    pulls: {
-      ...repo.pulls,
-      [String(pull.number)]: {
-        author: historyAuthor,
-        base_ref: "main",
-        base_sha: pull.base_sha,
-        body: pull.body,
-        head_ref: pull.head_ref,
-        head_repo: pull.repo,
-        head_sha: pull.head,
-        id: pull.id,
-        labels: historyLabels[labeled ? "labeled" : "closed"],
-        merge_commit_sha: pull.merge_commit,
-        merged: true,
-        merged_at: pull.merged_at,
-        messages: pull.messages,
-        state: "closed",
-        title: pull.title,
-        updated_at: labeled ? pull.labeled_at : pull.merged_at,
-      },
-    },
-  };
-}
-
-export function historyWebhookOf(pull: HistoryPull, labeled: boolean): Record<string, unknown> {
-  const [owner = "", name = ""] = pull.repo.split("/");
-  const repository = {
-    default_branch: "main",
-    full_name: pull.repo,
-    id: pull.repository_id,
-    name,
-    owner: { login: owner },
-  };
-  const author = { login: historyAuthor };
-  return {
-    action: labeled ? "labeled" : "closed",
-    ...(labeled ? { label: { name: "follow-up" } } : {}),
-    number: pull.number,
-    pull_request: {
-      base: { ref: "main", repo: repository, sha: pull.base_sha },
-      body: pull.body,
-      commits: pull.messages.length,
-      draft: false,
-      head: { ref: pull.head_ref, repo: repository, sha: pull.head },
-      html_url: `https://github.com/${pull.repo}/pull/${pull.number}`,
-      id: pull.id,
-      labels: historyLabels[labeled ? "labeled" : "closed"].map((label) => ({ name: label })),
-      merge_commit_sha: pull.merge_commit,
-      merged: true,
-      merged_at: pull.merged_at,
-      merged_by: author,
-      number: pull.number,
-      state: "closed",
-      title: pull.title,
-      updated_at: labeled ? pull.labeled_at : pull.merged_at,
-      user: author,
-    },
-    repository,
-    sender: author,
-  };
 }
 
 export interface OpenHead {

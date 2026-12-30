@@ -14,8 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -78,13 +78,15 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
 			const want = "ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"
-			naming := p.logLines("level=ERROR", bus.Stream)
+			naming := p.linesMatching(logLineStarting("").at("ERROR").where("naming "+testnatsstream.NotificationsStream, func(line dispatchlog.Line) bool {
+				return strings.Contains(line.Raw, testnatsstream.NotificationsStream)
+			}))
 			if p.Cmd.ProcessState.ExitCode() != 1 || len(naming) != 1 {
-				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), bus.Stream, out)
+				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), testnatsstream.NotificationsStream, out)
 			}
 			for _, line := range naming {
-				if refusal := logAttributes(line); refusal["msg"] != "dispatch: refusing the start" || refusal["stream"] != bus.Stream || refusal["error"] != want {
-					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line, "dispatch: refusing the start", bus.Stream, want)
+				if !logLine("dispatch: refusing the start", "stream", testnatsstream.NotificationsStream, "error", want).holds(line) {
+					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line.Raw, "dispatch: refusing the start", testnatsstream.NotificationsStream, want)
 				}
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
@@ -143,8 +145,8 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	p := checkDispatchStartsWithoutNATS(t, hold.URL())
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
 	hold.Release()
-	outbox := p.loggedAt(t, "envoy nats reconnect attempt failed", "name=dispatch-outbox")
-	if checked := p.loggedAt(t, "dispatch: NATS did not answer at start"); outbox.After(checked) {
+	outbox := p.loggedLineAt(t, logLine("envoy nats reconnect attempt failed", "name", "dispatch-outbox"))
+	if checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start")); outbox.After(checked) {
 		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
 	}
 }
@@ -158,7 +160,7 @@ func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
-	if !p.logged("level=INFO", "dispatch: NATS did not answer at start; serving, and the stream is read once it answers") {
+	if !p.loggedLine(logLine("dispatch: NATS did not answer at start; serving, and the stream is read once it answers").at("INFO")) {
 		t.Fatalf("boot did not log the unanswered start check:\n%s", p.Output)
 	}
 	return p
@@ -170,8 +172,8 @@ func TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt(t *testing.T) {
 	srv.Stop(t)
 	p := checkDispatchStartsWithoutNATS(t, url)
 	srv.Start(t)
-	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	waitForStreamHealthAndMetric(t, p, []string{testnatsstream.NotificationsStream}, 1)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
 }
@@ -200,8 +202,8 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || len(*health.MissingStreams) != 0 {
 		t.Fatalf("/healthz after a good start = %d %+v, want 200, ok true, nats true and missing_streams []", status, health)
 	}
-	bustest.RemoveStream(t, js)
-	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
+	envoybustest.RemoveStream(t, js)
+	waitForStreamHealthAndMetric(t, p, []string{testnatsstream.NotificationsStream}, 1)
 
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "no responders")
@@ -244,7 +246,7 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
 	wantBothIssueStreamCopies(t, js, key, issue.id)
@@ -258,12 +260,12 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	conn, js := streamCheckBus(t, url)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url})
 	p.waitHealthy(t)
-	bustest.RemoveStream(t, js)
+	envoybustest.RemoveStream(t, js)
 	testnats.AwaitStreamDeleteCleanups(t)
 	const other = "OTHER_DISPATCH_ISSUES"
-	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
+	envoybustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
 	key, _ := p.createIssue(t)
-	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
+	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(testnatsstream.NotificationsStream))
 	testwait.Until(t, "the event that stays pending to show its age on /metrics", func() (float64, bool) {
 		age := metricSample(t, scrapeMetrics(t, p), outbox.OldestUnsentMetric)
 		return age, age > 0
@@ -272,9 +274,9 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	if err != nil || info.State.Msgs != 0 {
 		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)
 	}
-	bustest.RemoveStreamNamed(t, js, other)
+	envoybustest.RemoveStreamNamed(t, js, other)
 	testnats.AwaitStreamDeleteCleanups(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
 	wantBothIssueStreamCopies(t, js, key, issue.id)
 }
@@ -292,7 +294,7 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
-	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", bus.Stream, gauge)
+	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", testnatsstream.NotificationsStream, gauge)
 	var last string
 	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
 		status, health := p.health(t)

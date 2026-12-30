@@ -153,7 +153,7 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 {"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
 %[3]s{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
 `, runtimeBEPFailedLabel, completion, testEvents)
-			return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
+			return run.ID * 100, "bazel-bep", h.bazelArtifact(h.identifiedBEP(run, evidence))
 		}
 		label := runtimeBEPFailedLabel
 		if h.scenario.Failure == "unrelated" {
@@ -167,7 +167,7 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 %s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
 `, execution, label)
-		return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
+		return run.ID * 100, "bazel-bep", h.bazelArtifact(h.identifiedBEP(run, evidence))
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {
 		inputs := []string{"pkg/BUILD.bazel", "pkg/one.go"}
@@ -181,6 +181,33 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
 	}
 	return 0, "", nil
+}
+
+func (h *mergeBotRuntime) identifiedBEP(run runtimeRun, evidence string) string {
+	if h.scenario.Failure == "unstamped" {
+		return evidence
+	}
+	options, _ := json.Marshal(map[string]any{"id": map[string]any{"optionsParsed": map[string]any{}}, "optionsParsed": map[string]any{"cmdLine": []string{
+		"--repo_env=LEGION_BASE_SHA=" + run.Base, "--repo_env=LEGION_BASE_KIND=merged-range", "--repo_env=REGISTRY_MODE=merged-range",
+		"--repo_env=REGISTRY_BASE_SHA=" + run.Base, "--repo_env=REGISTRY_HEAD_SHA=" + run.SHA,
+	}}})
+	metadata, _ := json.Marshal(map[string]any{"id": map[string]any{"buildMetadata": map[string]any{}}, "buildMetadata": map[string]any{"metadata": map[string]string{"COMMIT_SHA": run.SHA}}})
+	started, rest, _ := strings.Cut(evidence, "\n")
+	return started + "\n" + string(options) + "\n" + string(metadata) + "\n" + rest
+}
+
+func (h *mergeBotRuntime) stagingBase(head string) string {
+	chain, err := h.bareGit("rev-list", "--first-parent", head, "--not", "refs/heads/main")
+	commits := strings.Fields(chain)
+	if err != nil || len(commits) == 0 {
+		h.t.Errorf("find the comparison base of staging push %s: %v (%q)", head, err, chain)
+		return ""
+	}
+	base, err := h.bareGit("rev-parse", "--verify", "--quiet", commits[len(commits)-1]+"^1")
+	if err != nil {
+		h.t.Errorf("read the parent of staged commit %s: %v", commits[len(commits)-1], err)
+	}
+	return base
 }
 
 func (h *mergeBotRuntime) startPushRuns() {
@@ -199,6 +226,9 @@ func (h *mergeBotRuntime) startPushRuns() {
 		run := runtimeRun{ID: int64(800 + h.pushRuns), SHA: sha, Branch: branch, Event: "push", Title: "merge bot staging", Status: "completed", Conclusion: "success", Attempt: 1}
 		parts := strings.Split(branch, "/")
 		run.Push, _ = strconv.Atoi(parts[len(parts)-1])
+		if h.scenario.OneCIJob {
+			run.Base = h.stagingBase(sha)
+		}
 		if (h.scenario.Failure != "" && run.Push == 1) || h.scenario.Cancel || h.scenario.FailFast {
 			run.Conclusion = "failure"
 		}
@@ -551,7 +581,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		}
 		suite := map[string]any{"app": map[string]any{"databaseId": mergewindow.MergeBotApp}, "commit": map[string]any{"oid": p.Head}, "checkRuns": map[string]any{"pageInfo": page, "nodes": runs}}
 		commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head, "checkSuites": map[string]any{"pageInfo": page, "nodes": []any{suite}}}}}}
-		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "fullDatabaseId": strconv.Itoa(p.Number), "repository": map[string]any{"fullDatabaseId": strconv.Itoa(runtimeRepoID)}, "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
+		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
 	}
 	switch {
 	case strings.Contains(request.Query, "mergeQueue"):

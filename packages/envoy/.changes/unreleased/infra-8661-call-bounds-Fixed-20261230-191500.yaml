@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Results reads of one Dispatch process hold at most 64 GitHub page calls at once, and one read at most 32, so a read of an issue with many pull requests no longer takes every call from the others. The read of a verified close and the read-through of a recorded result share that pool.'
+time: 2026-12-30T19:15:00Z
+custom:
+  Issue: INFRA-8661

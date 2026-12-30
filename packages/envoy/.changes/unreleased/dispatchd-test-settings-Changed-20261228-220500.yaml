@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The production build of Dispatch's server (`envoy-dispatch`, `go build ./cmd/dispatch`) takes no
+  setting of the end-to-end tests. It refuses to start when one of them is set, `DISPATCH_TEST_HOOKS`
+  included, and names it, so it mounts no test hook. The server built with `-tags testhooks`
+  (`dispatchd-test`) takes them all without `DISPATCH_TEST_HOOKS=1`, which it accepts and ignores.
+  `dispatchd-test settings` lists them after the table that `envoy-dispatch settings` prints.
+  `DISPATCH_TEST_GOING_FROZEN_SEARCH` is now `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE`.
+time: 2026-12-28T22:05:00Z
+custom:
+  Issue: dispatchd-test-settings

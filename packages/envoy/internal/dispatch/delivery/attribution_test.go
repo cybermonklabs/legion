@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -267,12 +266,10 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 		fetches160.Add(1)
 		mustEncode(t, w, map[string]any{
 			"number": 160, "title": "feat: history", "html_url": "https://github.com/acme/widgets/pull/160",
-			"id": testPullRequestID("acme/widgets", 160), "state": "closed", "merged": true, "updated_at": "2024-01-01T01:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
-			"merge_commit_sha": fmt.Sprintf("%040x", 160), "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "fix/attr-161-history", "sha": fmt.Sprintf("%040x", 0xbeef0000+160), "repo": headRepositoryJSON("acme/widgets")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
+			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
+			"head": map[string]any{"ref": "fix/attr-161-history", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/160/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -282,7 +279,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 			commits160.Add(1)
 		}
 		mustEncode(t, w, []any{
-			map[string]any{"sha": fmt.Sprintf("%040x", 0xbeef0000+160), "commit": map[string]any{"message": "feat: history\n\nOmp-Session: ses-160", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
+			map[string]any{"commit": map[string]any{"message": "feat: history\n\nOmp-Session: ses-160", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/162", func(w http.ResponseWriter, r *http.Request) {
@@ -333,24 +330,22 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	fake.handle("GET /repos/acme/widgets/pulls/180", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 180, "title": "feat: commits fail once", "html_url": "https://github.com/acme/widgets/pull/180",
-			"id": testPullRequestID("acme/widgets", 180), "state": "closed", "merged": true, "updated_at": "2024-01-01T01:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
-			"merge_commit_sha": fmt.Sprintf("%040x", 180), "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "feature", "sha": fmt.Sprintf("%040x", 0xbeef0000+180), "repo": headRepositoryJSON("acme/widgets")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
+			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
+			"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/180/commits", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("per_page") == "1" {
-			mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040x", 0xbeef0000+180), "commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+			mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
 			return
 		}
 		if commitsFailing.Load() {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
 		}
-		mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040x", 0xbeef0000+180), "commit": map[string]any{"message": "fix ATTR-181: commits"}}})
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix ATTR-181: commits"}}})
 	})
 	noRuns(t, fake)
 

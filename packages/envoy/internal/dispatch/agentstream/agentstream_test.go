@@ -261,6 +261,20 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	}
 }
 
+func TestAnImagePieceIsAHistoryPageTheRelayPasses(t *testing.T) {
+	const sessionID = "ses_picture"
+	data := strings.Repeat("QUJD", (contracts.AgentStreamHistoryBytes-1024)/4)
+	next := strings.Repeat("c", contracts.AgentStreamHistoryCursorBytes)
+	for name, piece := range map[string]string{
+		"a piece before another": `{"frames":[],"image":{"data":"` + data + `","next":"` + next + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+		"the last piece":         `{"frames":[],"image":{"data":"` + data + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+	} {
+		if !agentstream.ValidHistoryPage(agentstream.Frame(piece), sessionID) {
+			t.Errorf("%s: ValidHistoryPage refuses the piece a publisher writes", name)
+		}
+	}
+}
+
 func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)

@@ -68,28 +68,17 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 			if !edited {
 				t.Fatalf("no read of #%d's commits came after the reader's read of the pull request, so the edit never landed during a read", tc.number)
 			}
-			var listed []DeliveryPullRequest
-			var err error
-			if tc.partial {
-				listed, err = ListPartialPullRequests(ctx, pool)
-			} else {
-				listed, err = ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
-			}
+			listed, err := ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
 			if err != nil {
-				t.Fatalf("list the rows awaiting another read: %v", err)
+				t.Fatalf("list the unread rows: %v", err)
 			}
 			if len(listed) != 1 || listed[0].Number != tc.number {
-				t.Errorf("after a read the edit overtook, the recovery queue lists %d rows, want #%d alone: that read saw the text before the edit",
+				t.Errorf("after a read the edit overtook, the backfill lists %d rows, want #%d alone: that read saw the text before the edit",
 					len(listed), tc.number)
 			}
 
-			if tc.partial {
-				err = reconcile.reconcilePartialPullRequests(ctx)
-			} else {
-				err = reconcile.reconcileAttributionInputs(ctx)
-			}
-			if err != nil {
-				t.Fatalf("read the recovery queue again: %v", err)
+			if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
+				t.Fatalf("read the unread attribution inputs again: %v", err)
 			}
 			if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 				t.Fatalf("attribute the stored rows: %v", err)

@@ -73,17 +73,15 @@ func TestAMessageInFlightWhenTheDurableIsGivenUpReachesTheProcessThatKeepsIt(t *
 const (
 	handlerFinishedNumber = 777
 	handlerFinishedMerged = "2024-01-01T02:00:00Z"
-	handlerFinishedTitle  = deployedIssue + ": a widget"
 )
 
-func writingGitHub(t *testing.T, hold bool) (fetches, historyPages *atomic.Int64, release func(), github *githubapp.Client) {
+func writingGitHub(t *testing.T, hold bool) (fetches *atomic.Int64, release func(), github *githubapp.Client) {
 	t.Helper()
-	fetches, historyPages = &atomic.Int64{}, &atomic.Int64{}
+	fetches = &atomic.Int64{}
 	held := make(chan struct{})
 	release = sync.OnceFunc(func() { close(held) })
 	var first sync.Once
 	fake := newFakeGitHub(t)
-	head := attributedHeadRow(handlerFinishedNumber, nil, sourceNone).HeadSHA
 	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		number, err := strconv.Atoi(r.PathValue("number"))
 		if err != nil {
@@ -101,29 +99,20 @@ func writingGitHub(t *testing.T, hold bool) (fetches, historyPages *atomic.Int64
 			}
 		}
 		mustEncode(t, w, map[string]any{
-			"number": number, "title": handlerFinishedTitle,
-			"id": testPullRequestID("acme/widgets", number), "state": "closed", "merged": true, "updated_at": handlerFinishedMerged,
+			"number": number, "title": deployedIssue + ": a widget",
 			"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
 			"user":     map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": handlerFinishedMerged,
-			"merge_commit_sha": fmt.Sprintf("%040x", number), "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "legion/work", "sha": head, "repo": headRepositoryJSON("acme/widgets")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
+			"merge_commit_sha": fmt.Sprintf("abc%d", number), "additions": 10, "deletions": 2, "body": "",
+			"head": map[string]any{"ref": "topic", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
-	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("per_page") != "1" {
-			historyPages.Add(1)
-		}
-		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
 			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})
-	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
-		historyPages.Add(1)
-		http.NotFound(w, r)
-	})
-	return fetches, historyPages, release, fake.newHoldingClient()
+	return fetches, release, fake.newHoldingClient()
 }
 
 func TestAHandlerThatFinishedDuringTheOutageIsRedoneByTheKeeperAndShowsOnce(t *testing.T) {
@@ -155,9 +144,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 		t.Fatalf("attribute acme/widgets#%d: %v", handlerFinishedNumber, err)
 	}
 	deployed := deployedIssue
-	head := attributedHeadRow(handlerFinishedNumber, &deployed, sourceTitleBody)
-	head.Title = handlerFinishedTitle
-	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(handlerFinishedNumber, &deployed, sourceTitleBody)); err != nil {
 		t.Fatalf("store acme/widgets#%d as opened: %v", handlerFinishedNumber, err)
 	}
 
@@ -167,23 +154,14 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	holderClient := reconnectTestClient(t, proxy.URL(), envoybustest.WithPromptReconnect())
 	keeperClient := reconnectTestClient(t, uri)
 
-	holderFetches, _, releaseHolder, holderGitHub := writingGitHub(t, true)
-	keeperFetches, keeperHistoryPages, _, keeperGitHub := writingGitHub(t, false)
+	holderFetches, releaseHolder, holderGitHub := writingGitHub(t, true)
+	keeperFetches, _, keeperGitHub := writingGitHub(t, false)
 	holderLeases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
 	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	holderClock := fakeIntakeClock()
 	holder.holdClock = holderClock
 	holderTried := firstTryEnded(holder)
 	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	var mergeSeq atomic.Uint64
-	var keeperRedos atomic.Int32
-	handle := keeper.handle
-	keeper.handle = func(delivery *intakeDelivery, message intakeMessage) {
-		handle(delivery, message)
-		if meta, err := message.msg.Metadata(); err == nil && meta.Sequence.Stream == mergeSeq.Load() {
-			keeperRedos.Add(1)
-		}
-	}
 
 	runIntake(t, holder)
 	waitFor(t, func() bool {
@@ -200,13 +178,10 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	keeperTries.standBy(t, "the keeper, while the holder held the durable", 0)
 	t.Cleanup(releaseHolder)
 
-	mergeSeq.Store(publishPullRequestEnvelope(t, keeperClient, "acme", "widgets", handlerFinishedNumber, map[string]string{
+	publishPullRequestEnvelope(t, keeperClient, "acme", "widgets", handlerFinishedNumber, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
-		"number": strconv.Itoa(head.Number), "author": "octocat", "title": head.Title, "url": head.URL, "body": "",
-		"pull_repository_id": strconv.FormatInt(head.PullRepositoryID, 10), "pull_request_id": strconv.FormatInt(head.PullRequestID, 10),
-		"head_sha": head.HeadSHA, "head_ref": head.HeadRef, "head_repo": head.Repo, "base_ref": head.BaseRef,
-		"merge_commit_sha": fmt.Sprintf("%040x", handlerFinishedNumber), "state": "closed", "merged_at": handlerFinishedMerged, "updated_at": handlerFinishedMerged,
-	}))
+		"number": strconv.Itoa(handlerFinishedNumber), "author": "octocat",
+	})
 	waitFor(t, func() bool { return holderFetches.Load() >= 1 }, func() string {
 		return "the holder's handler never reached its fetch of the pull request"
 	})
@@ -220,39 +195,6 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 		return fmt.Sprintf("the holder's handler never ended during the outage: acme/widgets#%d has %d row(s), want 1, and every handling of the holder's has ended, its acknowledgement or the hand-back a refused one makes answered = %t, want true",
 			handlerFinishedNumber, storedPullRequests(t, ctx, pool, handlerFinishedNumber), keyedRunnerIdle(holder))
 	})
-	requireDeployedEvent(t, ctx, pool, deployedIssue, head.Repo, head.Number, 9777, merged.Add(70*time.Minute).Format(time.RFC3339))
-	if moved := attributionEvents(t, ctx, pool, deployedIssue); len(moved) != 0 {
-		t.Fatalf("the first handling changed the attribution of the pull request already credited to %s: %+v", deployedIssue, moved)
-	}
-	wantFinalized := PullRequestFinalizedEventPayload{
-		Repository: head.Repo, Number: head.Number, Head: head.HeadSHA, Merge: fmt.Sprintf("%040x", head.Number),
-		State: "merged", Base: head.BaseRef, Protected: false,
-	}
-	if finalized := finalizedPayloads(t, ctx, pool, deployedIssue); len(finalized) != 1 || finalized[0] != wantFinalized {
-		t.Fatalf("the first handling finalized the pull request with %+v, want one %+v", finalized, wantFinalized)
-	}
-	var eventTypes []string
-	if err := pool.QueryRow(ctx, `select array_agg(type order by type) from events where issue_key = $1`, deployedIssue).Scan(&eventTypes); err != nil {
-		t.Fatalf("read all event types of %s: %v", deployedIssue, err)
-	}
-	if want := []string{DeployedEventType, FinalizedEventType}; !slices.Equal(eventTypes, want) {
-		t.Fatalf("the first handling wrote event types %v on %s, want exactly %v", eventTypes, deployedIssue, want)
-	}
-	firstMarker := deployedEventAt(t, ctx, pool, head.Repo, head.Number)
-	if firstMarker == nil {
-		t.Fatalf("acme/widgets#%d has no deployed_event_at after the first handling", handlerFinishedNumber)
-	}
-	snapshot := func() (timeline, pullRequest string) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `
-			select coalesce((select jsonb_agg(to_jsonb(e) order by e.id) from events e), '[]')::text,
-				(select to_jsonb(pr)::text from delivery_pull_requests pr where repo = $1 and number = $2)
-		`, head.Repo, head.Number).Scan(&timeline, &pullRequest); err != nil {
-			t.Fatalf("read the timeline and stored row of acme/widgets#%d: %v", handlerFinishedNumber, err)
-		}
-		return timeline, pullRequest
-	}
-	firstEvents, firstRow := snapshot()
 
 	lapseCutOffHold(t, pool, holderClient, holderClock, holder, false)
 	awaitDurableTakenOver(t, holder, keeper, keeperClient, keeperTries)
@@ -263,10 +205,10 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	proxy.Restore()
 
 	waitFor(t, func() bool {
-		return keeperRedos.Load() >= 1 && deliveryAckPending(keeperClient) == 0
+		return keeperFetches.Load() >= 1 && deliveryAckPending(keeperClient) == 0
 	}, func() string {
-		return fmt.Sprintf("the process that keeps the durable handled the redelivered merge %d time(s) and the durable has %d message(s) outstanding, want the keeper's own handling of it and nothing left outstanding (the holder fetched the pull request %d time(s), the keeper %d)",
-			keeperRedos.Load(), deliveryAckPending(keeperClient), holderFetches.Load(), keeperFetches.Load())
+		return fmt.Sprintf("the process that keeps the durable fetched the pull request %d time(s) and the durable has %d message(s) outstanding, want the keeper's redo and nothing left outstanding (the holder fetched it %d time(s))",
+			keeperFetches.Load(), deliveryAckPending(keeperClient), holderFetches.Load())
 	})
 	awaitAcknowledged(t, keeperClient)
 	requireHolderHandlesNothingMore(t, pool, holder, keeper, keeperClient)
@@ -274,17 +216,9 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	if holderHandled := holderFetches.Load(); holderHandled != 1 {
 		t.Errorf("the process cut off fetched the pull request %d time(s), want the one handling it finished during the outage", holderHandled)
 	}
-	if redos := keeperRedos.Load(); redos != 1 {
-		t.Errorf("the process that keeps the durable handled the redelivered merge %d time(s), want the one redo the take-over hands it: the holder's acknowledgement was refused over the dead link, so the message is the next holder's",
-			redos)
-	}
-	if keeperFetched := keeperFetches.Load(); keeperFetched != 1 {
-		t.Errorf("the process that keeps the durable fetched the pull request %d time(s) in its redo, want 1: a redelivered merge reads the pull request again to classify it, since a pull request labelled task since loses its row",
-			keeperFetched)
-	}
-	if pages := keeperHistoryPages.Load(); pages != 0 {
-		t.Errorf("the process that keeps the durable read %d page(s) of the pull request's history in its redo, want none: the handling that finished during the outage stored the merge's effects, so the redo reads no history",
-			pages)
+	if keeperHandled := keeperFetches.Load(); keeperHandled != 1 {
+		t.Errorf("the process that keeps the durable fetched the pull request %d time(s), want the one redo the take-over hands it: its acknowledgement was refused over the dead link, so the message is the next holder's",
+			keeperHandled)
 	}
 	if rows := storedPullRequests(t, ctx, pool, handlerFinishedNumber); rows != 1 {
 		t.Errorf("acme/widgets#%d has %d rows after both processes handled it, want 1: every write of this handler is an upsert", handlerFinishedNumber, rows)
@@ -293,15 +227,15 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 		t.Errorf("%s carries %d issue.deployed events after the handling was redone, want 1: a person reads the deploy once however many processes handled its message",
 			deployedIssue, len(deployed))
 	}
-	redoneEvents, redoneRow := snapshot()
-	if redoneEvents != firstEvents {
-		t.Errorf("the keeper's redo changed timeline events:\nbefore: %s\nafter: %s", firstEvents, redoneEvents)
+	var allEvents int
+	if err := pool.QueryRow(ctx, `select count(*) from events where issue_key = $1`, deployedIssue).Scan(&allEvents); err != nil {
+		t.Fatalf("count the events of %s: %v", deployedIssue, err)
 	}
-	if redoneRow != firstRow {
-		t.Errorf("the keeper's redo changed the stored pull request:\nbefore: %s\nafter: %s", firstRow, redoneRow)
+	if allEvents != 1 {
+		t.Errorf("%s carries %d events after the handling was redone, want the one issue.deployed: nothing else reaches a person twice either", deployedIssue, allEvents)
 	}
-	if marker := deployedEventAt(t, ctx, pool, "acme/widgets", handlerFinishedNumber); marker == nil || !marker.Equal(*firstMarker) {
-		t.Errorf("acme/widgets#%d changed deployed_event_at from %v to %v during the redo", handlerFinishedNumber, firstMarker, marker)
+	if marker := deployedEventAt(t, ctx, pool, "acme/widgets", handlerFinishedNumber); marker == nil {
+		t.Errorf("acme/widgets#%d has no deployed_event_at, so the guard that writes the event once was never set", handlerFinishedNumber)
 	}
 }
 

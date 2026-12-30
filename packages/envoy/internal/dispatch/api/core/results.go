@@ -28,9 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -77,10 +79,11 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool   `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
+func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return IssueCheckResults{}, nil, flushErr
@@ -92,7 +95,10 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	return body, reader, nil
 }
 
-func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+func (s *Server) discoverIssueChecks(
+	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader,
+	view ResultsView, projection *IssueStateVerification,
+) (IssueCheckResults, *ComparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -117,7 +123,7 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = CheckBlocksOf(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees)
+		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
@@ -144,19 +150,32 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	var reader *ComparisonReader
 	if !atCut {
+		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
-			computation, release, err := s.startResultsComputation(ctx)
-			if err != nil {
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
+				if err != nil {
+					return IssueCheckResults{}, nil, err
+				}
+				defer finishLearning()
+			}
+			if err := s.TakeResultsRead(ctx); err != nil {
 				return IssueCheckResults{}, nil, err
 			}
-			ctx = computation
-			defer release()
+			defer func() { <-s.ResultsReads }()
+			ctx = s.WithResultsCalls(ctx)
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
 		if gate != nil {
 			reader.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
@@ -295,17 +314,17 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 
 func (input CheckResultInput) Refusal() error {
 	if strings.TrimSpace(input.Check) == "" {
-		return Errorf(apicode.ResultInput, "check names the check block the result proves")
+		return InputErrorf("check", apicode.ResultInput, "check names the check block the result proves")
 	}
 	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
 		return Errorf(apicode.ResultInput,
 			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
-		return Errorf(apicode.ResultInput, "verdict is pass or fail")
+		return InputErrorf("verdict", apicode.ResultInput, "verdict is pass or fail")
 	}
 	if !commitid.Valid(input.Commit) {
-		return Errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
+		return InputErrorf("commit", apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string
@@ -324,8 +343,8 @@ func (input CheckResultInput) Refusal() error {
 }
 
 var VerificationDocumentQuery = `select ` + docs.ArtifactColumns +
-	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
-		and ($2 = '' or slug = $2)` + roleHolderFirst
+	RoleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
+		and ($2 = '' or slug = $2)` + RoleHolderFirst
 
 var verificationDocumentQueryAtCut = `
 		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `
@@ -353,10 +372,10 @@ func (s *Server) VerificationDocument(ctx context.Context, q Queryer, issueKey, 
 var verificationDocumentOfReadQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
 	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)` +
-	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin+`
+	RoleDocumentFrom("artifacts", docs.ArtifactDeletionJoin+`
 	left join (
 		select `+refs.IssueRepoColumns+` from issues i `+refs.IssueRepoJoin+` where i.key = $1
-	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + roleHolderFirst
+	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + RoleHolderFirst
 
 func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, RepositoryAnswer, error) {
 	var repo repoScan
@@ -473,7 +492,11 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 }
 
 func (w LineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+	if !plainWord(word, w.punctuation) || w.holds(word) {
+		return true
+	}
+	normal := norm.NFKC.String(word)
+	return normal != word && w.holds(normal)
 }
 
 func (w LineWords) holds(word string) bool {

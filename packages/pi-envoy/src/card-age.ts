@@ -3,6 +3,7 @@ import { customData } from "@legion/pi-shared/custom-entry";
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { HostModel } from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
+import { recordedCardTimes } from "./host-records";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
 
 export const MATERIAL_WAIT_MS = 15 * 60_000;
@@ -219,6 +220,9 @@ const foldBranchTimes = grownFold<BranchTimes>(
         times.positions.set(eventID, times.newest);
       }
       return;
+    }
+    for (const [eventID, at] of recordedCardTimes(entry)) {
+      if (!times.ledger.has(eventID)) times.ledger.set(eventID, at);
     }
     const data = customData(entry, REPLAY_DELIVERED_ENTRY);
     if (typeof data !== "object" || data === null) return;

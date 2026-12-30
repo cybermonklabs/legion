@@ -89,7 +89,7 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	answer := map[string]any{
 		"id":     testPullRequestID("acme/gadgets", number),
 		"number": number, "title": pull.title, "body": pull.body, "html_url": firstSourceURL(number),
-		"user": map[string]any{"login": "octocat"}, "state": "open", "merged": pull.merged, "updated_at": updated, "commits": len(pull.commits),
+		"user": map[string]any{"login": "octocat"}, "state": "open", "merged": pull.merged, "updated_at": updated,
 		"head": map[string]any{
 			"ref": pull.branch, "sha": firstSourceHead(number),
 			"repo": headRepositoryJSON(pull.headRepository()),

@@ -21,7 +21,7 @@ func TestEachTryOfAPageTakesACallSlot(t *testing.T) {
 		defer letGo()
 		first := make(chan error, 1)
 		go func() {
-			_, _, _, err := askGitHubPage(ctx, noPageWaits{}, func(context.Context) ([]byte, int, http.Header, error) {
+			_, _, _, err := askGitHubPage(ctx, nil, func(context.Context) ([]byte, int, http.Header, error) {
 				<-release
 				return nil, http.StatusOK, nil, nil
 			})
@@ -32,7 +32,7 @@ func TestEachTryOfAPageTakesACallSlot(t *testing.T) {
 		second := make(chan error, 1)
 		var asked atomic.Bool
 		go func() {
-			_, _, _, err := askGitHubPage(waiting, noPageWaits{}, func(context.Context) ([]byte, int, http.Header, error) {
+			_, _, _, err := askGitHubPage(waiting, nil, func(context.Context) ([]byte, int, http.Header, error) {
 				asked.Store(true)
 				return nil, http.StatusOK, nil, nil
 			})
@@ -109,7 +109,7 @@ func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
 					count int
 				}{{read, row.own}, {other, row.other}} {
 					for range held.count {
-						release, err := TakeCallSlot(held.ctx)
+						release, err := takeCallSlot(held.ctx)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -119,7 +119,7 @@ func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
 				waiting, cancel := context.WithCancel(read)
 				answered := make(chan error, 1)
 				go func() {
-					release, err := TakeCallSlot(waiting)
+					release, err := takeCallSlot(waiting)
 					if err == nil {
 						release()
 					}
@@ -139,7 +139,7 @@ func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
 				if held := len(read.Value(callSlotsKey{}).(callSlots).limit); held != 0 {
 					t.Fatalf("canceled wait leaked %d per-read calls", held)
 				}
-				release, err := TakeCallSlot(read)
+				release, err := takeCallSlot(read)
 				if err != nil {
 					t.Fatal(err)
 				}

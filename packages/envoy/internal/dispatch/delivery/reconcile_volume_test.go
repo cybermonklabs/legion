@@ -394,7 +394,7 @@ func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
 		{name: "the read's error wrapped by the transport's read loop", err: &url.Error{Op: "Get", URL: "https://api.github.com/x",
 			Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}},
 	} {
-		if !retryGitHubPage(1, 0, tc.err) {
+		if !retryGitHubPage(context.Background(), 1, 0, tc.err) {
 			t.Errorf("%s (%v): retryGitHubPage = false, want true: a page read that timed out is asked again", tc.name, tc.err)
 		}
 	}

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -154,6 +156,36 @@ func TestEventLogPagesByAfterWithoutGapOrRepeat(t *testing.T) {
 	rest, _ := apitest.ReadEventLogPage(t, handler, fmt.Sprintf("?after=%d", from))
 	if len(rest) != len(whole)-2 || rest[0].ID != whole[2].ID {
 		t.Fatalf("after=%d answered %+v; want the events after it, starting at id %d", from, rest, whole[2].ID)
+	}
+}
+
+func TestEventLogAnswersAnEventThatCommitsLateOnceAndInOrder(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		t.Run(base, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: fake})
+			first := testserver.CreatePlainIssue(t, handler, "TEST")
+			second := testserver.CreatePlainIssue(t, handler, "OTHER")
+			low, high, commitLow := apitest.AppendOutOfOrder(t, database, deps.Events, first, second)
+
+			apitest.RequireLateEventOnceInOrder(t, fake, handler, low, high, commitLow, func(after int64) string {
+				return fmt.Sprintf("%s?after=%d&limit=1", base, after)
+			}, func(response *httptest.ResponseRecorder) []int64 {
+				var rows []apitest.EventLogRow
+				if base == "/api/v2/events" {
+					rows = apitest.DecodeBody[core.LogPageForTest[apitest.EventLogRow]](t, response).Items
+				} else {
+					rows = apitest.DecodeBody[[]apitest.EventLogRow](t, response)
+				}
+				var ids []int64
+				for _, row := range rows {
+					ids = append(ids, row.ID)
+				}
+				return ids
+			})
+		})
 	}
 }
 
@@ -363,7 +395,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	}
 	joined := func(ctx context.Context, who model.Actor, prefix, condition string, arguments ...any) string {
 		t.Helper()
-		return encode(rig.Served.ReadEventRows(ctx, who, prefix+core.EventSelect+`
+		return encode(rig.Served.ReadEventLog(ctx, who, prefix+core.EventLogSelect+`
 			where e.id > $1 and e.id <= $2`+condition+`
 			order by e.id asc limit $3
 		`, arguments...))
@@ -374,7 +406,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
-		if prefix != "" {
+		if prefix != core.NoRecordVisibility {
 			joined := `(e.type not in ` + api.WorkflowRecordTypesSQLForTest + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
 				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
@@ -434,7 +466,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		at := eventMoment(t, rig.Database, after)
 		for _, afterAt := range []time.Time{at, at.Add(time.Second)} {
 			got := encode(core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, afterAt, through, limit))
-			want := joined(t.Context(), model.Actor{}, "", `
+			want := joined(t.Context(), model.Actor{}, core.NoRecordVisibility, `
 				and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`, after, through, limit, afterAt)
 			if got != want {
 				t.Errorf("the relay after %d of %s through %d limit %d reads %s, want %s", after, afterAt, through, limit, got, want)

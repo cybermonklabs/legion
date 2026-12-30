@@ -5,7 +5,6 @@ package issues_test
 import (
 	"fmt"
 	"io/fs"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -125,9 +124,6 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 		{name: "exact head", head: apitest.HeadCommit, identity: "known"},
 		{name: "earlier report", head: apitest.NearHeadCommit, compares: 1, identity: "known"},
 		{name: "missing identity", head: apitest.HeadCommit},
-		{name: "ambiguous identity", head: apitest.HeadCommit, identity: "ambiguous"},
-		{name: "ambiguous pull ID in the same repository", head: apitest.HeadCommit, identity: "ambiguous pull"},
-		{name: "duplicate name with the same pair is still ambiguous", head: apitest.HeadCommit, identity: "duplicate"},
 		{name: "genuine rename keeps an open observation at the reported name", head: apitest.HeadCommit, identity: "renamed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,26 +157,6 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 				rig.setRepositoryID(t, apitest.InclusionRepo, apitest.InclusionRepoID)
 				testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 				rig.requireDelivered(t, attempt, true)
-			case "ambiguous", "ambiguous pull", "duplicate":
-				rig.setRepositoryID(t, apitest.CloseRepo, apitest.InclusionRepoID)
-				alternate := strings.ToUpper(apitest.CloseRepo)
-				apitest.WriteKnownMergeOnBase(t, rig.Database, alternate, inclusionPull, tc.head, rig.Issue, "main", apitest.MergeCommit)
-				rig.setRepositoryID(t, alternate, apitest.InclusionRepoID)
-				switch tc.identity {
-				case "ambiguous":
-					rig.setRepositoryID(t, alternate, apitest.InclusionRepoID+10)
-				case "ambiguous pull":
-					apitest.SeedExec(t, rig.Database, "record a different pull ID for the same number",
-						`update pull_request_heads set pull_request_id = pull_request_id + 1
-						 where repo = $1 and number = $2`, alternate, inclusionPull)
-				}
-				ambiguous := testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing)
-				want := fmt.Sprintf("%s stays open: For task %s, more than one attributed pull request matches %s#%d. Resolve the duplicate attribution before retrying.",
-					rig.Issue, inclusionTask, apitest.CloseRepo, inclusionPull)
-				if ambiguous.Reason != want {
-					t.Fatalf("ambiguous identity reason = %q, want %q", ambiguous.Reason, want)
-				}
-				rig.requireDelivered(t, attempt, false)
 			default:
 				rig.requireDelivered(t, attempt, false)
 			}
@@ -229,29 +205,21 @@ func TestAVerifiedCloseCreditsALegacyReceiptOnlyThroughItsLaunchIDs(t *testing.T
 func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string) string {
 	t.Helper()
 	const version = 20261226044647
-	const proofVersion = 20261229030157
-	for _, migration := range []struct {
-		version int
-		path    string
-	}{
-		{proofVersion, "migrations/20261229030157_delivery_pull_requests_whole_keys.down.sql"},
-		{version, "migrations/20261226044647_workflow_merge_inclusions_attempt.down.sql"},
-	} {
-		down, err := fs.ReadFile(store.Migrations(), migration.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		apitest.SeedExec(t, rig.Database, "restore the schema that predates identity columns", string(down))
-		apitest.SeedExec(t, rig.Database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(migration.version))
+	const downPath = "migrations/20261226044647_workflow_merge_inclusions_attempt.down.sql"
+	down, err := fs.ReadFile(store.Migrations(), downPath)
+	if err != nil {
+		t.Fatal(err)
 	}
+	apitest.SeedExec(t, rig.Database, "restore the schema that predates identity columns", string(down))
+	apitest.SeedExec(t, rig.Database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(version))
 	var receipt string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from workflow_run_reports
 		where run_id = $1 and state = 'accepted'`, attempt).Scan(&receipt); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := rig.Database.MigrateVersions(t.Context(), nil, []int{version, proofVersion})
-	if err != nil || len(applied) != 2 || applied[0] != version || applied[1] != proofVersion {
-		t.Fatalf("identity upgrade applied %v, %v, want versions %d and %d", applied, err, version, proofVersion)
+	applied, err := rig.Database.MigrateVersions(t.Context(), nil, []int{version})
+	if err != nil || len(applied) != 1 || applied[0] != version {
+		t.Fatalf("identity upgrade applied %v, %v, want version %d", applied, err, version)
 	}
 	return receipt
 }

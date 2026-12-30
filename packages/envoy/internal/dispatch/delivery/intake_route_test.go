@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -30,12 +31,9 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
-			"id": testPullRequestID("acme/widgets", 42), "state": "closed", "merged": true, "updated_at": "2024-01-01T02:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "topic", "sha": fmt.Sprintf("%040x", 4241), "repo": headRepositoryJSON("acme/widgets")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +42,7 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 			return
 		}
 		mustEncode(t, w, []any{
-			map[string]any{"sha": fmt.Sprintf("%040x", 4241), "commit": map[string]any{"message": "feat: a widget\n\nOmp-Session: 01a1-test-session", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
+			map[string]any{"commit": map[string]any{"message": "feat: a widget\n\nOmp-Session: 01a1-test-session", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
 		})
 	})
 	client := fake.newTestClient()
@@ -59,8 +57,6 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42",
 		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"merged": "true", "merge_commit_sha": "abc123", "updated_at": "2024-01-01T02:00:00Z",
-		"head_sha": fmt.Sprintf("%040x", 4241), "head_ref": "topic", "head_repo": "acme/widgets", "base_ref": "main",
-		"state": "closed", "merged_at": "2024-01-01T02:00:00Z",
 	}
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
@@ -174,12 +170,9 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 	fake.handle("GET /repos/acme/widgets/pulls/7", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 7, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/7",
-			"id": testPullRequestID("acme/widgets", 7), "state": "closed", "merged": true, "updated_at": "2024-01-01T02:00:00Z",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "topic", "sha": fmt.Sprintf("%040x", 7), "repo": headRepositoryJSON("acme/widgets")},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +181,7 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 			return
 		}
 		mustEncode(t, w, []any{
-			map[string]any{"sha": fmt.Sprintf("%040x", 7), "commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
+			map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
 		})
 	})
 	natsClient := intakeTestClient(t)
@@ -198,9 +191,6 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 	topic := contracts.GithubResourceSubject("acme", "widgets", "pr", "7")
 	publishGitHubEnvelope(t, natsClient, topic,
 		`{"kind":"pr","action":"closed","repo":"acme/widgets","number":"7","author":"octocat",`+
-			`"pull_repository_id":"31","pull_request_id":"3100007","head_sha":"`+fmt.Sprintf("%040x", 7)+`",`+
-			`"head_ref":"topic","head_repo":"acme/widgets","base_ref":"main","state":"closed",`+
-			`"merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z",`+
 			`"merged":"true","merge_commit_sha":"abc123","labels":["non-task"],"draft":false,"review":{"state":"approved"}}`)
 	awaitAcknowledged(t, natsClient)
 
@@ -602,35 +592,24 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAMalformedWindowEventIsParkedAsAGapOfItsRepository(t *testing.T) {
+func TestAMalformedWindowEventReturnsItsSourceWithoutParking(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	logs := captureIntakeLogs(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelope := &contracts.Envelope{SourceEventID: "delivery-no-review-id", Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}
 	for range 2 {
-		if handled, err := in.route(ctx, nil, envelope); err != nil || handled {
-			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+		if handled, err := in.route(ctx, nil, envelope); !errors.Is(err, errWindowMalformed) || handled {
+			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and malformed", handled, err)
 		}
 	}
 	var gaps int
 	if err := pool.QueryRow(ctx, `select count(*) from merge_window_event_gaps where repo = 'acme/widgets'`).Scan(&gaps); err != nil {
 		t.Fatal(err)
 	}
-	if gaps != 1 {
-		t.Fatalf("%d gaps of acme/widgets after the malformed review came twice, want one", gaps)
+	if gaps != 0 {
+		t.Fatalf("%d gaps of acme/widgets after routing the malformed review twice, want none", gaps)
 	}
-	if effects := appliedEffects(t, ctx, pool, "delivery-no-review-id"); effects[effectMergeWindow] != 1 {
-		t.Fatalf("the malformed review's delivery claimed %v, want the window's effect once", effects)
-	}
-	var logged []map[string]any
-	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: parked a merge window event; the repair pass reads what it names" {
-			logged = append(logged, record)
-		}
-	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["repo"] != "acme/widgets" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the park, want one error naming acme/widgets and the missing review id", logged)
+	if effects := appliedEffects(t, ctx, pool, "delivery-no-review-id"); effects[effectMergeWindow] != 0 {
+		t.Fatalf("the malformed review's delivery claimed %v, want no window effect", effects)
 	}
 }

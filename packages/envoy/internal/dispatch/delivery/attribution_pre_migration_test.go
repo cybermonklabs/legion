@@ -152,7 +152,7 @@ func TestTheFirstPassAfterTheDeployKeepsTheMoveTheOldPassMade(t *testing.T) {
 				m.rows(number, "the first pass after the deploy", m.issues.bystander, m.issues.own)
 				m.moved("the first pass after the deploy", number, "", m.issues.bystander, sourceTitleBody, map[string]int{m.issues.bystander: 1})
 				m.backfill()
-				m.rows(number, "the backfill's read", m.issues.own, m.issues.own)
+				m.rows(number, "the backfill's read", m.issues.bystander, m.issues.own)
 				m.stored()
 			}
 			m.credited(number, "the pass that judges the read inputs", m.issues.own)

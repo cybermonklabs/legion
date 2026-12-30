@@ -9,6 +9,7 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -148,9 +149,19 @@ func CiPullsOpenForTest(v *ciPulls) []delivery.AttributedHead { return v.open }
 
 const CiReadDeadlineForTest = CiReadDeadline
 
+type CiRecordReadFieldsForTest struct {
+	Held   bool
+	Number int
+	State  cistore.State
+}
+
 type CiRecordReadForTest = ciRecordRead
 
 type CiRecordedHeadForTest = ciRecordedHead
+
+var CiRecordedHeadOfForTest = CiRecordedHeadOf
+
+var CiRecordedSelectionInputForTest = CiRecordedSelectionInput
 
 const CiResultActorKindForTest = ciResultActorKind
 
@@ -256,6 +267,10 @@ func NewCiHeadKeyForTest(f CiHeadKeyFieldsForTest) *ciHeadKey {
 	return &ciHeadKey{commit: f.Commit, repo: f.Repo}
 }
 
+func NewCiRecordReadForTest(f CiRecordReadFieldsForTest) *ciRecordRead {
+	return &ciRecordRead{Held: f.Held, Number: f.Number, State: f.State}
+}
+
 func NewCiRunForTest(f CiRunFieldsForTest) *CiRun {
 	return &CiRun{conclusion: f.Conclusion, htmlURL: f.HtmlURL, id: f.Id, name: f.Name, status: f.Status, summary: f.Summary}
 }
@@ -296,13 +311,11 @@ var PlainWordForTest = plainWord
 
 type RepositoryAnswerForTest = RepositoryAnswer
 
-const ResultsReadConcurrencyForTest = resultsReadConcurrency
-
 var ServerReadCIRunPagesForTest = (*Server).readCIRunPages
 
 var ServerResultsCallsForTest = (*Server).resultsCalls
 
-var ServerStartResultsComputationForTest = (*Server).startResultsComputation
+const ResultsReadConcurrencyForTest = resultsReadConcurrency
 
 var SpecFormApprovedSpecTextsForTest = SpecForm.approvedSpecTexts
 

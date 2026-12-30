@@ -68,8 +68,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
 			"their answers. For a branch check that does not read a live deploy, a pass and a fail at the newest eligible " +
 			"commit give unknown for pass_and_fail. A supersession replaces the earlier result it names while the later result " +
-			"counts on that branch. A newest unplaced result gives unknown for not_placed. A history cut that leaves the " +
-			"required merge unknown gives read_failed instead. Equally recent candidates without a " +
+			"counts on that branch. A newest unplaced result gives unknown for not_placed. Equally recent candidates without a " +
 			"conflicting verdict give unknown for same_recorded_time. A result left unknown for read_failed by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +

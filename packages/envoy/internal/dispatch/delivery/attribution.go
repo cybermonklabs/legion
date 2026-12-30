@@ -69,12 +69,9 @@ import (
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
 // Two other stores of such inputs record the parser that read them instead, attributiontext.Version, and
-// read as none at another: the commit keys a head write or a delivery step's whole history read
-// stores (pull_request_heads.commit_keys and commit_trailer_keys beside commit_keys_version, which
-// holds that version for a pull request that has not merged and that version negated,
-// wholeHistoryKeysVersion, for a merged one's whole history; commitKeysVersion,
-// storedCommitKeys), and the body inputs a listener carries in a cut envelope (`body_inputs`,
-// attributiontext.ParseBodyInputs). The digest of a
+// read as none at another: the commit keys a head write stores (pull_request_heads.commit_keys and
+// commit_trailer_keys beside commit_keys_version, storedCommitKeys), and the body inputs a
+// listener carries in a cut envelope (`body_inputs`, attributiontext.ParseBodyInputs). The digest of a
 // read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
 // another version equals no event's. A change to the parser's readings raises attributiontext.Version, and those
 // inputs are read again from GitHub rather than judged by this rule.
@@ -86,12 +83,7 @@ import (
 // read of its own, so a verdict reached before both are known says nothing about the stored issue,
 // and applying it would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
-// hold an issue. The one credit not kept is a merged pull request's certified cut-list credit under
-// the read's own ids (creditCut), which GitHub's 250-commit list may have given to the wrong issue:
-// an issue that the known ids hold replaces it, and where none does the write clears it and is
-// incomplete. The cleared row keeps creditCut with no issue as the sign that it waits, and each
-// later write is incomplete too until the ids are known: a complete one would say that the pull
-// request has no issue. The rule a head write stores follows from the issue the row ends with
+// hold an issue. The rule a head write stores follows from the issue the row ends with
 // (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
 // A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
 // issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
@@ -402,13 +394,11 @@ var issuesAwaitingRepositoryID = `subjects as (
 		where ` + issueNamesRepository + ` and ` + issueRepositoryIDUnrecorded + `
 	)`
 
-var pullRepositoryIDAwaited = `(pull_repository_id is not null and not exists (
+var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
+	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and pull_repository_id is not null and not exists (
 		select from project_repository_ids b
 		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
 			and coalesce(b.recorded_at > facts_at - interval '1 minute', true)))`
-
-var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
-	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and ` + pullRepositoryIDAwaited + `)`
 
 // attributionNamed holds a repository by its name alone, for links that attribute nothing.
 func attributionNamed(repo string) string {
@@ -486,19 +476,19 @@ var attributionRowColumns = attributionColumns{
 	TitleOnlyKeys: "src.attribution_title_only_keys",
 	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
-	PullID:           attributionStoredIdentity("h.pull_request_id", "src.attribution_keys_pull_request_id"),
-	RepositoryID:     attributionStoredIdentity("h.pull_repository_id", "src.attribution_keys_repository_id"),
-	HeldRepositoryID: attributionStoredIdentity("coalesce(h.held_repository_id, h.pull_repository_id)", "src.attribution_keys_held_repository_id"),
+	PullID:           attributionStoredIdentity("h.pull_request_id"),
+	RepositoryID:     attributionStoredIdentity("h.pull_repository_id"),
+	HeldRepositoryID: attributionStoredIdentity("coalesce(h.held_repository_id, h.pull_repository_id)"),
 }
 
-func attributionStoredIdentity(column, delivered string) string {
-	return `coalesce((select coalesce(` + column + `, 0) from pull_request_heads h
-		where lower(h.repo) = lower(src.repo) and h.number = src.number order by h.repo collate "C" limit 1),
-		case when src.attribution_keys_version = ` + strconv.Itoa(wholeHistoryKeysVersion) + `
-			and src.attribution_keys_head is not null and src.attribution_keys_base is not null
-			and src.attribution_commit_keys is not null and src.attribution_commit_trailer_keys is not null
-			and src.attribution_keys_repository_id > 0 and src.attribution_keys_pull_request_id > 0
-			and src.attribution_keys_held_repository_id > 0 then ` + delivered + ` end, 0)`
+// attributionStoredIdentity is the id a stored row's own head holds, of the expression column over
+// its head row h: a pass over stored rows has no incoming pull request, so it names again only the
+// binding credit a write gave the head by its ids, and holds a key by the repository id the head's
+// write held the pull request by (held_repository_id, a parent's pull request's head repository's)
+// or, where it stored none, by the pull request's own (pull_repository_id).
+func attributionStoredIdentity(column string) string {
+	return `coalesce((select max(` + column + `) from pull_request_heads h
+		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
 }
 
 func attributionRowTerms(subjects string) string {
@@ -517,9 +507,7 @@ func attributionBatchQuery() string {
 		with recursive batch as (
 			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
 				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys,
-				attribution_keys_head, attribution_keys_base, attribution_keys_version, attribution_keys_repository_id,
-				attribution_keys_pull_request_id, attribution_keys_held_repository_id, ` + attributionInputsUnread + ` as unread
+				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys, ` + attributionInputsUnread + ` as unread
 			from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
@@ -550,11 +538,7 @@ func attributionBatchQuery() string {
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
 			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, ` + headRowIDs + `, r.repo, r.issue_key,
-			u.repo is not null,
-			coalesce(src.attribution_keys_version = ` + strconv.Itoa(wholeHistoryKeysVersion) + `
-				and src.attribution_keys_head = h.head_sha and src.attribution_keys_base = h.base_ref
-				and src.attribution_keys_repository_id = h.pull_repository_id
-				and src.attribution_keys_pull_request_id = h.pull_request_id, false)
+			u.repo is not null
 		from batch src
 			left join unidentified u on u.repo = src.repo and u.number = src.number
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
@@ -575,7 +559,7 @@ func spellingOrder(column, anchor string) string {
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
 				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
-					h.head_sha, h.base_ref, h.pull_request_id, h.pull_repository_id, h.held_repository_id, h.credit_origin
+					h.pull_request_id, h.pull_repository_id, h.held_repository_id
 				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
 				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1
@@ -610,9 +594,7 @@ func resolvedCandidatesQuery() string {
 		with recursive batch as (
 			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
 				pr.attribution_branch_keys, pr.attribution_commit_keys, pr.attribution_body_trailer_keys,
-				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys,
-				pr.attribution_keys_head, pr.attribution_keys_base, pr.attribution_keys_version, pr.attribution_keys_repository_id,
-				pr.attribution_keys_pull_request_id, pr.attribution_keys_held_repository_id
+				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null

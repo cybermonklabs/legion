@@ -463,6 +463,21 @@ func TestJoinedSettlementRetriesAStaleReadWithBackoff(t *testing.T) {
 	}
 }
 
+func TestTheSettlersRetriesDoubleFromHalfAMinuteToTenMinutes(t *testing.T) {
+	t.Parallel()
+	settler := api.NewCheckStatesSettlerForTest(core.Deps{}, nil, api.CheckStatesProductionForTest, core.CheckStatesHooksForTest{})
+	want := []time.Duration{
+		30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute,
+	}
+	var got []time.Duration
+	for failures := range want {
+		got = append(got, api.CheckStatesSettlerRetryAfterForTest(settler, int64(failures)))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the waits of a mark with 0, 1, 2, ... failures before it = %v, want %v", got, want)
+	}
+}
+
 // TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
 // runs it, woken by a hub of its own, and rests with no timer. (a) Once the server's reads of
 // Dispatch's CI record fail, a write marks the issue. The settle leaves a retry mark without
@@ -636,34 +651,24 @@ func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLeas
 	}
 }
 
-type countingCIReader struct {
-	reader cievents.Reader
-	reads  atomic.Int32
-}
-
-func (c *countingCIReader) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
-	c.reads.Add(1)
-	return c.reader.Read(ctx, repo, sha)
-}
-
 func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-	counting := &countingCIReader{reader: cievents.StoreReader{Queryer: rig.Database.Pool}}
+	counting := &apitest.CountingCIReader{Reader: cievents.StoreReader{Queryer: rig.Database.Pool}}
 	(*api.CheckStatesSettlerEvidenceForTest(rig.Settler)) = counting
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	wantEventSet(t, "#70 at H1", testserver.SettleOwed(t, rig),
 		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-	if reads := counting.reads.Load(); reads == 0 {
+	if reads := counting.Reads.Load(); reads == 0 {
 		t.Fatal("the settle of #70 read no CI record, want the record of H1")
 	}
-	counting.reads.Store(0)
+	counting.Reads.Store(0)
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	for range 10 {
 		api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	}
-	if reads := counting.reads.Load(); reads != 0 {
+	if reads := counting.Reads.Load(); reads != 0 {
 		t.Fatalf("ten passes with no mark read %d CI records, want none", reads)
 	}
 }
@@ -757,7 +762,7 @@ func TestASettleThatLosesItsLeaseWritesNothingMoreOfAHeadsRow(t *testing.T) {
 			t.Parallel()
 			rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 			owner, name := apitest.CiSettlementOwner, apitest.CiSettlementName
-			rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 501, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+			rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 501, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 			if row.suiteFacts {
 				rig.Listener.WorkflowRun(owner, name, 70, apitest.EachHeadH1, 501, apitest.CiWorkflowPath, "pull_request", 7501, 1, apitest.CiAttemptStartedAt)
 			}
