@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -293,7 +294,7 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil
@@ -301,6 +302,13 @@ func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 
 func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return lockDocumentRoom(ctx, tx, artifactID)
+}
+
+// TryLockDocumentRoom tries the room lock of document artifactID for tx's transaction without
+// waiting, through the registry's document-room row, and answers whether it was granted; the lock
+// ends with the transaction. It is the room try that versions.Pass takes.
+func TryLockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+	return advisorystore.LockDocumentRoom(artifactID, advisorystore.Tried, advisorystore.Transaction).Try(ctx, tx)
 }
 
 func historyHeadUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (historyHead, int64, error) {
@@ -614,7 +622,8 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		return err
 	}
 	defer release()
-	if err := store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+	lock := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session)
+	if _, err := lock.Exec(ctx, conn); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	if err := p.pruneTransactions(ctx, conn, room, held, target, rolledBack); err != nil {
@@ -622,7 +631,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 	}
 	unlockCtx, cancel := duty.LeaseCall()
 	defer cancel()
-	if _, err := conn.Exec(unlockCtx, unlockRoomSessionStatement, room); err != nil {
+	if _, err := lock.Unlock().Try(unlockCtx, conn); err != nil {
 		p.log().Warn("dispatch: free the document prune's room lock; the close of its connection frees it instead", "room", room, "error", err)
 	}
 	return nil
@@ -884,14 +893,6 @@ func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string
 
 var errRoomLockBusy = errors.New("document room lock is held")
 
-const tryLockRoomTxStatement = `select pg_try_advisory_xact_lock(hashtext($1))`
-
-const unlockRoomSessionStatement = `select pg_advisory_unlock(hashtext($1))`
-
-func queueRoomLock(opening *store.LockBatch, room string) {
-	store.QueueLockWait(opening, "", `select pg_advisory_xact_lock(hashtext($1))`, room)
-}
-
 type connectionSource interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
@@ -908,16 +909,21 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 		return err
 	}
 	defer release()
-	opening := &store.LockBatch{}
+	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
+	var locks advisorystore.Batch
 	locked := true
 	if wait {
-		queueRoomLock(opening, room)
+		locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
 	} else {
-		opening.Queue(tryLockRoomTxStatement, room).QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
+		try := advisorystore.LockDocumentRoom(room, advisorystore.Tried, advisorystore.Transaction)
+		sql, args := try.SQL()
+		queued := opening.Queue(sql, args...)
+		queued.QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
+		locks.Track(queued, try)
 	}
 	tx := &roomTx{roomConn: conn.Conn()}
-	if err := store.SendBatch(ctx, tx, opening); err != nil {
+	if err := locks.Send(ctx, conn, opening).Close(); err != nil {
 		tx.end()
 		return fmt.Errorf("lock document room: %w", err)
 	}
@@ -1026,6 +1032,7 @@ func (p *PgVersioned) holdPruneRoom(ctx context.Context, room string) (*pgx.Conn
 		if err := conn.Close(closeCtx); err != nil {
 			logTo(p.logger).Error("dispatch: close the document prune's connection", "room", room, "error", err)
 		}
+		advisorystore.ReportClosed(conn)
 		<-p.pruneSlots
 		unhold()
 	}, nil
