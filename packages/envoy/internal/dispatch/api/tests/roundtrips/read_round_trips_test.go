@@ -24,6 +24,7 @@ import (
 )
 
 const (
+	v2AskRoute          = "/api/v2/asks/{id}"
 	artifactAsksRoute   = "/api/v1/artifacts/{id}/asks"
 	v2ArtifactAsksRoute = "/api/v2/artifacts/{id}/asks"
 	myThreadsRoute      = "/api/v2/me/threads"
@@ -64,33 +65,32 @@ var (
 )
 
 var (
-	singleAskThreadStage = apitest.ReadStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
-	approvalGateStage    = apitest.ReadStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
-	readDocumentStage    = apitest.ReadStage{"artifactByIDStatement"}
-	readCommentStage     = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	commentAbsenceStage  = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
+	approvalGateStage   = apitest.ReadStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
+	readDocumentStage   = apitest.ReadStage{"artifactByIDStatement"}
+	readCommentStage    = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
+	commentAbsenceStage = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
 var roundTripRoutes = []roundTripRoute{
-	{http.MethodGet, apitest.SingleAskRoute, "", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"askRowStatement", "localSettingSQL"}, apitest.AskCountsStage, apitest.ReadStage{"localSettingSQL"}, singleAskThreadStage), apitest.ReadReplySides}},
-	{http.MethodGet, apitest.V2AskRoute, "", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"askV2RowsQuery(by id)"}, apitest.AskDetailsStage, apitest.ReadStage{"inboxsql.AskRewrites"})}},
-	{http.MethodGet, apitest.V2AskRoute, "include=thread", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"askV2RowsQuery(by id)"}, apitest.AskDetailsStage, singleAskThreadStage), apitest.ReadReplySides}},
-	{http.MethodGet, apitest.IssueAsksRoute, "", true, []apitest.ReadStage{{"readerIssueAsksQueryAll"}, apitest.AskListDetailsStage}},
-	{http.MethodGet, apitest.IssueAsksRoute, "thread=1", true, []apitest.ReadStage{{"readerIssueAsksQueryAll"}, slices.Concat(apitest.AskListDetailsStage, apitest.ListedAskThreadStage, apitest.ReadStage{"askAnswersStatement"}), apitest.ReadReplySides}},
-	{http.MethodGet, apitest.IssueAsksRoute, activityForm, true, []apitest.ReadStage{{"askThreadPageQueryAll"}, slices.Concat(apitest.ReadStage{"askThreadRowsQuery"}, apitest.AskListDetailsStage, apitest.ListedAskThreadStage, apitest.ReadStage{"askAnswersStatement"}), apitest.ReadReplySides}},
-	{http.MethodGet, apitest.V2IssueAsksRoute, "", true, []apitest.ReadStage{{"issueHeldQuery", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, apitest.AskListDetailsStage}},
-	{http.MethodGet, apitest.V2IssueAsksRoute, "include=thread", true, []apitest.ReadStage{{"issueHeldQuery", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, slices.Concat(apitest.AskListDetailsStage, apitest.ListedAskThreadStage, apitest.ReadStage{"askAnswersStatement"}), apitest.ReadReplySides}},
-	{http.MethodGet, artifactAsksRoute, "", false, []apitest.ReadStage{readDocumentStage, {"readerArtifactAsksQueryAll"}, apitest.AskListDetailsStage}},
-	{http.MethodGet, v2ArtifactAsksRoute, "", false, []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{"askV2Read.ownerCountQuery(artifact)", "askV2RowsQuery(artifact)"}), apitest.AskListDetailsStage}},
-	{http.MethodGet, v2ArtifactAsksRoute, "include=thread", false, []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{"askV2Read.ownerCountQuery(artifact)", "askV2RowsQuery(artifact)"}), slices.Concat(apitest.AskListDetailsStage, apitest.ListedAskThreadStage, apitest.ReadStage{"askAnswersStatement"}), apitest.ReadReplySides}},
+	{http.MethodGet, apitest.SingleAskRoute, "", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One", "store.LocalSettingSQL"}, apitest.AskDetailsStage, apitest.ReadStage{"store.LocalSettingSQL"}, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, v2AskRoute, "", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage)}},
+	{http.MethodGet, v2AskRoute, "include=thread", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, apitest.IssueAsksRoute, "", true, []apitest.ReadStage{{"asks.OfIssue"}, apitest.AskDetailsStage}},
+	{http.MethodGet, apitest.IssueAsksRoute, "thread=1", true, []apitest.ReadStage{{"asks.OfIssue"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, apitest.IssueAsksRoute, activityForm, true, []apitest.ReadStage{{"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{"asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, apitest.V2IssueAsksRoute, "", true, []apitest.ReadStage{{"issueHeldQuery", "asks.OfIssue count", "asks.OfIssue page"}, apitest.AskDetailsStage}},
+	{http.MethodGet, apitest.V2IssueAsksRoute, "include=thread", true, []apitest.ReadStage{{"issueHeldQuery", "asks.OfIssue count", "asks.OfIssue page"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, artifactAsksRoute, "", false, []apitest.ReadStage{readDocumentStage, {"asks.OfDocument"}, apitest.AskDetailsStage}},
+	{http.MethodGet, v2ArtifactAsksRoute, "", false, []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{"asks.OfDocument count", "asks.OfDocument page"}), apitest.AskDetailsStage}},
+	{http.MethodGet, v2ArtifactAsksRoute, "include=thread", false, []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{"asks.OfDocument count", "asks.OfDocument page"}), slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
 	{http.MethodGet, apitest.MyRepliesRoute, "", true, myRepliesStages(false, false)},
 	{http.MethodGet, apitest.MyRepliesRoute, "limit=50", true, myRepliesStages(true, false)},
 	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50", true, myRepliesStages(true, true)},
 	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50&offset=10000", false, myRepliesStages(true, true)},
 	{http.MethodGet, myThreadsRoute, "", true, myRepliesStages(true, false)},
 	{http.MethodGet, myThreadsRoute, "kind=reply,agent", true, myRepliesStages(true, true)},
-	{http.MethodGet, openAsksRoute, "project=RINB", true, []apitest.ReadStage{{"openAsksStatement"}}},
-	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", true, []apitest.ReadStage{{"openAsksStatement"}}},
+	{http.MethodGet, openAsksRoute, "project=RINB", true, []apitest.ReadStage{{"asks.ListOpen"}}},
+	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", true, []apitest.ReadStage{{"asks.ListOpen"}}},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread", true, apitest.V2InboxStages("all")},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread&waiting_on=me", true, apitest.V2InboxStages("me")},
 	{http.MethodGet, apitest.InboxRoute, "", true, inboxStages()},
@@ -122,13 +122,13 @@ func myRepliesStages(count, agent bool) []apitest.ReadStage {
 }
 
 func inboxStages() []apitest.ReadStage {
-	return []apitest.ReadStage{{apitest.BeginSnapshot}, {"inboxRowsQuery"}, slices.Concat(apitest.AskListDetailsStage, apitest.ListedAskThreadStage, approvalGateStage), apitest.ReadReplySides, {apitest.CommitRead}}
+	return []apitest.ReadStage{{apitest.BeginSnapshot}, {"asks.Waiting"}, slices.Concat(apitest.AskDetailsStage, apitest.AskThreadStage, approvalGateStage), apitest.ReadReplySides, {apitest.CommitRead}}
 }
 
 func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 	t.Parallel()
 	want := map[string][]string{
-		apitest.SingleAskRoute: {""}, apitest.V2AskRoute: {"", "include=thread"},
+		apitest.SingleAskRoute: {""}, v2AskRoute: {"", "include=thread"},
 		apitest.IssueAsksRoute: {"", "thread=1", activityForm}, apitest.V2IssueAsksRoute: {"", "include=thread"},
 		apitest.MyRepliesRoute: {"", "limit=50", "kind=reply,agent&limit=50"}, myThreadsRoute: {"", "kind=reply,agent"},
 		openAsksRoute:       {"project=RINB", "author_session=session-0123456789abcdef"},
@@ -316,10 +316,8 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 		for _, statement := range stage {
 			switch statement {
 			case "store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts",
-				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "inboxsql.AskRewrites", "localSettingSQL":
+				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "asks.Rewordings", "store.LocalSettingSQL":
 				continue
-			case "askEditsAndRewriteStatement":
-				statement = "inboxsql.AskEdits"
 			case "inboxsql.GateOpenAsks":
 				statement = "inboxsql.GateOpenAsksAtCut"
 			}

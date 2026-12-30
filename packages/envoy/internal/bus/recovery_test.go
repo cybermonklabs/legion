@@ -520,6 +520,105 @@ func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *
 	}
 }
 
+func TestReconnectHookFailureDoesNotSkipLaterHooks(t *testing.T) {
+	t.Parallel()
+	_, uri := startNATS(t)
+	start := time.Now()
+	clock := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithReconnectErrClock(clock.Now))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer client.Close()
+	conn := client.Connection()
+	covered := client.HookedConnectionEvents()
+	firstErr := errors.New("the first reconnect hook failed")
+	secondErr := errors.New("the second reconnect hook failed")
+	type hookRun struct {
+		pass int32
+		hook int
+		conn *natsgo.Conn
+	}
+	ran := make(chan hookRun, 16)
+	var runs atomic.Int32
+	var succeed atomic.Bool
+	for i, hookErr := range []error{firstErr, secondErr, nil} {
+		client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+			if i == 0 && runs.Add(1) == 1 {
+				client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+					ran <- hookRun{pass: runs.Load(), hook: 4, conn: conn}
+					return nil
+				})
+			}
+			ran <- hookRun{pass: runs.Load(), hook: i + 1, conn: conn}
+			if succeed.Load() {
+				return nil
+			}
+			return hookErr
+		})
+	}
+
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place: %v", err)
+	}
+	backoff := start.Add(bus.RecoveryFirstBackoff)
+	clock.AwaitArmedAt(t, "the recovery's backoff after the hooks failed again", backoff)
+	requireHooks := func(pass int32, hooks ...int) {
+		t.Helper()
+		for _, hook := range hooks {
+			select {
+			case got := <-ran:
+				if got.pass != pass || got.hook != hook || got.conn != conn {
+					t.Fatalf("got hook %d on pass %d, original connection %t; want hook %d on pass %d on the original connection", got.hook, got.pass, got.conn == conn, hook, pass)
+				}
+			default:
+				t.Fatalf("hook %d did not run on pass %d", hook, pass)
+			}
+		}
+	}
+	requireHooks(1, 1, 2, 3)
+	requireHooks(2, 1, 2, 4)
+	if extra := len(ran); extra != 0 {
+		t.Fatalf("successful hooks ran %d extra time(s) before the recovery backoff", extra)
+	}
+	if got := client.HookedConnectionEvents(); got != covered {
+		t.Fatalf("the failed runs covered %d connection events; want %d", got, covered)
+	}
+	if _, hookErr := client.HookStall(); !errors.Is(hookErr, firstErr) || !errors.Is(hookErr, secondErr) {
+		t.Fatalf("HookStall() error = %v; want both hook failures despite the later successful hook", hookErr)
+	}
+
+	succeed.Store(true)
+	clock.Set(backoff)
+	waitFor(t, "the successful retry to cover the reconnect without another connection event", func() bool {
+		return client.HookedConnectionEvents() == covered+1
+	})
+	requireHooks(3, 1, 2)
+	if got, extra := runs.Load(), len(ran); got != 3 || extra != 0 {
+		t.Fatalf("the first hook ran %d time(s), with %d extra hook calls; want three attempts and no repeated successful hooks", got, extra)
+	}
+	if stall, hookErr := client.HookStall(); stall != 0 || hookErr != nil {
+		t.Fatalf("HookStall() = (%v, %v) after the successful retry; want (0, nil)", stall, hookErr)
+	}
+	if current, reconnects := client.Connection(), conn.Stats().Reconnects; current != conn || reconnects != 1 {
+		t.Fatalf("after recovery, original connection %t, reconnects %d; want the original connection and only the one in-place reconnect", current == conn, reconnects)
+	}
+
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place again: %v", err)
+	}
+	waitFor(t, "every hook to cover the next real reconnect", func() bool {
+		return client.HookedConnectionEvents() == covered+2
+	})
+	requireHooks(4, 1, 2, 3, 4)
+	if got, extra := runs.Load(), len(ran); got != 4 || extra != 0 {
+		t.Fatalf("the first hook ran %d time(s), with %d extra hook calls; want four attempts and every hook run once on the second reconnect", got, extra)
+	}
+	if current, reconnects := client.Connection(), conn.Stats().Reconnects; current != conn || reconnects != 2 {
+		t.Fatalf("after the next reconnect, original connection %t, reconnects %d; want the original connection and two in-place reconnects", current == conn, reconnects)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	t.Parallel()
@@ -943,6 +1042,35 @@ func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 	}
 }
 
+func TestDisconnectHooksRunOnlyForTheClientsOwnConnection(t *testing.T) {
+	t.Parallel()
+	_, uri := startNATS(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	replaced := client.Connection()
+	report := replaced.DisconnectErrHandler()
+	replaced.SetDisconnectErrHandler(nil)
+	replaced.Close()
+	current := testwait.Until(t, "the client to replace its closed connection", func() (*natsgo.Conn, bool) {
+		conn := client.Connection()
+		return conn, conn != replaced && conn.IsConnected()
+	})
+	var ran atomic.Int32
+	client.AddDisconnectHook(func() { ran.Add(1) })
+	report(replaced, nil)
+	if got := ran.Load(); got != 0 {
+		t.Fatalf("the replaced connection's late disconnect ran the hook %d times, want 0", got)
+	}
+	current.DisconnectErrHandler()(current, nil)
+	if got := ran.Load(); got != 1 {
+		t.Fatalf("the client's own disconnect ran the hook %d times, want 1", got)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its rows read every goroutine of the process (callbackDispatchersIdle).
@@ -1040,6 +1168,11 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 		if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("observer flush: %v", err)
 		}
+		done := make(chan struct{})
+		if err := observer.Barrier(func() { close(done) }); err != nil {
+			t.Fatalf("queue the publish observation barrier: %v", err)
+		}
+		testwait.Receive(t, "queued publish observations to finish", done)
 		if got := arrivals(key); got != 1 {
 			t.Fatalf("the publish after close %d arrived %d times, want 1", rounds, got)
 		}
