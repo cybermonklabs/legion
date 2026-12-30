@@ -11,9 +11,9 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -447,6 +447,10 @@
- 	// answers false. A read whose values are of another shape than the ones the request was decided
- 	// on (sameShape) refuses it (refuseChanged). The caller sends nothing of the values read before.
+@@ -455,6 +455,10 @@
+ 	// it (refuseChanged), before anything the body decides. The caller decides the rest on the values
+ 	// it answers and sends nothing of the values read before.
  	afterBody := func(slot string) (requests.AirlockSecret, bool) {
 +		// MUTANT: the values the request started with are sent, with no read after its body.
 +		if true {

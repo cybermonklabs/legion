@@ -116,8 +116,8 @@ var slackErrorCode = regexp.MustCompile(`^[a-z_]{1,64}$`)
 // it is not: readSlackPost with slackPostKeys, and then channel is one of channels byte for byte
 // (slackChannelRefused), so a channel's name, which only Slack resolves, is refused. The body
 // answered is the bytes read, which the caller serves upstream in place of r's own, so the post
-// Slack receives is the post this read, and the channel answered is the one this read, which the
-// caller holds against the channels a later read of the grant lists (slackChannelRefused).
+// Slack receives is the post this read, and the channel answered is the one this read. A post whose
+// body was held is checked again on a later read of the grant (serveBound's slackChecks).
 func slackPostAllowed(r *http.Request, channels []string) (body []byte, channel, why string) {
 	body, channel, why = readSlackPost(r, slackPostKeys)
 	if why == "" {

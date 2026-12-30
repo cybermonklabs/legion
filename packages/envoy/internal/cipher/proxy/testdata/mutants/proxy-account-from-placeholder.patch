@@ -3,7 +3,12 @@
 # must fail: TestGitsPathNamesTheAccountOnGitHub
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -551,3 +551,2 @@
- 		bodyRead = bodyRead || eventSubscriptionCreate(r, info.host, s.gitHubAPIHost)
--		chosen.slot = requests.GitHubSlot(picked.Account)
- 		picked.Installation = secret.GitHubScopes[chosen.slot].InstallationID
+@@ -604,7 +604,7 @@
+ 			refuseRead(refusal.status, refusal.code, refusal.why)
+ 			return
+ 		}
+-		chosen.slot, bound = requests.GitHubSlot(picked.Account), true
++		bound = true
+ 		if !readAgain() {
+ 			return
+ 		}
