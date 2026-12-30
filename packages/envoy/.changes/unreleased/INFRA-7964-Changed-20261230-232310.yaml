@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  While a release rolls, the merge window owes no read for a repair row that only the release
+  before wrote, such as its `mergeable` repair, and a repair it owes over such a row is owed from
+  its own time. A new column, `merge_window_repairs.read_owed` (migration `20261230231800`),
+  marks the rows this release writes; the release before never writes it.
+time: 2026-12-30T23:23:10Z
+custom:
+    Issue: INFRA-7964

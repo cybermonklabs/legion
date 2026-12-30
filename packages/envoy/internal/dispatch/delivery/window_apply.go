@@ -53,7 +53,10 @@ const (
 	windowRepairReadFailed    = "read_failed"
 )
 
-const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond'`
+const windowRepairOwedAgain = `on conflict (repo, number) do update set
+	owed_at = case when merge_window_repairs.read_owed then merge_window_repairs.owed_at + interval '1 microsecond' else excluded.owed_at end,
+	reason = case when merge_window_repairs.read_owed then merge_window_repairs.reason else excluded.reason end,
+	read_owed = true`
 
 type streamSeqKey struct{}
 
@@ -501,8 +504,8 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 		return nil
 	}
 	_, err = tx.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at)
-		select $1, $2, $4, clock_timestamp()
+		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed)
+		select $1, $2, $4, clock_timestamp(), true
 		where ($6 or not exists (select from pull_request_window_facts f where f.repo = $1 and f.number = $2 and f.head_sha = $3))
 			and not exists (select from pull_request_heads h where lower(h.repo) = lower($1) and h.number = $2
 				and (h.state <> 'open' or h.head_sha = $3 or ($5 and h.head_before_sha = $3)))
@@ -513,7 +516,7 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
 	_, err := db.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, $2, $3, clock_timestamp())
+		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, $2, $3, clock_timestamp(), true)
 		`+windowRepairOwedAgain, repo, number, reason)
 	return err
 }

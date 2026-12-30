@@ -758,7 +758,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 						and f.stack_number is not null and f.stack_base_ref = w.default_branch)), false),
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
-			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number),
+			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number and d.read_owed),
 			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving,
 			` + linkedFrom + `, ` + claim + `,
 			f.labels,

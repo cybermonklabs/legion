@@ -1016,7 +1016,7 @@ func (r *WindowReconcile) oweWindowReadAgain(ctx context.Context, repo windowRep
 	ctx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := duty.ExecFenced(ctx, r.pool, `
-		insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, $2, $3, clock_timestamp())
+		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, $2, $3, clock_timestamp(), true)
 		`+windowRepairOwedAgain, repo.full, number, windowRepairReadFailed)
 	return errors.Join(readErr, err)
 }

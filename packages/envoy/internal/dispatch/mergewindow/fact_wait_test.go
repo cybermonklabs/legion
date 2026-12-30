@@ -508,7 +508,7 @@ func TestAReadOwedPastTheBoundPostsNotJudgedAtOnce(t *testing.T) {
 	r.pass(true)
 	r.requireRun(t, "the first pass", head, "success", freeTitle(1))
 	owed := r.h.Clock.Now()
-	r.h.Exec(`insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, 1, 'marker', $2)`, mergewindowtest.Repo, owed)
+	r.h.Exec(`insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, 1, 'marker', $2, true)`, mergewindowtest.Repo, owed)
 	r.later(mergewindow.GitHubReadBound - time.Second)
 	r.requireRun(t, "a second before the bound", head, "success", freeTitle(1))
 	r.later(2 * time.Second)

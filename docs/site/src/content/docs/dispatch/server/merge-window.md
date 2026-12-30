@@ -72,6 +72,9 @@ A complete read ends each repair owed before it began whose pull request it read
 The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
 The window uses a conflict result only at the pull request’s current head and base commit.
 An `UNKNOWN` answer leaves that pull request’s conflict result unread.
+While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`.
+A row only it wrote (`read_owed` false) owes this release no read and makes no pull request unread; this release leaves the row to the release before, and deletes it once its pull request closes.
+Its write over a repair this release owes leaves that repair owed from the repair's time, and a repair this release owes over its row is owed from the new repair's time.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
 A larger fall between two first deliveries therefore usually means that messages left the stream undelivered, by a purge, an expiry or a loss.
