@@ -355,7 +355,7 @@ func (w *idleRigTaskWork) write(rw http.ResponseWriter, req *http.Request, statu
 		}
 		return false
 	}
-	return true
+	return req.Context().Err() == nil
 }
 
 func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
