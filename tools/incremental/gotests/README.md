@@ -146,10 +146,12 @@ Three things follow for a test that shares something with others:
 
 ## Where the plug-in puts its files
 
-All that the plug-in makes outside the project is in one directory, `gotests-0` in the directory for temporary files. If that is another user's, the next number is taken.
-It stays after a run, and only what is in it is taken away. You can enter it but not list it, since some programs list each directory above the one they work in, as Bun does.
-So such a program finds no other test there. Root can list it all the same, and then such a test can run for nothing.
-After a run that was killed, `chmod u+r` lets you see and remove what is left.
+All that the plug-in makes outside the project is in one directory, `gotests/0` in the user's cache (`$XDG_CACHE_HOME`, else `~/.cache`). If that is another user's, the next number is taken.
+It stays after a run, and only what is in it is taken away. You can enter it and `gotests` above it but not list them, since some programs list each directory above the one they work in, as Bun does.
+So such a program finds no other test or run there, and in the cache only the name `gotests`. Root can list them all the same, and then such a test can run for nothing.
+Where there is no cache of the user, it is in the project, or its `gotests` is another user's or can be listed, the directory is `gotests-0` in the directory for temporary files, and such a program lists that directory with all that other programs put there.
+At each start the plug-in takes away what a run that was killed left there, and not what a run that still goes has.
+A test's directory for temporary files is below it, so its path is longer than under `go test`: a unix socket that a test makes there by its whole path can be longer than the 107 bytes such a path may have.
 
 ## Another checkout
 

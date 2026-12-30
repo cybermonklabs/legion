@@ -87,15 +87,15 @@ func prepare(args []string) error {
 	if b.Recorder, err = recorder(program); err != nil {
 		return err
 	}
-	where, err := place()
+	at, leave, err := claim([]string{"prepare", root, fs.Arg(0)})
 	if err != nil {
 		return err
 	}
-	work, err := os.MkdirTemp(where, "work-")
-	if err != nil {
+	defer leave()
+	work := string(at)
+	if err := os.Mkdir(work, 0o755); err != nil {
 		return err
 	}
-	defer takeAway(work)
 	built, err := build(context.Background(), b, program, root, work, f)
 	if err != nil {
 		return err
