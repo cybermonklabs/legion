@@ -278,19 +278,22 @@ func TestAnEndedEpochReadsNoLegionViewAgainForAnUnchangedReader(t *testing.T) {
 	t.Parallel()
 	world := newLiveLegionWorld(t)
 	world.hide(t)
-	pages := map[string]*liveLegionPage{}
-	for what, view := range openLegionViews(world) {
-		pages[what] = world.open(t, accessTurning, view)
+	for _, view := range openLegionViews(world) {
+		world.open(t, accessTurning, view)
 	}
 	world.settleOpened(t)
+	kept := map[string]string{}
+	for what, view := range openLegionViews(world) {
+		kept[what] = world.open(t, accessTurning, view).body
+	}
 	since := world.rig.Mark()
 	for range 3 {
 		world.endEpoch()
 		settleLegionHub(t, world.rig)
 	}
 	for what, view := range openLegionViews(world) {
-		if later := world.open(t, accessTurning, view); later.body != pages[what].body {
-			t.Errorf("a later page of %s shows %s, want the body that the view kept, %s", what, later.body, pages[what].body)
+		if later := world.open(t, accessTurning, view); later.body != kept[what] {
+			t.Errorf("a later page of %s shows %s, want the body that the view kept, %s", what, later.body, kept[what])
 		}
 	}
 	if n := world.rig.Count(since, testserver.RecomputeBegin("")); n != 0 {
