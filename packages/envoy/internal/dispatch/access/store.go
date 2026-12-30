@@ -750,7 +750,7 @@ end
 // A committed change announces itself on events.SessionAccessChannel.
 func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return tieSession(ctx, tx, session, login)
+		return TieSessionIn(ctx, tx, session, login)
 	})
 	if err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
@@ -758,7 +758,9 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string) er
 	return nil
 }
 
-func tieSession(ctx context.Context, tx pgx.Tx, session, login string) error {
+// TieSessionIn is TieSession in the caller's transaction tx, which must be read committed: under a
+// stricter isolation the statement after the locks does not see a tie committed while they waited.
+func TieSessionIn(ctx context.Context, tx pgx.Tx, session, login string) error {
 	if err := store.ExecLockWait(ctx, tx, `
 		with person_locked as (
 			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))

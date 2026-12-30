@@ -36,6 +36,8 @@ type Store struct {
 	ranking              atomic.Pointer[SearchRanking]
 	searchItemsQueueRows atomic.Int64
 	recipientsCatchUp    recipientsCatchUp
+	processNamed         sync.Once
+	processName          string
 	system               *Store
 	owable               struct {
 		once    sync.Once
