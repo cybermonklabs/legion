@@ -592,6 +592,7 @@ test.each([
           { number: 9, base: { repo: { url: "https://api.github.com/repos/example/deploy" } } },
         ],
       },
+      [`${commitCommentsPath}?per_page=100`]: [],
       "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
         {
           total_count: 2,
@@ -710,6 +711,7 @@ test("the configured owner login cannot restart a failed deployment as the proxy
     {
       [runPath]: run(1, "completed", "failure"),
       [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
+      [`${commitCommentsPath}?per_page=100`]: [],
     },
     (cmd) => identity(cmd, "REVIEWER")
   );
