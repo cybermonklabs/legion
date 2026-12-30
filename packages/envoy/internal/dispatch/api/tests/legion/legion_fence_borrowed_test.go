@@ -387,7 +387,6 @@ func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 				response := httptest.NewRecorder()
 				if gate == "an outer permission layer" {
 					rig.Handler.ServeHTTP(response, request)
-					requireDelegationRefusal(t, "a borrowed token's raise", response)
 				} else {
 					found := false
 					for _, route := range api.ServerRoutesForTest(rig.Served) {
@@ -404,14 +403,18 @@ func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 					if !found {
 						t.Fatal("the server mounts no raise route")
 					}
-					requireFenceRefusal(t, "a borrowed token admitted by the outer delegation layer", response, http.StatusForbidden, "FENCE_WRITER", "")
 				}
 				after, err := legion.ReadFence(t.Context(), rig.Database.Pool, "ACME")
 				if err != nil || !reflect.DeepEqual(before, after) {
-					t.Fatalf("borrowed raise changed the fence: before=%+v after=%+v error=%v", before, after, err)
+					t.Errorf("borrowed raise changed the fence: before=%+v after=%+v error=%v", before, after, err)
 				}
 				borrowedUnchanged(t, rig, state, false)
 				borrowedTie(t, rig, false)
+				if gate == "an outer permission layer" {
+					requireDelegationRefusal(t, "a borrowed token's raise", response)
+				} else {
+					requireFenceRefusal(t, "a borrowed token admitted by the outer delegation layer", response, http.StatusForbidden, "FENCE_WRITER", "")
+				}
 			})
 		}
 	}
