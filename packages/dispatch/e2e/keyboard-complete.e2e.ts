@@ -824,35 +824,51 @@ async function expectDocumentControlsReachable(page: Page): Promise<void> {
   const controls = page.locator(
     'a[href], button, input, select, textarea, [role="button"], [role="radio"], [role="tab"], [role="checkbox"], [role="combobox"]'
   );
-  const shown = await controls.evaluateAll((elements, selector) => {
-    const groups = Array.from(document.querySelectorAll(selector));
-    return elements.flatMap((element, index) => {
-      const box = element.getBoundingClientRect();
-      if (
-        box.width === 0 ||
-        box.height === 0 ||
-        box.bottom <= 0 ||
-        box.top >= window.innerHeight ||
-        box.right <= 0 ||
-        box.left >= window.innerWidth ||
-        getComputedStyle(element).visibility !== "visible" ||
-        element.matches(":disabled") ||
-        element.closest("[inert]") !== null ||
-        (element.matches("a") && element.closest('[contenteditable="true"]') !== null)
-      ) {
-        return [];
-      }
-      const roving = element.matches('[role="tab"], [role="radio"], input[type="radio"]');
-      const group = roving ? element.closest(selector) : null;
-      return [{ group: group === null ? -1 : groups.indexOf(group), index }];
+  // The walk's controls stay in the page, so that after the walk each index can be checked to
+  // name the same element: a control drawn, removed or moved during the walk shifts the indexes.
+  const readShown = () =>
+    controls.evaluateAll((elements, selector) => {
+      (window as unknown as { reachControls?: readonly Element[] }).reachControls = elements;
+      const groups = Array.from(document.querySelectorAll(selector));
+      return elements.flatMap((element, index) => {
+        const box = element.getBoundingClientRect();
+        if (
+          box.width === 0 ||
+          box.height === 0 ||
+          box.bottom <= 0 ||
+          box.top >= window.innerHeight ||
+          box.right <= 0 ||
+          box.left >= window.innerWidth ||
+          getComputedStyle(element).visibility !== "visible" ||
+          element.matches(":disabled") ||
+          element.closest("[inert]") !== null ||
+          (element.matches("a") && element.closest('[contenteditable="true"]') !== null)
+        ) {
+          return [];
+        }
+        const roving = element.matches('[role="tab"], [role="radio"], input[type="radio"]');
+        const group = roving ? element.closest(selector) : null;
+        return [{ group: group === null ? -1 : groups.indexOf(group), index }];
+      });
+    }, groupSelector);
+  const sameControls = (indexes: readonly number[]) =>
+    controls.evaluateAll((elements, indexes) => {
+      const walked = (window as unknown as { reachControls?: readonly Element[] }).reachControls;
+      return walked !== undefined && indexes.every((index) => walked[index] === elements[index]);
+    }, indexes);
+  let shown: Awaited<ReturnType<typeof readShown>> = [];
+  let stops: Awaited<ReturnType<typeof walkTabStops>> = [];
+  for (let walk = 1; ; walk++) {
+    shown = await readShown();
+    expect(shown.length).toBeGreaterThan(0);
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     });
-  }, groupSelector);
-  expect(shown.length).toBeGreaterThan(0);
-  await page.evaluate(() => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-  });
-  const stops = await walkTabStops(page, { bound: shown.length * 2 + 32 });
-  expect(stops.length).toBeGreaterThan(0);
+    stops = await walkTabStops(page, { bound: shown.length * 2 + 32 });
+    expect(stops.length).toBeGreaterThan(0);
+    if (await sameControls(shown.map(({ index }) => index))) break;
+    if (walk === 3) throw new Error("the page's controls changed during each of 3 Tab walks");
+  }
   const groups = page.locator(groupSelector);
   const visitedGroups = new Set<number>();
   const sequentialStops = (members: Locator) =>
