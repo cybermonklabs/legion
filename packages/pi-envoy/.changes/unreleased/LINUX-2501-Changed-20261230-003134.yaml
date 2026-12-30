@@ -2,10 +2,12 @@ kind: Changed
 body: |-
   With Dispatch on, pi-envoy refuses each call to Oh My Pi's own `ask` tool, from the main agent
   and from a subagent, before a question shows, with a line that says to ask a person with
-  `dispatch ask`. It decides at each `ask` call, as the `dispatch` command decides in the agent's
-  shell: a session whose only Dispatch credential is the command's token files is covered, and a
-  change to the session's envoy.json counts at the next call. The tool stays in the list the
-  model sees. With Dispatch off, `ask` runs as before.
+  `dispatch ask`. It decides at each `ask` call by the rules of the `dispatch` command in the
+  agent's shell: a session whose only Dispatch credential is the command's token files is covered,
+  and a change to the session's envoy.json counts at the next call. The value of a credential
+  command that the session has already run is reused, so a credential command that fails later
+  leaves the refusal in place. The tool stays in the list the model sees. With Dispatch off, `ask`
+  runs as before.
 time: 2026-12-30T00:31:34Z
 custom:
   Issue: LINUX-2501
