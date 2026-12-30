@@ -703,6 +703,24 @@ func waitForDatabaseLocks(t *testing.T, holder pgx.Tx, want int) {
 	storetest.WaitForLockWaiters(t, holder, want)
 }
 
+func waitForQueuedWrites(t *testing.T, database *store.Store, holder pgx.Tx, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d writes to wait behind the held lock (those at a lock, and those in memory)", want), func() ([2]int, bool) {
+		atLock, err := storetest.LockWaiters(context.Background(), holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inMemory := database.Pool.WritersInMemoryForTest()
+		return [2]int{atLock, inMemory}, atLock > 0 && atLock+inMemory >= want
+	})
+}
+
+func anotherProcess(t *testing.T, database *store.Store) http.Handler {
+	t.Helper()
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, database), settle: time.Hour})
+	return handler
+}
+
 func awaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	return testwait.Receive(t, "the concurrent request's answer", responses)
@@ -2154,8 +2172,9 @@ func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 		}, "alice")
 	}()
 	waitForDatabaseLocks(t, lock, 1)
+	elsewhere := anotherProcess(t, database)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
+		responses <- dispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
 			"status": "done",
 		}, "alice")
 	}()
@@ -2238,8 +2257,9 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		}, "alice")
 	}()
 	waitForDatabaseLocks(t, lock, 1)
+	elsewhere := anotherProcess(t, database)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
+		responses <- dispatchRequest(t, elsewhere, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
 			"last_read_seq": 7,
 		}, "alice")
 	}()
