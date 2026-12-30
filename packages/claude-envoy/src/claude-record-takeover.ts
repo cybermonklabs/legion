@@ -3,7 +3,7 @@ import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import { decideDelivery, type HandledIdentity, namesOf } from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
   legacyCardIdentity,
@@ -84,6 +84,14 @@ export function personIdentity(
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
     person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
   }
+}
+
+function hasStopEnd(view: RecordView, identity: HandledIdentity): boolean {
+  return namesOf(identity).some(({ rule, text }) => {
+    if (rule !== "event") return false
+    const ends = view.completionsByName.get(text) ?? []
+    return ends.some(({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known")
+  })
 }
 
 interface EarlierRow {
@@ -192,7 +200,9 @@ export async function takeOverClaudeRecords(options: {
       rows: readonly EarlierRow[],
     ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
       const unhandled = rows.filter(
-        ({ identity }) => decideDelivery(view, identity, undefined, now).kind !== "handled",
+        ({ identity }) =>
+          decideDelivery(view, identity, undefined, now).kind !== "handled" &&
+          !hasStopEnd(view, identity),
       )
       if (unhandled.length === 0) return { kind: "found", value: [] }
       const confirmed = await records.confirmRows(

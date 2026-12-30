@@ -518,7 +518,7 @@ function status(text: string): Promise<ModCallResults["session.message"]> {
   })
 }
 
-const lastPromptRow = () => ({ as: "row", uuid: `prompt-row-${promptRows}`, waits: true })
+const lastPromptRow = () => ({ as: "row", uuid: `prompt-row-${promptRows}`, waits: true }) as const
 
 /** Sends a card after what came before it, and checks that its prompt is the first one since `sent`. */
 async function nextPromptIsCard(sent: number, text: string, turnId: string): Promise<void> {

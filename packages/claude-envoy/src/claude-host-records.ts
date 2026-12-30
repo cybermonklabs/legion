@@ -81,9 +81,7 @@ export interface ClaudeHostRecords extends HostFileRecords {
     waiting: readonly WaitingPost[],
     noted: ReadonlySet<string>,
   ): Promise<HostRead<readonly DeliveredRow[]>>
-  listCards(
-    olderPosts: ReadonlyMap<string, string>,
-  ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
+  listCards(olderPosts: ReadonlyMap<string, string>): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   listLegacyRows(
     olderPosts: ReadonlyMap<string, string>,
   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>

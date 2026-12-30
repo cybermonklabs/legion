@@ -221,6 +221,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - An earlier release's delivery list names each card by its event ID, and the takeover gives the card of that ID in the transcript the dedupe key from the list.
   So an event that comes again under another envelope counts as handled.
   Each later start also takes in the cards of the conversation that the record lacks, since an earlier release can have run in between, and it writes nothing where there are none.
+  A card whose record says that a Stop took it back, or that its outcome is not known, keeps that record, though its row stands in the conversation.
   Where a key hides a message only for 72 hours, they count from the time of the card's line, as for every other card.
   In a Codex fork, the takeover also reads the `codex queue` runs of each thread that the fork comes from, since their queued posts stand in the fork's history too.
 
