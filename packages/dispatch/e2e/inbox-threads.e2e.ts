@@ -583,9 +583,9 @@ for (const host of ["split pane", "drawer"] as const) {
         mark !== null &&
         steps !== null &&
         !steps.contains(mark) &&
-        (steps.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+        mark.getBoundingClientRect().left >= steps.getBoundingClientRect().right - 0.5;
       if (steps !== null && !follows) {
-        throw new Error("The pane head's kind mark does not follow its steps and list button");
+        throw new Error("The pane head's kind mark does not stand after its steps and list button");
       }
       const line =
         mark === null ? null : mark.closest("[data-pane-head-line] > *, [data-ask-card-head]");

@@ -5,8 +5,10 @@ import { fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { seedChunk } from "../../__tests__/registry-states";
 import { whoAmIQuery } from "../../api/queries";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
+import { namesValues } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
@@ -33,6 +35,7 @@ function draw(node: ReactNode) {
     login: "alice",
   });
   queryClient.setQueryData(["subscribers", "CORE-1"], []);
+  seedChunk(queryClient, namesValues({ sessions: ["session-1"] }), []);
   return renderCard(node, queryClient).view;
 }
 
@@ -144,6 +147,39 @@ test("a stored picture in the card's question keeps the same frame and opens at 
     view.unmount();
   }
 });
+
+for (const [kind, words, src] of [
+  ["web", `![Flip rate](${WEB_PICTURE})`, WEB_PICTURE],
+  ["stored", "![Flip rate](dispatch://CORE-1/artifact/rollout-png@v1)", STORED_PICTURE],
+] as const) {
+  test(`a ${kind} picture inside a link keeps the card's frame, and a click follows the link`, async () => {
+    const user = userEvent.setup();
+    const view = draw(<Body framed ask={askingWith(`[${words}](https://ci.example.test/run)`)} />);
+    const followed: string[] = [];
+    const record = (event: MouseEvent) => {
+      const link = event.target instanceof Element ? event.target.closest("a") : null;
+      if (link !== null && !event.defaultPrevented) followed.push(link.href);
+      event.preventDefault();
+    };
+    document.addEventListener("click", record);
+    try {
+      const question = within(cardQuestion(view.container));
+      const picture = await question.findByRole("img", { name: "Flip rate" });
+      expect(picture).toHaveAttribute("src", src);
+      expect(frameOf(picture).className.split(" ")).toEqual(expect.arrayContaining(FRAME_SIZE));
+      expect(question.getByRole("link", { name: "Flip rate" })).toContainElement(picture);
+      expect(question.queryByRole("button", { name: "Flip rate" })).toBeNull();
+      expect(picture).not.toHaveClass("cursor-zoom-in");
+
+      await user.click(picture);
+      expect(followed).toEqual(["https://ci.example.test/run"]);
+      expect(lightbox()).toBeNull();
+    } finally {
+      document.removeEventListener("click", record);
+      view.unmount();
+    }
+  });
+}
 
 const CLOSED = [
   ["answered", answeredAsk({ question: `Which release path?\n\n![Flip rate](${WEB_PICTURE})` })],

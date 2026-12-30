@@ -416,7 +416,7 @@ test("AskCard keeps a blocking urgency in its edge and its name, with no urgency
   }
 });
 
-test("AskCard draws the pane's fixed first line in the pane's column, with the list button, and Previous and Next while the list is hidden, only inside the two-column Inbox", () => {
+test("AskCard draws the pane's one-line head in the pane's column, with the list button, and Previous and Next while the list is hidden, in the head's steps place after More, only inside the two-column Inbox", () => {
   const input = ask({ urgency: "med" });
   const head = {
     actions: { openPage: "/CORE-1", snoozes: true },
@@ -442,10 +442,9 @@ test("AskCard draws the pane's fixed first line in the pane's column, with the l
     threadsTab.unmount();
   }
   const nav = {
-    listHidden: true,
+    list: { hidden: true, onToggle: () => undefined },
     next: () => undefined,
     previous: undefined,
-    toggleList: () => undefined,
   };
   const inside = renderCard(
     <PaneItemHeadHost>
@@ -453,9 +452,11 @@ test("AskCard draws the pane's fixed first line in the pane's column, with the l
     </PaneItemHeadHost>
   ).view;
   try {
-    const lines = inside.container.querySelectorAll<HTMLElement>("[data-pane-head-line]");
-    expect(lines).toHaveLength(1);
-    const line = within(lines[0] as HTMLElement);
+    expect(inside.container.querySelectorAll("[data-pane-head-line]")).toHaveLength(1);
+    expect(inside.container.querySelector("[data-pane-head-second]")).toBeNull();
+    const heads = inside.container.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+    expect(heads).toHaveLength(1);
+    const line = within(heads[0] as HTMLElement);
     expect(line.getByRole("button", { name: "Previous item" })).toHaveAttribute(
       "aria-disabled",
       "true"
@@ -467,6 +468,19 @@ test("AskCard draws the pane's fixed first line in the pane's column, with the l
     expect(line.getByRole("button", { name: "Show the list" })).toBeTruthy();
     expect(line.getByRole("link", { name: /CORE-1/ })).toBeTruthy();
     expect(inside.container.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+    const controls = inside.container.querySelector("[data-ask-head-controls]");
+    const order = [...(controls?.querySelectorAll("button") ?? [])].map(
+      (button) => button.getAttribute("aria-label") ?? button.textContent?.trim()
+    );
+    expect(order.slice(-3), "the three last of the head's controls").toEqual([
+      "Previous item",
+      "Next item",
+      "Show the list",
+    ]);
+    expect(
+      controls?.lastElementChild?.matches("[data-ask-head-steps]"),
+      "the steps place closes the controls"
+    ).toBe(true);
   } finally {
     inside.unmount();
   }

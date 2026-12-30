@@ -1,6 +1,6 @@
 import {
+  type CSSProperties,
   createContext,
-  type MouseEvent,
   type ReactNode,
   type RefObject,
   useContext,
@@ -9,9 +9,7 @@ import {
   useState,
 } from "react";
 
-import { dsGhostControl } from "../../components/design-controls";
 import { scrollsSideways } from "../../components/scroll-box-names";
-import { useTooltips } from "../../components/tooltips";
 import { dsCardHead } from "../../theme/classes";
 import {
   type DrawnHead,
@@ -19,23 +17,12 @@ import {
   HeadIssuePlace,
   HeadKindPlace,
   HeadRefusalPlace,
+  type HeadSteps,
 } from "./head-parts";
 import { widestKind } from "./kind-fit";
-import { ItemStepButtons } from "./phone-controls";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
-export interface PaneItemNav {
-  readonly listHidden: boolean;
-  readonly next: ((event: MouseEvent) => void) | undefined;
-  readonly previous: ((event: MouseEvent) => void) | undefined;
-  readonly toggleList: () => void;
-}
-
-export const PaneItemNavContext = createContext<PaneItemNav | null>(null);
-
-export function usePaneItemNav(): PaneItemNav | null {
-  return useContext(PaneItemNavContext);
-}
+export const PaneItemNavContext = createContext<HeadSteps | null>(null);
 
 const InPaneCardColumn = createContext(false);
 
@@ -84,14 +71,7 @@ export function arrowsStayWith(element: Element | null): boolean {
   return element?.closest(ARROWS_STAY_WITH) != null || inABoxThatScrollsSideways(element);
 }
 
-const WIDE_HEAD_REM = 44;
 const READERS_BLOCKS = "p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, table, figure";
-
-function holdsOneLine(line: HTMLElement): boolean | undefined {
-  if (line.clientWidth === 0) return undefined;
-  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  return line.clientWidth >= WIDE_HEAD_REM * rem;
-}
 
 const KEPT_PLACES = new WeakMap<HTMLElement, { block: Element; scrollTop: number }>();
 
@@ -150,58 +130,17 @@ export function keepThePlaceAcross(scroller: HTMLElement | null, change: () => v
   frame = requestAnimationFrame(hold);
 }
 
-function ListShape({ hidden }: { hidden: boolean }): ReactNode {
-  return (
-    <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 16 16">
-      <rect
-        height="11"
-        rx="1.5"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        width="13"
-        x="1.5"
-        y="2.5"
-      />
-      <path d="M6 2.5v11" stroke="currentColor" strokeWidth="1.25" />
-      <path
-        d={hidden ? "M9.25 6.25 11 8l-1.75 1.75" : "M11 6.25 9.25 8 11 9.75"}
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth="1.25"
-      />
-    </svg>
-  );
-}
-
-function ListToggle({ hidden, onToggle }: { hidden: boolean; onToggle: () => void }): ReactNode {
-  const tooltips = useTooltips();
-  const name = hidden ? "Show the list" : "Hide the list";
-  return (
-    // biome-ignore lint/plugin/native-control: the pane head's ghost control (dsGhostControl: 28 px tall, 36 px on a coarse pointer), drawn as the head's other controls are, with its own list shape; the design IconButton draws a bordered square sized by the window's width, takes no className and has no list shape
-    <button
-      aria-label={name}
-      className={dsGhostControl}
-      data-inbox-list-toggle=""
-      onClick={onToggle}
-      title={tooltips ? name : undefined}
-      type="button"
-    >
-      <ListShape hidden={hidden} />
-    </button>
-  );
-}
-
-function HeadSteps({ drawn, nav }: { drawn: DrawnHead; nav: PaneItemNav }): ReactNode {
+function PaneKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const place = useRef<HTMLSpanElement>(null);
-  const [width, setWidth] = useState<number>();
+  const [room, setRoom] = useState<number>();
   const kindName = drawn.head.kind?.kind;
+  const listHidden = drawn.head.steps?.list.hidden === true;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the kind is the trigger: a commit that draws another kind redraws its mark, and the effect reads the words' room from the mark as that commit left it
   useLayoutEffect(() => {
     const kind = place.current?.querySelector("[data-ask-kind]");
     const word = kind?.querySelector("[data-ask-kind-word]");
     if (kind == null || word == null) return;
-    const measure = () => setWidth(widestKind(kind, word));
+    const measure = () => setRoom(widestKind(kind, word));
     measure();
     const head = place.current?.closest("[data-pane-head-line]");
     const observer =
@@ -216,24 +155,15 @@ function HeadSteps({ drawn, nav }: { drawn: DrawnHead; nav: PaneItemNav }): Reac
     };
   }, [kindName]);
   return (
-    <span className="-col-start-2 row-start-1 flex shrink-0 items-center gap-2 justify-self-end">
-      <span
-        className="flex shrink-0 items-center gap-1"
-        data-pane-head-steps={nav.listHidden ? "steps" : "list"}
-      >
-        {nav.listHidden ? (
-          <ItemStepButtons className={dsGhostControl} next={nav.next} previous={nav.previous} />
-        ) : null}
-        <ListToggle hidden={nav.listHidden} onToggle={nav.toggleList} />
-      </span>
-      <span
-        className="flex shrink-0 justify-end"
-        data-pane-head-kind-place=""
-        ref={place}
-        style={!nav.listHidden || drawn.compactKind || width === undefined ? undefined : { width }}
-      >
-        <HeadKindPlace drawn={drawn} inPane />
-      </span>
+    <span
+      className={`-col-start-2 row-start-1 flex justify-end self-center justify-self-end ${listHidden ? "@min-[51rem]/askhead:min-w-(--pane-kind-room)" : ""}`}
+      data-pane-head-kind-place=""
+      ref={place}
+      style={
+        room === undefined ? undefined : ({ "--pane-kind-room": `${room}px` } as CSSProperties)
+      }
+    >
+      <HeadKindPlace drawn={drawn} inPane />
     </span>
   );
 }
@@ -250,19 +180,16 @@ export function PaneItemHead({
   drawn: DrawnHead;
   frame: RefObject<HTMLDivElement | null>;
 }): ReactNode {
-  const nav = usePaneItemNav();
+  const steps = useContext(PaneItemNavContext);
+  const placed: DrawnHead = steps === null ? drawn : { ...drawn, head: { ...drawn.head, steps } };
   const line = useRef<HTMLDivElement>(null);
-  const [holdsControls, setHoldsControls] = useState(false);
-  const oneLine = holdsControls && drawn.head.issue === undefined;
+  const oneLine = !drawn.phone;
   useLayoutEffect(() => {
     const element = line.current;
     if (element === null) return;
     const column = element.closest<HTMLElement>("[data-inbox-pane-content]");
-    const measure = () => {
+    const measure = () =>
       column?.style.setProperty("--pane-head-line", `${element.getBoundingClientRect().height}px`);
-      const fits = holdsOneLine(element);
-      if (fits !== undefined) setHoldsControls(fits);
-    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -273,7 +200,7 @@ export function PaneItemHead({
     <div
       className={
         oneLine
-          ? `${STUCK_LINE} @container/acts grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2`
+          ? `${STUCK_LINE} @container/askhead grid grid-cols-[minmax(0,1fr)_auto] gap-x-2`
           : "contents"
       }
       data-ask-card-actions=""
@@ -289,24 +216,24 @@ export function PaneItemHead({
           className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${oneLine ? "col-span-full grid-cols-subgrid" : "@container/askhead grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
           ref={frame}
         >
-          {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
-          {nav === null ? (
-            <HeadKindPlace drawn={drawn} inPane />
+          {placed.stacked ? <HeadIssuePlace drawn={placed} /> : <span />}
+          {steps === null ? (
+            <HeadKindPlace drawn={placed} inPane />
           ) : (
-            <HeadSteps drawn={drawn} nav={nav} />
+            <PaneKindPlace drawn={placed} />
           )}
-          <HeadRefusalPlace drawn={drawn} />
+          <HeadRefusalPlace drawn={placed} />
         </div>
       </div>
       <div
         className={
           oneLine
-            ? "relative col-start-2 row-start-1 min-w-0 self-center py-2"
+            ? "relative col-start-1 row-start-1 min-w-0 self-center py-2 pl-4"
             : `@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
         }
         data-pane-head-second={oneLine ? undefined : ""}
       >
-        <HeadControlsPlace besideKind={oneLine} drawn={drawn} />
+        <HeadControlsPlace below={!oneLine} drawn={placed} />
       </div>
     </div>
   );

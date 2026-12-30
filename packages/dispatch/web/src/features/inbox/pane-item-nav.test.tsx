@@ -6,12 +6,11 @@ import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { NoTooltips } from "../issue-page/NoTooltips";
-import type { DrawnHead } from "./head-parts";
+import type { DrawnHead, HeadSteps } from "./head-parts";
 import {
   arrowsStayWith,
   keepThePlaceAcross,
   PaneItemHead,
-  type PaneItemNav,
   PaneItemNavContext,
 } from "./pane-item-nav";
 import { ItemStepButtons } from "./phone-controls";
@@ -133,18 +132,12 @@ test("without tooltips a step carries no title and keeps its reason for screen r
   }
 });
 
-function nav(change: Partial<PaneItemNav> = {}): PaneItemNav {
-  return {
-    listHidden: false,
-    next: () => undefined,
-    previous: undefined,
-    toggleList: () => undefined,
-    ...change,
-  };
+function nav(hidden: boolean, onToggle: () => void = () => undefined): HeadSteps {
+  return { list: { hidden, onToggle }, next: () => undefined, previous: undefined };
 }
 
 const DRAWN: DrawnHead = {
-  compactKind: true,
+  compactKind: false,
   controlsRef: () => undefined,
   head: {
     actions: {
@@ -162,11 +155,14 @@ const DRAWN: DrawnHead = {
     kind: { compactInTightHead: undefined, kind: "approval" },
     urgency: {},
   },
+  moved: { current: null },
   onRefusalHost: () => undefined,
+  phone: false,
   refusalHost: null,
+  stacked: false,
 };
 
-function PaneHead({ withNav }: { withNav: PaneItemNav | null }): ReactNode {
+function PaneHead({ withNav }: { withNav: HeadSteps | null }): ReactNode {
   const frame = useRef<HTMLDivElement>(null);
   const [queryClient] = useState(() => new QueryClient());
   return (
@@ -180,51 +176,66 @@ function PaneHead({ withNav }: { withNav: PaneItemNav | null }): ReactNode {
   );
 }
 
-test("the head's first line holds the issue, the list button and the kind with the list shown, Previous and Next before the list button with the list hidden, and its controls render once", async () => {
-  const toggleList = mock(() => undefined);
-  const view = render(<PaneHead withNav={nav({ toggleList })} />);
+function controlsOrder(head: HTMLElement): (string | null)[] {
+  return [...head.querySelectorAll("[data-ask-head-controls] :is(a, button)")].map(
+    (part) => part.getAttribute("aria-label") ?? part.textContent?.trim() ?? null
+  );
+}
+
+test("the head's one line holds the issue, the actions, then the list button in its steps place with the list shown, and Previous and Next before it with the list hidden; the kind stands in the line's last column, and the controls render once", async () => {
+  const onToggle = mock(() => undefined);
+  const view = render(<PaneHead withNav={nav(false, onToggle)} />);
   try {
-    const line = view.container.querySelector<HTMLElement>("[data-pane-head-line]");
-    if (line === null) throw new Error("no first line");
-    const first = within(line);
-    expect(first.getByRole("link", { name: "CORE-1 Core work" })).toBeTruthy();
-    expect(first.queryByRole("button", { name: "Previous item" })).toBeNull();
-    expect(first.queryByRole("button", { name: "Next item" })).toBeNull();
-    await userEvent.click(first.getByRole("button", { name: "Hide the list" }));
-    expect(toggleList).toHaveBeenCalledTimes(1);
+    const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("no head");
+    expect(head.querySelector("[data-pane-head-second]"), "one line").toBeNull();
+    const line = within(head);
+    expect(line.getByRole("link", { name: "CORE-1 Core work" })).toBeTruthy();
+    expect(line.queryByRole("button", { name: "Previous item" })).toBeNull();
+    expect(line.queryByRole("button", { name: "Next item" })).toBeNull();
+    expect(controlsOrder(head).at(-1)).toBe("Hide the list");
+    await userEvent.click(line.getByRole("button", { name: "Hide the list" }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
     expect(view.getAllByRole("button", { name: "Snooze" })).toHaveLength(1);
-    view.rerender(<PaneHead withNav={nav({ listHidden: true, toggleList })} />);
-    expect(first.getByRole("button", { name: "Previous item" })).toHaveAttribute(
+    view.rerender(<PaneHead withNav={nav(true, onToggle)} />);
+    expect(line.getByRole("button", { name: "Previous item" })).toHaveAttribute(
       "aria-disabled",
       "true"
     );
-    expect(first.getByRole("button", { name: "Next item" })).toBeTruthy();
-    expect(first.getByRole("button", { name: "Show the list" })).toBeTruthy();
-    expect(first.queryByRole("button", { name: "Hide the list" })).toBeNull();
-    const order = [...line.querySelectorAll("a, button, [data-ask-kind]")].map(
-      (part) => part.getAttribute("aria-label") ?? part.getAttribute("data-ask-kind")
-    );
-    expect(order.slice(-4), "the kind last on line one").toEqual([
+    expect(line.queryByRole("button", { name: "Hide the list" })).toBeNull();
+    const issue = line.getByRole("link", { name: "CORE-1 Core work" });
+    const snooze = line.getByRole("button", { name: "Snooze" });
+    expect(
+      issue.compareDocumentPosition(snooze) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the issue before the actions"
+    ).toBeTruthy();
+    const order = controlsOrder(head);
+    expect(order.slice(-3), "the steps last among the controls").toEqual([
       "Previous item",
       "Next item",
       "Show the list",
-      "approval",
     ]);
+    const kindPlace = head.querySelector("[data-pane-head-kind-place]");
+    expect(kindPlace?.querySelector("[data-ask-kind]")?.getAttribute("data-ask-kind")).toBe(
+      "approval"
+    );
+    expect(kindPlace, "the kind holds the line's last column").toHaveClass("-col-start-2");
   } finally {
     view.unmount();
   }
 });
 
-test("without the Inbox's item steps the first line holds the issue and the kind alone", () => {
+test("without the Inbox's item steps the one-line head holds the issue, the actions and the kind, and no steps place", () => {
   const view = render(<PaneHead withNav={null} />);
   try {
-    const line = view.container.querySelector<HTMLElement>("[data-pane-head-line]");
-    if (line === null) throw new Error("no first line");
-    const first = within(line);
-    expect(first.getByRole("link", { name: "CORE-1 Core work" })).toBeTruthy();
-    expect(first.getByText("Approval request")).toHaveClass("sr-only");
-    expect(first.queryByRole("button", { name: "Next item" })).toBeNull();
-    expect(first.queryByRole("button", { name: /the list$/ })).toBeNull();
+    const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("no head");
+    const line = within(head);
+    expect(line.getByRole("link", { name: "CORE-1 Core work" })).toBeTruthy();
+    expect(head.querySelector("[data-ask-kind]")?.getAttribute("data-ask-kind")).toBe("approval");
+    expect(head.querySelector("[data-ask-head-steps]")).toBeNull();
+    expect(line.queryByRole("button", { name: "Next item" })).toBeNull();
+    expect(line.queryByRole("button", { name: /the list$/ })).toBeNull();
   } finally {
     view.unmount();
   }

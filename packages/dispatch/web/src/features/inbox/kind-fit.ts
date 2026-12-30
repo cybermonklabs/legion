@@ -33,44 +33,10 @@ export function widestKind(kind: Element, word: Element): number {
   return wide(kind.querySelector("[data-ask-glyph]")) + columnGap(kind) + Math.max(...words);
 }
 
-const KEY_ROOM = "INFRA-0000\u00a0";
-
-function stepsTakeCompact(
-  band: HTMLElement,
-  steps: Element,
-  kind: Element,
-  word: Element
-): boolean {
-  const style = getComputedStyle(band);
-  const key =
-    band.querySelector("[data-ask-issue-key]") ??
-    band.querySelector("[data-ask-head-issue] a") ??
-    word;
-  return kindTakesCompact({
-    controls: wide(steps),
-    headGap: columnGap(band),
-    key:
-      (wordsWidth(key, KEY_ROOM) ?? 0) +
-      (Number.parseFloat(getComputedStyle(key).paddingRight) || 0),
-    kind: widestKind(kind, word),
-    outer: band.clientWidth,
-    sameLine: true,
-    showIssue: true,
-    width:
-      band.clientWidth -
-      (Number.parseFloat(style.paddingLeft) || 0) -
-      (Number.parseFloat(style.paddingRight) || 0),
-  });
-}
-
 function takesCompact(band: HTMLElement, controls: HTMLElement, title?: string): boolean {
   const kind = band.querySelector("[data-ask-kind]");
   const word = kind?.querySelector("[data-ask-kind-word]");
   if (kind == null || word == null) return false;
-  const steps = band.querySelector("[data-pane-head-steps]");
-  if (steps?.getAttribute("data-pane-head-steps") === "steps") {
-    return stepsTakeCompact(band, steps, kind, word);
-  }
   const style = getComputedStyle(band);
   const words = document.createRange();
   words.selectNodeContents(word);
@@ -81,13 +47,8 @@ function takesCompact(band: HTMLElement, controls: HTMLElement, title?: string):
     issue === null &&
     kind.getBoundingClientRect().top < controls.getBoundingClientRect().bottom &&
     controls.getBoundingClientRect().top < kind.getBoundingClientRect().bottom;
-  const beside = [besideControls ? partsWidth(controls) : 0, wide(steps)].filter(
-    (width) => width > 0
-  );
   return kindTakesCompact({
-    controls:
-      beside.reduce((sum, width) => sum + width, 0) +
-      Math.max(0, beside.length - 1) * columnGap(band),
+    controls: besideControls ? partsWidth(controls) : 0,
     headGap: columnGap(band),
     key:
       issue == null || key == null || drawnTitle == null
@@ -98,7 +59,7 @@ function takesCompact(band: HTMLElement, controls: HTMLElement, title?: string):
       columnGap(kind) +
       words.getBoundingClientRect().width,
     outer: band.clientWidth,
-    sameLine: beside.length > 0,
+    sameLine: false,
     showIssue: issue !== null,
     title: drawnTitle == null || !title ? undefined : wordsWidth(drawnTitle, title),
     width:
@@ -131,7 +92,6 @@ export function useCompactKind(
       controls,
       ...controls.children,
       ...line.querySelectorAll("[data-ask-head-issue] > *"),
-      ...line.querySelectorAll("[data-pane-head-steps]"),
     ])
       observer?.observe(part);
     document.fonts?.addEventListener("loadingdone", measure);

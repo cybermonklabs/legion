@@ -4,8 +4,13 @@ import { artifactVersionPath } from "../../api/client";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
-import { useReferenceTarget } from "./reference-target";
-import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
+import { useReferenceHref, useReferenceTarget } from "./reference-target";
+import {
+  type DispatchReferenceRoute,
+  parseNodeReference,
+  referencedArtifact,
+  shortForm,
+} from "./routes";
 
 export const PICTURE_SOURCE = "data-picture-src";
 export const PICTURE_CAPTION = "data-picture-caption";
@@ -14,6 +19,8 @@ interface PictureHost {
   readonly anchor: HTMLElement;
   readonly caption: string;
   readonly key: string;
+  readonly linked: boolean;
+  readonly linkRoute: DispatchReferenceRoute | undefined;
 }
 
 export type PictureAnchor =
@@ -24,7 +31,7 @@ export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full
 
 export const pictureFrameClassName = `not-prose inline-block h-48 w-full max-w-md overflow-hidden rounded border align-bottom ${borderDefault}`;
 
-const framedPictureClassName = "block size-full cursor-zoom-in object-contain object-left";
+const framedPictureClassName = "block size-full object-contain object-left";
 
 const framedCaptionClassName = "block size-full overflow-hidden p-1 text-left text-xs break-all";
 
@@ -36,8 +43,11 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
   )) {
     const caption = anchor.getAttribute(PICTURE_CAPTION) ?? "";
     const src = anchor.getAttribute(PICTURE_SOURCE);
+    const link = anchor.parentElement?.closest("a") ?? undefined;
+    const linked = link !== undefined;
+    const linkRoute = parseNodeReference(link?.getAttribute("data-dispatch-ref") ?? "");
     if (src !== null) {
-      pictures.push({ anchor, caption, key: `picture:${src}:${index}`, src });
+      pictures.push({ anchor, caption, key: `picture:${src}:${index}`, linked, linkRoute, src });
       index += 1;
       continue;
     }
@@ -50,6 +60,8 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
       anchor,
       caption,
       key: `picture:${reference}:${index}`,
+      linked,
+      linkRoute,
       route,
     });
     index += 1;
@@ -60,18 +72,20 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
 function BlockPicture({
   caption,
   framed = false,
+  linked,
   onError,
   src,
 }: {
   caption: string;
   framed?: boolean;
+  linked: boolean;
   onError: () => void;
   src: string;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const element = picture.current;
-    if (element === null) return;
+    if (element === null || linked) return;
     const host = framed ? element.parentElement : null;
     const pressed = host ?? element;
     let lightbox: HTMLDialogElement | undefined;
@@ -97,11 +111,13 @@ function BlockPicture({
       host?.removeEventListener("keydown", openByKey);
       lightbox?.close();
     };
-  }, [caption, framed, src]);
+  }, [caption, framed, linked, src]);
   return (
     <img
       alt={caption}
-      className={framed ? framedPictureClassName : pictureClassName}
+      className={
+        framed ? `${framedPictureClassName} ${linked ? "" : "cursor-zoom-in"}` : pictureClassName
+      }
       loading="lazy"
       onError={onError}
       ref={picture}
@@ -110,8 +126,23 @@ function BlockPicture({
   );
 }
 
-export function FramedPicture({ caption, src }: { caption: string; src: string }): ReactNode {
+function useOpensLink(linked: boolean, linkRoute: DispatchReferenceRoute | undefined): boolean {
+  return !useReferenceTarget(linkRoute, { text: false }).missing && linked;
+}
+
+export function FramedPicture({
+  caption,
+  linked,
+  linkRoute,
+  src,
+}: {
+  caption: string;
+  linked: boolean;
+  linkRoute: DispatchReferenceRoute | undefined;
+  src: string;
+}): ReactNode {
   const [failed, setFailed] = useState(false);
+  const opensLink = useOpensLink(linked, linkRoute);
   if (failed) {
     return (
       <span aria-label={caption} className={framedCaptionClassName} role="img">
@@ -119,24 +150,40 @@ export function FramedPicture({ caption, src }: { caption: string; src: string }
       </span>
     );
   }
+  const picture = (
+    <BlockPicture
+      caption={caption}
+      framed
+      linked={opensLink}
+      onError={() => setFailed(true)}
+      src={src}
+    />
+  );
+  if (opensLink) return picture;
   return (
     // biome-ignore lint/plugin/native-control: the picture itself is the control that opens it at full size; the design Button takes a text label and no className
     <button className="block size-full" type="button">
-      <BlockPicture caption={caption} framed onError={() => setFailed(true)} src={src} />
+      {picture}
     </button>
   );
 }
 
 export function DispatchPicture({
   caption,
+  linked = false,
+  linkRoute,
   route,
   variant,
 }: {
   caption: string;
+  linked?: boolean;
+  linkRoute?: DispatchReferenceRoute | undefined;
   route: DispatchReferenceRoute;
   variant: "block" | "framed" | "inline";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
+  const page = useReferenceHref(route);
+  const opensLink = useOpensLink(linked, linkRoute);
   const named = referencedArtifact(route);
   const pinned = named?.version;
   const latest = useReferenceTarget(
@@ -150,7 +197,11 @@ export function DispatchPicture({
         ? latest
         : artifactVersionPath(named.owner, named.slug, pinned);
   if (src === undefined || src === failedSrc) {
-    return <RefLink address reads="name" route={route} text={caption} />;
+    if (opensLink) {
+      return <span>{shortForm(route)}</span>;
+    }
+    const name = <RefLink address reads="name" route={route} text={caption} />;
+    return linked ? <a href={page}>{name}</a> : name;
   }
   return variant === "inline" ? (
     <>
@@ -167,6 +218,7 @@ export function DispatchPicture({
     <BlockPicture
       caption={caption}
       framed={variant === "framed"}
+      linked={opensLink}
       onError={() => setFailedSrc(src)}
       src={src}
     />

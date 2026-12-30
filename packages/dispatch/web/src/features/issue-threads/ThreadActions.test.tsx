@@ -172,6 +172,27 @@ test("Discard puts a failed Resolve's words away, and the next failure shows its
   expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed again.");
 });
 
+test.each([
+  ["Resolve", ROOT, "resolveComment"],
+  ["Accept suggestion", ANCHORED, "acceptComment"],
+  ["Reject suggestion", ANCHORED, "rejectComment"],
+] as const)(
+  "Discard by keyboard on a refused %s gives the focus back to it",
+  async (name, root, write) => {
+    const user = userEvent.setup();
+    spyOn(api, write).mockRejectedValueOnce(new ApiError(409, { error: "The comment changed." }));
+    drawActions(seeded(root), turnOf(root));
+    await user.click(screen.getByRole("button", { name }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+    const discard = screen.getByRole("button", { name: "Discard" });
+    for (let tab = 0; tab < 4 && document.activeElement !== discard; tab += 1) await user.tab();
+    expect(discard).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name })).toHaveFocus();
+  }
+);
+
 test("a failed Resolve says why beside the button and Retry sends it again", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT);

@@ -1890,7 +1890,7 @@ async function expectOnScreenOnce(act: Locator, what: string): Promise<void> {
           const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
           const seen = document.elementFromPoint(left + width / 2, top + height / 2);
           return {
-            covered: seen === null || !(button.contains(seen) || seen.contains(button)),
+            covered: seen === null || !button.contains(seen),
             inside: top >= 0 && left >= 0 && bottom <= innerHeight && right <= innerWidth,
           };
         }),
@@ -2034,7 +2034,7 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
 });
 
 // SLOW(>=2s): one comment opened at two widths, its Resolve refused twice and then sent again.
-test("a refused Resolve in the Threads tab says why under its line at 1440 and 390 px, moves nothing, leaves Resolve to the press, and goes with Discard or a Retry that lands", async ({
+test("a refused Resolve in the Threads tab says why under its line at 1440 and 390 px, moves nothing, leaves Resolve to the press, and goes with a Discard that gives the focus back to Resolve or a Retry that lands", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -2078,8 +2078,18 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       );
       await expectOnScreenOnce(press, `Resolve under its refusal at ${width} px`);
 
-      await note.getByRole("button", { exact: true, name: "Discard" }).click();
+      const discard = note.getByRole("button", { exact: true, name: "Discard" });
+      await press.focus();
+      await page.keyboard.press("Tab");
+      await expect(
+        note.getByRole("button", { exact: true, name: "Retry" }),
+        `Tab from Resolve reaches Retry at ${width} px`
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(discard, `the next Tab reaches Discard at ${width} px`).toBeFocused();
+      await page.keyboard.press("Enter");
       await expect(note).toHaveCount(0);
+      await expect(press, `Discard gives the focus back to Resolve at ${width} px`).toBeFocused();
       await press.click();
       await expect(note.getByRole("alert")).toHaveText(reason);
       await page.unroute(resolve);
@@ -2088,6 +2098,43 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       await expect(note).toHaveCount(0);
       expect((await getComment(comment.id)).comment.resolved).toBe(true);
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a refused Resolve's reason of one unbroken word of 120 letters breaks inside the card at 390 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const comment = await createComment(issue.key, {
+    body: "Mirror 390 caught up after the restart, and its first checkpoint matched the ledger.",
+  });
+  const reason = Array.from({ length: 120 }, (_, at) => "0123456789abcdef"[at % 16]).join("");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.route(`**/api/v1/comments/${comment.id}/resolve`, (route) =>
+      route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
+    );
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(issue.key, comment.id));
+    await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+    const words = pane(page).locator("[data-inbox-turn-refusal]").getByRole("alert");
+    await expect(words).toHaveText(reason);
+    const card = await pane(page).locator("article").boundingBox();
+    if (card === null) throw new Error("the card is not drawn");
+    const ends = await words.evaluate((alert) => {
+      const range = document.createRange();
+      range.selectNodeContents(alert);
+      return [...range.getClientRects()].map((rect) => rect.right);
+    });
+    expect(ends.length, "the reason's words are drawn").toBeGreaterThan(0);
+    expect(
+      Math.max(...ends),
+      "no line of the reason ends past the card's right edge"
+    ).toBeLessThanOrEqual(card.x + card.width);
   } finally {
     await alice.close();
   }

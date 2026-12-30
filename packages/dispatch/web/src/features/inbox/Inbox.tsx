@@ -180,6 +180,7 @@ import {
   LATER_GROUP_KEY,
   sortRows,
 } from "./grouping";
+import type { HeadSteps } from "./head-parts";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
@@ -217,12 +218,7 @@ import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneReadingView } from "./PhoneReadingView";
-import {
-  arrowsStayWith,
-  keepThePlaceAcross,
-  type PaneItemNav,
-  PaneItemNavContext,
-} from "./pane-item-nav";
+import { arrowsStayWith, keepThePlaceAcross, PaneItemNavContext } from "./pane-item-nav";
 import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
@@ -4616,11 +4612,10 @@ function InboxBody({
       go === undefined
         ? undefined
         : (event: { nativeEvent: Event }) => keepStepFocus(step, () => go(event.nativeEvent));
-    const paneNav: PaneItemNav = {
-      listHidden: listGone,
+    const paneNav: HeadSteps = {
+      list: { hidden: listGone, onToggle: () => hideList(!listGone) },
       next: press(phoneItem.steps.next, "next"),
       previous: press(phoneItem.steps.previous, "previous"),
-      toggleList: () => hideList(!listGone),
     };
     const content = (
       // Every thread this list draws - in the column or the reading view, and in a card of the

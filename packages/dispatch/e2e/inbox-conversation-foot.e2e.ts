@@ -14,12 +14,13 @@ import {
   patchIssue,
   renameArtifact,
   requestApproval,
+  snoozeAsk,
   withOpenedAsk,
 } from "./api";
 import { displayChoice, openDisplayMenu, shutDisplayMenu } from "./filters";
 import { drawer } from "./inbox-drawer";
+import { recordNumbers } from "./inbox-layout-widths";
 import {
-  dragDividerTo,
   expectUnreadFromTheFirst,
   inboxPane,
   openFootConversation,
@@ -33,9 +34,12 @@ import {
   replyRowId,
   seedAgentThread,
   seedAskThread,
+  seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -59,8 +63,6 @@ const OPTIONS = [
   { description: "The mirror asks again on its next cycle.", label: "Hand back at once" },
 ];
 const BLOCK = "lease-window";
-const LONG_TITLE =
-  "Move the ledger cluster to the mirror before the export window closes on Sunday";
 
 type Kind = "agent" | "answered" | "approval" | "decision" | "message" | "question" | "thread";
 
@@ -910,7 +912,7 @@ for (const config of WINDOWS) {
 }
 
 function headLine(card: Locator): Locator {
-  return card.locator("[data-pane-head-line]");
+  return card.locator("[data-ask-card-head]:has(> [data-pane-head-line])");
 }
 
 async function blockUnderHead(card: Locator): Promise<{ text: string; top: number }> {
@@ -986,15 +988,16 @@ async function edgesOf(locator: Locator, what: string): Promise<Edges> {
   return { bottom: box.y + box.height, left: box.x, right: box.x + box.width, top: box.y };
 }
 
-async function expectFirstLine(
+async function expectHeadOrder(
   card: Locator,
   buttons: readonly string[],
   what: string
 ): Promise<void> {
   const line = headLine(card);
-  const edges = await edgesOf(line, `${what}: the head's first line`);
+  const edges = await edgesOf(line, `${what}: the head`);
   const parts: (readonly [string, Edges])[] = [
     ["the issue", await edgesOf(line.locator("[data-ask-head-issue]"), `${what}: the issue`)],
+    ["More", await edgesOf(line.locator("[data-ask-more]"), `${what}: More`)],
   ];
   for (const name of buttons) {
     parts.push([name, await edgesOf(line.getByRole("button", { exact: true, name }), name)]);
@@ -1002,8 +1005,10 @@ async function expectFirstLine(
   const kind = await edgesOf(line.locator("[data-ask-kind]"), `${what}: the kind`);
   parts.push(["the kind", kind]);
   for (const [name, part] of parts) {
-    expect(part.top, `${what}: ${name} on line one`).toBeGreaterThanOrEqual(edges.top - 1);
-    expect(part.bottom, `${what}: ${name} on line one`).toBeLessThanOrEqual(edges.bottom + 1);
+    expect(part.top, `${what}: ${name} on the head's line`).toBeGreaterThanOrEqual(edges.top - 1);
+    expect(part.bottom, `${what}: ${name} on the head's line`).toBeLessThanOrEqual(
+      edges.bottom + 1
+    );
   }
   for (let at = 1; at < parts.length; at++) {
     const [beforeName, before] = parts[at - 1] ?? parts[0];
@@ -1013,25 +1018,33 @@ async function expectFirstLine(
     );
   }
   const pad = await line
-    .locator(":scope > div")
+    .locator("[data-pane-head-line] > div")
     .first()
     .evaluate((frame) => Number.parseFloat(getComputedStyle(frame).paddingRight) || 0);
   expect(Math.abs(edges.right - pad - kind.right), `${what}: the kind last`).toBeLessThanOrEqual(1);
 }
 
-async function expectTwoLines(page: Page, card: Locator, what: string): Promise<void> {
+async function expectOneLine(page: Page, card: Locator, what: string): Promise<void> {
   const finger = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
-  const first = await boxOf(headLine(card), `${what}: the head's first line`);
-  const second = await boxOf(card.locator("[data-pane-head-second]"), `${what}: its second line`);
-  expect(
-    [Math.round(first.height), Math.round(second.height)],
-    `${what}: the two lines of the head`
-  ).toEqual(finger ? [52, 44] : [44, 36]);
+  await expect(card.locator("[data-pane-head-second]"), `${what}: no second line`).toHaveCount(0);
+  const head = await boxOf(headLine(card), `${what}: the head`);
+  expect(Math.round(head.height), `${what}: the head's one line`).toBe(finger ? 52 : 44);
+  const off = await headLine(card).evaluate((root) => {
+    const line = root.getBoundingClientRect();
+    return [...root.querySelectorAll("a, button, [data-ask-kind]")]
+      .filter((part) => part.checkVisibility())
+      .map((part) => ({ box: part.getBoundingClientRect(), part }))
+      .filter(
+        ({ box }) => box.height > 0 && (box.top < line.top - 1 || box.bottom > line.bottom + 1)
+      )
+      .map(({ part }) => part.getAttribute("aria-label") ?? part.textContent?.trim() ?? "?");
+  });
+  expect(off, `${what}: the head's parts off its one line`).toEqual([]);
 }
 
 for (const width of [1024, 1280, 1440, 1920]) {
   // SLOW(>=2s): one question seeded, then its head read with the list shown, hidden and shown again.
-  test(`at ${width} px the head keeps its two lines with the list shown and hidden, with the list button and last the kind on line one, Previous and Next ${width < 1280 ? "in the list's bar" : "nowhere"} while the list shows, and before the list button while it is hidden`, async ({
+  test(`at ${width} px the head is one line of one height with the list shown and hidden: the issue, the actions, the list button and last the kind, with Previous and Next ${width < 1280 ? "in the list's bar" : "nowhere"} while the list shows, and before the list button while it is hidden`, async ({
     page,
   }) => {
     const card = await openItem(page, { height: 900, width }, await seedQuestion(2));
@@ -1039,8 +1052,8 @@ for (const width of [1024, 1280, 1440, 1920]) {
     const previous = page.getByRole("button", { exact: true, name: "Previous item" });
     const bar = page.locator("[data-inbox-head]");
     const listShown = async (what: string) => {
-      await expectFirstLine(card, ["Hide the list"], what);
-      await expectTwoLines(page, card, what);
+      await expectHeadOrder(card, ["Hide the list"], what);
+      await expectOneLine(page, card, what);
       for (const [name, step] of [
         ["Previous item", previous],
         ["Next item", next],
@@ -1059,14 +1072,10 @@ for (const width of [1024, 1280, 1440, 1920]) {
     await listShown("the list shown");
 
     await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
-    await expectFirstLine(card, ["Previous item", "Next item", "Show the list"], "the list hidden");
-    await expectTwoLines(page, card, "the list hidden");
+    await expectHeadOrder(card, ["Previous item", "Next item", "Show the list"], "the list hidden");
+    await expectOneLine(page, card, "the list hidden");
     await expect(next, "the list hidden: one Next item").toHaveCount(1);
     await expect(previous, "the list hidden: one Previous item").toHaveCount(1);
-    await expect(
-      card.locator("[data-pane-head-second] [data-ask-more]"),
-      "More in line two"
-    ).toBeAttached();
 
     await headLine(card).getByRole("button", { exact: true, name: "Show the list" }).click();
     await listShown("the list shown again");
@@ -1074,7 +1083,7 @@ for (const width of [1024, 1280, 1440, 1920]) {
 }
 
 // SLOW(>=2s): one long approval seeded, then read in its middle with the list shown and hidden.
-test("at 1440 px the head's first line stays at the top of the pane with the issue, the list button and the kind, and Previous and Next too with the list hidden, and its second line scrolls with the item", async ({
+test("at 1440 px the head's one line stays at the top of the pane with the issue, the actions, the list button and the kind, and Previous and Next too with the list hidden, while the item scrolls under it", async ({
   page,
 }) => {
   const card = await openItem(page, WINDOWS[0] as Config, await seedApproval());
@@ -1087,120 +1096,122 @@ test("at 1440 px the head's first line stays at the top of the pane with the iss
     }
     await readToTheMiddle(page, card);
     const column = await boxOf(scroller(card), `${what}: the column`);
-    const line = await boxOf(headLine(card), `${what}: the head's first line`);
-    expect(Math.abs(line.top - column.top), `${what}: line one at the top`).toBeLessThan(1);
-    await expectFirstLine(card, buttons, what);
-    const second = card.locator("[data-pane-head-second]");
-    await expect(second.locator("[data-ask-more]"), `${what}: More in line two`).toBeAttached();
+    const line = await boxOf(headLine(card), `${what}: the head`);
+    expect(Math.abs(line.top - column.top), `${what}: the head at the top`).toBeLessThan(1);
     expect(
-      (await second.boundingBox())?.y ?? 0,
-      `${what}: line two scrolled away with the item`
-    ).toBeLessThan(column.top - 1);
+      await scroller(card).evaluate((element) => element.scrollTop),
+      `${what}: the item scrolled under the head`
+    ).toBeGreaterThan(100);
+    await expectHeadOrder(card, buttons, what);
+    await expectOneLine(page, card, what);
   }
 });
 
-// SLOW(>=2s): an approval, a question and a thread seeded, then each head read with short and with long titles.
-test("each kind's head names its kind with glyph and word at the top right beside a short title, and keeps at least half the head for a long title, giving it the word's room where it needs it", async ({
+const SHARE_TITLE =
+  "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
+const SHARE_WIDTHS = [1024, 1280, 1440, 1728, 1920] as const;
+
+interface ShareItem {
+  readonly card: string;
+  readonly name: string;
+  readonly row: string;
+}
+
+async function seedShares(): Promise<ShareItem[]> {
+  await createProject({ key: "INFRA", name: "Infra" });
+  await sql("UPDATE projects SET next_number = 10253 WHERE key = 'INFRA'");
+  await setLiveSessions([THREAD_SESSION]);
+  const issue = await createIssue({
+    force: true,
+    project: "INFRA",
+    spec: LONG_SPEC,
+    title: SHARE_TITLE,
+  });
+  expect(issue.key, "the issue's key").toBe("INFRA-10253");
+  const later = await createIssue({
+    force: true,
+    project: "INFRA",
+    spec: LONG_SPEC,
+    title: SHARE_TITLE,
+  });
+  for (const { key } of [issue, later]) await patchIssue(key, { priority: 1 });
+  const request = async (artifact: string) =>
+    withOpenedAsk(await requestApproval(artifact, { summary: "The mirror-first plan." }, agent))
+      .ask;
+  const approval = await request(issue.primary_artifact_id);
+  const snoozed = await request(later.primary_artifact_id);
+  const question = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const asked = await createAsk(issue.key, { question: "Hand the lease back?" }, agent);
+  await createComment(issue.key, { ask_id: asked.id, body: ALICE_ASKS }, reader);
+  await createComment(issue.key, { ask_id: asked.id, body: AGENT_ANSWERS }, agent);
+  const thread = await seedCommentThread(issue.key, "How far back?", "One hour.");
+  const asks = [approval, snoozed, question, asked].map(({ id }) => sqlLiteral(id));
+  await sql(`UPDATE asks SET urgency = 'blocking' WHERE id IN (${asks.join(", ")})`);
+  await sql(
+    `UPDATE issues SET assignee = '' WHERE key IN (${sqlLiteral(issue.key)}, ${sqlLiteral(later.key)})`
+  );
+  await snoozeAsk(snoozed.id, "9999-12-31T00:00:00.000Z");
+  return [
+    { card: `article[data-ask-card="${approval.id}"]`, name: "an approval", row: approval.id },
+    {
+      card: `article[data-ask-card="${snoozed.id}"]`,
+      name: "an approval snoozed until cleared",
+      row: snoozed.id,
+    },
+    { card: `article[data-ask-card="${question.id}"]`, name: "a question", row: question.id },
+    { card: "article", name: "a question's thread", row: replyRowId(asked.id) },
+    {
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      name: "a comment thread",
+      row: replyRowId(thread),
+    },
+  ];
+}
+
+// SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254 seeded, then each head read at five widths with the list shown and hidden.
+test("from 1024 to 1920 px the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread and a comment thread", async ({
   page,
-}) => {
-  const seeded = [await seedApproval(), await seedQuestion(2, false), await seedThread(2, false)];
-  const words = ["Approval request", "Question", "Comment"];
-  const titles = ["Ledger cluster move", "Lease mirror", "Lease handover"];
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(INBOX);
-  await expect(page.locator("[data-inbox-row]"), "three items").toHaveCount(3);
-  const rows = await page
-    .locator("[data-inbox-row]")
-    .evaluateAll((all) => all.map((one) => one.getAttribute("data-inbox-row") ?? ""));
-  const pane = inboxPane(page);
-  const kindOf = async (row: string) => {
-    const at = seeded.findIndex((one) => one.row === row);
-    const line = headLine(pane.locator(seeded[at]?.card ?? "article").first());
-    const kind = line.locator("[data-ask-kind]");
-    await expect(kind, "the kind at the head's top right").toBeVisible();
-    await expect(kind, "the kind's word, shown or for a screen reader").toContainText(
-      words[at] ?? "?"
-    );
-    const title = line.locator("[data-card-issue-title]");
-    const wordsOf = (part: Locator) =>
-      part.evaluate((element) => {
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        return range.getBoundingClientRect().width;
-      });
-    const word = kind.locator("[data-ask-kind-word]");
-    return {
-      title: (await title.textContent()) ?? "",
-      titleWidth: (await title.boundingBox())?.width ?? 0,
-      titleWords: await wordsOf(title),
-      width: (await line.boundingBox())?.width ?? 0,
-      word: (await word.boundingBox())?.width ?? 0,
-      wordRoom:
-        (await wordsOf(word)) +
-        (await kind.evaluate((mark) => Number.parseFloat(getComputedStyle(mark).columnGap) || 0)),
-    };
-  };
-  for (const row of rows) {
-    await selectRow(page, row);
-    expect((await kindOf(row)).word, "the word beside the list").toBeGreaterThan(20);
-  }
-
-  await selectRow(page, rows[0] ?? "");
-  await headLine(pane.locator("article").first())
-    .getByRole("button", { exact: true, name: "Hide the list" })
-    .click();
-  for (const [at, row] of rows.entries()) {
-    if (at > 0) {
-      await headLine(pane.locator("article").first())
-        .getByRole("button", { exact: true, name: "Next item" })
-        .click();
-      await expect.poll(() => pane.locator("article").first().isVisible()).toBe(true);
+}, testInfo) => {
+  const items = await seedShares();
+  const shares: Record<string, number> = {};
+  for (const width of SHARE_WIDTHS) {
+    await page.setViewportSize({ height: 900, width });
+    for (const item of items) {
+      await page.goto(`${INBOX}&${new URLSearchParams({ item: item.row })}`);
+      const card = inboxPane(page).locator(item.card).first();
+      for (const list of ["shown", "hidden"] as const) {
+        const what = `${item.name} at ${width} px, the list ${list}`;
+        const head = headLine(card);
+        await expect(
+          head.getByRole("button", {
+            exact: true,
+            name: list === "shown" ? "Hide the list" : "Show the list",
+          }),
+          `${what}: the list button`
+        ).toBeVisible();
+        if (list === "hidden") {
+          await expect(
+            head.getByRole("button", { exact: true, name: "Next item" }),
+            `${what}: Next`
+          ).toBeVisible();
+        }
+        await twoFrames(page);
+        await expectOneLine(page, card, what);
+        const read = await head.evaluate((root) => ({
+          head: root.getBoundingClientRect().width,
+          issue: root.querySelector("[data-ask-head-issue]")?.getBoundingClientRect().width ?? 0,
+        }));
+        shares[`${width} px, list ${list}, ${item.name}, head ${Math.round(read.head)} px`] =
+          Math.round((read.issue / read.head) * 1000) / 1000;
+        if (list === "shown") {
+          await head.getByRole("button", { exact: true, name: "Hide the list" }).click();
+        }
+      }
     }
-    const kind = await kindOf(row);
-    const one = seeded.findIndex((seed) => seed.row === row);
-    expect(kind.title, "the whole short title with the list hidden").toBe(titles[one] ?? "?");
-    expect(
-      kind.word > 20 || kind.titleWidth - kind.titleWords < kind.wordRoom,
-      `with the list hidden the word is left out only where it has no room: ${JSON.stringify(kind)}`
-    ).toBe(true);
-    await expect(
-      pane.locator("[data-pane-head-second]"),
-      "the head keeps its second line with the list hidden"
-    ).toHaveCount(1);
   }
-
-  await headLine(pane.locator("article").first())
-    .getByRole("button", { exact: true, name: "Show the list" })
-    .click();
-  for (const [at, one] of seeded.entries()) {
-    await patchIssue(one.key ?? "", { title: `${LONG_TITLE}, part ${at + 1}` });
-  }
-  await page.reload();
-  for (const [shape, move] of [
-    ["beside the list", undefined],
-    ["in the narrowest pane", 1440],
-  ] as const) {
-    if (move !== undefined) await dragDividerTo(page, move);
-    for (const row of rows) {
-      await selectRow(page, row);
-      await expect
-        .poll(
-          async () => {
-            const read = await kindOf(row);
-            return read.titleWidth / read.width;
-          },
-          {
-            message: `the long title keeps at least half the head ${shape}`,
-          }
-        )
-        .toBeGreaterThanOrEqual(0.5);
-      const kind = await kindOf(row);
-      expect(kind.title, `the long title is cut ${shape}`).toMatch(/…$/u);
-      expect(
-        kind.titleWidth / kind.width,
-        `the long title keeps at least half the head ${shape}`
-      ).toBeGreaterThanOrEqual(0.5);
-    }
+  await recordNumbers(testInfo, shares, "title-share");
+  for (const [at, share] of Object.entries(shares)) {
+    expect.soft(share, `${at}: the key and title's share of the head`).toBeGreaterThanOrEqual(0.3);
   }
 });
 
