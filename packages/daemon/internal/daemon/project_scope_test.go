@@ -1,17 +1,19 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,14 +90,27 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	board.show(own, "todo")
 	board.sequence(own, "m", 1)
 	board.listing()
+	var admissionChecked, started atomic.Bool
 	dispatchServer := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.RequestURI(), other) {
 			t.Errorf("the daemon asked Dispatch about another project's issue: %s %s", r.Method, r.URL.RequestURI())
 		}
+		if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+own {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read the PATCH of %s: %v", own, err)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var write struct {
+				CheckAdmission bool   `json:"check_admission"`
+				Status         string `json:"status"`
+			}
+			if json.Unmarshal(body, &write) == nil && write.CheckAdmission && write.Status == "in_progress" {
+				admissionChecked.Store(true)
+			}
+		}
 		board.ServeHTTP(w, r)
 	})))
-	ownStart := make(chan struct{})
-	var startOnce sync.Once
 	hold := func(row record.OutboxRow) bool {
 		if strings.HasPrefix(row.Issue, other+"-") {
 			t.Errorf("the outbox took up row %d of another project's issue %s", row.ID, row.Issue)
@@ -104,7 +119,10 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		if row.Issue != own || row.Kind != record.OutboxKindSupervise {
 			return false
 		}
-		startOnce.Do(func() { close(ownStart) })
+		var request record.SuperviseRequest
+		if json.Unmarshal(row.Payload, &request) == nil && request.StartsWork() {
+			started.Store(true)
+		}
 		return true
 	}
 	t.Cleanup(dispatchServer.Close)
@@ -158,11 +176,12 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	}); status != "in_progress" {
 		t.Fatalf("Dispatch shows %s %q, want in_progress", own, status)
 	}
-	select {
-	case <-ownStart:
-	case <-time.After(60 * time.Second):
-		t.Fatalf("the outbox never took up the start of %s after admitting it", own)
+	if !admissionChecked.Load() {
+		t.Errorf("Dispatch shows %s in_progress with no PATCH that checked its admission, want the move made by the admission check", own)
 	}
+	testwait.Until(t, "the outbox to take up the start of "+own, func() (bool, bool) {
+		return started.Load(), started.Load()
+	})
 	var attempts int
 	var failure string
 	if err := st.Pool().QueryRow(ctx, `select attempts, last_error from outbox where issue = $1`, running).Scan(&attempts, &failure); err != nil {
