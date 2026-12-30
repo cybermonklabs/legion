@@ -31,9 +31,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"command_outcomes=true also includes failed accepted commands with a recorded outcome or a recognized stopped receipt. " +
 			"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. to is null where the request names none. A session_id that is not a session id is 400 " +
 			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. " + sessionAnswersReadAccess,
-		Handler:        (&server{Server: s}).listSessionAnswersV2,
-		AnswersLatency: true,
-		Resource:       "answers", Kind: core.KindCollectionForAPI, TimeFields: []string{"at"},
+		Handler:  (&server{Server: s}).listSessionAnswersV2,
+		Resource: "answers", Kind: core.KindCollection, TimeFields: []string{"at"},
 		Query: sessionAnswersV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: sessionAnswersV2{},

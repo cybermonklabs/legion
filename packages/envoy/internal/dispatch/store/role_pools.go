@@ -50,6 +50,7 @@ const (
 	textTreesPool
 	githubGraphQLBulkPool
 	githubGraphQLTargetedPool
+	documentChecksPool
 	hnswFreezeConnection
 	hubListener
 	roomSyncSenderListener
@@ -74,6 +75,7 @@ var poolTable = [poolKindCount]PoolRow{
 	textTreesPool:             {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
 	githubGraphQLBulkPool:     {"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLBulk", "", "dispatch-github-graphql-bulk"},
 	githubGraphQLTargetedPool: {"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLTargeted", "", "dispatch-github-graphql-targeted"},
+	documentChecksPool:        {"document checks", roles.All, false, "", DocumentChecksPoolSize, 0, "documentChecks", "", documentChecksApplicationName},
 	hnswFreezeConnection:      {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
 	hubListener:               {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
 	roomSyncSenderListener:    {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
@@ -91,6 +93,10 @@ func (r PoolRow) checkRoles(set roles.Set) error {
 	return nil
 }
 
+func (r PoolRow) noCaller(set roles.Set) error {
+	return fmt.Errorf("%w: pool %s has no caller for roles %s", ErrPoolOutsideRoles, r.Name, set)
+}
+
 func (r PoolRow) DefaultFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
@@ -106,19 +112,10 @@ func (r PoolRow) FloorFor(set roles.Set) int {
 }
 
 func LeaseCallersFor(set roles.Set) int {
-	var count int
-	for _, callers := range [...]struct {
-		roles roles.Set
-		count int
-	}{
-		{roles.Set(roles.API), 3},
-		{roles.Set(roles.Worker), 49},
-	} {
-		if set&callers.roles != 0 {
-			count += callers.count
-		}
+	if set.Has(roles.Worker) {
+		return LeasePoolSize
 	}
-	return count
+	return 0
 }
 
 type PoolSizes struct {
@@ -195,7 +192,8 @@ func (s PoolSizes) Check(set roles.Set) error {
 }
 
 // Refusals is each configured size that the roles refuse, in the pool table's order: a size for a
-// pool the roles do not open, below the pool's floor for them, or above the most a pool holds.
+// pool the roles do not open, below the pool's floor for them, or above the most a pool holds. The
+// roles that reserve no lease caller open no lease pool, so they take it at 0 alone.
 func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 	var refused []*PoolSizeError
 	for kind, row := range poolTable {
@@ -208,6 +206,10 @@ func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 		}
 		if err := row.checkRoles(set); err != nil {
 			refused = append(refused, &PoolSizeError{row.Setting, err})
+			continue
+		}
+		if *size > 0 && row.DefaultFor(set) == 0 {
+			refused = append(refused, &PoolSizeError{row.Setting, row.noCaller(set)})
 			continue
 		}
 		if floor := row.FloorFor(set); *size < floor {

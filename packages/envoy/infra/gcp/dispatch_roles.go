@@ -183,7 +183,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 144
+const dispatchConnectionsPerPod = 143
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
@@ -198,7 +198,7 @@ type dispatchPoolRow struct {
 }
 
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 51, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 48, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
@@ -206,12 +206,13 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 52, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, 51, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"delivery relay", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
 	{"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", 4, 0, nil},
+	{"document checks", roles.All, false, "", 3, 0, nil},
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
 	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
@@ -221,14 +222,10 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 }
 
 func leaseCallersFor(mask roles.Set) int {
-	count := 0
-	if mask.Has(roles.API) {
-		count += 3
-	}
 	if mask.Has(roles.Worker) {
-		count += 49
+		return 51
 	}
-	return count
+	return 0
 }
 
 func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
@@ -253,6 +250,9 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		floor := row.floor
 		if row.setting == dispatchLeasePoolSetting {
 			floor = leaseCallersFor(mask)
+			if floor == 0 && *size > 0 {
+				return refuse("pool %s (%s) has no caller for roles %s", row.name, row.setting, mask)
+			}
 		}
 		if *size < floor {
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
