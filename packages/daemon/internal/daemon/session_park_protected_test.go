@@ -332,6 +332,7 @@ func (p *protectedParkRig) withheldControllerPark(t *testing.T, tree, other admi
 	p.withheld(t, tree, park.Seq, workers)
 	p.controller(t, protectedParkControllerB)
 	p.withheld(t, tree, park.Seq, workers)
+	p.controller(t, protectedParkControllerA)
 	p.refused(t, other, "the former controller "+protectedParkControllerA, protectedParkControllerA, other.root,
 		map[string]any{"status": "backlog"}, "STATUS_WRITE_NOT_PERMITTED")
 	p.withheld(t, tree, park.Seq, workers)
