@@ -580,6 +580,16 @@ FAULTS = {
         "if (0) note_rights(",
         "which_rights",
     ),
+    "an open that is refused because a directory is there reads a file": (
+        "int looks = error == EISDIR || ((flags & O_DIRECTORY)",
+        "int looks = ((flags & O_DIRECTORY)",
+        "who_opens_a_directory or asks_for_a_directory or open-directory",
+    ),
+    "a program that opens a directory reads it": (
+        "listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))\n        took(answer, 'l',",
+        "listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))\n        took(answer, KIND(flags),",
+        "who_opens_a_directory or asks_for_a_directory or open-directory",
+    ),
     "a change of names that was refused notes nothing": (
         "if (refused(error)) note_rights(W_OK, 0, 1,",
         "if (0) note_rights(W_OK, 0, 1,",

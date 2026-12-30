@@ -41,6 +41,7 @@ from incremental_watch._places import (
 )
 from incremental_watch._places import folder_of as _folder
 from incremental_watch._reach import Left
+from incremental_watch._things import Name
 
 
 class Record(TypedDict):
@@ -223,7 +224,9 @@ class Seen:
         self.unseen: dict[str, bool] = {}
         self.began = self.ended = time.time_ns()
         self.is_between = False  # whether it goes on before a stage, and not in one
+        self.is_heard = False  # and then, whether it is known what code runs there
         self.takes: list[Left] = []  # what of that which earlier stages left it could get
+        self.handed: list[Left] = []  # what the host can hand it from the time before it
         # That it looked for, and where, each with the names that it had to look in.
         self.modules: dict[tuple[str, str], list[Collection[str] | None]] = {}
         self.got: dict[str, int] = {}  # what the looks at a path found, as for `Listener.found`
@@ -559,6 +562,7 @@ class Seen:
 
     def variable(self, name: str, *, by_project: bool) -> None:
         self.variables[name] = None
+        _kept.asked_for_variable(name, _hooks.caller(2), _hooks.own)
         if by_project:
             self.of_project.add(name)
             self._is_compared(name)
@@ -571,8 +575,19 @@ class Seen:
     def set_variable(self, name: str) -> None:
         self.set_by_project.add(name)
 
+    def imports(self) -> None:
+        # What ran before that in the time between two stages is not heard, and need not be where
+        # it used nothing.
+        if self.is_between and not self.is_heard and not self.has_any():
+            self.is_heard = True
+            _kept.hears(is_between=True)
+
     def imported(self, module: str) -> None:
         _kept.imported(module)
+
+    def has_any(self) -> bool:
+        used = self.reads, self.links, self.lists, self.variables, self.before_python, self.searched
+        return any(used) or bool(self.missed or self.unheard)
 
     def _is_compared(self, name: str) -> None:
         if name in _OF_A_SESSION:
@@ -701,6 +716,8 @@ class _Forked:
 
     def set_variable(self, name: str) -> None: ...
 
+    def imports(self) -> None: ...
+
     def imported(self, module: str) -> None: ...
 
     def named(self, name: str) -> None:
@@ -826,10 +843,12 @@ def before_stages(root: str, scratch: str) -> None:
     something of its own, since of C code nobody can tell whose it is."""
     global _files, _dirs
     _files = _dirs = frozenset()
+    _kept.begin()
     _start(root, scratch, ())
     if _running is not None:
         _running.is_between = True
         if _kept.left:
+            _running.is_heard = True
             _kept.hears(is_between=True)
 
 
@@ -844,12 +863,14 @@ def begin(
     file of a declared directory: the host has their content. `aside` has the directories in which
     the host keeps its own things, and in `scratch` lie the notes of the stage."""
     global _files, _dirs
-    before = _settle()
+    before, handed = _settle(), list[Left]()
     if before is not None:  # what came before the first stage, or a stage that failed
-        _leave(before, ())
+        handed = _leave(before, ())
     _files, _dirs = frozenset(files), frozenset(dirs)
     _kept.begin()
     _start(root, scratch, aside)
+    if _running is not None:
+        _running.handed = handed
     _kept.hears()
 
 
@@ -1024,6 +1045,7 @@ def _settle() -> Seen | None:
     seen, _running = _running, None
     if seen is not None:
         seen.takes = [*_kept.left] if seen.has_forked else _kept.taken()
+        seen.takes += seen.handed
         seen.find_seen_before()
         _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
         _find_searches(seen)
@@ -1367,7 +1389,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     before = _earlier
     counts = _Counts(seen, outs, _files)
     short = _places.short
-    temporary = os.path.join(os.path.realpath(tempfile.gettempdir()), "")
+    temporary = functools.cache(_temporary)  # which takes time, and most stages need it not
     files, left, hollow = list[str](), list[str](), list[str]()
     for path in {**seen.reads, **before.reads}:
         if counts(path):
@@ -1385,8 +1407,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
 
     def is_kept_there(path: str) -> bool:
         # A cache that it made is read in its next run too, and a temporary file is not.
-        is_ours = path.startswith(_places.root) and not temporary.startswith(_places.root)
-        return is_ours or not path.startswith(temporary)
+        is_ours = path.startswith(_places.root) and not temporary().startswith(_places.root)
+        return is_ours or not path.startswith(temporary())
 
     gone = list[str]()
     for path in seen.again | seen.absent:
@@ -1516,6 +1538,8 @@ class _Own(TypedDict):
 
 
 def _own(seen: Seen, counts: _Counts, *, is_all_heard: bool) -> _Own:
+    if not (seen.own_seen or seen.own_listed or seen.changed()):
+        return {"own_changed": [], "own_seen": [], "own_listed": [], "own_lists": None}
     real = functools.cache(os.path.realpath)
     root = os.path.join(real(_places.root), "")
 
@@ -1594,15 +1618,20 @@ class _Rights(TypedDict):
     may_write: dict[str, bool]
 
 
-def _rights(seen: Seen, counts: _Counts, temporary: str) -> _Rights:
+def _temporary() -> str:
+    """The directory for temporary files, which is another one in each session."""
+    return os.path.join(os.path.realpath(tempfile.gettempdir()), "")
+
+
+def _rights(seen: Seen, counts: _Counts, temporary: Callable[[], str]) -> _Rights:
     """What it made has the rights that it gets. Where the stage set them itself, those that it
     left count, and it finds them there in its next run. The host changes the directories of the
     declared outputs in any case, so of a directory it counts only where the stage did more. The
     one for temporary files is another one in each session."""
 
     def is_asked(path: str) -> bool:
-        is_ours = path.startswith(_places.root) and not temporary.startswith(_places.root)
-        is_kept = is_ours or not (path + "/").startswith(temporary)
+        is_ours = path.startswith(_places.root) and not temporary().startswith(_places.root)
+        is_kept = is_ours or not (path + "/").startswith(temporary())
         return is_kept and counts.outside_of_folders(path) and not counts.is_below(path)
 
     def now(path: str, right: str, then: bool) -> bool:
@@ -1809,9 +1838,10 @@ def _is_newer(path: str, moment: int) -> bool:
     return found is not None and found.st_ctime_ns >= moment - _TICK_NS
 
 
-def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
+def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
     """What of it counts for the stages that come after this one in its process, what it declared
-    too. What a library asked for is not known to be left, so its variables count in any case."""
+    too. What a library asked for is not known to be left, so its variables count in any case.
+    Gives what is for the next stage alone: of the time between two, the host has what it got."""
     global _earlier
     counts = _Counts(seen, outs, frozenset())
     of_libraries = seen.variables.keys() - seen.of_project - seen.named_in
@@ -1825,52 +1855,95 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     is_any = any(paths for _, paths in used.paths) or used.asked or seen.before_python
     if not (is_any or seen.searched or used.missed or used.unheard or _files or _dirs):
         if not seen.takes:
-            return
+            return []
     # A module of the project can have got all that the stage had, the values of the host too. One
     # that the stage only imported has what was looked at for that.
-    by_name = None if seen.is_between else _kept.leaves(seen.set_by_project)
-    is_some = by_name is None or _kept.is_library_other() or _kept.is_new()
+    is_unheard = seen.is_between and not seen.is_heard
+    by_name = None if is_unheard else _kept.leaves(seen.set_by_project, is_between=seen.is_between)
+    is_some = by_name is None or _kept.is_library_other()
     if is_some:  # what it got by a name it can have left where it needs none
         for one in seen.takes:
             _earlier.take_over(one.used)
         _kept.left[:] = [one for one in _kept.left if one not in seen.takes]
-    _put(_earlier, seen, used, is_all=by_name is None, is_some=is_some)
-    if by_name is None or not any(by_name):
-        return
-    own = Seen()
-    _put(own, seen, used, is_all=True, is_some=True)
-    for one in seen.takes:
-        own.take_over(one.used)
-    _kept.left.append(Left(*by_name, own))
-    paths = sum(one.used.size() for one in _kept.left)
-    if len(_kept.left) > _MOST_LEFT or (paths > _MOST_PATHS and len(_kept.left) > 1):
+    if by_name is None:
+        _put_all(_earlier, seen, used)
+        return []
+    is_unknown_left = is_some or _kept.is_library_other(is_unknown=True)
+
+    def is_left(path: str) -> bool:
+        if (is_kept := _kept.is_in_a_library(path)) is not None:
+            return is_kept
+        return is_unknown_left and path not in _files and path not in _dirs
+
+    _put(_earlier, seen, used.paths, is_left)
+    if is_some:
+        _put_more(_earlier, seen, used)
+    else:
+        _earlier.unseen.update(dict.fromkeys(used.asked, False))
+    names, things = by_name
+    new, handed, before = _kept.names_of_new(), list[Left](), len(_kept.left)
+    if any(by_name) or seen.is_between:
+        own = Seen()
+        _put_all(own, seen, used)
+        for one in seen.takes:
+            own.take_over(one.used)
+        if any(by_name):  # such a module can have taken something of that as it was imported
+            _kept.left.append(Left(names | new, things, own))
+        if seen.is_between:
+            handed.append(Left(set(), set(), own))
+    if new and not any(by_name):
+        _leave_imported(seen, used, new)
+    for _ in range(len(_kept.left) - before):
+        paths = sum(one.used.size() for one in _kept.left)
+        if len(_kept.left) <= _MOST_LEFT and (paths <= _MOST_PATHS or len(_kept.left) < 2):
+            break
         first, second = _kept.left[:2]
         first.used.take_over(second.used)
         _kept.left[:2] = [
             Left(first.names | second.names, first.things | second.things, first.used)
         ]
+    return handed
+
+
+def _leave_imported(seen: Seen, used: _Used, new: set[Name]) -> None:
+    """For whoever gets at a module that was imported, what was looked at for that."""
+    looks = {path for _, paths in used.paths for path in paths}
+    for group in _kept.imports(looks, used.asked):
+        own = Seen()
+        _put(own, seen, used.paths, group.paths.__contains__)
+        own.variables.update(dict.fromkeys(group.variables))
+        own.of_project |= seen.of_project & group.variables
+        _kept.left.append(Left({(at, None) for at in group.modules}, set(), own))
+    own = Seen()
+    for one in seen.takes:
+        own.take_over(one.used)
+    _put_more(own, seen, used._replace(asked=[]))
+    if own.has_any():
+        _kept.left.append(Left(new, set(), own))
 
 
 # Of those that left something by a name: each costs time at the end of each stage, and memory.
 _MOST_LEFT, _MOST_PATHS = 100, 200_000
 
 
+type Paths = list[tuple[str, list[str]]]
+
+
 class _Used(NamedTuple):
     """Of what a stage used, what can count for a later one."""
 
-    paths: list[tuple[str, list[str]]]
+    paths: Paths
     asked: list[str]
     missed: list[str]
     unheard: list[str]
 
 
-def _put(earlier: Seen, seen: Seen, used: _Used, *, is_all: bool, is_some: bool) -> None:
-    for what, counted in used.paths:
+def _put(earlier: Seen, seen: Seen, paths: Paths, is_left: Callable[[str], bool | None]) -> None:
+    """Of what is not left, `earlier` has only the names, but for what the stage declared."""
+    for what, counted in paths:
         found, left = getattr(seen, what), getattr(earlier, what)
         for path in counted:
-            is_declared = path in _files or path in _dirs
-            is_left = is_all or _kept.is_kept(path)
-            if is_left or (is_left is None and is_some and not is_declared):
+            if is_left(path):
                 if found is seen.reads and path in seen.hollow and path not in left:
                     earlier.hollow.add(path)
                 elif found is seen.reads and path not in seen.hollow:
@@ -1881,16 +1954,20 @@ def _put(earlier: Seen, seen: Seen, used: _Used, *, is_all: bool, is_some: bool)
                 if found is seen.lists:
                     earlier.given.setdefault(path, seen.given.get(path, []))
                     earlier.untold[path] += seen.untold[path]
-            elif not is_declared:
+            elif path not in _files and path not in _dirs:
                 earlier.unseen[path] = found is seen.reads
-    if is_all:
-        for given, left in ((_files, earlier.reads), (_dirs, earlier.lists)):
-            left.update(dict.fromkeys(given))
-            for path in given:
-                earlier.since.setdefault(path, seen.began)
-    if not is_some:
-        earlier.unseen.update(dict.fromkeys(used.asked, False))
-        return
+
+
+def _put_all(earlier: Seen, seen: Seen, used: _Used) -> None:
+    _put(earlier, seen, used.paths, lambda path: True)
+    for given, left in ((_files, earlier.reads), (_dirs, earlier.lists)):
+        left.update(dict.fromkeys(given))
+        for path in given:
+            earlier.since.setdefault(path, seen.began)
+    _put_more(earlier, seen, used)
+
+
+def _put_more(earlier: Seen, seen: Seen, used: _Used) -> None:
     earlier.before_python.update(seen.before_python)
     earlier.variables.update(dict.fromkeys(used.asked))
     earlier.of_project |= seen.of_project
