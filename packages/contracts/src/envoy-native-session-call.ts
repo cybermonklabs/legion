@@ -1,6 +1,6 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import { oneForm, RecordReader } from "./envoy-native-record-reader";
-import { HEARTBEAT_REFUSAL_CODE_PATTERN, requestId } from "./envoy-native-heartbeat";
+import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
+import { isNativeSessionId } from "./envoy-native-subjects";
 import { compareBytes, number, objectText, quoted, textBytes } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
@@ -8,14 +8,16 @@ export const SESSION_CALL_REFUSALS = [
   "bad_request",
   "other_mailbox",
   "no_list",
+  "list_too_large",
 ] as const;
 /** The most bytes of a `mailbox_id` or a `log_id`, which is a text without a meaning for its reader. */
 export const SESSION_STORE_ID_MAX_BYTES = 97;
 export const SESSION_STORE_ID_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${SESSION_STORE_ID_MAX_BYTES}}$`
 );
-/** A refusal's code and a copy's kind, also those of a later release. */
-export const SESSION_WORD_PATTERN = HEARTBEAT_REFUSAL_CODE_PATTERN;
+export const SESSION_WORD_MAX_BYTES = 64;
+/** A refusal's code, a copy's kind and a gap's reason, also those of a later release. */
+export const SESSION_WORD_PATTERN = new RegExp(`^[a-z0-9_-]{1,${SESSION_WORD_MAX_BYTES}}$`);
 
 /**
  * Why a call has no result. `unavailable` has `retry_after_ms`, and `other_mailbox` the `mailbox_id` of
@@ -34,7 +36,7 @@ export type SessionCallAnswer<Result> =
   | { readonly request_id: string; readonly refusal: SessionCallRefusal };
 
 const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
-const WORD = "one lowercase word of at most 64 bytes";
+const WORD = `one lowercase word of at most ${SESSION_WORD_MAX_BYTES} bytes`;
 
 export const list = (texts: readonly string[]): string => `[${texts.join(",")}]`;
 
@@ -70,7 +72,7 @@ export function isWord(value: unknown): value is string {
   return typeof value === "string" && SESSION_WORD_PATTERN.test(value);
 }
 
-export function storeId(reader: RecordReader, key: "mailbox_id" | "log_id"): string {
+export function storeId(reader: RecordReader, key: string): string {
   return reader.matching(key, (value) => SESSION_STORE_ID_PATTERN.test(value), STORE_ID);
 }
 
@@ -129,4 +131,46 @@ export function answerText<Result>(
       ? ["refusal", refusalText(answer.refusal)]
       : ["result", text(answer.result)],
   ]);
+}
+
+export function mailboxes<T>(
+  reader: RecordReader,
+  key: string,
+  read: (mailboxes: RecordReader, session: string) => T
+): ReadonlyMap<string, T> {
+  const members = reader.object(key);
+  return new Map(
+    members.names().map((session) => {
+      if (!isNativeSessionId(session)) members.fail("names no session id of the native path");
+      return [session, read(members, session)];
+    })
+  );
+}
+
+export function texts(reader: RecordReader, key: string): readonly string[] {
+  return reader
+    .array(key)
+    .map((value, i) =>
+      typeof value === "string" ? value : reader.fail(`${key} ${i} is not a string`)
+    );
+}
+
+export function textsText(values: readonly string[]): string {
+  return list(values.map(quoted));
+}
+
+export function words(reader: RecordReader, key: string): readonly string[] {
+  return texts(reader, key).map((value, i) =>
+    isWord(value) ? value : reader.fail(`${key} ${i} is not ${WORD}`)
+  );
+}
+
+export function takenOff(reader: RecordReader): ReadonlyMap<string, readonly string[]> {
+  const topics = reader.object("taken_off");
+  return new Map(
+    topics.names().map((reason) => {
+      if (!isWord(reason)) topics.fail(`a reason is not ${WORD}`);
+      return [reason, texts(topics, reason)];
+    })
+  );
 }

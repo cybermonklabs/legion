@@ -256,7 +256,6 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerRig.file("dispatch-token", broker.UIToken),
 			"DISPATCH_PROOF_ORIGINS=" + front.URL,
-			"DISPATCH_TEST_HOOKS=1",
 			"DISPATCH_TEST_CREATE_STAGED=1",
 			"ENVOY_URL=" + listener.URL,
 		},

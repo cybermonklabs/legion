@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
-// each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -16,6 +13,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	initial := database.Pool.Stats()
 	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
 		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
+	}
+	if _, err := OpenRequestPool(ctx, database.Pool); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := database.Pool.TextTrees(); err != nil {
@@ -58,6 +58,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if _, err := database.Pool.Rooms(); err != nil {
 		t.Fatalf("open rooms pool: %v", err)
 	}
+	if _, err := database.Pool.DocumentChecks(); err != nil {
+		t.Fatalf("open document-checks pool: %v", err)
+	}
 	if _, err := database.Pool.githubGraphQLPool(false); err != nil {
 		t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
 	}
@@ -69,8 +72,10 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", sharedPoolSize},
+		{"requests", sharedPoolSize - defaultSystemPoolSize},
+		{"system", sharedPoolSize},
 		{"rooms", RoomsPoolSize},
+		{"document-checks", DocumentChecksPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},
 		{"listen", listenerPoolSize},
