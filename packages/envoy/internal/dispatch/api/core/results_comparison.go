@@ -79,6 +79,8 @@ func ShareGitHubFacts(ctx context.Context) context.Context {
 
 type ComparisonReader struct {
 	*gitHubFacts
+	usedDefaults      map[string]defaultBranchAnswer
+	usedCommits       map[[3]string]comparedBranchCommit
 	server            *Server
 	words             CheckWordsMemo
 	readOnly          bool
@@ -178,8 +180,10 @@ type comparedBranchCommit struct {
 
 func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]RepositoryAnswer) *ComparisonReader {
 	reader := &ComparisonReader{
-		gitHubFacts: newGitHubFacts(),
-		server:      s, readOnly: readOnly,
+		gitHubFacts:  newGitHubFacts(),
+		usedDefaults: map[string]defaultBranchAnswer{},
+		usedCommits:  map[[3]string]comparedBranchCommit{},
+		server:       s, readOnly: readOnly,
 		at: at, repos: repos,
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
@@ -1169,6 +1173,7 @@ func (c *ComparisonReader) RepositoryOf(ctx context.Context, issueKey string) (*
 
 func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	if answer, memoized := c.defaults[repo]; memoized {
+		c.usedDefaults[repo] = answer
 		return answer.branch, answer.read
 	}
 	var branch string
@@ -1179,12 +1184,14 @@ func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 		branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), c.server.BranchWrite(), repo, c.server.ResultsNow())
 	}
 	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
+	c.usedDefaults[repo] = c.defaults[repo]
 	return branch, read
 }
 
 func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if compared, memoized := c.commits[memo]; memoized {
+		c.usedCommits[memo] = compared
 		return compared.answer
 	}
 	var carry *delivery.BranchCarry
@@ -1197,6 +1204,7 @@ func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		carry, repo, branch, sha, c.server.ResultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
+	c.usedCommits[memo] = c.commits[memo]
 	return answer
 }
 

@@ -10,6 +10,7 @@ go_test(
         "a_new_issue_gets_its_default_assignee_test.go",
         "ask_roster_read_test.go",
         "chosen_label_trees_test.go",
+        "close_checks_shared_reads_test.go",
         "close_checks_test.go",
         "close_schema_install_test.go",
         "closed_issue_writes_test.go",
