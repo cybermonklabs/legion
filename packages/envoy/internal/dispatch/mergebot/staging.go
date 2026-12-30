@@ -503,7 +503,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	case CauseLands:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
 	case CauseRunsAgain:
-		var works []string
+		works := slices.Clone(cause.NoResult)
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 				works = append(works, job.Name)

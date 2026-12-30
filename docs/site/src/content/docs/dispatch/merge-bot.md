@@ -448,15 +448,28 @@ rule.
   failure, or the cause is unknown. Stacked chains remain whole.
 - `lands` requires complete evidence that no member reaches any failure left in the verdict
   after comparison with the base, and no cancellation.
-- `runs_again` applies to cancellation when no member is uniquely named and no shared failure
-  requires a split.
+- `runs_again` applies to cancellation, or to a failed job that has no result, when no member is
+  uniquely named and no shared failure requires a split. Each such job counts toward the limit of
+  three runs, after which the staging ends as `cancelled_three_times`.
 
 For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
 `bazel-failed-<check run id>` artifact. The file must explain the job's failed `Judge this leg`
 step. The aggregate `ci-ok` does not itself supply target evidence. An action's own failure,
 `spawn.NON_ZERO_EXIT`, can identify a member when its inputs and diagnostic are known.
-Infrastructure and signal failures of a build do not identify a member. Where a build failure coincided with a rise in the recorded machine or job-cgroup
-out-of-memory kill count, the reader treats the file as infrastructure evidence.
+A build failure that only the build service causes names no member and is not an unknown cause:
+`spawn.REMOTE_CACHE_EVICTED`, `spawn.EXEC_IO_EXCEPTION`, `execution.ACTION_INPUT_LOST`,
+`execution.ACTION_INPUT_READ_IO_EXCEPTION`, `actionRewinding.LOST_INPUT_TOO_MANY_TIMES`,
+`worker.NO_RESPONSE`, `worker.BORROW_FAILURE`, `worker.PREPARE_FAILURE`,
+`worker.PREFETCH_FAILURE` and `sandbox.DOCKER_COMMAND_FAILURE`. A group with no other failure
+lands, and a member that another failed target names alone leaves. Every other infrastructure
+class, such as `spawn.TIMEOUT` or `spawn.OUT_OF_MEMORY`, and a signal failure of a build leave the
+cause unknown, since an action's own work can cause them. Where a build failure coincided with a
+rise in the recorded machine or job-cgroup out-of-memory kill count, the reader treats the file as
+infrastructure evidence, and the cause is unknown. Where the writer marks the file for a Bazel exit
+none of 0, 1 and 3, it records the exit as `infrastructure_exit`. Exit 2, a bad option, and exit 4,
+no test target, leave the cause unknown, since a member's options or targets can cause them. Any
+other such exit means the job has no result: its failed targets name no member, and the group runs
+again.
 
 For a recorded one-job staging run, the reader takes `bep.json` from the root of `bazel-bep`.
 The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed

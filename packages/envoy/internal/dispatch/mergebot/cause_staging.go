@@ -31,7 +31,7 @@ func validBaseFiles(base []BaseFile) []BaseFile {
 		if b.Run <= 0 || b.Attempt <= 0 || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
 			continue
 		}
-		if FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil).Unknown == "" {
+		if cause := FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil); cause.Unknown == "" && len(cause.NoResult) == 0 {
 			valid = append(valid, b)
 		}
 	}

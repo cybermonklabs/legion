@@ -258,6 +258,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		file.OOMControl = oom.Control
 	}
 	file.Infrastructure = legInfrastructure(verdict, oom)
+	file.InfrastructureExit = verdict.InfrastructureExit
 	return file
 }
 
@@ -297,8 +298,8 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 		}
 	}
 	for _, t := range verdict.Targets {
-		if why := t.failedTarget(nil).UnknownBuildFailure(); why != "" {
-			return fmt.Sprintf("%s failed to build %s", t.Label, why)
+		if mark := t.failedTarget(nil).BuildFailureMark(); mark != "" {
+			return mark
 		}
 	}
 	return ""

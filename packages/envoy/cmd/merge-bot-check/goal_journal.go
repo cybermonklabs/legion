@@ -328,7 +328,7 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 			continue
 		}
 		leg, ok := legs[job.ID]
-		if !ok || leg.cause.Unknown != "" || !leg.cause.Complete && len(leg.cause.Targets) == 0 {
+		if !ok || leg.cause.Unknown != "" || len(leg.cause.NoResult) != 0 || !leg.cause.Complete && len(leg.cause.Targets) == 0 {
 			out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)
 			continue
 		}

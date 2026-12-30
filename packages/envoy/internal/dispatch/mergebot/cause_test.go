@@ -507,6 +507,11 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		wantVerdict(t, c, mergebot.CauseRunsAgain, nil)
 		withBeside := mergebot.FindCause(append(failureEntries(beside), exited(t, aTest, 36)...), members)
 		wantVerdict(t, withBeside, mergebot.CauseLeaves, []int{1})
+		empty := mergebot.FindCause(exited(t, nil, 36), members)
+		if empty.Unknown != "" || !slices.Equal(empty.NoResult, []string{"bazel"}) {
+			t.Fatalf("cause %+v of a run Bazel ended before any target failed, want no result for job bazel", empty)
+		}
+		wantVerdict(t, empty, mergebot.CauseRunsAgain, nil)
 	})
 	for _, exit := range []int32{2, 4} {
 		t.Run(fmt.Sprintf("a file marked for Bazel exit %d", exit), func(t *testing.T) {

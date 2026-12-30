@@ -65,10 +65,26 @@ func (f *FailedTargetsFile) hasGraph() bool {
 }
 
 func (f *FailedTargetsFile) usesMemberChanges() bool {
-	return f != nil && f.supportedVersion() && !f.TargetsOnly && f.Infrastructure == "" && f.hasGraph() &&
+	return f != nil && f.supportedVersion() && !f.TargetsOnly && (f.Infrastructure == "" || f.buildServiceMark()) && f.hasGraph() &&
 		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 			return slices.Contains(FailedStatuses, t.Status) && t.knownFailure()
 		})
+}
+
+// noResult is whether the writer marked the file for a Bazel exit of the build service's own
+// fault: none of 0, 1 and 3, and not 2 (a bad option) or 4 (no test target), which a member's
+// options or targets can cause.
+func (f *FailedTargetsFile) noResult() bool {
+	return !f.TargetsOnly && f.Infrastructure != "" && f.InfrastructureExit != 0 && f.InfrastructureExit != 2 && f.InfrastructureExit != 4
+}
+
+// buildServiceMark is whether the writer marked the file only for a target of the file that failed
+// to build for a fault of the build service. The writer marks a run for its exit and for an
+// out-of-memory kill before any target, so the mark of a target rules both out.
+func (f *FailedTargetsFile) buildServiceMark() bool {
+	return !f.TargetsOnly && f.Infrastructure != "" && f.InfrastructureExit == 0 && slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
+		return slices.Contains(FailedStatuses, t.Status) && t.buildServiceFailure() && t.BuildFailureMark() == f.Infrastructure
+	})
 }
 
 type OOMKills struct {
@@ -204,7 +220,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion), true
 			continue
 		}
-		if f.Infrastructure != "" {
+		if f.Infrastructure != "" && !f.noResult() && !f.buildServiceMark() {
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure), false
 		}
 		if f.TargetsOnly {
@@ -230,6 +246,17 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			}
 			continue
 		}
+		if f.noResult() {
+			// A run Bazel ended for the build service's fault shows no member's failure, even in
+			// the targets it reported failed.
+			c.NoResult = append(c.NoResult, job.Name)
+			for _, t := range f.Targets {
+				if slices.Contains(FailedStatuses, t.Status) {
+					c.Targets = append(c.Targets, CauseTarget{Label: t.Label, Status: t.Status, Log: t.Log, Unknown: t.UnknownBuildFailure()})
+				}
+			}
+			continue
+		}
 		if !f.hasGraph() {
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1), true
 			continue
@@ -243,7 +270,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		remainingComplete := f.LegDefects != nil && len(*f.LegDefects) == 0
 		omitted := false
 		var comparison map[string][]baseFailure
-		if f.Version == FailedTargetsVersion && f.Infrastructure == "" && len(base) > 0 {
+		if f.Version == FailedTargetsVersion && (f.Infrastructure == "" || f.buildServiceMark()) && len(base) > 0 {
 			comparison = baseFailuresOf(job.Name, f.BazelOptions, base)
 		}
 		var rule reachRule
@@ -273,7 +300,9 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			}
 			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
 			if ct.Unknown != "" {
-				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, ct.Unknown), false
+				if !t.buildServiceFailure() {
+					c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, ct.Unknown), false
+				}
 				c.Targets = append(c.Targets, ct)
 				continue
 			}
@@ -309,7 +338,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		}
 		c.Complete = c.Complete && fileComplete
 	}
-	if len(c.Targets) == 0 && len(c.Omitted) == 0 && c.Unknown == "" {
+	if len(c.Targets) == 0 && len(c.Omitted) == 0 && c.Unknown == "" && len(c.NoResult) == 0 {
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them", UnknownNamesOnlyMembers: true}
 	}
 	c.BaseRuns = uniqueBaseRuns(c.BaseRuns)
@@ -320,6 +349,28 @@ const ownBuildFailureClass = "spawn.NON_ZERO_EXIT"
 
 func InfrastructureBuildFailureClass(class string) bool {
 	return class != "" && class != ownBuildFailureClass
+}
+
+// buildServiceClasses are the failure classes of a build action that only the build service
+// causes: a lost cache entry or input, a worker that did not answer, a sandbox's Docker command.
+// A timeout, a lack of memory and a class not listed here are ones an action's own work can cause.
+var buildServiceClasses = []string{
+	"spawn.REMOTE_CACHE_EVICTED", "spawn.EXEC_IO_EXCEPTION", "execution.ACTION_INPUT_LOST", "execution.ACTION_INPUT_READ_IO_EXCEPTION",
+	"actionRewinding.LOST_INPUT_TOO_MANY_TIMES", "worker.NO_RESPONSE", "worker.BORROW_FAILURE", "worker.PREPARE_FAILURE",
+	"worker.PREFETCH_FAILURE", "sandbox.DOCKER_COMMAND_FAILURE",
+}
+
+func (t FailedTarget) buildServiceFailure() bool {
+	return t.Status == "FAILED_TO_BUILD" && t.Infrastructure && slices.Contains(buildServiceClasses, t.Class)
+}
+
+// BuildFailureMark is the infrastructure mark the failed-target writer gives a file for this
+// target's failure, or "" for a failure that is its action's own.
+func (t FailedTarget) BuildFailureMark() string {
+	if why := t.UnknownBuildFailure(); why != "" {
+		return fmt.Sprintf("%s failed to build %s", t.Label, why)
+	}
+	return ""
 }
 
 func (t FailedTarget) knownFailure() bool {
@@ -370,7 +421,7 @@ func (c Cause) Verdict() (CauseVerdict, []int) {
 	if several || !c.Complete {
 		return CauseSplits, nil
 	}
-	if c.Cancelled {
+	if c.Cancelled || len(c.NoResult) > 0 {
 		return CauseRunsAgain, nil
 	}
 	return CauseLands, nil
