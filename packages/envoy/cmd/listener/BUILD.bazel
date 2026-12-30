@@ -1187,6 +1187,7 @@ go_test(
         "relay_capture_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
+        "relay_lineage_live_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
         "relay_log_volume_gate_test.go",
