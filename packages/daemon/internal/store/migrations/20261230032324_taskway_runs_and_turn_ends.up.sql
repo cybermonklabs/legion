@@ -1,4 +1,4 @@
--- 20261229080613_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
+-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
 --
 -- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
 -- because the launcher sends an end again until it has the daemon's answer.
@@ -10,7 +10,7 @@
 -- begin;
 -- drop table if exists taskway_turn_ends;
 -- drop table if exists taskway_runs;
--- delete from schema_version where version = 20261229080613;
+-- delete from schema_version where version = 20261230032324;
 -- commit;
 create table taskway_runs (
   claim_token text primary key references claims (token) on delete cascade,
