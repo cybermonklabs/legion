@@ -8,6 +8,7 @@ go_library(
         "codecs.go",
         "commit.go",
         "counts.go",
+        "daemons.go",
         "dial.go",
         "doc.go",
         "first.go",

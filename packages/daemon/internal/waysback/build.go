@@ -135,8 +135,10 @@ func goFile(g gitRepository, revision, name string) (*ast.File, error) {
 	return file, nil
 }
 
-// outboxKinds reads the outbox kinds the daemon of revision decodes: each constant of type
-// record.OutboxKind, and each Kind constant of stateevent.go.
+// outboxKinds reads the outbox kinds the daemon of revision decodes: each constant of record whose
+// type is OutboxKind or that converts to it, and each Kind constant of stateevent.go. A constant
+// named OutboxKind... or Kind... whose value the builder cannot read is an error, never a kind left
+// out.
 func outboxKinds(g gitRepository, revision string) ([]string, error) {
 	files, err := goFiles(g, revision, recordDir)
 	if err != nil {
@@ -145,31 +147,44 @@ func outboxKinds(g gitRepository, revision string) ([]string, error) {
 	kinds := map[string]bool{}
 	for _, file := range files {
 		for _, spec := range constSpecs(file) {
-			if !isOutboxKind(spec.Type) {
-				continue
-			}
-			for _, value := range spec.Values {
+			for i, name := range spec.Names {
+				value, typed := kindExpr(spec, i)
+				if !typed && !strings.HasPrefix(name.Name, "OutboxKind") {
+					continue
+				}
+				if value == nil {
+					return nil, fmt.Errorf("the constant %s of %s at %s is no OutboxKind whose value the builder can read", name.Name, recordDir, revision)
+				}
 				kind, err := kindValue(g, revision, file, value)
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("the constant %s: %w", name.Name, err)
 				}
 				kinds[kind] = true
 			}
 		}
 	}
-	if _, err := g.run("cat-file", "-e", revision+":"+stateEventFile); err == nil {
+	present, err := isFile(g, revision, stateEventFile)
+	if err != nil {
+		return nil, err
+	}
+	if present {
 		file, err := goFile(g, revision, stateEventFile)
 		if err != nil {
 			return nil, err
 		}
 		for _, spec := range constSpecs(file) {
 			for i, name := range spec.Names {
-				if !strings.HasPrefix(name.Name, "Kind") || i >= len(spec.Values) {
+				if !strings.HasPrefix(name.Name, "Kind") {
 					continue
 				}
-				if kind, ok := stringLiteral(spec.Values[i]); ok {
-					kinds[kind] = true
+				kind, ok := "", false
+				if i < len(spec.Values) {
+					kind, ok = stringLiteral(spec.Values[i])
 				}
+				if !ok {
+					return nil, fmt.Errorf("the constant %s of %s at %s has a value the builder cannot read", name.Name, stateEventFile, revision)
+				}
+				kinds[kind] = true
 			}
 		}
 	}
@@ -177,6 +192,39 @@ func outboxKinds(g gitRepository, revision string) ([]string, error) {
 		return nil, fmt.Errorf("%s holds no outbox kind in %s or %s", revision, recordDir, stateEventFile)
 	}
 	return slices.Sorted(maps.Keys(kinds)), nil
+}
+
+// kindExpr returns the expression of the value of the i-th name of spec where it is an outbox kind:
+// typed says whether its type is OutboxKind or its value converts to OutboxKind. value is nil where
+// the spec gives the name no value of its own.
+func kindExpr(spec *ast.ValueSpec, i int) (value ast.Expr, typed bool) {
+	if i < len(spec.Values) {
+		value = spec.Values[i]
+	}
+	if isOutboxKind(spec.Type) {
+		return value, true
+	}
+	if call, ok := value.(*ast.CallExpr); ok && spec.Type == nil && isOutboxKind(call.Fun) && len(call.Args) == 1 {
+		return call.Args[0], true
+	}
+	return nil, false
+}
+
+// isFile says whether revision holds path as a file: an absent path is false, and a path that is
+// some other entry, such as a submodule, is an error.
+func isFile(g gitRepository, revision, path string) (bool, error) {
+	listed, err := g.run("ls-tree", "-z", revision, "--", path)
+	if err != nil {
+		return false, err
+	}
+	entry := strings.TrimSuffix(listed, "\x00")
+	if entry == "" {
+		return false, nil
+	}
+	if fields := strings.Fields(entry); len(fields) < 2 || fields[1] != "blob" {
+		return false, fmt.Errorf("%s at %s is no file git can show (%q)", path, revision, entry)
+	}
+	return true, nil
 }
 
 func constSpecs(file *ast.File) []*ast.ValueSpec {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -74,7 +75,13 @@ func TestTheReleaseBootsAgainAndWritesAfterARefusedWaysBack(t *testing.T) {
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	d.stop()
 
-	conn, err := pgx.Connect(ctx, cfg.PostgresDSN)
+	// The DSN carries the pool's own parameters, such as pool_max_conns, which a lone connection
+	// would send to the server.
+	poolConfig, err := pgxpool.ParseConfig(cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, poolConfig.ConnConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

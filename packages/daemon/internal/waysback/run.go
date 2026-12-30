@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -90,16 +92,35 @@ type runner struct {
 	result     Result
 	newer      []migrations.Migration
 	procedures []procedure
+	kinds      []kindPlan
 	refusals   []string
+	// step names what the run sends now, for the notices the server sends back.
+	step atomic.Pointer[string]
+	// committing is set once the transaction's work is done, so an error after it is the commit's.
+	committing bool
+}
+
+// lockedWriter keeps the lines of the run and of the notices a connection hands over whole.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // Run takes the store at o.DSN back to the release o.Manifest describes, or with o.Plan says what
 // that would do, and returns the exit code of legiond ways-back with what it found.
 func Run(ctx context.Context, o Options) Result {
-	r := &runner{o: o, out: o.Out, result: Result{Deleted: map[string]int64{}}}
-	if r.out == nil {
-		r.out = io.Discard
+	out := o.Out
+	if out == nil {
+		out = io.Discard
 	}
+	r := &runner{o: o, out: &lockedWriter{w: out}, result: Result{Deleted: map[string]int64{}}}
+	r.at("the runner")
 	r.result.Code = r.run(ctx)
 	r.result.Refusals = r.refusals
 	return r.result
@@ -113,6 +134,21 @@ func (r *runner) fail(err error) int {
 	r.result.Err = err
 	_, _ = fmt.Fprintf(r.out, "error: %v\n", err)
 	return ExitError
+}
+
+func (r *runner) at(step string) { r.step.Store(&step) }
+
+// notice prints a notice the server sent, such as the list a way back raises of what an operator
+// does next, under the name of what the run sent.
+func (r *runner) notice(n *pgconn.Notice) {
+	line := fmt.Sprintf("%s from %s: %s", n.Severity, *r.step.Load(), n.Message)
+	if n.Detail != "" {
+		line += "; " + n.Detail
+	}
+	if n.Hint != "" {
+		line += "; " + n.Hint
+	}
+	_, _ = fmt.Fprintln(r.out, line)
 }
 
 func (r *runner) run(ctx context.Context) int {
@@ -133,7 +169,7 @@ func (r *runner) run(ctx context.Context) int {
 			r.refuse("--project %q is no project key: a key holds letters, digits and underscores alone", project)
 		}
 	}
-	pool, err := pg.Open(ctx, r.o.DSN)
+	pool, err := pg.Open(ctx, r.o.DSN, pg.WithNotices(r.notice))
 	if err != nil {
 		return r.fail(fmt.Errorf("connect to the database: %w", err))
 	}
@@ -163,12 +199,21 @@ func (r *runner) run(ctx context.Context) int {
 		if code, err = r.inTransaction(ctx, tx, true); err == nil && code != ExitDone {
 			return refused{}
 		}
+		r.committing = err == nil
 		return err
 	})
+	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, refused{}):
 		_, _ = fmt.Fprintln(r.out, "the transaction rolled back: the run changed nothing, and this release can start again")
 		return code
+	case errors.Is(err, pg.ErrCommitOutcomeUnknown):
+		_, _ = fmt.Fprintln(r.out, "the reply to the commit was lost, and the store cannot say whether the run committed: read what the store holds now with legiond ways-back --plan and the same target before anything else runs on it")
+		return r.fail(err)
+	case r.committing && errors.As(err, &pgErr):
+		r.refusedBy("the commit", err)
+		_, _ = fmt.Fprintln(r.out, "the transaction rolled back: the run changed nothing, and this release can start again")
+		return ExitRefused
 	case err != nil:
 		return r.fail(fmt.Errorf("the transaction rolled back, so the run changed nothing: %w", err))
 	}
@@ -250,62 +295,73 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 		shared = shared || s.WayBack != nil
 	}
 
-	discovered, err := projectsOf(ctx, tx)
+	projects, err := census(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
-	keys := slices.Clone(r.o.Projects)
+	keys := slices.Compact(slices.Sorted(slices.Values(r.o.Projects)))
 	if shared {
-		keys = discovered
-		if given := slices.Sorted(slices.Values(r.o.Projects)); len(given) > 0 && !slices.Equal(slices.Compact(given), discovered) {
+		if len(keys) > 0 && !slices.Equal(keys, projects) {
 			r.refuse("--project names %s, and the database holds the projects %s: a migration's way back changes the schema every project of the database shares, so every one of them rolls back; leave --project out",
-				strings.Join(given, ", "), strings.Join(discovered, ", "))
+				strings.Join(keys, ", "), strings.Join(projects, ", "))
+		}
+		keys = projects
+		if len(r.procedures) > 0 {
+			for _, key := range keys {
+				if !projectKey.MatchString(key) {
+					r.refuse("the database holds the project key %q, which the runner does not put into SQL: each procedure runs once for each project with the key in its text, and a key holds letters, digits and underscores alone", key)
+				}
+			}
 		}
 	}
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
-	safe := keys[:0:0]
-	for _, key := range keys {
-		if projectKey.MatchString(key) {
-			safe = append(safe, key)
-		} else if shared {
-			r.refuse("the database holds the project key %q, which the runner does not put into SQL", key)
-		}
-	}
-	keys = safe
 	r.result.Projects = keys
 	for _, p := range r.procedures {
 		r.result.Procedures = append(r.result.Procedures, ProcedureRun{File: p.file, Feature: p.feature, Projects: keys})
 	}
 
-	known := slices.Clone(r.o.Manifest.OutboxKinds)
-	for _, s := range steps {
-		if s.Migration.Version == dropOutboxKinds && s.WayBack != nil {
-			known = append(known, restoredKinds(s.WayBack, func(int) bool { return true })...)
-		}
-	}
+	// A way back changes the schema every project shares, so the rows of every project go; else
+	// the rows of the projects --project names alone.
 	scope := keys
 	if shared {
 		scope = nil
 	}
-	counts, err := outboxCounts(ctx, tx, known, scope, false)
+	counts, err := outboxCounts(ctx, tx, r.o.Manifest.OutboxKinds, scope)
 	if err != nil {
 		return 0, err
 	}
-	r.result.Deleted = counts
-	if !shared && len(r.o.Projects) == 0 && len(r.procedures)+len(counts) > 0 {
+	applying := map[string]bool{}
+	for _, p := range r.procedures {
+		applying[p.file] = true
+	}
+	kinds, refusals := planKinds(counts, steps, recorded, applying)
+	r.refusals = append(r.refusals, refusals...)
+	r.kinds = kinds
+	var deletable []string
+	for _, k := range kinds {
+		switch k.Action {
+		case deleteRows:
+			r.result.Deleted[k.Kind] = k.Rows
+			deletable = append(deletable, k.Kind)
+		case takeBackByProcedure:
+			deletable = append(deletable, k.Kind)
+		}
+	}
+	if !shared && len(r.o.Projects) == 0 && len(r.procedures)+len(deletable) > 0 {
 		var work []string
 		for _, p := range r.procedures {
 			work = append(work, p.file)
 		}
-		if len(counts) > 0 {
-			work = append(work, "the deletes of queued rows of kinds the target does not know")
+		if len(deletable) > 0 {
+			work = append(work, "the deletes of queued rows of kinds the target does not decode")
 		}
 		r.refuse("no migration's way back runs, so name each project that rolls back with --project KEY: %s take that project's rows alone, and another project of the database can stay on this release",
 			strings.Join(work, " and "))
 	}
 
-	if err := r.checkDaemons(ctx, tx, keys, write); err != nil {
+	// Every daemon of the database is held off, not only those of the projects that roll back: a
+	// daemon of another project shares the schema and the outbox.
+	held := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(projects), keys...))))
+	if err := r.checkDaemons(ctx, tx, held, write); err != nil {
 		return 0, err
 	}
 	r.printPlan(steps)
@@ -315,16 +371,77 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	if !write {
 		return ExitDone, nil
 	}
-	if len(steps)+len(r.procedures)+len(counts) == 0 {
+	if len(steps)+len(r.procedures)+len(deletable) == 0 {
 		_, _ = fmt.Fprintln(r.out, "nothing to do: the store holds no migration the target lacks, and no procedure or delete applies")
 		return ExitDone, nil
 	}
-	return r.write(ctx, tx, steps, keys, known, scope)
+	return r.write(ctx, tx, steps, keys, scope, deletable, held)
 }
 
-func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, keys, known, scope []string) (int, error) {
+// census reads every project key the database names: each value of a column named project of a
+// table in the search path, the project of each issue key that outbox and step_starts queue, and
+// the project each daemon's hold session names.
+func census(ctx context.Context, tx *pg.MigrationTx) ([]string, error) {
+	rows, err := tx.Query(ctx, `select n.nspname, c.relname, a.attname from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace
+		join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relkind in ('r', 'p') and not c.relispartition and n.nspname = any(current_schemas(false))
+		  and (a.attname = 'project' or a.attname = 'issue' and c.relname in ('outbox', 'step_starts'))
+		order by 1, 2, 3`)
+	if err != nil {
+		return nil, fmt.Errorf("read the tables that name a project: %w", err)
+	}
+	var parts []string
+	var schema, table, column string
+	if _, err := pgx.ForEachRow(rows, []any{&schema, &table, &column}, func() error {
+		name := pgx.Identifier{schema, table}.Sanitize()
+		if column == "project" {
+			parts = append(parts, "select distinct project::text from "+name)
+		} else {
+			parts = append(parts, "select distinct split_part(issue::text, '-', 1) from "+name)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the tables that name a project: %w", err)
+	}
+	parts = append(parts, `select split_part(substr(application_name, 8), ' boot ', 1) from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid() and application_name like 'legion % boot %'`)
+	rows, err = tx.Query(ctx, `select distinct project from (`+strings.Join(parts, " union ")+`) p (project)
+		where project is not null and project <> '' order by 1`)
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the database: %w", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the database: %w", err)
+	}
+	return projects, nil
+}
+
+// checkDaemons finds every daemon of the database: each session named as a daemon's hold, and each
+// session that holds a project's daemon lock or leader gate, or the claim index build's lock. A run
+// takes each of those locks for its transaction, which keeps a daemon from starting or writing
+// until it ends; a plan reads who holds them. Either refuses each daemon it finds.
+func (r *runner) checkDaemons(ctx context.Context, tx *pg.MigrationTx, projects []string, write bool) error {
+	read := tx.DaemonHolders
+	if write {
+		read = tx.HoldDaemonsOff
+	}
+	holders, err := read(ctx, projects)
+	if err != nil {
+		return err
+	}
+	for _, holder := range holders {
+		r.result.Daemons = append(r.result.Daemons, holder.String())
+		r.refuse("a daemon runs: %s; stop every daemon of the database and run again", holder)
+	}
+	return nil
+}
+
+func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, keys, scope, deletable, held []string) (int, error) {
 	for _, p := range r.procedures {
 		for _, key := range keys {
+			r.at(fmt.Sprintf("%s for %s", p.file, key))
 			statements, _ := checkProcedure(p.text, key)
 			for _, sql := range statements {
 				if _, err := tx.ExecStatement(ctx, sql); err != nil {
@@ -334,13 +451,17 @@ func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, ke
 			_, _ = fmt.Fprintf(r.out, "ran %s for %s\n", p.file, key)
 		}
 	}
-	deleted, err := outboxCounts(ctx, tx, known, scope, true)
+	r.at("the runner")
+	deleted, err := deleteOutbox(ctx, tx, deletable, scope)
 	if err != nil {
 		return 0, err
 	}
 	r.result.Deleted = deleted
 	for _, kind := range slices.Sorted(maps.Keys(deleted)) {
 		_, _ = fmt.Fprintf(r.out, "deleted %d queued rows of kind %s\n", deleted[kind], kind)
+	}
+	if err := fence(ctx, tx, scope); err != nil {
+		return 0, err
 	}
 	var versions []int64
 	for _, s := range steps {
@@ -349,6 +470,7 @@ func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, ke
 			continue
 		}
 		began := time.Now()
+		r.at(migrationName(s.Migration))
 		for _, sql := range s.WayBack {
 			if _, err := tx.ExecStatement(ctx, sql); err != nil {
 				return r.refusedBy(migrationName(s.Migration), err)
@@ -356,6 +478,7 @@ func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, ke
 		}
 		_, _ = fmt.Fprintf(r.out, "ran the way back of %s in %s\n", migrationName(s.Migration), time.Since(began).Round(time.Millisecond))
 	}
+	r.at("the runner")
 	rows, err := tx.Query(ctx, `select version::bigint from schema_version where version = any($1::bigint[]) order by 1`, versions)
 	if err != nil {
 		return 0, err
@@ -368,7 +491,45 @@ func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, ke
 		r.result.Kept = append(r.result.Kept, int(version))
 		_, _ = fmt.Fprintf(r.out, "stays recorded: %d\n", version)
 	}
-	return ExitDone, nil
+	return r.recheck(ctx, tx, held)
+}
+
+// recheck reads, just before the commit, what may have changed while the ways back ran: a daemon's
+// hold session, a project the census did not hold, and each lock the run took and must still hold.
+// A session that starts between this read and the commit is not seen; the locks the run holds keep
+// a daemon of each project it read from starting until the commit.
+func (r *runner) recheck(ctx context.Context, tx *pg.MigrationTx, held []string) (int, error) {
+	before := len(r.refusals)
+	holders, err := tx.DaemonHolders(ctx, held)
+	if err != nil {
+		return 0, err
+	}
+	for _, holder := range holders {
+		r.refuse("a daemon started while the ways back ran: %s; stop every daemon of the database and run again", holder)
+	}
+	projects, err := census(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	for _, project := range projects {
+		if !slices.Contains(held, project) {
+			r.refuse("project %s appeared while the ways back ran, and the run holds no lock of its daemon; stop every daemon of the database and run again", project)
+		}
+	}
+	missing, err := tx.DaemonLocksNotHeld(ctx, held)
+	if err != nil {
+		return 0, err
+	}
+	for _, lock := range missing {
+		r.refuse("the run does not hold %s, so a daemon could start before the commit", lock)
+	}
+	if len(r.refusals) == before {
+		return ExitDone, nil
+	}
+	for _, refusal := range r.refusals[before:] {
+		_, _ = fmt.Fprintf(r.out, "refused: %s\n", refusal)
+	}
+	return ExitRefused, nil
 }
 
 // refusedBy reads the error of a statement the run sent: PostgreSQL's refusal ends the run with
@@ -411,101 +572,82 @@ func readRecorded(ctx context.Context, tx *pg.MigrationTx) ([]recordedVersion, e
 	return recorded, nil
 }
 
-// projectsOf reads every project key the database holds rows of, and each a daemon's session names.
-func projectsOf(ctx context.Context, tx *pg.MigrationTx) ([]string, error) {
-	var parts []string
-	for _, source := range []struct{ table, key string }{
-		{"leader", "project"}, {"daemon_boot", "project"}, {"issues", "project"},
-		{"outbox", "split_part(issue, '-', 1)"}, {"step_starts", "split_part(issue, '-', 1)"},
-	} {
-		var exists bool
-		if err := tx.QueryRow(ctx, `select to_regclass($1) is not null`, source.table).Scan(&exists); err != nil {
-			return nil, fmt.Errorf("read whether %s exists: %w", source.table, err)
-		}
-		if exists {
-			parts = append(parts, "select "+source.key+" as project from "+source.table)
-		}
+// outboxScope is the condition of the outbox rows of the projects of scope, or of every project
+// where scope is nil, with scope as the argument numbered argument.
+func outboxScope(scope []string, argument int) string {
+	if scope == nil {
+		return ""
 	}
-	parts = append(parts, `select split_part(substr(application_name, 8), ' boot ', 1) from pg_stat_activity
-		where datname = current_database() and pid <> pg_backend_pid() and application_name like 'legion % boot %'`)
-	rows, err := tx.Query(ctx, `select distinct project from (`+strings.Join(parts, " union ")+`) p where project <> '' order by 1`)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects of the database: %w", err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return fmt.Sprintf(" and split_part(issue, '-', 1) = any($%d::text[])", argument)
 }
 
-// outboxCounts counts, or deletes, the queued rows of each kind outside known, of the projects of
-// scope where it names any.
-func outboxCounts(ctx context.Context, tx *pg.MigrationTx, known, scope []string, remove bool) (map[string]int64, error) {
-	counts := map[string]int64{}
+func outboxExists(ctx context.Context, tx *pg.MigrationTx) (bool, error) {
 	var exists bool
-	if err := tx.QueryRow(ctx, `select to_regclass('outbox') is not null`).Scan(&exists); err != nil || !exists {
-		return counts, err
-	}
-	where := `kind <> all($1::text[])`
-	args := []any{known}
-	if scope != nil {
-		where += ` and split_part(issue, '-', 1) = any($2::text[])`
-		args = append(args, scope)
-	}
-	query := `select kind, count(*) from outbox where ` + where + ` group by kind`
-	if remove {
-		query = `with gone as (delete from outbox where ` + where + ` returning kind) select kind, count(*) from gone group by kind`
-	}
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read the queued rows of kinds the target does not know: %w", err)
-	}
+	err := tx.QueryRow(ctx, `select to_regclass('outbox') is not null`).Scan(&exists)
+	return exists, err
+}
+
+func kindCounts(rows pgx.Rows) (map[string]int64, error) {
+	counts := map[string]int64{}
 	var kind string
 	var count int64
-	_, err = pgx.ForEachRow(rows, []any{&kind, &count}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&kind, &count}, func() error {
 		counts[kind] = count
 		return nil
 	})
 	return counts, err
 }
 
-const holderOf = `select a.pid, coalesce(a.application_name, '') from pg_locks l join pg_stat_activity a on a.pid = l.pid
-	where l.locktype = 'advisory' and l.granted and l.objsubid = 1
-	  and l.database = (select oid from pg_database where datname = current_database())
-	  and l.classid::bigint = ($1::bigint >> 32) & 4294967295 and l.objid::bigint = $1::bigint & 4294967295
-	  and l.pid <> pg_backend_pid() limit 1`
+// outboxCounts counts the queued rows of each kind outside decoded, of the projects of scope where
+// it names any.
+func outboxCounts(ctx context.Context, tx *pg.MigrationTx, decoded, scope []string) (map[string]int64, error) {
+	if exists, err := outboxExists(ctx, tx); err != nil || !exists {
+		return map[string]int64{}, err
+	}
+	args := []any{decoded}
+	if scope != nil {
+		args = append(args, scope)
+	}
+	rows, err := tx.Query(ctx, `select kind, count(*) from outbox where kind <> all($1::text[])`+outboxScope(scope, 2)+` group by kind`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the queued rows of kinds the target does not decode: %w", err)
+	}
+	return kindCounts(rows)
+}
 
-// checkDaemons finds the daemon of each project that holds its project's lock. A run takes each
-// lock for its transaction, which also keeps a daemon from starting until it ends, and refuses
-// where one is held; a plan reports the holder.
-func (r *runner) checkDaemons(ctx context.Context, tx *pg.MigrationTx, keys []string, write bool) error {
-	for _, project := range keys {
-		var key int64
-		if err := tx.QueryRow(ctx, `select hashtextextended('legion.daemon:' || $1::text, 0)`, project).Scan(&key); err != nil {
-			return err
-		}
-		if write {
-			var took bool
-			if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1::bigint)`, key).Scan(&took); err != nil {
-				return err
-			}
-			if took {
-				continue
-			}
-		}
-		var pid int32
-		var name string
-		switch err := tx.QueryRow(ctx, holderOf, key).Scan(&pid, &name); {
-		case errors.Is(err, pgx.ErrNoRows):
-			if write {
-				r.refuse("project %s's lock is held by a session the runner cannot see; stop every daemon of the database and run again", project)
-			}
-			continue
-		case err != nil:
-			return err
-		}
-		finding := fmt.Sprintf("project %s: the session %q (server pid %d) holds the project's lock", project, name, pid)
-		r.result.Daemons = append(r.result.Daemons, finding)
-		if write {
-			r.refuse("a daemon runs: %s; stop every daemon of the database and run again", finding)
-		}
+// deleteOutbox deletes the queued rows of kinds, of the projects of scope where it names any.
+func deleteOutbox(ctx context.Context, tx *pg.MigrationTx, kinds, scope []string) (map[string]int64, error) {
+	if len(kinds) == 0 {
+		return map[string]int64{}, nil
+	}
+	args := []any{kinds}
+	if scope != nil {
+		args = append(args, scope)
+	}
+	rows, err := tx.Query(ctx, `with gone as (delete from outbox where kind = any($1::text[])`+outboxScope(scope, 2)+` returning kind)
+		select kind, count(*) from gone group by kind`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("delete the queued rows of kinds the target does not decode: %w", err)
+	}
+	return kindCounts(rows)
+}
+
+// fence moves the leader epoch of each project of scope, or of every project where scope is nil,
+// on and clears its boot: a daemon that held a project before the run and writes after it sees
+// another epoch, and commits nothing.
+func fence(ctx context.Context, tx *pg.MigrationTx, scope []string) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, `select to_regclass('leader') is not null`).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	var err error
+	if scope == nil {
+		_, err = tx.Exec(ctx, `update leader set epoch = epoch + 1, boot = null`)
+	} else {
+		_, err = tx.Exec(ctx, `update leader set epoch = epoch + 1, boot = null where project = any($1::text[])`, scope)
+	}
+	if err != nil {
+		return fmt.Errorf("move the leader epochs on: %w", err)
 	}
 	return nil
 }
@@ -531,8 +673,15 @@ func (r *runner) printPlan(steps []step) {
 	for _, p := range r.result.Procedures {
 		_, _ = fmt.Fprintf(w, "procedure %s (feature %s, which the target lacks): %s\n", p.File, p.Feature, strings.Join(p.Projects, ", "))
 	}
-	for _, kind := range slices.Sorted(maps.Keys(r.result.Deleted)) {
-		_, _ = fmt.Fprintf(w, "outbox: %d queued rows of kind %s, which the target does not know, to delete\n", r.result.Deleted[kind], kind)
+	for _, k := range r.kinds {
+		action := k.Action.String()
+		switch k.Action {
+		case takeBackByProcedure:
+			action += " " + k.Procedure + ", and the rows it leaves deleted"
+		case deleteRows:
+			action = "to delete"
+		}
+		_, _ = fmt.Fprintf(w, "outbox: %d queued rows of kind %s, which the target does not decode: %s\n", k.Rows, k.Kind, action)
 	}
 	for _, daemon := range r.result.Daemons {
 		_, _ = fmt.Fprintf(w, "daemon: %s\n", daemon)

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -125,14 +126,52 @@ func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return t.tx.QueryRow(ctx, sql, storableArgs(args)...)
 }
 
+// MigrateUngated runs fn in one read-committed transaction under the schema lock, on the session's
+// own connection. Where the reply to its commit is lost, it reads once whether the transaction
+// committed: nil where it did, an error where it did not, and an error that wraps
+// ErrCommitOutcomeUnknown where the store cannot say.
 func (s *Session) MigrateUngated(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
 	s.reset = true
-	return pgx.BeginTxFunc(ctx, s.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
-			return fmt.Errorf("lock the schema: %w", err)
-		}
-		return fn(ctx, &MigrationTx{tx: tx})
-	})
+	tx, err := s.conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
+		return fmt.Errorf("lock the schema: %w", err)
+	}
+	if err := fn(ctx, &MigrationTx{tx: tx}); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var xid string
+	if err := tx.QueryRow(ctx, `select coalesce(pg_current_xact_id_if_assigned()::text, '')`).Scan(&xid); err != nil {
+		return fmt.Errorf("read the transaction's id before its commit: %w", err)
+	}
+	lost := tx.Commit(ctx)
+	switch {
+	case lost == nil:
+		return nil
+	case fault.TransactCommitReply(lost) != fault.CommitAmbiguous:
+		return lost
+	case xid == "":
+		// The transaction wrote nothing, so whether it committed changes nothing.
+		return nil
+	}
+	pool := begins{s.pool}
+	reading, cancel := context.WithTimeout(ForConcurrentWorker(context.WithoutCancel(ctx)), outcomeReadBound)
+	defer cancel()
+	switch result, statusErr := readOutcome(reading, pool, xid); result {
+	case outcomeCommitted:
+		logOf(pool).Warn("store: a commit's reply was lost; the store says the transaction committed", "transaction", xid, "error", lost)
+		return nil
+	case outcomeAborted:
+		return &notCommittedError{xid: xid, lost: lost}
+	default:
+		return &outcomeUnknownError{xid: xid, lost: lost, status: statusErr}
+	}
 }
 
 func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {

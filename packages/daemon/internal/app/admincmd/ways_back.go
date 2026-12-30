@@ -18,25 +18,35 @@ import (
 const waysBackLong = `Take the database legion.yaml names back to an earlier release, with this release's image, before
 that release's image starts (docs/kubernetes/the-ways-back-a-rollback-runs.md).
 
-In one transaction it runs the way back of each migration that the store recorded and the target
-does not hold, newest first by what the store recorded; each procedure of
-packages/daemon/internal/store whose feature commit the target lacks, once for each project, first;
-and between the two it deletes the queued outbox rows of kinds the target does not know. A
-refusal, of a way back or of anything the runner cannot run, rolls the whole transaction back, so
-this release can start again.
+In one transaction it runs, in this order: each procedure of packages/daemon/internal/store whose
+feature commit the target lacks, once for each project; the delete of the queued outbox rows of
+kinds the target does not decode, by each kind's rule in waysback.OutboxRules; and the way back of
+each migration that the store recorded and the target does not hold, newest first by what the store
+recorded. A refusal of a way back, of a procedure or of the commit rolls the whole transaction back,
+so this release can start again. Where the reply to the commit is lost, it says that the outcome is
+unknown and exits 1: run --plan with the same target to read the store. It prints each notice the
+server sends.
 
-It refuses before any write while a daemon holds the lock of a project of the database, and where
-a way back holds <PROJECT>, an optional block, more than one transaction or a statement that runs
-only outside one, where a migration that carries no way back asks for a restore, and where a file
-of packages/daemon/internal/store has no rule. Where no migration's way back runs, it takes the
-rows of the projects --project names alone.
+It refuses before any write: a daemon that runs on the database (a session named as a daemon's hold,
+or one that holds a project's daemon lock or leader gate, or the claim index build's lock); a way
+back that holds <PROJECT>, an optional block, more than one transaction or a statement that runs
+only outside one; a migration that carries no way back and that waysback.NoWayBack does not name
+Kept; a file of packages/daemon/internal/store with no rule; and a queued outbox row of a kind with
+no rule, or whose rule names a procedure that does not apply. A run holds the daemon lock and the
+leader gate of every project of the database, and the claim index build's lock, until its commit.
+
+Where a migration's way back runs, every project of the database rolls back, so leave --project
+out. Where none runs, it takes the rows of the projects --project names alone.
 
 Name the target by a checkout (--repository DIR --target REV, a commit or a tag) or by the manifest
 'legiond ways-back manifest' printed from one (--target-manifest FILE). --plan reads and prints what
-a run would do in a read-only transaction that takes no lock, so it is safe while daemons run.
+a run would do in a read-only transaction that takes no lock, so it is safe while daemons run; it
+refuses a daemon it finds, as a run does. A plan cannot predict a refusal that a way back raises from
+the rows it reads.
 
-Exit codes: 0 done, or nothing to do; 1 an error, such as a database it cannot reach or a manifest
-it cannot read; 2 a usage error; 3 a refusal, which changed nothing (with --plan: a run would refuse).`
+Exit codes: 0 done, or nothing to do; 1 an error, such as a database it cannot reach, a manifest it
+cannot read or a commit whose outcome is unknown; 2 a usage error; 3 a refusal, which changed nothing
+(with --plan: a run would refuse).`
 
 func newWaysBackCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{

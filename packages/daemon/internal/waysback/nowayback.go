@@ -4,12 +4,214 @@ package waysback
 type Keeping int
 
 const (
-	// Kept: the migration stays recorded, and the release before reads the store it leaves.
+	// Kept: the migration stays recorded, and the release before reads the store it leaves, as its
+	// header says.
 	Kept Keeping = iota + 1
 	// Restore: the release before cannot read the store it leaves, so a rollback past it restores
 	// the database from a backup taken before it applied.
 	Restore
 )
 
-// NoWayBack classifies each migration of this release that carries no way back.
-var NoWayBack = map[int]Keeping{}
+// NoWayBack classifies each migration of this release that carries no way back. The runner refuses
+// a migration with no entry, so a new one is classified here before a rollback can go past it.
+// A rollback past a Kept migration leaves it recorded; one past a Restore migration is refused,
+// and so is one past a Kept migration whose header asks for a restore.
+var NoWayBack = map[int]Keeping{
+	1:              Kept,    // init
+	2:              Kept,    // claims
+	3:              Kept,    // launch_uncertain
+	4:              Kept,    // record
+	5:              Kept,    // phase_last_handoff
+	6:              Kept,    // pull_request_state
+	7:              Kept,    // controller
+	8:              Kept,    // claim_workspace_lost
+	9:              Kept,    // delivery_phase
+	10:             Kept,    // claim_last_start_row
+	11:             Kept,    // delivery_generation
+	12:             Kept,    // claim_serving_generation
+	13:             Kept,    // pull_request_planned_red
+	14:             Kept,    // relaunching_claim_serving_generation
+	15:             Kept,    // review_round
+	16:             Kept,    // ready_packet
+	17:             Kept,    // deaths_and_interrupted_tasks
+	18:             Kept,    // delivery_marked_by
+	19:             Kept,    // review_order
+	20:             Kept,    // hold_reason_and_controller_notice
+	21:             Kept,    // merge_queue_publish_kind
+	22:             Kept,    // issue_handed_over
+	23:             Kept,    // claim_agent_secrets_enrollment
+	24:             Kept,    // pull_request_checked_head
+	25:             Kept,    // issue_dispatch_status
+	26:             Kept,    // phase_completed_at
+	27:             Kept,    // drop_pull_request_github_read_columns
+	28:             Kept,    // pull_request_required_checks
+	29:             Kept,    // pull_request_required_workflows
+	30:             Kept,    // issue_branch_kind
+	31:             Kept,    // pull_request_mergeability
+	32:             Kept,    // controller_claim
+	33:             Restore, // tree_lifecycle
+	34:             Kept,    // issue_suspend
+	35:             Kept,    // resident_roles
+	36:             Kept,    // pull_request_head_counted_before
+	37:             Kept,    // claim_capabilities
+	38:             Kept,    // claim_suspended_by
+	39:             Kept,    // disarm_and_by_hand_note
+	40:             Kept,    // handovers
+	41:             Kept,    // child_release_retries
+	42:             Kept,    // claim_plugin_contract
+	43:             Kept,    // ready_merge
+	44:             Kept,    // ready_merge_dedup
+	45:             Kept,    // ready_merge_backfill
+	46:             Kept,    // outbox_issue
+	47:             Kept,    // issue_repository
+	48:             Kept,    // issue_github_repository
+	49:             Kept,    // accepting_and_production_checks
+	50:             Kept,    // claim_failure
+	51:             Kept,    // issue_suspend_release
+	52:             Kept,    // dispatch_issues
+	53:             Kept,    // issue_taken_back
+	55:             Kept,    // design_gate_review_marks
+	56:             Kept,    // root_ask_mirror
+	57:             Kept,    // awaiting_person
+	59:             Kept,    // issue_ancestry
+	60:             Kept,    // pull_request_head_move_starts
+	61:             Kept,    // pull_request_head_run
+	62:             Kept,    // live_issue_reads
+	63:             Kept,    // consumer_positions
+	64:             Kept,    // pull_request_pass_settlement
+	65:             Kept,    // supervise_quiesce
+	66:             Kept,    // phase_ended_kind
+	67:             Kept,    // phase_assignment
+	20261029120000: Kept,    // phase_pass
+	20261029120100: Kept,    // claim_turn_times
+	20261029120200: Kept,    // pull_request_merge_state
+	20261029120300: Kept,    // pull_request_base
+	20261029120400: Kept,    // pull_request_base_moved
+	20261029120600: Kept,    // role_message
+	20261029120700: Kept,    // merging_closes_the_issue
+	20261029120800: Kept,    // drop_the_daemons_merge_rows
+	20261029120900: Kept,    // reparent_told
+	20261029121000: Kept,    // claim_death_and_start_causes
+	20261029121100: Kept,    // claim_turn_outcomes
+	20261029121200: Kept,    // claim_abandoned_session
+	20261029195520: Kept,    // claim_pod_update
+	20261101163106: Kept,    // parked_decisions
+	20261101163107: Kept,    // claim_delivered_rows
+	20261101214123: Kept,    // claim_session_activity
+	20261101222725: Kept,    // workspace_bundles
+	20261101222956: Kept,    // issue_idle_release
+	20261102002500: Kept,    // pod_release_records
+	20261102003600: Kept,    // status_rows_carry_their_kind
+	20261102022056: Kept,    // claim_left_pod_round
+	20261102095707: Kept,    // pull_request_repo_case_reads
+	20261102120000: Kept,    // pod_wakes
+	20261102153000: Kept,    // issue_release_rows
+	20261102154500: Kept,    // pod_hold_streaks
+	20261102170500: Kept,    // issue_release_identity
+	20261102174500: Kept,    // workspace_bundle_release
+	20261102183000: Kept,    // issue_release_wake
+	20261102224250: Kept,    // workspace_bundle_attempt
+	20261103214558: Kept,    // workspace_bundle_pod_binding
+	20261104004500: Kept,    // children_first_notices
+	20261104073148: Kept,    // issue_memory_group
+	20261104153554: Kept,    // issue_memory_carried
+	20261105004846: Kept,    // provider_error_retry
+	20261105013427: Kept,    // delivery_out_of_memory
+	20261105022045: Kept,    // claim_update_answer_marks
+	20261105081500: Kept,    // outbox_kinds_of_both_releases
+	20261105183200: Kept,    // one_open_resume_per_role
+	20261105201323: Kept,    // design_gate_step
+	20261105231916: Restore, // production_check_role_and_wake
+	20261106041346: Kept,    // gated_steps_publish
+	20261106143638: Kept,    // catch_up_gates
+	20261106150254: Kept,    // readmitted_approval_step
+	20261107041812: Kept,    // delivery_send_failures
+	20261107052815: Kept,    // claim_step_record
+	20261107095842: Kept,    // outbox_kinds_without_the_merge_lane
+	20261107212756: Kept,    // conflict_rounds
+	20261108000545: Kept,    // claim_release
+	20261108152000: Kept,    // outbox_kinds_with_the_claim_release
+	20261108165219: Kept,    // claim_death_charged
+	20261108190000: Kept,    // pull_request_head_arrived
+	20261109130413: Kept,    // review_footer_head
+	20261109191929: Kept,    // outbox_write_mark
+	20261110225246: Kept,    // backward_moves_and_cap_told
+	20261110233602: Kept,    // past_review_starts_unmarked
+	20261110235320: Kept,    // design_gates_publish
+	20261111010031: Kept,    // issue_moved_at
+	20261111021610: Kept,    // ask_declined
+	20261111045636: Kept,    // experiment_assignments
+	20261111091500: Kept,    // claim_pod_end
+	20261111181500: Kept,    // pod_resume_seen_release
+	20261111212544: Kept,    // claim_failure_cause
+	20261111214351: Kept,    // issue_released_for_wait
+	20261112012123: Kept,    // issue_repository_correction
+	20261112070503: Kept,    // pull_request_state_read_at
+	20261112180548: Kept,    // claim_leak_check_cause
+	20261113082214: Kept,    // outbox_kinds_with_the_update_ask
+	20261113082415: Kept,    // claim_ended_work
+	20261113090512: Kept,    // phase_entry_moved_back
+	20261113181500: Kept,    // architect_stalled_notices
+	20261113182000: Kept,    // architect_entry_upgrade
+	20261114020537: Kept,    // claim_entry_handshake
+	20261114064234: Kept,    // design_gate_basis
+	20261114232555: Kept,    // awaiting_children
+	20261115060739: Kept,    // claim_suspended_by_controller
+	20261115121838: Kept,    // drop_controller_wakes_for_nothing
+	20261116144907: Kept,    // claim_sessions
+	20261116165926: Kept,    // role_holders_publish
+	20261117000528: Kept,    // outbox_kinds_with_the_step_record
+	20261117004117: Kept,    // step_starts
+	20261117200337: Kept,    // update_ask_marks_at_delivery
+	20261119232419: Kept,    // pod_backstop_armed_at
+	20261120210000: Kept,    // issue_release_committed
+	20261123165139: Kept,    // experiment_assignment_plan
+	20261123212127: Kept,    // claim_start_failure_after_ready
+	20261124022547: Kept,    // plan_tasks_parent_ref
+	20261124060500: Kept,    // issue_priority
+	20261124073512: Kept,    // claim_cause_times
+	20261124130001: Kept,    // pull_request_reviews_requested
+	20261124143026: Kept,    // issue_release_teardown
+	20261124182040: Kept,    // issue_pod_disks
+	20261125021636: Kept,    // claim_session_run
+	20261125181828: Kept,    // p0_bound
+	20261125212800: Kept,    // claims_tree
+	20261126163320: Kept,    // state_events
+	20261130050204: Kept,    // claim_review_launch
+	20261201022640: Kept,    // controller_publication_revision
+	20261201074923: Kept,    // fleet_alert_lines
+	20261201154351: Kept,    // admission_rank
+	20261202073000: Kept,    // answer_tool_calls
+	20261202073001: Kept,    // agent_conversations
+	20261202073002: Kept,    // answer_questions
+	20261202073003: Kept,    // answer_questions_thread_reply
+	20261202073004: Kept,    // answer_tool_calls_tool
+	20261202073005: Kept,    // released_agent_messages
+	20261202073007: Kept,    // answer_questions_holds_decision
+	20261205105245: Kept,    // claims_reads
+	20261205224500: Kept,    // pod_releases_issue_suspending
+	20261209121943: Kept,    // production_close_notice
+	20261211045931: Kept,    // issues_lingering_roots
+	20261211093621: Kept,    // outbox_state_tx
+	20261212194018: Kept,    // claims_without_deduplication
+	20261221094715: Kept,    // project_release
+	20261222050643: Kept,    // leader
+	20261222161500: Kept,    // dismissed_reviews
+	20261222212959: Kept,    // terminal_capability_hash
+	20261223125516: Kept,    // pull_request_merge_read_fence
+	20261224023049: Kept,    // messages
+	20261224034600: Kept,    // worker_event_ids
+	20261224171038: Kept,    // review_heads_sha256
+	20261226063429: Kept,    // agent_conversations_codex
+	20261228153357: Kept,    // role_epochs
+	20261228153458: Kept,    // task_workflow_imports
+	20261228153502: Kept,    // task_launch_custody
+	20261228153505: Kept,    // outside_task_custody
+	20261228153507: Kept,    // task_take_basis
+	20261228153508: Kept,    // task_launch_execution
+	20261228153510: Kept,    // outside_task_request_history
+	20261228153511: Kept,    // outside_task_release_receipts
+	20261228153521: Kept,    // task_scope_end
+	20261228153533: Kept,    // task_take_outbox_position
+	20261229081038: Kept,    // admission_blockers
+}

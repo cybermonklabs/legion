@@ -4,36 +4,62 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // statement is one top-level statement of a block of SQL.
 type statement struct {
 	// start is the offset of its first character that is neither a space nor a comment; end is the
-	// offset just past its terminating semicolon, or the end of the text.
+	// offset just past its terminating semicolon, or past its last such character.
 	start, end int
 	// code is its text with each comment and quoted string blanked, in lower case, for keyword reads.
 	code string
-	// bodies are the texts of its dollar-quoted strings, such as the body of a DO block.
+	// bodies are the texts of its quoted and dollar-quoted strings, such as the body of a DO block.
 	bodies []string
 }
 
-func (s statement) words() []string { return strings.Fields(s.code) }
+func (s statement) words() []string { return words(s.code) }
+
+// words reads code as PostgreSQL's tokens: an identifier or keyword, a number, or one other byte.
+func words(code string) []string {
+	var w []string
+	for i := 0; i < len(code); {
+		c := code[i]
+		j := i + 1
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+			i = j
+			continue
+		case identifierStart(c):
+			for j < len(code) && identifierByte(code[j]) {
+				j++
+			}
+		case c >= '0' && c <= '9':
+			for j < len(code) && code[j] >= '0' && code[j] <= '9' {
+				j++
+			}
+		}
+		w = append(w, code[i:j])
+		i = j
+	}
+	return w
+}
 
 // split reads text into its top-level statements, past the quotes, dollar quotes and comments of
-// PostgreSQL's lexer.
+// PostgreSQL's lexer (src/backend/parser/scan.l).
 func split(text string) ([]statement, error) {
 	var statements []statement
 	var code strings.Builder
 	var bodies []string
-	start := -1
+	start, last := -1, -1
 	finish := func(end int) {
-		if start >= 0 && strings.TrimSpace(code.String()) != "" {
+		if start >= 0 {
 			statements = append(statements, statement{start: start, end: end, code: strings.ToLower(code.String()), bodies: bodies})
 		}
 		code.Reset()
 		bodies = nil
-		start = -1
+		start, last = -1, -1
 	}
 	begin := func(at int) {
 		if start < 0 {
@@ -44,7 +70,8 @@ func split(text string) ([]statement, error) {
 		c := text[i]
 		switch {
 		case c == '-' && strings.HasPrefix(text[i:], "--"):
-			end := strings.IndexByte(text[i:], '\n')
+			// A comment ends at a newline, which is a line feed or a carriage return.
+			end := strings.IndexAny(text[i:], "\n\r")
 			if end < 0 {
 				i = len(text)
 			} else {
@@ -88,64 +115,98 @@ func split(text string) ([]statement, error) {
 				}
 				j++
 			}
+			if c == '\'' {
+				bodies = append(bodies, strings.ReplaceAll(text[i+1:j], "''", "'"))
+			}
 			i = j + 1
+			last = i
 			code.WriteString(" '' ")
 		case c == '$' && (i == 0 || !identifierByte(text[i-1])):
+			begin(i)
 			tag, ok := dollarTag(text[i:])
 			if !ok {
-				begin(i)
 				code.WriteByte(c)
 				i++
+				last = i
 				continue
 			}
-			begin(i)
 			closing := strings.Index(text[i+len(tag):], tag)
 			if closing < 0 {
 				return nil, fmt.Errorf("the dollar quote %s that opens at offset %d does not end", tag, i)
 			}
 			bodies = append(bodies, text[i+len(tag):i+len(tag)+closing])
 			i += len(tag) + closing + len(tag)
+			last = i
 			code.WriteString(" $$ ")
 		case c == ';':
-			finish(i + 1)
+			if start >= 0 {
+				finish(i + 1)
+			}
 			i++
 		default:
-			if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != '\v' {
 				begin(i)
+				last = i + 1
 			}
 			code.WriteByte(c)
 			i++
 		}
 	}
-	finish(len(text))
+	if start >= 0 {
+		finish(last)
+	}
 	return statements, nil
 }
 
-func identifierByte(c byte) bool {
-	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+// identifierStart says whether c starts an identifier: a letter, an underscore or a byte of a
+// character that is not ASCII.
+func identifierStart(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
 }
 
-// dollarTag reads the $tag$ at the start of text, $$ included.
+// identifierByte says whether c continues an identifier, which may hold digits and dollars too.
+func identifierByte(c byte) bool {
+	return identifierStart(c) || c >= '0' && c <= '9' || c == '$'
+}
+
+// dollarTag reads the $tag$ at the start of text, $$ included: the tag starts like an identifier
+// and continues with digits, but no dollar.
 func dollarTag(text string) (string, bool) {
 	for j := 1; j < len(text); j++ {
 		c := text[j]
 		switch {
 		case c == '$':
 			return text[:j+1], true
-		case c >= '0' && c <= '9' && j == 1:
-			return "", false
-		case !identifierByte(c):
+		case identifierStart(c), j > 1 && c >= '0' && c <= '9':
+		default:
 			return "", false
 		}
 	}
 	return "", false
 }
 
+// isBegin says whether w is a bare BEGIN [TRANSACTION | WORK] or START TRANSACTION, which names no
+// mode.
 func isBegin(w []string) bool {
-	return len(w) > 0 && w[0] == "begin" || len(w) > 1 && w[0] == "start" && w[1] == "transaction"
+	switch {
+	case len(w) == 1:
+		return w[0] == "begin"
+	case len(w) == 2:
+		return w[0] == "begin" && (w[1] == "transaction" || w[1] == "work") || w[0] == "start" && w[1] == "transaction"
+	}
+	return false
 }
 
-func isCommit(w []string) bool { return len(w) > 0 && (w[0] == "commit" || w[0] == "end") }
+// isCommit says whether w is a bare COMMIT or END [TRANSACTION | WORK], which chains no transaction.
+func isCommit(w []string) bool {
+	switch {
+	case len(w) == 1:
+		return w[0] == "commit" || w[0] == "end"
+	case len(w) == 2:
+		return (w[0] == "commit" || w[0] == "end") && (w[1] == "transaction" || w[1] == "work")
+	}
+	return false
+}
 
 // transactionControl names the statement's transaction control, if it is one.
 func transactionControl(w []string) string {
@@ -155,7 +216,7 @@ func transactionControl(w []string) string {
 	switch w[0] {
 	case "begin", "commit", "end", "rollback", "abort", "savepoint", "release":
 		return strings.ToUpper(w[0])
-	case "start", "prepare":
+	case "start", "prepare", "set":
 		if len(w) > 1 && w[1] == "transaction" {
 			return strings.ToUpper(w[0] + " " + w[1])
 		}
@@ -163,24 +224,92 @@ func transactionControl(w []string) string {
 	return ""
 }
 
-var concurrently = regexp.MustCompile(`\bconcurrently\b`)
+// optionList skips a parenthesized option list at the start of w, and says whether it names
+// CONCURRENTLY.
+func optionList(w []string) (rest []string, concurrent bool) {
+	if len(w) == 0 || w[0] != "(" {
+		return w, false
+	}
+	for i, word := range w {
+		concurrent = concurrent || word == "concurrently"
+		if word == ")" {
+			return w[i+1:], concurrent
+		}
+	}
+	return nil, concurrent
+}
 
-// outsideATransaction names what of the statement PostgreSQL runs only outside a transaction block.
-func outsideATransaction(w []string, code string) string {
-	two := func(a, b string) bool { return len(w) > 1 && w[0] == a && w[1] == b }
+// outsideATransaction names what of the statement PostgreSQL runs only outside a transaction block,
+// or what of it a rollback of the runner's transaction does not undo.
+func outsideATransaction(w []string) string {
+	at := func(i int, word string) bool { return len(w) > i && w[i] == word }
 	switch {
-	case concurrently.MatchString(code):
-		return "CONCURRENTLY"
-	case len(w) > 0 && w[0] == "vacuum":
+	case len(w) == 0:
+		return ""
+	case w[0] == "vacuum":
 		return "VACUUM"
-	case two("create", "database"), two("drop", "database"):
-		return strings.ToUpper(w[0] + " DATABASE")
-	case two("create", "tablespace"), two("drop", "tablespace"):
-		return strings.ToUpper(w[0] + " TABLESPACE")
-	case two("alter", "system"):
+	case w[0] == "copy":
+		return "COPY, which the runner's protocol does not carry"
+	case (w[0] == "create" || w[0] == "drop") && at(1, "database"):
+		return strings.ToUpper(w[0]) + " DATABASE"
+	case (w[0] == "create" || w[0] == "drop") && at(1, "tablespace"):
+		return strings.ToUpper(w[0]) + " TABLESPACE"
+	case w[0] == "alter" && at(1, "database") && slices.Contains(w, "tablespace"):
+		return "ALTER DATABASE ... SET TABLESPACE"
+	case w[0] == "alter" && at(1, "system"):
 		return "ALTER SYSTEM"
+	case (w[0] == "create" || w[0] == "alter" || w[0] == "drop") && at(1, "subscription"):
+		return strings.ToUpper(w[0]) + " SUBSCRIPTION"
+	case w[0] == "create" && (at(1, "index") && at(2, "concurrently") || at(1, "unique") && at(2, "index") && at(3, "concurrently")):
+		return "CREATE INDEX CONCURRENTLY"
+	case w[0] == "drop" && at(1, "index") && at(2, "concurrently"):
+		return "DROP INDEX CONCURRENTLY"
+	case w[0] == "alter" && slices.Contains(w, "detach") && slices.Contains(w, "partition") && slices.Contains(w, "concurrently"):
+		return "DETACH PARTITION ... CONCURRENTLY"
+	case w[0] == "discard" && at(1, "all"):
+		return "DISCARD ALL"
+	case w[0] == "reindex":
+		rest, concurrent := optionList(w[1:])
+		switch {
+		case concurrent || len(rest) > 1 && rest[1] == "concurrently":
+			return "REINDEX CONCURRENTLY"
+		case len(rest) > 0 && (rest[0] == "schema" || rest[0] == "database" || rest[0] == "system"):
+			return "REINDEX " + strings.ToUpper(rest[0])
+		}
+	case w[0] == "cluster":
+		rest, _ := optionList(w[1:])
+		if len(rest) > 0 && rest[0] == "verbose" {
+			rest = rest[1:]
+		}
+		if len(rest) == 0 {
+			return "CLUSTER of every table"
+		}
+	}
+	for i := range len(w) - 1 {
+		if w[i] == "setval" && w[i+1] == "(" {
+			return "setval, whose change of a sequence a rollback does not undo"
+		}
 	}
 	return ""
+}
+
+// commitInside names a COMMIT or ROLLBACK that a DO block's body holds, which would end the runner's
+// transaction.
+func commitInside(s statement) (string, error) {
+	for _, body := range s.bodies {
+		inner, err := split(body)
+		if err != nil {
+			return "", err
+		}
+		for _, in := range inner {
+			for _, word := range in.words() {
+				if word == "commit" || word == "rollback" {
+					return strings.ToUpper(word), nil
+				}
+			}
+		}
+	}
+	return "", nil
 }
 
 // prepare returns the statements of text without a leading begin and a trailing commit, or a
@@ -188,7 +317,7 @@ func outsideATransaction(w []string, code string) string {
 // a comment line may stand in text: in a migration's way back an inner comment marks a part that
 // runs only in some rollbacks, while a procedure's comments only explain it.
 func prepare(text string, comments bool) (statements []string, refusal string) {
-	for line := range strings.SplitSeq(text, "\n") {
+	for line := range strings.FieldsFuncSeq(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case !comments && strings.HasPrefix(trimmed, "--"):
@@ -201,13 +330,10 @@ func prepare(text string, comments bool) (statements []string, refusal string) {
 	if err != nil {
 		return nil, fmt.Sprintf("it does not parse: %v", err)
 	}
-	from, to := 0, len(text)
 	if len(parsed) > 0 && isBegin(parsed[0].words()) {
-		from = parsed[0].end
 		parsed = parsed[1:]
 	}
 	if n := len(parsed); n > 0 && isCommit(parsed[n-1].words()) {
-		to = parsed[n-1].start
 		parsed = parsed[:n-1]
 	}
 	if len(parsed) == 0 {
@@ -216,26 +342,23 @@ func prepare(text string, comments bool) (statements []string, refusal string) {
 	for _, s := range parsed {
 		w := s.words()
 		if control := transactionControl(w); control != "" {
-			return nil, fmt.Sprintf("it holds %s beside its leading BEGIN and trailing COMMIT, so it is no single transaction the runner can run inside its own", control)
+			return nil, fmt.Sprintf("it holds %s beside a bare leading BEGIN and trailing COMMIT, so it is no single transaction the runner can run inside its own", control)
 		}
-		if outside := outsideATransaction(w, s.code); outside != "" {
-			return nil, fmt.Sprintf("it holds %s, which PostgreSQL runs only outside a transaction block", outside)
+		if outside := outsideATransaction(w); outside != "" {
+			return nil, fmt.Sprintf("it holds %s, which cannot run inside the runner's one transaction", outside)
 		}
 		if len(w) > 0 && w[0] == "do" {
-			for _, body := range s.bodies {
-				inner, err := split(body)
-				if err != nil {
-					return nil, fmt.Sprintf("its DO block does not parse: %v", err)
-				}
-				for _, in := range inner {
-					if iw := in.words(); len(iw) > 0 && (iw[0] == "commit" || iw[0] == "rollback") {
-						return nil, fmt.Sprintf("its DO block holds %s, which would end the runner's transaction", strings.ToUpper(iw[0]))
-					}
-				}
+			control, err := commitInside(s)
+			if err != nil {
+				return nil, fmt.Sprintf("its DO block does not parse: %v", err)
+			}
+			if control != "" {
+				return nil, fmt.Sprintf("its DO block holds %s, which would end the runner's transaction", control)
 			}
 		}
+		statements = append(statements, text[s.start:s.end])
 	}
-	return []string{strings.TrimSpace(text[from:to])}, ""
+	return statements, ""
 }
 
 // checkBlock returns the SQL of a way back to run inside the runner's transaction, its leading

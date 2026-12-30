@@ -37,19 +37,69 @@ var (
 	fullCommit   = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
-// ReadManifest reads one manifest and refuses a key it does not know and a value it cannot trust.
+// wireManifest is a manifest as JSON writes it: each key is a pointer, so a key that is missing or
+// null reads as nil and is refused, not as a zero value.
+type wireManifest struct {
+	Format      *int              `json:"format"`
+	Revision    *string           `json:"revision"`
+	Migrations  *[]int            `json:"migrations"`
+	OutboxKinds *[]string         `json:"outboxKinds"`
+	Procedures  *[]*wireProcedure `json:"procedures"`
+}
+
+type wireProcedure struct {
+	File    *string `json:"file"`
+	Feature *string `json:"feature"`
+	Applies *bool   `json:"applies"`
+}
+
+// ReadManifest reads one manifest and refuses a key it does not know, a key that is missing or
+// null, and a value it cannot trust.
 func ReadManifest(r io.Reader) (Manifest, error) {
 	decoder := json.NewDecoder(r)
 	decoder.DisallowUnknownFields()
-	var m Manifest
-	if err := decoder.Decode(&m); err != nil {
+	var wire wireManifest
+	if err := decoder.Decode(&wire); err != nil {
 		return Manifest{}, fmt.Errorf("read the target manifest: %w", err)
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return Manifest{}, errors.New("read the target manifest: it holds more than one JSON value")
 	}
-	if err := m.check(); err != nil {
+	m, err := wire.manifest()
+	if err == nil {
+		err = m.check()
+	}
+	if err != nil {
 		return Manifest{}, fmt.Errorf("the target manifest %w", err)
+	}
+	return m, nil
+}
+
+func (w wireManifest) manifest() (Manifest, error) {
+	for _, key := range []struct {
+		name    string
+		missing bool
+	}{
+		{"format", w.Format == nil}, {"revision", w.Revision == nil}, {"migrations", w.Migrations == nil},
+		{"outboxKinds", w.OutboxKinds == nil}, {"procedures", w.Procedures == nil},
+	} {
+		if key.missing {
+			return Manifest{}, fmt.Errorf("names no %s: the key is missing or null", key.name)
+		}
+	}
+	m := Manifest{Format: *w.Format, Revision: *w.Revision, Migrations: *w.Migrations, OutboxKinds: *w.OutboxKinds}
+	for i, p := range *w.Procedures {
+		switch {
+		case p == nil:
+			return Manifest{}, fmt.Errorf("holds a null procedure at index %d", i)
+		case p.File == nil:
+			return Manifest{}, fmt.Errorf("holds a procedure answer at index %d with no file", i)
+		case p.Feature == nil:
+			return Manifest{}, fmt.Errorf("holds the answer for %s with no feature", *p.File)
+		case p.Applies == nil:
+			return Manifest{}, fmt.Errorf("holds the answer for %s with no applies, so the runner cannot tell whether the procedure runs", *p.File)
+		}
+		m.Procedures = append(m.Procedures, ProcedureAnswer{File: *p.File, Feature: *p.Feature, Applies: *p.Applies})
 	}
 	return m, nil
 }

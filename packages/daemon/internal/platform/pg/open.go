@@ -12,9 +12,10 @@ import (
 )
 
 type options struct {
-	tracer pgx.QueryTracer
-	log    *slog.Logger
-	gate   Gate
+	tracer  pgx.QueryTracer
+	log     *slog.Logger
+	gate    Gate
+	notices func(*pgconn.Notice)
 }
 
 type Option func(*options)
@@ -27,9 +28,10 @@ func WithLog(log *slog.Logger) Option {
 	return func(o *options) { o.log = log }
 }
 
-// WithNotices hands each notice the server sends on a connection of the pool to fn.
+// WithNotices hands each notice the server sends on a connection of the pool to fn, which may run
+// on the goroutine of any connection.
 func WithNotices(fn func(*pgconn.Notice)) Option {
-	return func(*options) {}
+	return func(o *options) { o.notices = fn }
 }
 
 func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {
@@ -42,6 +44,10 @@ func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {
 		return nil, err
 	}
 	config.ConnConfig.Tracer = o.tracer
+	if o.notices != nil {
+		notices := o.notices
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices(notice) }
+	}
 	if _, named := config.ConnConfig.RuntimeParams[idleBoundParam]; !named {
 		config.ConnConfig.RuntimeParams[idleBoundParam] = strconv.FormatInt(idleBound.Milliseconds(), 10)
 	}

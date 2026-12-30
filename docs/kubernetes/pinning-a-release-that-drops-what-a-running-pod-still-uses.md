@@ -183,7 +183,7 @@ In this order:
 2. **Stop this release's daemon** (scale its Deployment to zero, or `legion stop`), so nothing launches into a Sandbox or writes a locator while both are rewritten.
 
 3. **Give every issue pod's locator back its role's container.**
-   Run the way back in the header of `0054_issue_pod_roles_container.up.sql`, in its place among the ways back of the rollback.
+   Take back `0054_issue_pod_roles_container` in its place among the ways back of the rollback, as [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says: `legiond ways-back` runs its way back with the others, or, on the manual route, run the way back in the header of `0054_issue_pod_roles_container.up.sql` in its place.
    It leaves the controller's locators and tmux locators alone.
 
    It prints `UPDATE <n>` twice and `DELETE 1`; a rerun prints `UPDATE 0` twice and `DELETE 0`.
@@ -259,7 +259,7 @@ its workers' plugins report the record, so the daemon and the plugins move toget
 Store migration 20261101144900_handoff_records adds two columns to `phases`, `handoff_record` and `handoff_version`:
 the record a role's completion of its current phase named, and its version.
 
-To roll this release back to contract 44, stop the daemon and run the way back in the header of `20261101144900_handoff_records.up.sql`, in its place among the ways back of the rollback.
+To roll this release back to contract 44, stop the daemon and take back `20261101144900_handoff_records` in its place among the ways back of the rollback: `legiond ways-back` runs its way back with the others, or, on the manual route, run the way back in the header of `20261101144900_handoff_records.up.sql` in its place.
 
 The earlier release names every column it reads and writes on `phases` (`Phases` and `PutPhase` in `internal/record/store.go`), so it would boot with the columns left in place, but it never clears them:
 a role it starts on a new phase or round keeps the record of its last one, and an upgrade back to this release would read that record as the new phase's completion (`record.PhaseRow.Completed`), ending a review round on an approval alone, or moving an implementing issue to testing on its next pull request event before the implementer has completed anything.
@@ -382,7 +382,7 @@ every row it finds takes the default, false, which the sweep derives again.
 The same mark keeps a root that the answer's own admission pass promoted past `admitted` in the sweep's reach until its architect's claim is given that entry, so a start of the resume that reaches no claim is written again.
 The release that adds the contract entry 20261125181104 replaces that mark with `phases.entry_awaiting`, the wait the resume answered, from which the sweep renders the entry's task again when it sends it, and drops `phases.entry_verbatim` (store migration 20261118073048_phase_entry_awaiting, under contract entry 20261125181104 below).
 
-To roll a release at contract 146 back to contract 87, run the ways back that [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) prints, in that order, with every daemon of the database stopped.
+To roll a release at contract 146 back to contract 87, run the ways back that [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) selects, in that order, with every daemon of the database stopped: `legiond ways-back` with contract 87's release as its target, or the printed ways back by hand on the manual route.
 Before them, take the non-SQL steps of every release the rollback crosses, including removing keys an earlier loader refuses and draining work that requires a running daemon.
 Contract 144, cybermonklabs/legion#4021, is the release just before this one, and its own section, rolling back below the release that guards an issue pod's memory, gives its way back: take `runtime.kubernetes.memory_guard` out of `legion.yaml` before the earlier image is pinned, since a release before it refuses the key by name, and run no SQL.
 It adds no store migration, and the note its guard sends is a `role_message` outbox row, a kind a release before it already decodes.
@@ -401,7 +401,7 @@ A rollback past the release whose owner's plan picks the steps, the release that
 The phase entry's way back is the last paragraph of the header of `20261111225552_phase_entry.up.sql`.
 It restores the assignment columns the earlier release reads, strips the entry keys that release refuses, drops the entry columns and deletes its own version row so the roll forward fills the entries again.
 The header of `20261114061900_phase_entry_verbatim.up.sql` carries the shared way back for that migration and `20261113181500_architect_stalled_notices`, `20261113182000_architect_entry_upgrade` and `20261114020537_claim_entry_handshake`; their headers explain what the rollback loses and what their re-armed migrations reconstruct at the roll forward.
-To roll contract 146 back to contract 144, run only the ways back printed for that target: it keeps the phase entry.
+To roll contract 146 back to contract 144, run only the ways back that target selects, through `legiond ways-back` with that target or by hand from what the command prints for it: it keeps the phase entry.
 
 **Each issue's experiment assignments in the state (daemon API contract 141).**
 A release at contract 141 carries, on every issue of `GET /legion/v1/state`, `assignments`:
@@ -574,10 +574,10 @@ Every image at contract 285 comes after cybermonklabs/legion#5482, the release a
 #5482 adds no store migration and no `legion.yaml` key, so a rollback to contract 284 or below takes no step for it.
 Every image at contract 284 comes after cybermonklabs/legion#5488, the release at contract 283 in which a P0 issue starts outside the admission cap, under a P0 bound set live, which this release carries too.
 #5488 adds the store migration `20261125181828_p0_bound` and the `legion.yaml` key `admission_p0_bound`.
-A rollback to contract 283 keeps that migration and that key; a rollback below it takes no step for the migration, which carries no way back, and takes the key out of `legion.yaml` before its earlier image is pinned, as the keys below say, and after it every P0 issue waits for a slot under the cap again.
+A rollback to contract 283 keeps that migration and that key; a rollback below it takes no step for the migration, which carries no way back and stays recorded (`waysback.NoWayBack` names it `Kept`, so `legiond ways-back` passes it), and takes the key out of `legion.yaml` before its earlier image is pinned, as the keys below say, and after it every P0 issue waits for a slot under the cap again.
 The rollback image carries cybermonklabs/legion#5487 too, the release in which the daemon replaces its controller's session when that session keeps failing or gets old, which merged after #5488 at contract 283.
 #5487 adds the store migration `20261125021636_claim_session_run` and the `legion.yaml` keys `controller_turn_bound_minutes` and `controller_session_max_age_hours`.
-A rollback to an image that carries #5487 keeps that migration and those keys; a rollback to an image before it, the #5488 image and every image below contract 283 among them, takes no step for the migration, which carries no way back either, and takes both keys out of `legion.yaml` before that image is pinned, as the keys below say.
+A rollback to an image that carries #5487 keeps that migration and those keys; a rollback to an image before it, the #5488 image and every image below contract 283 among them, takes no step for the migration, which carries no way back either and stays recorded (`waysback.NoWayBack` names it `Kept`), and takes both keys out of `legion.yaml` before that image is pinned, as the keys below say.
 Every image at contract 283 comes after cybermonklabs/legion#4065, the release at contract 282 whose controller acts on agents and whose daemon tells a held role of a merge hold, which this release carries too.
 #4065 adds the store migrations `20261115060739_claim_suspended_by_controller`, `20261115121838_drop_controller_wakes_for_nothing` and `20261126110259_merge_holds_changed` and the `legion.yaml` key `runtime.kubernetes.pod.controller_service_account`.
 A rollback to contract 282 keeps those migrations and that key; a rollback below it takes the steps of rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold, in the order below.
@@ -593,7 +593,7 @@ A rollback to contract 280 keeps those migrations; a rollback below it takes the
 A rollback to contract 279 keeps `claims.held_for` and the supervise outbox key `decided`.
 A rollback below contract 279 leaves that column in place, and the way back in the header of `20261125223008_claim_held_for.up.sql` takes the outbox key off.
 Every image at contract 279 comes after cybermonklabs/legion#5566, the release at contract 278 that gives message wakes priority.
-#5566 adds the store migration `20261125163328_message_wake_pacing` and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it runs the way back in that migration's header first, with every daemon of the database stopped.
+#5566 adds the store migration `20261125163328_message_wake_pacing` and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it takes that migration back first, with every daemon of the database stopped: `legiond ways-back` runs its way back in its place, or, on the manual route, run the way back in that migration's header first.
 Every image at contract 278 comes after cybermonklabs/legion#5463, the release at contract 277 whose check report names its check, and after cybermonklabs/legion#5571, the release whose issue pod reserves 2 CPU and 8Gi by default, which merged after #5463 at that contract, and this release carries both.
 #5571 adds no store migration and no `legion.yaml` key.
 #5463 adds no store migration and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it runs the kept-look reset of rolling back the release whose check report names its check first, with this release's daemon stopped.
@@ -623,7 +623,8 @@ First, while this release still runs, take the steps each crossed release asks f
 Where the rollback crosses the release that keeps no saved workspace, drain its outbox before the four reads below, and read that drain count inside their loop too.
 Then run the four reads of the first item below until none returns a row, which leaves this release's daemon stopped.
 Each restart in that loop can queue rows again, so no way back runs before the loop ends.
-Stop every other daemon of the database, then run the ways back [the command prints](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), in that order, including this release's own ways back.
+Stop every other daemon of the database, then run the ways back of the rollback, including this release's own ways back: `legiond ways-back` with the earlier release as its target, or, on the manual route, the ways back [the command prints](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), in that order.
+Both routes start only after that loop ends.
 Take the supplemental steps of each crossed release's rollback page too, such as deleting hook prompts whose move the earlier release refuses and clearing controller publication's binding.
 Make `legion.yaml` one the earlier image takes, as the keys below say, and re-pin that image last for every daemon of the database.
 A rollback past the controller memory guard also takes `controller_pod` out of `legion.yaml`; a microVM controller pod returns to gVisor at that image's first launch that replaces it ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).

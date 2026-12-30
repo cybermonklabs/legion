@@ -3,12 +3,15 @@ set -euo pipefail
 
 # release-check-daemon-rollback.sh <previous> <candidate> [<reserved tag>]
 # <previous> is the previous published Legion version, such as 1.2.3 (its tag legion-v1.2.3), or the
-# 40-character commit of an earlier daemon image, such as the image a rollback returns to.
+# 40-character commit of an earlier daemon image, such as the image a rollback returns to, in either
+# case.
 previous_release=${1:?previous published Legion version or commit}
 candidate=${2:?candidate commit}
 reserved=${3:-}
 [[ $# -le 3 && $candidate =~ ^[0-9a-f]{40}$ ]]
-if [[ ! $previous_release =~ ^[0-9a-f]{40}$ && ! $previous_release =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+if [[ $previous_release =~ ^[0-9a-fA-F]{40}$ ]]; then
+  previous_release=${previous_release,,}
+elif [[ ! $previous_release =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
   echo "The previous daemon release $previous_release is neither a version such as 1.2.3 nor a 40-character commit." >&2
   exit 1
 fi
