@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -420,6 +421,7 @@ func (b cutBulk) Keys() []string {
 
 func (b cutBulk) Write(t *testing.T, database *store.Store, template cutBulkTemplate) {
 	t.Helper()
+	started := time.Now()
 	key := `'` + b.project + `-' || n`
 	series := fmt.Sprintf(` from generate_series(%d, %d) n`, b.first, b.first+b.count-1)
 	newest := b.states[len(b.states)-1]
@@ -449,9 +451,11 @@ func (b cutBulk) Write(t *testing.T, database *store.Store, template cutBulkTemp
 	statements = append(statements, apitest.CutBulkStatement{Text: `insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `
 		cross join lateral unnest(` + newest.blocked + `) target`, Arguments: nil},
-		apitest.CutBulkStatement{Text: `select issue_resolved_recompute(array(select ` + key + series + `), false),
-			priority_members_recompute(array(select ` + key + series + ` where ` + newest.parent + ` is not null), null, true)`, Arguments: nil})
+		apitest.CutBulkStatement{Text: `select issue_resolved_recompute(array(select ` + key + series + `), false)`},
+		apitest.CutBulkStatement{Text: `select priority_members_recompute(array(select ` + key + series + ` where ` + newest.parent + ` is not null), null, true)
+			where exists (select from priority_tuples where from_kind = 'issue' and kind = 'advances' and to_kind = 'priority' and asserted)`})
 	apitest.RunCutBulk(t, database, fmt.Sprintf("write %d issues of %s from %d", b.count, b.project, b.first), statements)
+	t.Logf("wrote %d issues of %s with %d events each in %s", b.count, b.project, len(b.states), time.Since(started))
 }
 
 // requireLastEventsCurrent fails unless issue_last_event holds, for each issue with an event, the
@@ -686,6 +690,7 @@ func (r *boundedRig) measure(step boundedStep) {
 	t := r.t
 	t.Helper()
 	ctx := t.Context()
+	started := time.Now()
 	tx, err := r.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read measurements: %v", err)
@@ -740,6 +745,7 @@ func (r *boundedRig) measure(step boundedStep) {
 	if step == beforeTheNoise {
 		r.indexes = r.indexSizes(append(used, boundedIndexes...))
 	}
+	t.Logf("measured %s in %s", boundedStepNames[step], time.Since(started))
 }
 
 func (r *boundedRig) indexSizes(names []string) map[string]boundedIndex {

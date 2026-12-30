@@ -300,28 +300,34 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 		}}.Write(t, database, template)
 	}
 
+	seedStarted := time.Now()
 	seed("AOLN", 1, boundedSeedIssues)
 	vacuumCutTables(t, database)
+	t.Logf("seeded and vacuumed the first listing fixture in %s", time.Since(seedStarted))
 	issues := apitest.CountRows(t, database, `select count(*) from issues`)
 	headBefore, _ := apitest.SharedBlocks(t, database, head, headArgs...)
 	oracleBefore, _ := apitest.SharedBlocks(t, database, oracle, args...)
 	t.Logf("before the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issues, headBefore, oracleBefore)
 
 	each := 5*int(issues) + 1
+	seedStarted = time.Now()
 	seed("AOLN", int(boundedSeedIssues)+1, each)
 	seed("AOLM", 1, each)
 	vacuumCutTables(t, database)
+	t.Logf("seeded and vacuumed the larger listing fixture in %s", time.Since(seedStarted))
 	issuesAfter := apitest.CountRows(t, database, `select count(*) from issues`)
 	if issuesAfter-issues < 10*issues {
 		t.Fatalf("the noise added %d issues, fewer than ten times the %d before it", issuesAfter-issues, issues)
 	}
 	requireLastEventsCurrent(t, database)
+	readStarted := time.Now()
 	headAfter, _ := apitest.SharedBlocks(t, database, head, headArgs...)
 	oracleAfter, _ := apitest.SharedBlocks(t, database, oracle, args...)
 	t.Logf("after the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issuesAfter, headAfter, oracleAfter)
 
 	requireSameAnswers(t, "the listing of "+project+" at the cut after the noise",
 		atCutListingRows(t, database, head, headArgs), atCutListingRows(t, database, oracle, args))
+	t.Logf("measured and compared the post-noise listings in %s", time.Since(readStarted))
 
 	// The allowance is under a third of what a sequential scan of the issues heap gains over the
 	// noise: at a seed of 1,500 issues the heap grows from 307 blocks to 828.
