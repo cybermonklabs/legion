@@ -36,6 +36,7 @@ const (
 	pacedLaunchHead     = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
 	pacedLaunchNextHead = "3c1f0a7b5d2e49886f0c1b7e24d95a6083bfe711"
 	pacedLaunchInput    = "0b7c1c52-5f0c-4a53-9d2f-6d9d3a1f7f10"
+	pacedLaunchPlan     = "c1d7e3f4-60a5-4f0e-8f6c-2b4a7d9e5c31"
 	pacedLaunchRevision = 6
 	pacedLaunchLine     = "task launch: Dispatch has not confirmed it"
 )
@@ -49,16 +50,21 @@ var (
 type pacedLaunchDispatch struct {
 	dispatch.Client
 	dispatch.TaskIssueClient
+	dispatch.TaskPlanClient
 	mu       sync.Mutex
 	snapshot *dispatch.WorkflowSnapshot
+	team     func() (dispatch.WorkflowSnapshot, error)
 	unread   error
 	refuse   func(sent report.Binding) error
 	sent     []report.Binding
 }
 
-func (d *pacedLaunchDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (d *pacedLaunchDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.team != nil && issue == custodyTestIssue {
+		return d.team()
+	}
 	if d.snapshot == nil {
 		return dispatch.WorkflowSnapshot{}, unknownLaunch
 	}
@@ -125,6 +131,7 @@ type pacedLaunchRig struct {
 	w        *workflowRuntime
 	dispatch *pacedLaunchDispatch
 	logs     *syncBuffer
+	issue    string
 	task     string
 	applied  chan struct{}
 	fire     chan time.Time
@@ -135,18 +142,15 @@ type pacedLaunchRig struct {
 
 func newPacedLaunchRig(t *testing.T, task dispatch.WorkflowTask, change func(*dispatch.WorkflowSnapshot)) *pacedLaunchRig {
 	t.Helper()
-	ctx := t.Context()
-	p := &pacedLaunchRig{issueRig: newIssueRig(t), t: t, st: taskCustodyTestStore(t), logs: &syncBuffer{}, task: task.ID,
-		applied: make(chan struct{}, 1), fire: make(chan time.Time), now: time.Unix(1_800_000_000, 0)}
-	p.sup.store, p.sup.deps.Store, p.sup.deps.Specs = p.st, p.st, custodyPlacementSpecs{}
-	take, err := p.st.ReserveTaskTake(ctx, custodyTestIssue, task.ID, 5)
+	ctx, st := t.Context(), taskCustodyTestStore(t)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task.ID, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.st.Pool().Exec(ctx, "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, pacedLaunchRevision); err != nil {
+	if _, err := st.Pool().Exec(ctx, "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, pacedLaunchRevision); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := &dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: pacedLaunchRevision,
@@ -156,17 +160,31 @@ func newPacedLaunchRig(t *testing.T, task dispatch.WorkflowTask, change func(*di
 	if change != nil {
 		change(snapshot)
 	}
+	return runPacedLaunchRig(t, st, snapshot, task.ID, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
+		return p.w.launchSelectedTask(ctx, read, read.Tasks[0])
+	})
+}
+
+func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.WorkflowSnapshot, task string,
+	apply func(context.Context, *pacedLaunchRig, dispatch.WorkflowSnapshot) error,
+) *pacedLaunchRig {
+	t.Helper()
+	ctx := t.Context()
+	p := &pacedLaunchRig{issueRig: newIssueRig(t), t: t, st: st, logs: &syncBuffer{}, issue: snapshot.Issue, task: task,
+		applied: make(chan struct{}, 1), fire: make(chan time.Time), now: time.Unix(1_800_000_000, 0)}
+	p.sup.store, p.sup.deps.Store, p.sup.deps.Specs = p.st, p.st, custodyPlacementSpecs{}
 	p.dispatch = &pacedLaunchDispatch{snapshot: snapshot, refuse: func(report.Binding) error { return nil }}
 	p.w = &workflowRuntime{pool: p.st.Pool(), bootStore: p.st, records: record.NewStore(), dispatch: p.dispatch, dispatchProject: "LEGION",
 		projectID: p.project, outbox: &outbox{supervisor: p.sup}, log: slog.New(slog.NewJSONHandler(p.logs, nil)), issueReconcileWake: make(chan struct{}, 1)}
-	p.w.taskIssues, err = newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, read dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
-		err := p.w.launchSelectedTask(ctx, read, read.Tasks[0])
+	queue, err := newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, read dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		err := apply(ctx, p, read)
 		p.applied <- struct{}{}
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.w.taskIssues = queue
 	p.w.recheckAfter = func(wait time.Duration) <-chan time.Time {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -190,7 +208,7 @@ func newPacedLaunchRig(t *testing.T, task dispatch.WorkflowTask, change func(*di
 func (p *pacedLaunchRig) deliver() error {
 	p.t.Helper()
 	settled := make(chan error, 2)
-	hint := intake.IssueHint{Issue: custodyTestIssue, Revision: pacedLaunchRevision, Event: 1, Kind: report.TaskGitHubReadinessChangedEvent}
+	hint := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: report.TaskGitHubReadinessChangedEvent}
 	if !p.w.taskIssues.offer(p.ctx, hint, func(err error) { settled <- err }) {
 		p.t.Fatal("the queue did not take the event")
 	}
@@ -242,7 +260,7 @@ func (p *pacedLaunchRig) refuseBeforeTheProcess(refusal error) {
 
 func (p *pacedLaunchRig) launch() store.SavedTaskLaunch {
 	p.t.Helper()
-	launch, found, err := p.st.LatestTaskLaunch(p.t.Context(), custodyTestIssue, p.task, custodyTestAttempt)
+	launch, found, err := p.st.LatestTaskLaunch(p.t.Context(), p.issue, p.task, custodyTestAttempt)
 	if err != nil || !found {
 		p.t.Fatalf("read the launch: found %t, %v", found, err)
 	}
@@ -269,7 +287,7 @@ func (p *pacedLaunchRig) warned(warnings int, reason string) {
 		p.t.Fatalf("the log holds %d warnings of the refused launch, want %d", len(lines), warnings)
 	}
 	last := lines[len(lines)-1]
-	if got, _ := last["error"].(string); last["level"] != "WARN" || last["issue"] != custodyTestIssue || last["task"] != p.task ||
+	if got, _ := last["error"].(string); last["level"] != "WARN" || last["issue"] != p.issue || last["task"] != p.task ||
 		last["attempt"] != custodyTestAttempt || last["launch"] != float64(1) || !strings.Contains(got, reason) {
 		p.t.Fatalf("the warning of the refused launch = %v, want its issue, task, attempt, launch and %q", last, reason)
 	}
@@ -292,7 +310,24 @@ func newProducingLaunchRig(t *testing.T) *pacedLaunchRig {
 	return newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
 		s.Attempts[0].PreparedPlacement = &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
 			Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull, Revision: pacedLaunchHead}
+		grantOwnTeamPlan(s)
 	})
+}
+
+func grantOwnTeamPlan(s *dispatch.WorkflowSnapshot) {
+	s.Attempts[0].TeamIssue, s.Attempts[0].TeamProject = custodyTestIssue, "LEGION"
+	grantTeamPlan(s, s.Attempts[0].TeamRun)
+}
+
+func grantTeamPlan(s *dispatch.WorkflowSnapshot, run string) {
+	s.PlanTask = &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Role: "architect", TeamRun: run, Attempt: pacedLaunchPlan}
+	s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{ID: pacedLaunchPlan, TaskKey: "@plan", TeamProject: "LEGION", TeamRun: run, Current: true})
+}
+
+func closeTeamPlan(s *dispatch.WorkflowSnapshot) {
+	at, closed := time.Unix(1_800_000_000, 0), *s.PlanTask
+	closed.ClosedAt, s.PlanTask = &at, &closed
+	s.Attempts[slices.IndexFunc(s.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == pacedLaunchPlan })].Current = false
 }
 
 func openPullAt(head string) []dispatch.WorkflowPull {
@@ -396,16 +431,21 @@ func TestALaunchThatLostItsCustodyIsNotAskedAgain(t *testing.T) {
 			s.Attempts[0].Current, s.Tasks[0].Attempt = false, successor
 			s.Attempts = append(s.Attempts, replaced)
 		},
-		"another team run holds the task":           func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].TeamRun = successor },
-		"the attempt belongs to another team run":   func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].TeamRun = successor },
-		"the task became ready again":               func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].ReadinessRevision++ },
-		"the task is no longer ready":               func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].LaunchReady = false },
-		"the attempt is no longer current":          func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Current = false },
-		"the attempt has its report":                func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Report = &report.Receipt{ID: "report"} },
-		"the task is closed":                        func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].ClosedAt = &at },
-		"the task is cancelled":                     func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Cancelled = true },
-		"the task left the plan":                    func(s *dispatch.WorkflowSnapshot) { s.Tasks = nil },
-		"the issue is closed":                       func(s *dispatch.WorkflowSnapshot) { s.Open = false },
+		"another team run holds the task":         func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].TeamRun = successor },
+		"the attempt belongs to another team run": func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].TeamRun = successor },
+		"the task became ready again":             func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].ReadinessRevision++ },
+		"the task is no longer ready":             func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].LaunchReady = false },
+		"the attempt is no longer current":        func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Current = false },
+		"the attempt has its report":              func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Report = &report.Receipt{ID: "report"} },
+		"the task is closed":                      func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].ClosedAt = &at },
+		"the task is cancelled":                   func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Cancelled = true },
+		"the task left the plan":                  func(s *dispatch.WorkflowSnapshot) { s.Tasks = nil },
+		"the issue is closed":                     func(s *dispatch.WorkflowSnapshot) { s.Open = false },
+		"its team closed its plan":                closeTeamPlan,
+		"another team run holds the plan": func(s *dispatch.WorkflowSnapshot) {
+			held := *s.PlanTask
+			held.TeamRun, s.PlanTask = successor, &held
+		},
 		"the launch is retired":                     launchOf(dispatch.WorkflowLaunch{Number: 1, Retired: true}),
 		"the launch ended":                          launchOf(dispatch.WorkflowLaunch{Number: 1, EndedAt: &at}),
 		"a later launch follows it":                 launchOf(dispatch.WorkflowLaunch{Number: 2}),
@@ -414,25 +454,32 @@ func TestALaunchThatLostItsCustodyIsNotAskedAgain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newProducingLaunchRig(t)
-			p.dispatch.change(func() {
-				p.dispatch.refuse = func(report.Binding) error {
-					if lose == nil {
-						p.dispatch.snapshot = nil
-					} else {
-						lose(p.dispatch.snapshot)
-					}
-					return staleLaunch
+			p.lostWhenRefused(func() {
+				if lose == nil {
+					p.dispatch.snapshot = nil
+				} else {
+					lose(p.dispatch.snapshot)
 				}
 			})
-			p.deliverSettled()
-			if asked, spawns := p.dispatch.asked(), len(p.rt.CallsOf("Spawn")); asked != 1 || spawns != 0 || p.w.taskIssues.owesRetry() {
-				t.Fatalf("the lost launch got %d confirmations and %d processes, and owes a paced read: %t; want one confirmation alone",
-					asked, spawns, p.w.taskIssues.owesRetry())
-			}
-			if lines := loggedLines(t, p.logs.String(), pacedLaunchLine); len(lines) != 0 {
-				t.Fatalf("the lost launch is logged as waiting: %v", lines)
-			}
 		})
+	}
+}
+
+func (p *pacedLaunchRig) lostWhenRefused(lose func()) {
+	p.t.Helper()
+	p.dispatch.change(func() {
+		p.dispatch.refuse = func(report.Binding) error {
+			lose()
+			return staleLaunch
+		}
+	})
+	p.deliverSettled()
+	if asked, spawns := p.dispatch.asked(), len(p.rt.CallsOf("Spawn")); asked != 1 || spawns != 0 || p.w.taskIssues.owesRetry() {
+		p.t.Fatalf("the lost launch got %d confirmations and %d processes, and owes a paced read: %t; want one confirmation alone",
+			asked, spawns, p.w.taskIssues.owesRetry())
+	}
+	if lines := loggedLines(p.t, p.logs.String(), pacedLaunchLine); len(lines) != 0 {
+		p.t.Fatalf("the lost launch is logged as waiting: %v", lines)
 	}
 }
 
@@ -631,10 +678,9 @@ func (p *importedStart) told(worker supervise.Claim) {
 	}
 }
 
-func (p *importedStart) restart() {
+func (p *pacedLaunchRig) restartFrom(stored supervise.Claim) {
 	p.t.Helper()
 	p.sup.stop()
-	stored := p.stored()
 	restarted := newSupervisor(p.ctx, p.st, "legion", "LEGION", p.t.TempDir(), quietLogger())
 	restarted.deps = p.sup.deps
 	p.t.Cleanup(restarted.stop)
@@ -642,6 +688,12 @@ func (p *importedStart) restart() {
 		p.t.Fatal(err)
 	}
 	p.sup, p.w.outbox = restarted, &outbox{supervisor: restarted}
+}
+
+func (p *importedStart) restart() {
+	p.t.Helper()
+	stored := p.stored()
+	p.restartFrom(stored)
 	p.serve()
 	p.conns.Register(p.worker, p.conn)
 	if err := p.machine().Handle(p.ctx, supervise.StreamHello{Claim: p.worker, Generation: stored.Generation}); err != nil {

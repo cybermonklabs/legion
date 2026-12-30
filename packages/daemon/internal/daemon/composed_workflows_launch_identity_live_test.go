@@ -172,14 +172,15 @@ func (f *composedOutside) homeLaunch(issue string, slot composedOutsideSlot) (st
 
 func (f *composedOutside) launchRestsUntilThePacedRead(mark int, issue string) (bool, []proxyRecord) {
 	f.t.Helper()
-	const rest = 8 * time.Second
+	paced := productionRepositoryReads().retry.Initial
+	rest, window := paced/4, paced-2*time.Second
 	js := workflowJetStream(f.t, f.board.natsURL)
 	stream, err := js.Stream(f.t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	positions := map[string]*jetstream.ConsumerInfo{}
-	settled := testwait.Holds(28*time.Second, testwait.Poll, func() bool {
+	settled := testwait.Holds(window, testwait.Poll, func() bool {
 		sent := f.launchConfirmations(mark, issue)
 		if time.Since(sent[len(sent)-1].At) < rest {
 			return false

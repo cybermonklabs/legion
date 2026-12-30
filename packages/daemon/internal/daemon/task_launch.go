@@ -130,15 +130,17 @@ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, 
 	return confirmed, err
 }
 
-func taskLaunchOwed(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) bool {
+func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (dispatch.WorkflowAttempt, bool) {
 	slots := taskSlots(snapshot)
 	at := slices.IndexFunc(slots, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == sent.Key })
 	attempt, found := taskAttemptOf(snapshot, launch.Attempt)
-	if !snapshot.Open || at < 0 || !found {
-		return false
+	if at < 0 || !found {
+		return attempt, false
 	}
 	slot := slots[at]
-	return slot.Attempt == launch.Attempt && slot.TeamRun == launch.TeamRun && slot.ReadinessRevision == sent.ReadinessRevision &&
+	ownRetro := slot.Role == string(claim.RoleRetro) && (attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
+	return attempt, (snapshot.Open || ownRetro) &&
+		slot.Attempt == launch.Attempt && slot.TeamRun == launch.TeamRun && slot.ReadinessRevision == sent.ReadinessRevision &&
 		slot.LaunchReady == sent.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled &&
 		attempt.Current && attempt.TeamRun == launch.TeamRun && attempt.Report == nil &&
 		!slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool {
@@ -146,20 +148,31 @@ func taskLaunchOwed(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTa
 		})
 }
 
-func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, refusal error) error {
+func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (bool, error) {
 	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+	if err != nil {
+		return false, err
+	}
+	attempt, stands := taskLaunchStands(snapshot, sent, launch)
 	switch {
-	case dispatch.Missing(err):
-		return nil
-	case err != nil:
-		refusal = errors.Join(refusal, err)
-	case !taskLaunchOwed(snapshot, sent, launch):
+	case !stands || attempt.TeamIssue == "":
+		return stands, nil
+	case attempt.TeamIssue == snapshot.Issue:
+		return ownPlanStands(snapshot, w.dispatchProject, launch.TeamRun), nil
+	}
+	team, err := client.WorkflowSnapshot(ctx, attempt.TeamIssue)
+	return err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), err
+}
+
+func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, refusal error) error {
+	owed, err := w.taskLaunchOwed(ctx, client, sent, launch)
+	if dispatch.Missing(err) || err == nil && !owed {
 		return nil
 	}
 	if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 		return err
 	}
-	w.deferTaskLaunch(launch, revision, refusal)
+	w.deferTaskLaunch(launch, revision, errors.Join(refusal, err))
 	return nil
 }
 
@@ -683,6 +696,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
 			return err
 		}
+		if adopted != "" {
+			// The recorded session opens the send of the kept delivery, so its text is written first.
+			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
+				return err
+			}
+		}
 		if err := w.bootStore.RecordTaskSession(ctx, launch, binding.Session); err != nil {
 			return err
 		}
@@ -690,9 +709,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		if adopted != "" {
-			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
-				return err
-			}
 			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 		}
 		return m.Handle(ctx, delivery)
@@ -805,9 +821,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
-	}
-	if errors.Is(err, supervise.ErrHeldStartUnwritten) {
-		return err
 	}
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
@@ -1621,7 +1634,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	if !exists {
 		return fmt.Errorf("the task release cannot read claim %s for launch %d", launch.Claim, launch.Launch)
 	}
-	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil {
+	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 		if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
 			return err

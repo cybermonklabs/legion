@@ -906,26 +906,26 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 		}
 		sent := report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}
 		repositoryID, pullID := cmp.Or(read.id.RepositoryID, sent.RepositoryID), cmp.Or(read.id.PullID, sent.PullID)
-		unconfirmed := ""
 		switch {
 		case read.conflict:
-			unconfirmed = "GitHub's answers for the repository and the pull request name different repositories"
+			return unconfirmedLaunchPull(pull, "GitHub's answers for the repository and the pull request name different repositories")
 		case !sent.MatchesIdentity(cmp.Or(read.redirectedTo, repositoryID), pullID):
 			return conflictingReportPull(&pull, "GitHub names IDs that differ from the IDs this launch must match")
 		case repositoryID == 0 && pullID != 0 && read.redirectedTo != 0:
-			unconfirmed = "the launch has its pull ID without its repository ID, and GitHub answers for the repository under another name"
+			return unconfirmedLaunchPull(pull, "the launch has its pull ID without its repository ID, and GitHub answers for the repository under another name")
 		case repositoryID == 0 && pullID != 0:
-			unconfirmed = "the launch has its pull ID without its repository ID, and GitHub did not answer with one"
-		}
-		if unconfirmed != "" {
-			return errorf(apicode.RunReportPullIdentityUnavailable,
-				"Dispatch cannot confirm the identity of %s#%d yet: %s. No launch is stored. Confirm it again.",
-				pull.Repository, pull.Number, unconfirmed)
+			return unconfirmedLaunchPull(pull, "the launch has its pull ID without its repository ID, and GitHub did not answer with one")
 		}
 		placement.RepositoryID, placement.PullID = repositoryID, pullID
 		return nil
 	}
 	return &runReportPullRead{pull: pull, launch: true}
+}
+
+func unconfirmedLaunchPull(pull report.ResultPullRequest, reason string) error {
+	return errorf(apicode.RunReportPullIdentityUnavailable,
+		"Dispatch cannot confirm the identity of %s#%d yet: %s. No launch is stored. Confirm it again.",
+		pull.Repository, pull.Number, reason)
 }
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,

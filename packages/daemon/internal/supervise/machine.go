@@ -1102,9 +1102,6 @@ type taskProcessPreparation struct{}
 
 var errTaskPreparation = runtime.ErrTaskPreparation
 
-// ErrHeldStartUnwritten joins the reason a start was held when the database did not take the claim back as queued.
-var ErrHeldStartUnwritten = errors.New("the claim of the held start was not written as queued")
-
 func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	prepare, _ := ctx.Value(taskProcessPreparation{}).(func(context.Context, uint64, string) error)
 	if prepare == nil {
@@ -1232,7 +1229,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
 		if unwritten := m.persist(starting); unwritten != nil {
-			return errors.Join(err, ErrHeldStartUnwritten, unwritten)
+			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
 		return err
 	}

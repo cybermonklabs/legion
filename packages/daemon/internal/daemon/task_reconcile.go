@@ -563,8 +563,12 @@ func outsideAttemptMatches(project, source string, slot dispatch.WorkflowTaskSlo
 }
 
 func holdsOwnPlan(team dispatch.WorkflowSnapshot, project, run string) bool {
+	return team.Open && ownPlanStands(team, project, run)
+}
+
+func ownPlanStands(team dispatch.WorkflowSnapshot, project, run string) bool {
 	plan := team.PlanTask
-	if team.Project != project || !team.Open || plan == nil || plan.Key != "@plan" ||
+	if team.Project != project || plan == nil || plan.Key != "@plan" ||
 		plan.Attempt == "" || plan.TeamRun != run || plan.ClosedAt != nil || plan.Cancelled {
 		return false
 	}

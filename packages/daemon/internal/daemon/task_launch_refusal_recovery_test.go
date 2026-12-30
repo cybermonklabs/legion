@@ -1,0 +1,319 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+type launchSearches struct {
+	*fake.Runtime
+	standing atomic.Bool
+	searched []uint64
+}
+
+func (r *launchSearches) FindTaskProcess(ctx context.Context, worker claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	r.searched = append(r.searched, generation)
+	if r.standing.Load() {
+		return runtime.Locator{Claim: worker, Incarnation: "standing"}, true, nil
+	}
+	return r.Runtime.FindTaskProcess(ctx, worker, generation)
+}
+
+type launchSearchesInAPod struct {
+	*launchSearches
+	pod *productionPodRuntime
+}
+
+func (r launchSearchesInAPod) TaskPodPlacement(ctx context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {
+	return r.pod.TaskPodPlacement(ctx, issue, slot, role)
+}
+
+func (r launchSearchesInAPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	return r.pod.Spawn(ctx, spec)
+}
+
+func (r launchSearchesInAPod) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	pod := runtime.Locator{Claim: spec.Claim, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(newProductionPod, spec.Generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", Container: runtime.IssuePodContainer,
+			PodUID: newProductionPod, Generation: spec.Generation}}
+	if err := spec.PrepareTaskPodStart(ctx, pod); err != nil {
+		return runtime.Locator{}, errors.Join(runtime.ErrTaskPreparation, err)
+	}
+	return r.launchSearches.Resume(ctx, previous, spec)
+}
+
+type resumedLaunch struct {
+	*pacedLaunchRig
+	searches *launchSearches
+}
+
+func (p *pacedLaunchRig) afterAnEarlierSession(c supervise.Claim, pod bool) *resumedLaunch {
+	p.t.Helper()
+	r := &resumedLaunch{pacedLaunchRig: p, searches: &launchSearches{Runtime: p.rt}}
+	p.sup.deps.Runtime = r.searches
+	if pod {
+		p.sup.deps.Runtime = launchSearchesInAPod{launchSearches: r.searches, pod: &productionPodRuntime{Runtime: p.rt}}
+		p.sup.deps.Specs = pacedPodSpecs{}
+	}
+	c.Session, c.SessionFile, c.Generation = "earlier-session", "/sessions/earlier-session.jsonl", 3
+	c.SessionRun.Backend, c.SessionRun.Role = runtime.BackendOmp, c.Role
+	if _, err := p.st.PutClaim(p.ctx, c); err != nil {
+		p.t.Fatal(err)
+	}
+	p.restartFrom(c)
+	p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	return r
+}
+
+func newResumedLaunch(t *testing.T, task dispatch.WorkflowTask, pod bool) *resumedLaunch {
+	t.Helper()
+	p := newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
+	worker, err := claim.AgentToken(p.project, custodyTestIssue, claim.Agent(taskAgentKey(*p.dispatch.snapshot, p.dispatch.snapshot.Attempts[0])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.afterAnEarlierSession(supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
+		Role: claim.Role(task.Role), State: supervise.StateQueued}, pod)
+}
+
+func newResumedBuild(t *testing.T) *resumedLaunch {
+	t.Helper()
+	return newResumedLaunch(t, dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, false)
+}
+
+func (r *resumedLaunch) refuseTheFreshStart(refusal error) {
+	r.dispatch.change(func() {
+		r.dispatch.refuse = func(report.Binding) error {
+			if len(r.dispatch.sent) == 3 {
+				return refusal
+			}
+			return nil
+		}
+	})
+}
+
+func (r *resumedLaunch) boundToNoProcess() store.SavedTaskLaunch {
+	r.t.Helper()
+	launch := r.launch()
+	c, found, err := r.st.ReadClaim(r.t.Context(), launch.Claim)
+	if err != nil || !found || c.State != supervise.StateQueued || c.Locator != nil || c.Budgets.LaunchFailures != 0 ||
+		launch.ProcessGeneration == 0 || launch.ProcessGeneration != c.Generation || launch.ProcessLocator != nil || launch.EndedAt != nil {
+		r.t.Fatalf("after the failed resume the launch = %+v and its claim = %+v (found %t, %v), want the launch bound to the queued claim's generation with no process",
+			launch, c, found, err)
+	}
+	if resumes, spawns := len(r.rt.CallsOf("Resume")), len(r.rt.CallsOf("Spawn")); resumes != 1 || spawns != 0 || len(r.searches.searched) != 0 {
+		r.t.Fatalf("the refused start made %d resumes, %d spawns and the searches %v, want one resume alone", resumes, spawns, r.searches.searched)
+	}
+	return launch
+}
+
+func (r *resumedLaunch) startedAfterItsSearch(bound store.SavedTaskLaunch) {
+	r.t.Helper()
+	r.started(pacedLaunchHead)
+	if launch := r.launch(); launch.BindingID != bound.BindingID || launch.ProcessGeneration != bound.ProcessGeneration+1 ||
+		!slices.Equal(r.searches.searched, []uint64{bound.ProcessGeneration}) {
+		r.t.Fatalf("the launch started as %+v after the searches %v, want the binding of %+v one generation later, after one search of its generation",
+			launch, r.searches.searched, bound)
+	}
+}
+
+func TestAStartRefusedAfterItsFailedResumeStartsFromAPacedRead(t *testing.T) {
+	t.Parallel()
+	for _, restart := range []bool{false, true} {
+		for _, pod := range []bool{false, true} {
+			t.Run(map[bool]string{false: "tmux", true: "pod"}[pod]+map[bool]string{false: "", true: ", across a restart"}[restart], func(t *testing.T) {
+				t.Parallel()
+				r := newResumedLaunch(t, dispatch.WorkflowTask{ID: "check", Role: "reviewer", Type: "review",
+					Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, pod)
+				r.refuseTheFreshStart(staleLaunch)
+				r.deliverSettled()
+				bound := r.boundToNoProcess()
+				r.warned(1, staleLaunch.Code)
+				if restart {
+					c, _, err := r.st.ReadClaim(r.ctx, bound.Claim)
+					if err != nil {
+						t.Fatal(err)
+					}
+					r.restartFrom(c)
+				}
+				r.nextPacedRead(3)
+				r.startedAfterItsSearch(bound)
+			})
+		}
+	}
+}
+
+func TestAnImportedStartRefusedAfterItsFailedResumeIsDeliveredOnce(t *testing.T) {
+	t.Parallel()
+	for _, restart := range []bool{false, true} {
+		t.Run(map[bool]string{false: "in the same daemon", true: "across a restart"}[restart], func(t *testing.T) {
+			t.Parallel()
+			p := newImportedStart(t)
+			r := p.afterAnEarlierSession(p.stored(), false)
+			p.serve()
+			r.refuseTheFreshStart(staleLaunch)
+			p.deliverSettled()
+			bound := r.boundToNoProcess()
+			if restart {
+				p.restartFrom(p.stored())
+				p.serve()
+			}
+			p.nextPacedRead(3)
+			r.startedAfterItsSearch(bound)
+			worker := p.readyWorker()
+			p.deliverSettled()
+			p.told(worker)
+		})
+	}
+}
+
+func TestAnOutageAfterAFailedResumeReturnsItsEventAndTheNextOneStartsTheLaunch(t *testing.T) {
+	t.Parallel()
+	r := newResumedBuild(t)
+	outage := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "RUN_REPORT_BUSY"}
+	r.refuseTheFreshStart(outage)
+	if err := r.deliver(); !errors.Is(err, outage) {
+		t.Fatalf("the event of a launch Dispatch could not answer settled with %v, want it returned to the bus", err)
+	}
+	bound := r.boundToNoProcess()
+	r.deliverSettled()
+	r.startedAfterItsSearch(bound)
+}
+
+func TestALaunchStaysBoundWhileItsSearchFindsAProcess(t *testing.T) {
+	t.Parallel()
+	r := newResumedBuild(t)
+	r.refuseTheFreshStart(staleLaunch)
+	r.deliverSettled()
+	bound := r.boundToNoProcess()
+	r.searches.standing.Store(true)
+	if err := r.deliver(); err == nil || !strings.Contains(err.Error(), "its launch stays bound") {
+		t.Fatalf("a pass over a launch whose process stands ended with %v, want the launch held", err)
+	}
+	if launch := r.launch(); launch.ProcessGeneration != bound.ProcessGeneration || r.dispatch.asked() != 3 || len(r.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("the held launch = %+v after %d confirmations and %d spawns, want it bound to generation %d and nothing started",
+			launch, r.dispatch.asked(), len(r.rt.CallsOf("Spawn")), bound.ProcessGeneration)
+	}
+	r.searches.standing.Store(false)
+	r.searches.searched = nil
+	r.deliverSettled()
+	r.startedAfterItsSearch(bound)
+}
+
+func TestAReleaseEndsALaunchBoundToNoProcess(t *testing.T) {
+	t.Parallel()
+	for name, release := range map[string]func(*resumedLaunch, store.SavedTaskLaunch) error{
+		"of its task": func(r *resumedLaunch, bound store.SavedTaskLaunch) error {
+			return r.w.endReleasedTaskLaunch(r.ctx, bound)
+		},
+		"of its project": func(r *resumedLaunch, bound store.SavedTaskLaunch) error {
+			if err := r.w.recoverProjectTaskLocator(r.ctx, bound); err != nil {
+				return err
+			}
+			return r.w.endReleasedTaskLaunch(r.ctx, r.launch())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newResumedBuild(t)
+			r.refuseTheFreshStart(staleLaunch)
+			r.deliverSettled()
+			bound := r.boundToNoProcess()
+			if err := release(r, bound); err != nil {
+				t.Fatalf("release a launch that no process serves: %v", err)
+			}
+			if launch := r.launch(); launch.EndedAt == nil || launch.ProcessGeneration != 0 || !slices.Equal(r.searches.searched, []uint64{bound.ProcessGeneration}) {
+				t.Fatalf("the released launch = %+v after the searches %v, want it ended unstarted after one search of generation %d",
+					launch, r.searches.searched, bound.ProcessGeneration)
+			}
+		})
+	}
+}
+
+type deliveryWriteOutage struct {
+	supervise.Store
+	down atomic.Bool
+}
+
+func (s *deliveryWriteOutage) PutDelivery(ctx context.Context, worker claim.Token, d supervise.Delivery) error {
+	if s.down.Load() {
+		return &pgconn.PgError{Code: "57P03", Message: "the database system is starting up"}
+	}
+	return s.Store.PutDelivery(ctx, worker, d)
+}
+
+func TestAReadyWorkerIsNeverSentTheTextThatItsConfirmationReplaced(t *testing.T) {
+	t.Parallel()
+	for _, restart := range []bool{false, true} {
+		t.Run(map[bool]string{false: "in the same daemon", true: "across a restart"}[restart], func(t *testing.T) {
+			t.Parallel()
+			p := newImportedStart(t)
+			writes := &deliveryWriteOutage{Store: p.st}
+			p.sup.deps.Store = writes
+			p.deliverSettled()
+			worker := p.readyWorker()
+			const later = "Build it with the names of the later plan."
+			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Definition.Text = later })
+			writes.down.Store(true)
+			var unwritten *pgconn.PgError
+			if err := p.deliver(); !errors.As(err, &unwritten) {
+				t.Fatalf("the event whose task text was not written settled with %v, want the failed write returned to the bus", err)
+			}
+			writes.down.Store(false)
+			p.machine().Wait()
+			p.untold()
+			if restart {
+				p.restart()
+				p.untold()
+			}
+			p.deliverSettled()
+			p.told(worker)
+			if sent := p.conn.Prompts()[0].Message; !strings.Contains(sent, later) {
+				t.Fatalf("the ready worker was sent %q, want the instructions the plan held when its session was confirmed", sent)
+			}
+		})
+	}
+}
+
+func TestATaskWaitsWhileItsLaunchCannotBeRead(t *testing.T) {
+	t.Parallel()
+	p := newImportedStart(t)
+	var down atomic.Bool
+	p.sup.deps.TaskSessionOwed = func(ctx context.Context, d supervise.Delivery) (bool, error) {
+		if down.Load() {
+			return false, errors.New("the database system is starting up")
+		}
+		return p.st.TaskSessionOwed(ctx, d)
+	}
+	p.deliverSettled()
+	down.Store(true)
+	worker := p.readyWorker()
+	p.deliverSettled()
+	p.machine().Wait()
+	if launch := p.launch(); launch.Session != worker.Session || len(p.conn.Prompts()) != 0 || p.conn.refused.Load() != 0 {
+		t.Fatalf("while its launch %+v could not be read the worker was sent %d tasks and refused %d, want none", launch, len(p.conn.Prompts()), p.conn.refused.Load())
+	}
+	down.Store(false)
+	if err := p.machine().Handle(p.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *worker.Locator, Kind: runtime.Alive, At: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	p.told(worker)
+}
