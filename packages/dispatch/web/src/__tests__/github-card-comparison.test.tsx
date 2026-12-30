@@ -1196,6 +1196,8 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       if (!baseline) {
         expect(listReads().some((hit) => hit.at >= started + 26_000 && hit.proxy === 'stored')).toBe(true);
         expect(inWindow).toEqual([first]);
+        expect(verdicts.filter(({ at }) => at <= 30_001).at(-1)?.verdict).toBe('pending');
+        expect(verdicts.filter(({ at }) => at <= 60_001).at(-1)?.verdict).toBe('failure');
       }
     }
     if (name === 'pagination-cooldown') {
