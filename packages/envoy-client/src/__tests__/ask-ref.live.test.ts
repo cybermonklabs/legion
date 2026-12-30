@@ -226,7 +226,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect((await asPerson<AskRead>("GET", `/api/v1/asks/${id}`)).ask.options).toMatchObject([
         { label: "Trail" },
       ]);
-    }, 20_000);
+    });
 
     test("--clear-ref removes the attached reference and keeps an authored Ref line", async () => {
       const { key } = await createIssue(PROJECT, "Clear a route reference");
@@ -342,7 +342,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
       await cli("edit-ask", "--ask", row.id, "--question", REWORDED);
       await expectAsk(key, row.id, REWORDED, []);
-    }, 20_000);
+    });
 
     test("question-file reword preserves a document-anchored ask and its reference edge", async () => {
       const { key, primary_artifact_id } = await createIssue(PROJECT, "Ask about a route passage");
@@ -366,7 +366,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(after.ask.anchor).toEqual(before.ask.anchor);
       expect(after.ask.block_id ?? null).toBeNull();
       expect(after.mentions).toEqual(before.mentions);
-    }, 20_000);
+    });
 
     test("an older HTTP editor can reword an ask and keep its attached reference", async () => {
       const { key } = await createIssue(PROJECT, "Keep a reference through an older editor");
@@ -459,7 +459,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const withCitation = `${REWORDED} See ${southRef}@v1.`;
       await editQuestionFile(key, id, `${withCitation}\n\n![north.png](${northRef}@v1)`);
       await expectAsk(key, id, `${withCitation}${attachments}`, refs);
-    }, 20_000);
+    });
 
     test("the API accepts a 1000-unit raw question with a ref and refuses 1001 units", async () => {
       const { key } = await createIssue(PROJECT, "Measure a raw API question with a ref");
@@ -601,26 +601,23 @@ describe.skipIf(!dispatchStackEnabled)(
         expect(artifactsAfter).toEqual(artifactsBefore);
         expect(asksAfter).toEqual(asksBefore);
 
-        if (mode === "dry-run") {
-          const near = await runAs(SESSION, "ask", [
-            "--issue",
-            key,
-            "--question",
-            question,
-            "--options-json",
-            JSON.stringify([{ label, description: `${fittingDescription}x` }]),
-            "--image",
-            existing,
-            "--dry-run",
-          ]);
-          const nearOutput = near.stdout + near.stderr;
-          expect(near.code, nearOutput).not.toBe(0);
-          expect(nearOutput).toMatch(/CAP_EXCEEDED.*32001/s);
-          expect(await readArtifacts(key)).toEqual(artifactsBefore);
-          expect(await listAsks()).toEqual(asksBefore);
-        }
-      },
-      20_000
+        const near = await runAs(SESSION, "ask", [
+          "--issue",
+          key,
+          "--question",
+          question,
+          "--options-json",
+          JSON.stringify([{ label, description: `${fittingDescription}x` }]),
+          "--image",
+          existing,
+          ...flags,
+        ]);
+        const nearOutput = near.stdout + near.stderr;
+        expect(await readArtifacts(key), nearOutput).toEqual(artifactsBefore);
+        expect(await listAsks(), nearOutput).toEqual(asksBefore);
+        expect(near.code, nearOutput).not.toBe(0);
+        expect(nearOutput).toMatch(/CAP_EXCEEDED.*32001/s);
+      }
     );
 
     test("multipart upload with a stale picture pin leaves the artifact inventory unchanged", async () => {

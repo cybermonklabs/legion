@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `dispatch edit-ask` keeps an attached reference across a reword, accepts `--ref` to replace it, and accepts `--clear-ref` to remove it. `dispatch ask` counts authored question text toward the 1,000 UTF-16 code unit limit and refuses an overlong question before uploading pictures. These changes require the updated Dispatch server.
+  `dispatch edit-ask` keeps an attached reference and pinned pictures when you reword an ask, including when the CLI upgrades before the server. On an updated server, use `--ref` to replace the reference or `--clear-ref` to remove it. `dispatch ask` checks wording limits before uploading pictures. The updated server applies its 1,000 UTF-16 code unit limit to the authored question.
 time: 2026-12-30T08:23:37Z
 custom:
   Issue: INFRA-10262

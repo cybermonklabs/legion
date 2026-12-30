@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch counts the authored question toward its 1,000 UTF-16 code unit limit. References and images supplied separately can still appear in the saved question. Rewording an ask keeps an attached reference unless the edit replaces or clears it. Reference lines written into earlier asks remain part of the question text.
+  Dispatch applies its 1,000 UTF-16 code unit limit to the authored question. A reword keeps attached references and pinned pictures. For earlier asks, Dispatch also keeps a final `Ref:` line when it matches an existing mention. A reference edit can replace or clear that attachment.
 time: 2026-12-30T08:23:37Z
 custom:
   Issue: INFRA-10262
