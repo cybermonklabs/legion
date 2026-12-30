@@ -270,6 +270,68 @@ test("at 1024x768 and 1180x820 the opened card starts within 128 px of the top a
   }
 });
 
+const HEAD_CONTROL = { finger: 36, mouse: CONTROL_HEIGHT } as const;
+const STILL_WIDTHS = [
+  { height: 900, width: 1440 },
+  { height: 768, width: 1024 },
+  { height: 844, width: 390 },
+] as const;
+const DRAWN_CONTROLS: Record<Kind, readonly string[]> = {
+  approval: ["Priority", "Snooze", "More"],
+  decision: ["Priority", "Snooze", "More"],
+  question: ["Priority", "Snooze", "More"],
+  thread: ["Priority", "Dismiss", "More"],
+};
+
+// SLOW(>=2s): four items seeded, each opened at three widths with a mouse and with a finger.
+test("every control of a card's head is as high as the others, 28 px with a mouse and 36 px with a finger, at 1440, 1024 and 390 px", async ({
+  browser,
+}, testInfo) => {
+  const items = await seedItems();
+  const numbers: Record<string, number> = {};
+  try {
+    for (const pointer of ["mouse", "finger"] as const) {
+      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+      const page = await context.newPage();
+      try {
+        for (const size of STILL_WIDTHS) {
+          await page.setViewportSize(size);
+          for (const kind of KINDS) {
+            const at = `${size.width} px with a ${pointer}, a ${kind}`;
+            const card = await openItem(page, items[kind]);
+            const controls = await card
+              .locator("[data-ask-head-controls] :is(a, button)")
+              .filter({ visible: true })
+              .evaluateAll((parts) =>
+                parts.map((part) => ({
+                  height: part.getBoundingClientRect().height,
+                  name:
+                    part.closest("[data-ask-head-priority]") === null
+                      ? (part.getAttribute("aria-label") ?? part.textContent ?? "").split(
+                          /[: ]/u
+                        )[0]
+                      : "Priority",
+                }))
+              );
+            for (const { height, name } of controls) {
+              numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
+            }
+            expect
+              .soft(controls, `${at}: the head's controls`)
+              .toEqual(
+                DRAWN_CONTROLS[kind].map((name) => ({ height: HEAD_CONTROL[pointer], name }))
+              );
+          }
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "control");
+  }
+});
+
 const QUESTION_WIDTHS = [390, SPLIT_WIDTH - 1, SPLIT_WIDTH, 1180, 1440, 2560] as const;
 
 // SLOW(>=2s): three asks seeded, each opened at six widths.
@@ -376,12 +438,6 @@ async function settledParts(page: Page, what: string): Promise<Drawn> {
     return read().drawn;
   });
 }
-
-const STILL_WIDTHS = [
-  { height: 900, width: 1440 },
-  { height: 768, width: 1024 },
-  { height: 844, width: 390 },
-] as const;
 
 const DRAWN_PARTS: Record<Kind, readonly string[]> = {
   approval: [
