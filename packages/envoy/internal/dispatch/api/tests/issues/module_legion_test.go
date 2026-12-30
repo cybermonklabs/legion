@@ -8,9 +8,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -64,10 +66,10 @@ var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]is
 		issueKeyPathRowOnBase(issueKeyImportRoute, taskImportBase),
 		issueKeyPathRowOnBase(issueKeyImportRoute+"/continuation", taskContinuationBase),
 		issueKeyPathRowOnBase(issueKeyTakeRoute, fromStep("", pathIssueProject)),
-		issueKeyPathRow("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND",
-			issueKeyRequest(testserver.TourPerson("alice"), issueKeyPathAnd("task", "work"), issueKeyFixedBody(map[string]any{}))),
-		issueKeyPathRow("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND",
-			issueKeyRequest(testserver.TourPerson("alice"), issueKeyPathAnd("task", "work"), issueKeyFixedBody(map[string]any{"release_id": uuid.NewString(), "ended": []any{}}))),
+		{route: issueKeyTakeRoute, field: "{key}", status: http.StatusForbidden, code: "PROJECT_SCOPE", base: outsideTakeSourceBase, valid: true, variant: " by another project's daemon"},
+		{route: "POST /api/v2/issues/{key}/tasks/{task}/release/close", field: "{key}", status: http.StatusNotFound, code: "ISSUE_NOT_FOUND", base: byAFullMember(nil), valid: true},
+		{route: "POST /api/v2/issues/{key}/tasks/{task}/release/open", field: "{key}", status: http.StatusNotFound, code: "ISSUE_NOT_FOUND",
+			base: byAFullMember(map[string]any{"verified_team_stop": true}), valid: true},
 		issueKeyPathRowOnBase("PUT /api/v2/issues/{key}/workflow/waits/{id}", waitBase),
 		issueKeyPathRowOnBase("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", waitAcknowledgementBase),
 	},
@@ -119,7 +121,7 @@ func taskContinuationBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRo
 	issue := tour.Issue(t)
 	project := projectOfKey(t, issue.Key)
 	request := testserver.OutageByItsDaemon(t, tour, project, nil)
-	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", true, true)
+	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", testserver.TesterPassed)
 	request.Path, request.Body = map[string]string{"key": issue.Key}, continuation.Body(continuation.Attempt)
 	return project, request
 }
@@ -136,6 +138,37 @@ func outsideTakeBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFo
 	return projectOfKey(t, taker.Issue.Key), testserver.TourRequest{
 		Path: map[string]string{"key": issue.Key, "task": "work"}, As: taker.Daemon,
 		Body: apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), "acme/source", "implementer"),
+	}
+}
+
+func outsideTakeSourceBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	_, request := outsideTakeBase(t, tour, route)
+	return pathIssueProject(request), request
+}
+
+// byAFullMember is the tour's own request of a task release, sent by a signed-in person who is a full
+// member while no project is private, so nothing hides the path's issue from them.
+func byAFullMember(fields map[string]any) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+		t.Helper()
+		const login = "alice"
+		project, request := fromStep("", pathIssueProject)(t, tour, route)
+		var private int
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from projects where visibility = 'private'`).Scan(&private); err != nil {
+			t.Fatalf("count the private projects: %v", err)
+		}
+		member, err := access.MemberKind(t.Context(), tour.Database.Pool, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if private != 0 || member != model.MemberFull {
+			t.Fatalf("%s is a %q member and %d projects are private, want a full member and none", login, member, private)
+		}
+		body := tourBodyMap(t, request.Body)
+		setting(fields)(body, "")
+		request.As, request.Body = testserver.TourPerson(login), body
+		return project, request
 	}
 }
 
