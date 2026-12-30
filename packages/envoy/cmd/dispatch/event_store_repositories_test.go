@@ -401,8 +401,10 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 }
 
 // A worker that starts while a replica is silent waits for it in the migrations' first statement,
-// and tries again without end. Control: a worker that keeps the projects only once the migrations
-// end shows legion_reader the rows of a repository a private project names here.
+// and tries again without end. That replica joins after the first migrations: each statement waits
+// for every replica, and with two of them the migrations take most of a case's time limit.
+// Control: a worker that keeps the projects only once the migrations end shows legion_reader the
+// rows of a repository a private project names here.
 func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
@@ -421,9 +423,23 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	change("make it private", `update projects set visibility = 'private' where key = $1`, private)
 
 	cfg := telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}
+	silent := eventStore.Servers()[1]
+	onSilent := func(statement string) {
+		t.Helper()
+		if err := eventStore.ServerClient(t, silent, telemetrytest.Admin).Exec(ctx, statement); err != nil {
+			t.Fatalf("%s on %s: %v", statement, silent, err)
+		}
+	}
+	engine, err := eventStore.Client(telemetrytest.Admin).Query(ctx, "SELECT engine_full FROM system.databases WHERE name = 'events' FORMAT TabSeparatedRaw")
+	if err != nil {
+		t.Fatalf("read the engine of the events database: %v", err)
+	}
+	onSilent("DROP DATABASE events SYNC")
 	if telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), time.Hour) == nil {
 		t.Fatal("the first worker's boot stored no snapshot")
 	}
+	onSilent("CREATE DATABASE events ENGINE = " + strings.TrimSpace(engine))
+	onSilent("SYSTEM SYNC DATABASE REPLICA events")
 	eventStore.GrantReaders(t)
 
 	rows := strings.Join(repositoryEnvelopeRows(t, added), "\n") + "\n"
@@ -442,7 +458,7 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 		views = append(views, lane.view)
 	}
 
-	eventStore.StopServer(t, eventStore.Servers()[1])
+	eventStore.KillServer(t, silent)
 	running, stop := context.WithCancel(ctx)
 	wake := make(chan struct{}, 1)
 	var worker sync.WaitGroup
