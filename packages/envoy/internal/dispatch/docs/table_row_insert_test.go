@@ -315,6 +315,10 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	random := rand.New(rand.NewPCG(seed, 0))
 	started := time.Now()
 	parses := rowInsertParses{}
+	var instr struct {
+		firsts, copies                     int
+		first, copy, reparse, apply, check time.Duration
+	}
 	misread, refused, refusedOtherwise, storedAll, inserts := 0, 0, 0, 0, 0
 	for _, host := range rowInsertHosts {
 		stored := 0
@@ -345,11 +349,27 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 				op.After = quote
 			}
 			document := host.write(rowInsertTable(delimiters, bodyRows))
+			_, reused := parses[document]
+			began := time.Now()
 			tree, err := parses.fresh(document)
 			if err != nil {
 				t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
 			}
+			if took := time.Since(began); reused {
+				instr.copies++
+				instr.copy += took
+				began = time.Now()
+				if _, err := parseInput(document); err != nil {
+					t.Fatal(err)
+				}
+				instr.reparse += time.Since(began)
+			} else {
+				instr.firsts++
+				instr.first += took
+			}
+			began = time.Now()
 			out, err := applyAlone(tree, op)
+			instr.apply += time.Since(began)
 			var invalid *ErrInvalidOp
 			switch {
 			case errors.As(err, &invalid) && invalid.Field == "markdown" && strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()):
@@ -371,7 +391,9 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 			if got := len(onlyTable(t, out).Children); got != bodyRows+2 {
 				t.Fatalf("seed %d: the row %q inserted %s %q into %q left the table %d rows, want %d: it wrote no row", seed, op.Markdown, side, quote, document, got, bodyRows+2)
 			}
+			began = time.Now()
 			found, err := readsBackAsWritten(out)
+			instr.check += time.Since(began)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -389,6 +411,9 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	}
 	t.Logf("%d inserts into %d documents in %v: %d stored, %d of them reading back otherwise; %d refused by the read-back, %d by the rows' parse",
 		inserts, len(parses), time.Since(started).Round(time.Millisecond), storedAll, misread, refused, refusedOtherwise)
+	t.Logf("INSTR first sights %d: parse+copy %v (%v each); copies %d: %v (%v each); a parse of the same reused documents %v (%v each); applyAlone %v; readsBackAsWritten %v",
+		instr.firsts, instr.first, instr.first/time.Duration(max(instr.firsts, 1)), instr.copies, instr.copy, instr.copy/time.Duration(max(instr.copies, 1)),
+		instr.reparse, instr.reparse/time.Duration(max(instr.copies, 1)), instr.apply, instr.check)
 	if misread > 0 {
 		t.Errorf("seed %d: %d of %d stored inserts read back otherwise, want none", seed, misread, storedAll)
 	}

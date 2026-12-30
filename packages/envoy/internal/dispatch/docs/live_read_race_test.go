@@ -175,6 +175,10 @@ func newPeeredService(t *testing.T, markdown string) (*Service, string, string) 
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, markdown)
+	seededPaths, seededAt := readRenderPaths(service), time.Now()
+	t.Cleanup(func() {
+		t.Logf("INSTR %s: render paths since the seed %+v in %v (at the seed %+v)", t.Name(), readRenderPaths(service).minus(seededPaths), time.Since(seededAt).Round(time.Millisecond), seededPaths)
+	})
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 	return service, artifactID, server.URL
