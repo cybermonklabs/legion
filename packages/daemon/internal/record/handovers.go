@@ -16,8 +16,13 @@ type Handover struct {
 }
 
 func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bool {
+	return HandOverStands(issue, root, handover) && handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger
+}
+
+// HandOverStands reports whether root, which has left the workflow, still hands issue to Legion as a tree of its own.
+func HandOverStands(issue, root *Issue, handover *Handover) bool {
 	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
-		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)
+		root.LingersAt(handover.Generation)
 }
 
 func (s *Postgres) Handover(ctx context.Context, tx pgx.Tx, issue string) (*Handover, error) {

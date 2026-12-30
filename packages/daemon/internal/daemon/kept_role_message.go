@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const keptRoleMessageHoldBound = time.Hour
@@ -29,7 +30,7 @@ type keptRoleMessage struct {
 	message string
 	kept    string
 	fields  []any
-	over    func(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error)
+	over    func(ctx context.Context, tx pgx.Tx, issue record.Issue, change *record.RunRetro) (string, error)
 }
 
 type keptRoleMessageUndelivered struct {
@@ -110,20 +111,24 @@ func (r *outbox) keptRoleMessageWorkOver(ctx context.Context, row record.OutboxR
 		if err != nil {
 			return "", err
 		}
-		if root != nil && (root.Lingers() || !record.InWorkflow(*root)) {
-			return fmt.Sprintf("%s left the workflow with its root %s", issue.Key, root.Key), nil
+		if root != nil {
+			if left, err := r.leftWithItsRoot(ctx, tx, *issue, *root); err != nil {
+				return "", err
+			} else if left {
+				return fmt.Sprintf("%s left the workflow with its root %s", issue.Key, root.Key), nil
+			}
 		}
-		run, err := r.records.NewestRunRetro(ctx, tx, issue.Key)
+		change, err := r.records.NewestRunRetro(ctx, tx, issue.Key)
 		if err != nil {
 			return "", err
 		}
-		if run != nil && (run.Generation < issue.Generation || run.StartedAt.After(row.CreatedAt)) {
+		if change != nil && (change.Generation < issue.Generation || change.StartedAt.After(row.CreatedAt)) {
 			return fmt.Sprintf("a new run of %s started after %s", issue.Key, m.after), nil
 		}
 		if m.over == nil {
 			return "", nil
 		}
-		return m.over(ctx, tx, *issue)
+		return m.over(ctx, tx, *issue, change)
 	})
 	if err != nil || why == "" {
 		return nil, err
@@ -131,13 +136,40 @@ func (r *outbox) keptRoleMessageWorkOver(ctx context.Context, row record.OutboxR
 	return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageWorkOver, why: why}, nil
 }
 
-func (r *outbox) finishedStepSince(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, since time.Time) (bool, error) {
+func (r *outbox) leftWithItsRoot(ctx context.Context, tx pgx.Tx, issue, root record.Issue) (bool, error) {
+	if !root.Lingers() && record.InWorkflow(root) {
+		return false, nil
+	}
+	if issue.StoppedBy != "" {
+		return true, nil
+	}
+	handover, err := r.records.Handover(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	if record.HandOverStands(&issue, &root, handover) {
+		return false, nil
+	}
+	spared, err := r.records.SparedThroughLinger(ctx, tx, root)
+	if err != nil {
+		return false, err
+	}
+	if spared[issue.Key] {
+		return false, nil
+	}
+	if !root.Lingers() {
+		return true, nil
+	}
+	return r.records.Processed(ctx, tx, "outbox", workflow.LingerEventID(root.Key, root.Generation))
+}
+
+func (r *outbox) finishedStepSince(ctx context.Context, tx pgx.Tx, issue record.Issue, change *record.RunRetro, token claim.Token, since time.Time) (bool, error) {
 	runs, err := r.records.Runs(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return false, err
 	}
 	runs = slices.DeleteFunc(runs, func(run record.Run) bool {
-		return run.Claim != token || run.Ref.Generation() != issue.Generation
+		return run.Claim != token || run.Ref.Generation() != issue.Generation && (change == nil || run.StartedAt.Before(change.StartedAt))
 	})
 	plan, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -175,10 +207,6 @@ func (r *outbox) keptRoleMessagePastItsHour(row record.OutboxRow, launch claimLa
 		start = launch.view.LastReady
 	}
 	return r.now().Sub(start) >= keptRoleMessageHoldBound
-}
-
-func keptForRole(kind record.OutboxKind) bool {
-	return kind == record.OutboxKindHookPrompt || kind == record.OutboxKindPhaseEnded || kind == record.OutboxKindCapPrompt
 }
 
 func refusesMessage(err error) bool {
@@ -240,6 +268,9 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 			return nil, err
 		}
 	}
+	if !ended.unknown && errors.Is(ended, errKeptRoleMessagePastItsHour) {
+		ended.why += fmt.Sprintf(" and no session of %s took %s", m.who, m.took)
+	}
 	return ended, nil
 }
 
@@ -265,7 +296,7 @@ func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token
 	if r.keptRoleMessagePastItsHour(row, launch) {
 		if refusesMessage(err) {
 			ended := &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
-				why: fmt.Sprintf("the hour after %s passed and no session of %s is known to have taken %s", m.after, m.who, m.took)}
+				why: "the hour after " + m.after + " passed"}
 			if !errors.Is(err, notify.ErrNoHolder) && !errors.Is(err, notify.ErrHolderUnresponsive) {
 				ended.refusal = err
 			}

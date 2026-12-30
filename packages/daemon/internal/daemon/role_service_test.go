@@ -877,8 +877,8 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 
 	t.Run("a message for an agent's phase that the daemon itself holds back ends at its hour", func(t *testing.T) {
 		t.Parallel()
-		runner, id, _, _ := queueForAnUnheldSession(t, func(claim.Token) record.OutboxPayload {
-			return record.PhaseEnded{Role: claim.RoleTester, From: endedByTheWait.From, To: endedByTheWait.To, Reason: endedByTheWait.Reason}
+		runner, id, _, _ := queueForAnUnheldSession(t, func(tester claim.Token) record.OutboxPayload {
+			return record.CapPrompt{Role: claim.RoleTester, Claim: tester, Body: "words"}
 		})
 		service := rolestandin.New(t, "legion", rolestandin.Delivers("ses-shared", 0))
 		runner.notices = service.Client()
@@ -1115,8 +1115,8 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			t.Parallel()
 			r := rowNamed(t, "a hook prompt").served(t, reply)
 			for i, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester} {
-				enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.PhaseEnded{Role: role, From: endedByTheWait.From,
-					To: endedByTheWait.To, Reason: endedByTheWait.Reason}, time.Now().Add(time.Duration(i)*time.Second)))
+				enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: role,
+					Claim: mustClaimToken(t, "LEGION-208", role), Body: "words"}, time.Now().Add(time.Duration(i)*time.Second)))
 			}
 			a := r.alerting(t)
 			a.at(time.Minute)

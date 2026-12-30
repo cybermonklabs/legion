@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -65,11 +64,11 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 	if r.sendAlerts == nil {
 		return
 	}
+	met, left := listenerFaults, roleServiceFaults
+	if r.notices.WaitsForAnswer() {
+		met, left = left, met
+	}
 	if !r.sendFaultsDropped {
-		left := roleServiceFaults
-		if r.notices.WaitsForAnswer() {
-			left = listenerFaults
-		}
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.DropSendFaults(ctx, tx, r.dispatchProject, left)
 		}); err != nil {
@@ -79,6 +78,10 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 			return
 		}
 		r.sendFaultsDropped = true
+	}
+	for _, fault := range left {
+		alert, _ := sendFaultAlert(fault)
+		r.sendAlerts.Close(alert, "")
 	}
 	waiting, err := store.ReadOnly(ctx, r.pool, "read the faults that role messages wait for", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
 		return r.records.SendFaults(ctx, tx, r.dispatchProject)
@@ -102,7 +105,7 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 		}
 		r.sendAlerts.Open(alert, "", about...)
 	}
-	for _, fault := range slices.Concat(roleServiceFaults, listenerFaults) {
+	for _, fault := range met {
 		if !holds[fault] {
 			alert, _ := sendFaultAlert(fault)
 			r.sendAlerts.Close(alert, "")

@@ -261,7 +261,7 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && keptForRole(row.Kind))
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && row.Kind.KeptForRole())
 	})
 }
 
@@ -2369,7 +2369,7 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 		what: "the phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
 		who: "the role", after: "the phase ended", took: "the message", role: payload.Role, message: payload.Message(row.Issue),
 		kept: "outbox phase-ended message finished: it is kept for the role's next holder", fields: fields,
-		over: func(_ context.Context, _ pgx.Tx, issue record.Issue) (string, error) {
+		over: func(_ context.Context, _ pgx.Tx, issue record.Issue, _ *record.RunRetro) (string, error) {
 			if issue.WaitsOnChildren() {
 				return "", nil
 			}
@@ -2435,8 +2435,8 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
 		kept:   "outbox hook prompt finished: it is kept for the role's next holder",
 		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
-		over: func(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-			finished, err := r.finishedStepSince(ctx, tx, issue, token, row.CreatedAt)
+		over: func(ctx context.Context, tx pgx.Tx, issue record.Issue, change *record.RunRetro) (string, error) {
+			finished, err := r.finishedStepSince(ctx, tx, issue, change, token, row.CreatedAt)
 			if err != nil || !finished {
 				return "", err
 			}

@@ -21,7 +21,7 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &holderPublisher{}
-	runner, sup, pool := hookRunner(t, publisher)
+	runner, sup, pool := waitingRunner(t, publisher)
 	parkedOverItsProcess(t, sup, "LEGION-208", claim.RoleTester)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
 
