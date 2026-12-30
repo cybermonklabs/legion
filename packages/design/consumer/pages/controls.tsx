@@ -143,6 +143,12 @@ export function Page() {
             </TextButton>
             <Button onClick={press}>Change</Button>
           </div>
+          <div className={CONTROL_ROW}>
+            <TextButton corner="lg" onClick={press} tone="inherit" wrap>
+              <span className="flex rounded-lg bg-surface-hover px-2">33% of the window</span>
+            </TextButton>
+            <Button onClick={press}>Clear</Button>
+          </div>
         </div>
       </Section>
       <Section heading="Icons">

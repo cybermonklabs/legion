@@ -163,9 +163,7 @@ html[data-issue-page-drawn] {
     font-size: 1rem;
   }
 
-  [data-issue-page]
-    [data-issue-header]
-    :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+  [data-issue-page] [data-issue-header] textarea:not([role="menu"] *):not([role="dialog"] *) {
     font-size: revert-layer;
   }
 }
@@ -197,7 +195,7 @@ html[data-issue-page-drawn] {
 
   [data-issue-page]
     [data-issue-header]
-    :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    :is(button, a, textarea):not([role="menu"] *):not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -696,12 +694,15 @@ html[data-issue-page-drawn]
   border-bottom: 2px dashed var(--color-mark-compose-line);
 }
 
-.dispatch-doc .mark-insert {
+.dispatch-doc .mark-insert,
+:is(.dispatch-doc, .dispatch-markdown) span[data-proof="suggestion"][data-kind="insert"] {
   background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
   border-bottom: 2px solid var(--color-mark-insert);
 }
 
-.dispatch-doc .mark-delete {
+.dispatch-doc .mark-delete,
+:is(.dispatch-doc, .dispatch-markdown)
+  span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
   color: var(--color-mark-delete-ink);
   text-decoration: line-through;
