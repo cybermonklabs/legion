@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -95,7 +96,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
 		return
 	}
-	core.WarnOfALoneCR(r, "turn_id", input.TurnID)
+	apiform.WarnLoneCR(r.Context(), "turn_id", input.TurnID)
 	if s.Deps.AgentStream == nil {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
