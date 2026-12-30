@@ -19,7 +19,7 @@ import stat
 import sys
 import time
 import types
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Any
 
 import incremental_watch._c_code as _c_code
@@ -43,7 +43,14 @@ class _Load:
 
     hears_all = True
 
-    def __init__(self, root: str, until: str, own: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        root: str,
+        until: str,
+        own: tuple[str, ...],
+        counts: Callable[[str, str], bool] | None = None,
+    ) -> None:
+        self._counts = counts
         self.under = os.path.join(root, "")
         self._real = os.path.join(os.path.realpath(root), "")
         self._places = places(root)
@@ -65,7 +72,7 @@ class _Load:
         if looks_at != path:
             below = self._from_root(path)
         self._looks_at = "", None  # the next look can find a link there
-        if below is None:
+        if below is None or (self._counts and not self._counts(kind, self.under + below)):
             return
         if is_python:
             if (libraries := self._asked_by()) is None:
@@ -141,7 +148,7 @@ class _Load:
         self.note("link", path)
 
     def looks_in(self, folder: str) -> bool:
-        return True
+        return self._counts is None or self._counts("link", f"{folder}/module")
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """A new file in the directory is another answer only where it is one of the module."""
@@ -207,20 +214,23 @@ def load_begins(
     *,
     until: str,
     own: tuple[str, ...] = (),
+    counts: Callable[[str, str], bool] | None = None,
     library: str | None = None,
     scratch: str | None = None,
 ) -> None:
     """Forgets the load before, and notes from now on what is read below `root`. The host calls it
     in the thread that loads the project: its own calls that go on now ask nothing for the project.
-    `until` is a source file of the host's code, and `own` has the directories with more of it. With
-    `library`, the library that `write_library` wrote, C code is heard too, and `scratch` is a
-    directory for its notes."""
+    `until` is a source file of the host's code, and `own` has the directories with more of it.
+    `counts` says of a kind of question and a whole path whether a stage can change the answer. It is
+    asked before it is found out who looks, which takes longer than most looks. With `library`, the
+    library that `write_library` wrote, C code is heard too, and `scratch` is a directory for its
+    notes."""
     global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
     _hooks.install(own)
     _hooks.put_back()
     load_is_over()
-    _load = load = _Load(root, until, own)
+    _load = load = _Load(root, until, own, counts)
     _missed.clear()
     if library is not None and scratch is not None:
         try:
