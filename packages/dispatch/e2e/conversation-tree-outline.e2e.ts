@@ -260,6 +260,8 @@ test("tree-quote-link: a quote of a link to a requirement is stored with the wor
     await field.pressSequentially("Agreed.");
     await field.press("Control+Enter");
     await expect.poll(() => replyTo(post)).toBe(`> [${words}](${rule.address})\n\nAgreed.`);
+    await expect(field, "the save opens the next row").toHaveValue("");
+    await page.keyboard.press("Escape");
     await expect(page.locator("[data-tree-line]")).toHaveCount(0);
   }
 
