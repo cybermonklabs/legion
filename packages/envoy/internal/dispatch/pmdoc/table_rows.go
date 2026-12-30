@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"iter"
 	"slices"
 	"strings"
 )
@@ -51,6 +52,24 @@ func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
 		was[len(old)-end], now[len(next)-end] = true, true
 	}
 	return was, now, true
+}
+
+func rowPairs(was, now []bool) iter.Seq2[int, int] {
+	return func(yield func(old, next int) bool) {
+		old := 0
+		for next, kept := range now {
+			if !kept {
+				continue
+			}
+			for !was[old] {
+				old++
+			}
+			if !yield(old, next) {
+				return
+			}
+			old++
+		}
+	}
 }
 
 func plainTable(table *Node) bool {
@@ -146,16 +165,8 @@ func unchangedRowLines(before, after, written *Node, markdown string) map[*Node]
 	}
 	lines = slices.Delete(lines, 1, 2)
 	unchanged := map[*Node]string{}
-	old := 0
-	for index, kept := range now {
-		if !kept {
-			continue
-		}
-		for !was[old] {
-			old++
-		}
-		unchanged[written.Children[index]] = lines[old]
-		old++
+	for old, next := range rowPairs(was, now) {
+		unchanged[written.Children[next]] = lines[old]
 	}
 	return unchanged
 }

@@ -373,6 +373,7 @@ go_test(
         "edit_source_rule_test.go",
         "edit_stored_text_hooks_test.go",
         "edit_stored_text_test.go",
+        "edit_unchanged_rows_test.go",
         "editor_frames_replay_test.go",
         "edits_test.go",
         "emptied_task_test.go",

@@ -313,6 +313,8 @@ go_test(
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
+        "unchanged_elements_test.go",
+        "unchanged_rows_test.go",
         "uncovered_blocks_test.go",
         "units16_cases_test.go",
         "update_test.go",
