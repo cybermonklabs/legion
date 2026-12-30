@@ -24,16 +24,17 @@ const (
 )
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
-// (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the snippet
-// cache's publication lock and a pending GitHub link's row lock wait for their holder past the
-// role's default statement_timeout and give their transaction back the bound in force before
-// (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large document
-// among them - holds its lock through its whole transaction, as a search items batch, a BM25
-// counts fill batch, a snippet publication and a link completion hold theirs. The role's default
-// is lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs
-// the wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend
-// queued behind it. The wait answers nil, and its transaction reads the role's default again. A
-// shared wait waits behind an exclusive hold.
+// (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the
+// snippet cache's publication lock, a pending GitHub link's row lock,
+// the stale meaning vector sweep's progress row, and a meaning graph build's
+// session lock wait for their holder past the role's default statement_timeout and give their
+// transaction back the bound in force before (lockOwnersAt, ExecLockWait): the owner's writer - a
+// block-index pass over a large document among them - holds its lock through its whole
+// transaction, as a search items batch, a BM25 counts fill batch, a snippet publication, a link completion and a stale sweep batch hold theirs. The
+// role's default is lockWaitRoleDefault on the test's database; each row holds the lock in one
+// transaction, runs the wait in another and lets the lock go lockWaitPastTheDefault after the
+// waiter's backend queued behind it. The wait answers nil, and its transaction reads the role's
+// default again. A shared wait waits behind an exclusive hold.
 //
 //nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -82,6 +83,17 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
 		return lockBM25CountsFillRows(ctx, tx, []string{"message"}, []string{"lock-wait"})
 	}
+	graphBuildsHeld := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, MeaningGraphBuildsKey)
+		return err
+	}
+	graphBuildSession := func(ctx context.Context, tx pgx.Tx) error {
+		if err := readyMeaningGraphBuildSession(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `select pg_advisory_unlock_shared($1)`, MeaningGraphBuildsKey)
+		return err
+	}
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
@@ -103,6 +115,8 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
 		{name: "the snippet cache's publication (lockSnippetCachePublication)", hold: lockSnippetCachePublication, wait: lockSnippetCachePublication},
 		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
+		{name: "the stale meaning vector sweep's progress row (lockStaleSweepProgress)", hold: lockStaleSweepProgress, wait: lockStaleSweepProgress},
+		{name: "a meaning graph build's session lock (readyMeaningGraphBuildSession)", hold: graphBuildsHeld, wait: graphBuildSession},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holder, waiter := beginLockWaitPair(t, slow.Pool, row.hold, lockWaitConnection(t, slow.Pool), row.wait)

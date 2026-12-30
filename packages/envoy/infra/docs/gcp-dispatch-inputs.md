@@ -541,6 +541,8 @@ lowercase letter, then lowercase letters, digits and underscores, at most 63 cha
 component registers neither on that instance: the program that owns the instance makes the
 database and the login, and these two inputs name them. Changing either on a running stack points
 Dispatch at that other database or login on its next roll, and deletes nothing.
+`databaseUser` cannot be `dispatch_app`, `dispatch_row_limited` or `dispatch_reader`: Dispatch's
+migrations use these roles, and the login that owns the tables is none of them.
 
 Without `existingDatabaseInstance` the component refuses both inputs, set at all, the name
 `dispatch` included. Its own instance holds Dispatch's tables in the database `dispatch`, owned by
@@ -562,6 +564,48 @@ URL's userinfo, so any character is safe: pgx's parse, the one envoy-dispatch re
 with, gives it back as it was given. Once it resolves, the component refuses a blank value and one
 that holds an nkey seed,
 naming the input and never echoing the value. `clusterOnly` refuses all three inputs by name.
+
+### Database roles on an instance of your own
+
+A Dispatch release that holds the migration `20261225163000_request_roles` needs the roles `dispatch_app` and `dispatch_row_limited`.
+When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
+
+```sql
+BEGIN;
+SET LOCAL search_path = pg_catalog, pg_temp;
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s', role_name, inheritance)
+FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT'), ('dispatch_reader', 'INHERIT')) AS roles (role_name, inheritance)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) \gexec
+SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_service') \gexec
+COMMIT;
+```
+
+Keep the `SET LOCAL` line: without it, a function `format` that another login made in the schema `public` would choose the statements that the administrator runs.
+
+Before running that SQL on a server that already has `dispatch_app` or `dispatch_row_limited`, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: row security does not hold a role with any of those, and the migrations do not check for them.
+
+**More than one Dispatch database on an instance.** `dispatch_app` belongs to the whole instance, and each Dispatch database grants it that database's tables.
+PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
+So the login of one Dispatch could connect to another's database, take `dispatch_app` there and read and write its rows.
+Before a second Dispatch database on an instance holds these roles, let only its own logins connect to each of them, the read login and the export login included:
+
+```sql
+REVOKE CONNECT, TEMPORARY ON DATABASE <database> FROM PUBLIC;
+GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export login>;
+```
+
+`REVOKE` stops new connections only.
+So end the ones that any other login already holds to each of these databases (`pg_stat_activity` lists them, `pg_terminate_backend` ends one) before a second database holds these roles.
+
+**A dump by a login that does not own the tables.** From the release that holds the migration `20261225194950_issue_row_security` on, the table `issues` has row security, whose policies admit every row to such a login.
+`pg_dump` switches row security off by default and then fails on that table with `query would be affected by row-level security policy for table "issues"`.
+Pass `--enable-row-security`, and the dump holds every row.
+A dump by the tables' owner needs no option.
+
+On AWS, the administrator bootstrap creates `dispatch_app` and `dispatch_row_limited` where they are missing and lets `databaseUser` take `dispatch_app`.
+Apply the component version that makes these roles before moving `image` to a Dispatch release that needs them.
+The bootstrap refuses a pre-existing `dispatch_app` that holds, or can switch into, `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
+It grants `dispatch_app` with `SET TRUE, INHERIT FALSE` where the login cannot switch into it yet; a membership that already allows the switch stays as it is.
 
 ### Replicas and graceful shutdown
 
@@ -648,8 +692,8 @@ Reserve the sender even when a run sends no room notification.
 The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 61, within the same 74 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
 For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 74 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` can open only the shared pool, the lanes and the migration-phase connections, so declare it with `connections: 61`.
-It starts no document service or permanent listener.
+`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 61`.
+Neither starts a document service or a permanent listener.
 `lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 59`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
@@ -694,15 +738,15 @@ have them dial themselves. Point it at the hub's own Service, such as
 `natsInCluster`: with no proxy the pods resolve the URL with their cluster's own DNS, which answers
 no tailnet name unless the cluster forwards it to Tailscale's. The hub must also admit the
 namespace the pods run in to its client port before that apply (for `gcp:ClusteredNatsHub`, list
-it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first connect and its
-rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
+it in `clientNamespaces`): otherwise `envoy-listener` stays up and retries without becoming ready,
+while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
 `natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
 It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
 It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
 Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
-JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+JetStream refuses a stream with more copies than that, so the listener stays up, not ready, and retries rather than keeping fewer, naming `ENVOY_NATS_REPLICAS=<n>` in each log line.
 
 `streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener alone because Dispatch's server no longer owns the notification stream.
 The listener never lowers a deployed limit, so listeners with different limits leave the largest.
@@ -1246,6 +1290,43 @@ the two restarts, Dispatch's whole reads of that daemon answer 403. The componen
 that is no Dispatch project key, a key named twice, a `stateUrl` that a Legion daemon setting
 cannot hold (an absolute http(s) URL with a host and no path, user, query or fragment), and an
 entry with no secret. Unset, nothing of it renders, and the intake's reads present no credential.
+
+### Meaning search
+
+Seven optional plain inputs set how Dispatch searches by meaning and builds its meaning graphs.
+Each renders one variable on the `envoy-dispatch` container, in every mode that runs Dispatch, and
+only when given: with none given, nothing renders and existing pods stay unchanged.
+
+| Input | Variable | Unset, Dispatch uses | What the component accepts |
+| --- | --- | --- | --- |
+| `meaningVectorArms` | `DISPATCH_MEANING_VECTOR_ARMS` | `off` | A boolean: `true` renders `on` and `false` renders `off`. |
+| `meaningSlots` | `DISPATCH_MEANING_SLOTS` | `4` | An integer of at least 2, and at most a fifth of the shared pool of the app that runs `api`: 10 for the default pool of 51. |
+| `meaningPrewarmScope` | `DISPATCH_MEANING_PREWARM_SCOPE` | `graphs` | `graphs` or `rerank`. |
+| `meaningPrewarmSessions` | `DISPATCH_MEANING_PREWARM_SESSIONS` | `1` | An integer of at least 1. |
+| `meaningGraphBuildMemory` | `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` | `1GB` | A whole number and `kB`, `MB`, `GB` or `TB`, such as `44GB`: at least `64MB`, at most `2147483647kB`, and at most `44GB` when `meaningGraphBuildWorkers` is above 0. |
+| `meaningGraphBuildCpus` | `DISPATCH_MEANING_GRAPH_BUILD_CPUS` | `1` | An integer of at least 1 plus `meaningGraphBuildWorkers`. |
+| `meaningGraphBuildWorkers` | `DISPATCH_MEANING_GRAPH_BUILD_WORKERS` | `0` | An integer from 0 to 8. Above 0, set `meaningGraphBuildCpus` too. |
+
+The component refuses a value Dispatch would refuse at boot, naming the input, before it registers
+a resource. As Dispatch does, it ignores whitespace around the two string inputs and takes a blank
+one as unset. Its rules are a copy of Dispatch's own (`meaningGraphBuildBudget`,
+`meaningVectorPrewarm`, `meaningSlots` and `checkMeaningSlotConnections` in
+`packages/envoy/cmd/dispatch`) that no test compares with them, so a change of one changes both.
+
+Size the three build inputs by the database, not by the pod: the builds run in PostgreSQL. The
+settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
+`settings_meaning_prewarm.go` give the sizing rules.
+
+The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
+to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
+
+Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
+runs no Dispatch.
+
+Set `meaningVectorArms` to `true` only once the `meaning_vectors` fill is done and the graphs are
+built and recorded warm. Until its graph is warm, a project's document or comment slice of more
+than 10,000 copies is left out of searches, whose answers are marked
+`degraded: "meaning_partial"`.
 
 ### Input validation
 

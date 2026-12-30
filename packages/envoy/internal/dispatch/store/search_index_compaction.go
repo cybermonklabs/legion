@@ -19,15 +19,17 @@ import (
 // (CompactSearchIndex), its lock waits included, in place of the role's default
 // (RoleStatementTimeout), which would end a long join. A join that is ended starts again from the
 // beginning. The limit stays under pgmigrate.IndexBuildLockTimeout, because a step holds a
-// snapshot and a concurrent index build of any table waits for every older snapshot no longer than
-// that. The minute between the two is for the clean-up: a step that its limit ends gives back the
-// pages it wrote before its transaction ends.
+// snapshot, a concurrent index build of any table waits for every older snapshot, and each build but
+// a meaning graph's (meaningGraphLockTimeout) and a deferred index migration's gives up after that.
+// The minute between the two is for the clean-up: a step that its limit ends gives back the pages it
+// wrote before its transaction ends.
 //
 // No limit holds for the whole step. This one holds for each of its statements alone,
 // SearchIndexStepLockTimeout for each lock wait and IdleTransactionTimeout for each gap between two
-// statements, so in a rare case a step lasts longer than such a build waits, and the build gives up.
-// A transaction_timeout would hold for all of it, but would end a session inside a join too, and the
-// pages that the join had written would be lost to the index until a REINDEX.
+// statements, so in a rare case a step lasts longer than pgmigrate.IndexBuildLockTimeout, and a build
+// with that limit gives up. A transaction_timeout would hold for all of it, but would end a session
+// inside a join too, and the pages that the join had written would be lost to the index until a
+// REINDEX.
 const SearchIndexStepTimeout = 4 * time.Minute
 
 // SearchIndexStepLockTimeout bounds each lock wait of a step, of which two matter.

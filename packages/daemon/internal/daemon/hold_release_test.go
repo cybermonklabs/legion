@@ -532,7 +532,9 @@ func (f *failingPositionReader) park() (release func()) {
 	f.mu.Unlock()
 	return func() {
 		f.mu.Lock()
-		f.gate = nil
+		if f.gate == gate {
+			f.gate = nil
+		}
 		f.mu.Unlock()
 		close(gate)
 	}
@@ -814,7 +816,8 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 }
 func (f *failingPositionReader) DispatchPosition(ctx context.Context, _ int64) (intake.DispatchConsumerPosition, error) {
 	f.mu.Lock()
-	gate := f.gate
+	f.calls++
+	failed, gate := f.calls <= f.failures, f.gate
 	f.mu.Unlock()
 	if gate != nil {
 		select {
@@ -823,12 +826,11 @@ func (f *failingPositionReader) DispatchPosition(ctx context.Context, _ int64) (
 			return intake.DispatchConsumerPosition{}, ctx.Err()
 		}
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	if f.calls <= f.failures {
+	if failed {
 		return intake.DispatchConsumerPosition{}, errors.New("injected transient failure")
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.position, nil
 }
 
