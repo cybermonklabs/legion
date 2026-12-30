@@ -96,11 +96,12 @@ A search with a condition took 4.8 s at the median over the wide index there, ag
 Nor does one with a status, author or time filter: those were not measured apart, but hold back rows that the scan hands back.
 Neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
 A search by an author runs its capped count before the read, because an ordered scan tests the author only on the rows it hands back, so it walks the whole list of a common word for an author with few of its rows.
-Where one kind is asked and the count is at most 100 (`contracts.SearchKindDepth`), or several are and the count did not end at its cap, the read looks at the author's rows first (`searchBM25AuthorFirst`), which the count has then visited already; otherwise it scans as before and does not build the author's bitmaps again.
+Where the count did not end at its cap (`contracts.SearchTotalCap`), the read takes the author's rows (`searchBM25AuthorFirst`), which the count has then visited already, and scans no kind in the order of its index; otherwise it scans as before and does not build the author's bitmaps again.
 That choice is one for the whole search: where an author's search over several kinds reaches the count's cap, every kind is scanned as before, also a kind in which the author has few matches.
-The author's rows answer a kind only where they hold at most 100 matches, which the page takes whole: past that, the read has fetched up to 101 of them for nothing and scans the kind, because the scan's own scores choose the 100, and a score from the text differs from them for recently written rows.
-So past 100 matches of a kind a search costs what it did before: on a test database of 1.19 million generated items, an author with 227 items, of whose comments 124 to 177 held a common word, waited 12 to 14 s for a read of every kind, most of it in the scan of the comments.
-On production the reads of 139 such searches over one kind, in eight days of December 2026, took 0.9 s at most.
+Where the author has more than 100 matches of a kind (`contracts.SearchKindDepth`), that read keeps the 100 with the best scores from their text, of equal scores the newest and then the lowest id.
+A scan breaks equal scores by the rows' places in the table and scores a row still in the memtable by its exact length, so the last of the 100 can differ between the two reads.
+The read takes the author's matches in every project and at every time before its filters test them, so for an author with very many matches a narrow project or time does not make it cheaper.
+Past the cap, a common word by an author with few rows can still take seconds.
 `search_author_words` compares the author only to choose candidates, and the read's own filters decide each row, so a rule that hides an author belongs in those filters.
 Repeat a partial index's predicate in the scan that names it, even where another test implies it: PostgreSQL chooses a partial index only for a query that states its predicate.
 Keep the project-label test written as `(…) is true`: PostgreSQL takes a bare `project_key = 'X'` as an equivalence class and adds it back behind the scan's other tests, among them the read of the row's vector.

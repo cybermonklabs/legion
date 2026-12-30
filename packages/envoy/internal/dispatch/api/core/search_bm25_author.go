@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"math/bits"
 	"strings"
 	"time"
 
@@ -30,13 +29,7 @@ func (p SearchParameters) countsAuthorFirst() bool {
 }
 
 func (p SearchParameters) readsAuthorItems(matched *int64) bool {
-	if matched == nil {
-		return false
-	}
-	if len(SearchIndexedKinds)-bits.OnesCount8(uint8(p.Kinds.candidateKinds())) == 1 {
-		return *matched <= searchBM25ConditionCutoff
-	}
-	return *matched <= searchTotalCap
+	return matched != nil && *matched <= searchTotalCap
 }
 
 func searchBM25AuthorFilter(p searchBM25Params) string {
@@ -60,10 +53,18 @@ func countAuthorFirst(ctx context.Context, tx pgx.Tx, parameters SearchParameter
 	return countMatched(ctx, tx, parameters, engine, deadline)
 }
 
-func searchBM25AuthorFirst(kind, anyWord, filters, author, must, ordered string, cutoff int) (cte, scan string) {
+func searchBM25AuthorFirst(kind, anyWord, filters, author, must string, cutoff int) (cte, scan string) {
+	name := "author_" + kind
 	words := fmt.Sprintf(`case when %[1]s = '' then %[2]s else %[2]s && %[1]s::tsquery end`, must, searchBM25AnyWord("$1"))
-	authored := fmt.Sprintf(`s.ctid = any(array(select w.item from public.%[1]s(%[2]s, %[3]s, %[4]s) w
-                             where %[2]s <> '' and numnode(plainto_tsquery('english', $1)) > 0))`,
-		searchAuthorWordsFunction, author, store.QuoteLiteral(kind), words)
-	return searchBM25MatchesFirst("author_"+kind, author+" <> ''", authored, kind, anyWord, filters, "("+ordered+")", cutoff)
+	cte = fmt.Sprintf(`%[1]s as materialized
+       (select w.item from public.%[2]s(%[3]s, %[4]s, %[5]s) w
+         where %[3]s <> '' and numnode(plainto_tsquery('english', $1)) > 0)`,
+		name, searchAuthorWordsFunction, author, store.QuoteLiteral(kind), words)
+	scan = fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, null::float8 as score
+          from search_items s
+         where s.ctid = any(array(select w.item from %[1]s w)) and (s.kind = %[2]s) is true and %[3]s%[4]s
+         order by case when (select count(*) from %[1]s) > %[5]d then %[6]s end, s.written_at desc, s.id
+         limit %[5]d)`,
+		name, store.QuoteLiteral(kind), anyWord, filters, cutoff, searchBM25TextScoreOf("s.text", searchBM25KindIndex(kind)))
+	return cte, scan
 }

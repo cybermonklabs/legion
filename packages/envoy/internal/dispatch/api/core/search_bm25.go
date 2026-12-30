@@ -145,15 +145,15 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 		}
 		if body, ok := searchBM25BodyScan(kind, anyWord, bodyFilters, path, missing, depths.rescore); ok {
 			scored = append(scored, kind)
-			if searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex) {
+			switch {
+			case path == searchBM25Author:
+				var authored string
+				authored, body = searchBM25AuthorFirst(kind, anyWord, conditionFilters, searchParam(p.author), searchParam(p.must), depths.cutoff)
+				ctes = append(ctes, authored)
+			case searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex):
 				var condition string
 				condition, body = searchBM25ConditionFirst(kind, anyWord, conditionFilters, searchParam(p.must), body, depths)
 				conditions = append(conditions, condition)
-			}
-			if path == searchBM25Author {
-				var authored string
-				authored, body = searchBM25AuthorFirst(kind, anyWord, conditionFilters, searchParam(p.author), searchParam(p.must), body, depths.cutoff)
-				ctes = append(ctes, authored)
 			}
 			scans = append(scans, body)
 		}

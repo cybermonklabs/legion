@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A search by an author (`author=`) over one kind now reads that author's items alone for up to 1,000 matches, where it did so for at most 100, and a search over several kinds that finds at most 1,000 no longer scans a kind in which the author has more than 100. It ranks all of those matches, and of equal scores the newest come first. Where a kind has more than 100 matches, the last of the 100 it keeps can therefore be other items than before: among items that score alike, and among items that score nearly alike where some were written a short time ago. The total and what a reader may see stay the same.
+time: 2026-12-30T17:03:48Z
+custom:
+  Issue: INFRA-4896
