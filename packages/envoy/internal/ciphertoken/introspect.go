@@ -3,6 +3,7 @@ package ciphertoken
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -83,23 +84,24 @@ func cutOf(answer Introspection) (time.Time, error) {
 
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
-		Session:      answer.Session,
-		Person:       answer.Person,
-		PersonPod:    answer.PersonPod,
-		Service:      answer.Service,
-		Projects:     slices.Clone(answer.Projects),
-		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),
-		ReadOnly:     shape == shapeReadOnly,
-		ResultsOnly:  shape == shapeResults,
-		ApproveOnly:  shape == shapeApproveOnly,
-		DeploysOnly:  shape == shapeDeploys,
-		CI:           run,
-		Cut:          cut,
-		Held:         answer.Held,
-		StoredPath:   answer.StoredPath,
-		PathProblem:  answer.PathProblem,
-		PathInstall:  answer.PathInstall,
-		ListDiffers:  answer.ListDiffers,
+		Session:         answer.Session,
+		Person:          answer.Person,
+		PersonPod:       answer.PersonPod,
+		Service:         answer.Service,
+		Projects:        slices.Clone(answer.Projects),
+		ProjectScope:    oauthwire.BaseProjectScope(answer.ProjectScope),
+		ReadOnly:        shape == shapeReadOnly,
+		ResultsOnly:     shape == shapeResults,
+		ApproveOnly:     shape == shapeApproveOnly,
+		DeploysOnly:     shape == shapeDeploys,
+		CI:              run,
+		Cut:             cut,
+		Held:            answer.Held,
+		StoredPath:      answer.StoredPath,
+		StoredPathPlace: answer.StoredPathPlace,
+		PathProblem:     answer.PathProblem,
+		PathInstall:     answer.PathInstall,
+		ListDiffers:     answer.ListDiffers,
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
@@ -151,29 +153,26 @@ func priorRegistrationOf(answer Introspection) *oauthwire.PriorRegistration {
 	return new(*prior)
 }
 
-// ValidFor is how long answer, a live answer of the broker, holds from the moment its
-// introspection was sent (Introspection.ValidFor): whole seconds from 0 to oauthwire.MaxValidFor.
-// An answer that names none, as every answer of a broker built before the member does, or that
-// names a count outside that range, holds for nothing a reader can stand behind: it is
-// ErrBrokerUnreachable, so its token is neither admitted nor refused and its caller comes back.
-// A count that is not a whole number never reaches here, since the answer that carries it does
-// not decode. A holder counts the validity from its own send of the introspection, on its own
-// monotonic clock, so the time the answer took to arrive is spent from it and no difference
-// between the broker's clock and the holder's moves the deadline.
+// ValidFor validates the historical integer wire range 0…8 seconds, then limits reuse to six
+// seconds from the holder's monotonic request-send time. Missing or invalid validity is
+// ErrBrokerUnreachable. Fractional values fail JSON decoding before this call.
 func ValidFor(answer Introspection) (time.Duration, error) {
 	if answer.ValidFor == nil {
 		return 0, errNoValidity
 	}
 	seconds := *answer.ValidFor
-	if seconds < 0 || seconds > int64(oauthwire.MaxValidFor/time.Second) {
-		return 0, fmt.Errorf("%w: its answer's valid_for %d is not a count of seconds from 0 to %s", ErrBrokerUnreachable, seconds, oauthwire.MaxValidFor)
+	if seconds < 0 || seconds > int64(oauthwire.MaxAcceptedValidFor/time.Second) {
+		return 0, fmt.Errorf("%w: its answer's valid_for %d is not a count of seconds from 0 to %s", ErrBrokerUnreachable, seconds, oauthwire.MaxAcceptedValidFor)
 	}
-	return time.Duration(seconds) * time.Second, nil
+	return min(time.Duration(seconds)*time.Second, oauthwire.MaxValidFor), nil
 }
 
 var errNoValidity = fmt.Errorf("%w: its live answer names no valid_for", ErrBrokerUnreachable)
 
 var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitted", ErrBrokerUnreachable)
+
+// RanOut reports whether err is Exhausted's of an answer that held for some time and is over.
+func RanOut(err error) bool { return errors.Is(err, errRanOut) }
 
 // Exhausted is what a holder answers for answer, a live answer whose deadline, the send of its
 // introspection plus ValidFor, is not after the holder's clock: the answer admits nobody, not

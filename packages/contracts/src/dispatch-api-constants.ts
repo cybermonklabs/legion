@@ -471,7 +471,10 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it on the routes that take a key (`KeyedMethod`
- * in `packages/envoy/internal/dispatch/api/core/request_keys.go`). Without a key, each `DELETE` of
+ * in `packages/envoy/internal/dispatch/api/core/request_keys.go`): most `POST` and `PATCH` routes,
+ * and most `PUT` and `DELETE` routes of `/api/v2`. `PUT /api/v2/issues/{key}/runs/{run}/reports`
+ * requires one. `PUT /api/v2/issues/{key}/plans/{id}` keeps none where its body names
+ * `previous_version`, so a repeat of that write runs again. Without a key, each `DELETE` of
  * a subscriber stores an unsubscribe request of its own, so a caller that repeats one
  * uses `/api/v2` and a key. On most of them, a repeat with the same key and the same request, once
  * the first has finished, is answered from the first's stored answer, with
@@ -482,10 +485,14 @@ export const REFERENCE_TARGETS_MAX = 256;
  * again - unless the first attempt's write committed, for which most routes answer
  * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v1/definitions` that committed its
  * definition is answered that definition instead, without another model call.
+ * On the comment, message, ask and result writes that hide unreadable rows, a repeat first passes
+ * the caller's read check as it stands now: where the caller cannot read the row, Dispatch answers
+ * as for a row that does not exist. A first answer that was given before its own request reached
+ * that check is replayed without it.
  * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's verdict that its wait ran out,
  * from a release whose `test` handoff waits for its issue's check states. A repeat under that key
  * receives the refusal again and never writes the handoff after a later settle. Keys belong to the
- * signed-in login that sent them and are kept at least `IDEMPOTENCY_KEY_TTL_MS`. A repeat of a
+ * caller that sent them (`requestKeyLogin`) and are kept at least `IDEMPOTENCY_KEY_TTL_MS`. A repeat of a
  * failed sync of a project's architecture sources imports what the first attempt did not, and is
  * never `409 IDEMPOTENCY_KEY_COMMITTED`. Some routes answer a repeat from the record they made
  * rather than the stored body: `POST /api/v1/agents/{session_id}/messages`,
@@ -503,15 +510,19 @@ export const REFERENCE_TARGETS_MAX = 256;
  * resumed: read `changed`, then send the change under a new key. A repeat of a
  * `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx reverses the rows that still stand,
  * and is never `409 IDEMPOTENCY_KEY_COMMITTED`. Where a first answer was a comment or an issue
- * message, eight routes answer its repeat with that post read afresh, under the first answer's
- * status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a
- * session's reply to a comment or a message. Any other stored success is not replayed once it holds
+ * message, these writes answer its repeat with that post read afresh, under the first answer's
+ * status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, a
+ * session's reply to a comment or a message, and on `/api/v2` the delete of a comment or a message.
+ * Any other stored success is not replayed once it holds
  * a comment or an issue message that is deleted (an object whose own id is the post, such as a
  * related-item hit with its snippet) or a document version a delete renamed: such a repeat is the
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
  * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
- * part of it and ends nothing, and a stored refusal is replayed as it was. Without the header there
+ * part of it and ends nothing, and a stored refusal is replayed with its first status and code. A
+ * replay leaves out each issue that the caller may not read now, and the stored
+ * `Dispatch-Token-Expires`: the answer names the expiry of the personal token that sent the repeat,
+ * or none for another credential. Without the header there
  * is no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
  * `/api/v2` accepts a bare key or an RFC 9651 String containing the same key alphabet.
  * Replies echo this request's spelling; storage and fingerprints use the decoded text.
@@ -844,9 +855,7 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
- *  across kinds. In a process that moves its database to BM25, the built-in read answers instead
- *  and orders eligible candidates its own way. An answer already marked for its meaning half
- *  keeps that mark. */
+ *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
@@ -952,10 +961,10 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
- * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi` and
- * `GET /api/v2/me/invocations/{id}`, answer with no cut. Of the `/api/v2` routes,
- * `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request and names the cut
- * rather than answering with the present.
+ * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
+ * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut. Of
+ * the `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
+ * and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
@@ -1136,8 +1145,8 @@ export async function retryNoRoute<T>(
 /**
  * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
  * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
- * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
- * keyword fill's inventory test does, learns of a new one from the same list.
+ * `internal/contracts` as `DispatchEventTypes`, so a Go reader of every type learns of a new one
+ * from the same list.
  */
 export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
   Object.keys(EVENT_TYPE_MEMBERS) as EventType[]
