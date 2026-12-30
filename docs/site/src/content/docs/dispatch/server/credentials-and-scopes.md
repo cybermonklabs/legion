@@ -114,6 +114,8 @@ Keep the approve-only ask-kind check outside keyed replay, so a token cannot rec
 
 Keep delegated request keys separate by subject session and acting session, so neither an ordinary token nor another delegated subject of the same owner can replay the recorded actor.
 Refuse a delegated comment on an issue or a document whose body names a session or role outside code, because Dispatch would deliver the comment to that party; the reply to the token's own delivery delivers to nobody that its body names.
+A delegated JSON write accepts only the members its operation permits.
+When the `/api/v2` member parser is reached, a body whose members cannot be decoded is refused with `400 INVALID_JSON` before a member-dependent permission check.
 Keep each GET whose read class writes state closed to a delegated token, because what it writes is none of the text answers that the token may write.
 
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.

@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/oidc",
     ],
 )
 

@@ -1022,28 +1022,37 @@ func routes() []apiRoute {
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
-		// without one, or unknown for a word that this release does not know, what the session's program
-		// last said that it can run, both paths for an actor, and each change of the path, with its own
-		// from_path_ends and from_path_ended. {session} is the session's id, percent-encoded, and its
-		// capitals count.
+		// without one, or unknown for a word that this release does not know, the path's random id
+		// (link), what the session's program last said that it can run, both paths for an actor, and
+		// each change of the path, with its own from_path_ends and from_path_ended. {session} is the
+		// session's id, percent-encoded, and its capitals count. The read waits for a login or a change
+		// that holds the path; a wait that lasts as long as the request may, and a store that cannot be
+		// read, are 503 try_again with Retry-After.
 		{http.MethodGet, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).readSessionPath)},
 		// Change one session's mail path for the move that the body's transfer names, from the path it
-		// expects to the one it wants. The same request again changes nothing and answers the first
-		// change and its times, with the path as it is now, before any refusal is considered; so a
-		// caller without an answer sends it again until it has one, and one that waits for
-		// from_path_ended sends it until that is true. Else the first of these that fits is the answer:
+		// expects to the one it wants. after is the link of the stored path as the move read it at its
+		// start: where the path has another link by now, the request is late, and it is 409 other_path,
+		// whose message says whether the path differs or its link. The same request again changes
+		// nothing and answers the first change with its own link and times, and the path as it is now,
+		// before any refusal is considered; so a caller without an answer sends it again until it has
+		// one, and one that waits for from_path_ended sends it until that is true. Else the first of
+		// these that fits is the answer:
 		// 403 not_operator for the move tool's from any, 400 invalid for a field that is missing,
 		// unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
 		// not_offered, each with the session's path and its newest change. not_offered refuses no
 		// change to native under the transfer that made the session's change to legacy. from none with
 		// to legacy and no transfer stores a path only where the session has none and its newest change
 		// is not to native, records no change, and answers the path the session then has. from any is
-		// the operator's after a restore of the database that holds the paths, and only while the
-		// broker's setting says that the restore is not finished: it stores the path whatever was
-		// stored, and a transfer with a place above the session's newest one records it as that move's
-		// change. Over a stored word that this release does not know, from any and from none first store
-		// the path of the session's newest change. While that setting stands every other request that is
-		// not invalid is 503 try_again with Retry-After, and so is a store that cannot be read.
+		// the operator's alone. With an after and the present path as to it gives the path a new link,
+		// which the answer brings, and changes nothing else, so that each request that is under way for
+		// the session is late; it is 409 other_path, which is not kept, where the path or its link is
+		// another one by now. Without an after it is for the time after a restore of the database that
+		// holds the paths, and is taken only while the broker's setting says that the restore is not
+		// finished: it stores the path whatever was stored, and a transfer with a place above the
+		// session's newest one records it as that move's change. Over a stored word that this release
+		// does not know, from any and from none first store the path of the session's newest change.
+		// While that setting stands, from any with an after is 400 invalid, and every other request that
+		// is not invalid is 503 try_again with Retry-After, and so is a store that cannot be read.
 		{http.MethodPut, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).changeSessionPath)},
 		// List each session whose mail path changed at or after ?changed_since= (RFC 3339, by the
 		// database's clock), one page by session id, each with its path now and its newest change; one

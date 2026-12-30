@@ -70,14 +70,18 @@ type grantValues struct {
 	// broker: a reread that drops a name (DropName) runs on the pod's own reread path and must
 	// not wait behind one grant's release checks.
 	mu sync.Mutex
-	// values is nil until the read has succeeded. A read that failed leaves it nil, so a
-	// refusal the broker may not repeat - a database that did not answer - is not held against
-	// the next connection, while a refusal it will repeat costs one more read and the same
-	// answer. It is replaced, never written to: a caller is reading the map it was handed.
+	// values is nil until a read succeeds and after a failed refresh. Only replace the map:
+	// callers can still be reading the answer they were handed.
 	values map[string]requests.AirlockSecret
 	// version is the policy version that read ran under, as the broker answered it with the
 	// values (AirlockValues).
 	version string
+	// readAt starts the refresh window for values without an expiry. Minted capabilities
+	// use their grant's expiry instead.
+	readAt time.Time
+	minted bool
+	// acquired records that a generation was kept, even if a later refresh failed.
+	acquired bool
 	// drops counts the drops this grant has seen, and keptAt the count values was read at.
 	// They differ exactly while the held answer is older than the last reread of one of its
 	// names, which is what makes the next request read again - a read that began before a
@@ -133,9 +137,8 @@ type grantValues struct {
 // account, the repositories and the permissions, which a change that leaves all four as they were
 // does not move.
 //
-// keep is Options.KeepValues: it holds the answer across all three, the reread, the moved
-// version and the margin alike, which is the negative control of the checks they belong to and
-// is refused on a production start.
+// keep is Options.KeepValues: it holds the answer across rereads, policy changes and
+// time limits. It is a negative control and is refused on a production start.
 func (g *grantValues) held(now time.Time, version string, keep bool) (map[string]requests.AirlockSecret, uint64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -157,19 +160,29 @@ func (g *grantValues) freshLocked(now time.Time, version string, keep bool) bool
 		return false
 	}
 	for _, secret := range g.values {
-		if nearExpiry(secret.Expires, now) {
+		if nearExpiry(secret.Expires, now) || (secret.Expires.IsZero() && !g.minted && !now.Before(g.readAt.Add(storedRecheck))) {
 			return false
 		}
 	}
 	return true
 }
 
-// hasValues reports whether a read of the entry's values has ever succeeded: a read of it now
-// replaces held values, and is a new generation (valueCache.advance).
+// hasValues reports whether the entry holds a value generation now: a read kept values in it and
+// no failed refresh has forgotten them since (valueCache.forget). The gauge counts an entry by it
+// once its hand-off is gone.
 func (g *grantValues) hasValues() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.values != nil
+}
+
+// keptBefore reports whether a read of the entry's values has ever succeeded, a generation a failed
+// refresh forgot since among them: a read of it now replaces that generation, and is a new one
+// (valueCache.advance).
+func (g *grantValues) keptBefore() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.acquired
 }
 
 // handOff makes handed the entry's next generation (Server.HandOff), and reports whether it did:
@@ -245,7 +258,7 @@ func (g *grantValues) spendableLocked(now time.Time, version string, keep bool) 
 // keep holds what one read answered, and the policy version it ran under, unless a name was
 // dropped while that read ran or the entry left the cache: such an answer is the request that
 // asked for it and no later one's.
-func (c *valueCache) keep(g *grantValues, values map[string]requests.AirlockSecret, version string, drops uint64) {
+func (c *valueCache) keep(g *grantValues, values map[string]requests.AirlockSecret, version string, drops uint64, readAt time.Time, minted bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	g.mu.Lock()
@@ -253,8 +266,25 @@ func (c *valueCache) keep(g *grantValues, values map[string]requests.AirlockSecr
 	if g.gone || g.drops != drops {
 		return
 	}
-	g.values, g.version, g.keptAt = values, version, drops
+	g.values, g.version, g.keptAt, g.readAt, g.minted = values, version, drops, readAt, minted
+	g.acquired = true
 	c.countLocked(g, true)
+	c.entries.Set(c.count)
+}
+
+// forget drops the last generation after a failed refresh, without removing the entry that
+// serializes readers of the grant or a hand-off that arrived while the read was in flight.
+func (c *valueCache) forget(g *grantValues) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.values = nil
+	for _, token := range g.access {
+		token.clear()
+	}
+	g.access = nil
+	c.countLocked(g, g.handed != nil)
 	c.entries.Set(c.count)
 }
 
@@ -715,7 +745,7 @@ func (s *Server) readValues(ctx context.Context, grant requests.AirlockConnectio
 		return values, nil
 	}
 	handed := s.values.takeHanded(held, now, version, s.keepValues)
-	if held.hasValues() {
+	if held.keptBefore() {
 		s.values.advance(held)
 	}
 	var readVersion string
@@ -726,6 +756,7 @@ func (s *Server) readValues(ctx context.Context, grant requests.AirlockConnectio
 		values, readVersion, err = s.grants.AirlockValues(ctx, grant.GrantID)
 	}
 	if err != nil {
+		s.values.forget(held)
 		return nil, err
 	}
 	if values == nil {
@@ -735,7 +766,7 @@ func (s *Server) readValues(ctx context.Context, grant requests.AirlockConnectio
 	}
 	// The version the read itself ran under, not the one read above: a reload between the two
 	// would otherwise mark this answer as made under a policy it was not.
-	s.values.keep(held, values, readVersion, drops)
+	s.values.keep(held, values, readVersion, drops, now, grant.Minted)
 	return values, nil
 }
 

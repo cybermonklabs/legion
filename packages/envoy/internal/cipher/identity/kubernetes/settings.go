@@ -92,8 +92,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// entry's projects whatever the exchange request names: the project scope named and its one
 	// project, for which that check judges the token as it judges a person's named token for that
 	// project, or the project scope public and the private projects, beside which it reaches every
-	// public project. At this release Dispatch does not read a public token's list, so such a token
-	// writes wherever a token that names no project may. A request may name no project or only
+	// public project. Such a token writes wherever a token that names no project may, and in the
+	// private projects the entry lists; a private project it does not list answers as one that does
+	// not exist. A request may name no project or only
 	// projects of the entry, and one naming any other is refused. It writes under the session the
 	// entry fixes; an entry that fixes none requires the pod to name its own session, which a
 	// registration (BROKER_POD_REGISTRARS) may choose for it. An entry may fix several sessions, its
@@ -115,10 +116,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// name is refused with 400 invalid_request. Refused at start, naming the setting and the entry:
 	// an entry not of that form, with a blank account or, beside named issuers, an empty issuer
 	// field; an account that is not system:serviceaccount:<namespace>:<name>, or is a namespace's
-	// default account; an account listed twice; a list of sessions with an empty name or one name
-	// twice; projects of any other spelling; an account
+	// default account; an account listed twice; projects of any other spelling; an account
 	// BROKER_EXCHANGE_ACCOUNTS or BROKER_EXCHANGE_READ_ACCOUNTS lists too, since one account has one
-	// answer; and an account BROKER_POD_OPERATORS maps to a person. The broker refuses to boot,
+	// answer; and an account BROKER_POD_OPERATORS maps to a person. Refused at start, naming the
+	// entry's account: a list of sessions with an empty name or one name twice, and
+	// a session another exchange entry fixes. The broker refuses to boot,
 	// naming this setting and BROKER_EXCHANGE_K8S_ISSUER, for an entry that names an issuer
 	// BROKER_EXCHANGE_K8S_ISSUER does not name, names one issuer twice, or names none while
 	// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer; and, naming this setting, for an

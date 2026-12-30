@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 var (
@@ -207,7 +208,7 @@ func NewSet(listings []Listing) (*Set, error) {
 		}
 		for _, session := range listing.Session.Names() {
 			if other, fixed := fixedBy[session]; fixed {
-				return nil, fmt.Errorf("exchange: %s: %s fixes the same session name, and one name belongs to one identity", listing.Where, other)
+				return nil, fmt.Errorf("exchange: %s: %s fixes the session %q too, and one name belongs to one identity", listing.Where, other, session)
 			}
 			fixedBy[session] = listing.Where
 			set.reservations = append(set.reservations, Reservation{Session: session, Principal: listing.Principal})
@@ -237,6 +238,15 @@ func (s *Set) MappedProjects(principal string) (person string, projects []string
 		return "", nil, false
 	}
 	return entry.person, slices.Clone(entry.projects), true
+}
+
+// MappedProjectsFrom is MappedProjects while principal's entry names issuer: the same account name
+// in another cluster is another ServiceAccount.
+func (s *Set) MappedProjectsFrom(principal, issuer string) (person string, projects []string, ok bool) {
+	if listing, listed := s.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+		return "", nil, false
+	}
+	return s.MappedProjects(principal)
 }
 
 func (s *Set) Listed(principal string) (Listing, bool) {
@@ -323,14 +333,14 @@ func CheckGrant(where, person, project string, job JobProjects, session FixedSes
 		}
 	}
 	names := session.Names()
-	if !account || !job.Listed() {
+	if len(names) > 1 && !(account && job.Listed()) {
 		names = []string{string(session)}
 	}
 	for i, name := range names {
 		switch {
 		case PersonPodNamed(name):
 			return fmt.Errorf("exchange: %s names a session %s", where, PersonPodSessionRule)
-		case session != "" && !ValidSession(name):
+		case !ValidSession(name):
 			return fmt.Errorf("exchange: %s: %s", where, SessionRule)
 		case slices.Contains(names[:i], name):
 			return fmt.Errorf("exchange: %s: the entry fixes the session %q twice; list each session once", where, name)

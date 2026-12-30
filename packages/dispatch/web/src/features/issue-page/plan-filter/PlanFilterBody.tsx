@@ -85,6 +85,7 @@ export function PlanFilterBody({
   published,
   reads,
   root,
+  renderRuns,
   stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
@@ -101,6 +102,7 @@ export function PlanFilterBody({
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
+  renderRuns?: (steps: boolean) => ReactNode;
   /** The issue's steps read, where it holds an answer. */
   stepsRead: IssueSteps | undefined;
 }): ReactNode {
@@ -311,7 +313,7 @@ export function PlanFilterBody({
             onClick={() => show(true)}
             variant={steps ? "primary" : "secondary"}
           >
-            {PLAN_WORDS.steps}
+            {PLAN_WORDS.tasks}
           </Button>
         </div>
       )}
@@ -384,6 +386,7 @@ export function PlanFilterBody({
           timeZone={timeZone}
         />
       )}
+      {renderRuns?.(steps)}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;

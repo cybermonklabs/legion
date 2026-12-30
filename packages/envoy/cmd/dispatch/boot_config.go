@@ -21,6 +21,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -52,6 +53,7 @@ type bootConfig struct {
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
+	SessionCopyForm               subjectnames.SessionCopyForm
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
 	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
@@ -75,7 +77,6 @@ type bootConfig struct {
 	NATSCredential                natscred.Credential
 	NATSReplicas                  int
 	MachineID                     string
-	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
@@ -87,7 +88,6 @@ type bootConfig struct {
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
 	DefineBound                   time.Duration
-	GoingFrozenSearch             *core.GoingFrozenSearch
 	HorizonStallAfter             time.Duration
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration
@@ -175,6 +175,7 @@ type bootConfig struct {
 	EnvoyCallDeadline         clock.Deadline
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
+	TextFillPauseBackends     int
 	TextTreeFillOff           bool
 	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration

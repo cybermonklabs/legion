@@ -22,7 +22,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	t.Parallel()
 
 	t.Run("composed-table", func(t *testing.T) {
-		routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
+		routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
 		for _, fault := range api.ValidateCLIMetadataForTest(routes) {
 			t.Error(fault)
 		}

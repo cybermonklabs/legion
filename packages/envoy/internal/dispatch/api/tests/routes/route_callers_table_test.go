@@ -17,11 +17,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const (
-	callerAnswersBaseCommit = "1a701dfbe2c74cef3108465d2bb2387057d38d89"
+	callerAnswersBaseCommit = "66864c278c0cd2c45f7ea766f56c32b17fc9751b"
 	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/tests/routes/ -args -capture-caller-answers"
 	callerAnswersPath = "../../testdata/caller_answers_base.json"
@@ -31,6 +33,7 @@ type callerReply struct {
 	status                                    int
 	code, challenge, connection, cacheControl string
 	namesKey, namesExpiry                     bool
+	caller                                    string
 }
 
 func callerReplyOf(t *testing.T, sent string, status int, header http.Header, body io.Reader, key string) callerReply {
@@ -41,8 +44,13 @@ func callerReplyOf(t *testing.T, sent string, status int, header http.Header, bo
 		t.Errorf("%s answered %d with the Idempotency-Key values %q to a request that sent %q: an answer names the request's own key back, once, or carries none",
 			sent, status, keys, key)
 	}
+	callers := header.Values(callerheadertest.Header)
+	if len(callers) > 1 {
+		t.Errorf("%s answered %d with the %s values %q: an answer names one caller, or none", sent, status, callerheadertest.Header, callers)
+	}
 	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
-		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(core.TokenExpiresHeaderForTest) != ""}
+		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(core.TokenExpiresHeaderForTest) != "",
+		caller: header.Get(callerheadertest.Header)}
 	if status < http.StatusBadRequest {
 		return reply
 	}
@@ -137,6 +145,26 @@ type callerAnswer struct {
 	Status                                          int
 	Code, WWWAuthenticate, Connection, CacheControl string
 	NamesKey, NamesExpiry                           bool
+	NamedCaller                                     string
+}
+
+func (reply callerReply) withCaller() string {
+	if reply.caller == "" {
+		return reply.String()
+	}
+	return reply.String() + ", naming " + reply.caller
+}
+
+func (answer callerAnswer) naming(got callerAnswer) callerAnswer {
+	answer.NamedCaller = got.NamedCaller
+	switch {
+	case got.NamedCaller == "" || got.Status == http.StatusSwitchingProtocols || strings.Contains(answer.CacheControl, "no-store"):
+	case got.Status >= http.StatusBadRequest && got.Method == http.MethodGet:
+		answer.CacheControl = "private, no-store"
+	default:
+		answer.CacheControl = api.TaggedAnswerCacheControlForTest
+	}
+	return answer
 }
 
 type callerRow struct{ pattern, method, hooks, issueCreateScope, projects, caller string }
@@ -147,7 +175,7 @@ func (answer callerAnswer) row() callerRow {
 
 func (answer callerAnswer) Reply() callerReply {
 	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection,
-		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry}
+		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry, caller: answer.NamedCaller}
 }
 
 func (answer callerAnswer) where() string {
@@ -276,53 +304,11 @@ func callerEntries() []callerEntry {
 	return entries
 }
 
-const callerAnswersNewRoutesPath = "../../testdata/caller_answers_new_routes.json"
-
 func readCallerAnswers(t *testing.T) callerAnswers {
 	t.Helper()
 	var table callerAnswers
 	readCallerAnswerJSON(t, callerAnswersPath, &table)
-	// The base capture predates these six operations. The separate answers hold their
-	// full wire contract from the c8cfea40 run, including refusals and both project settings.
-	// Evidence: dispatch://INFRA-3570/artifact/c8cfea40-dispatch-api-baseline-tar-zst@v1.
-	var newRoutes []struct {
-		Method, Pattern string
-		Private, Public map[string]string
-	}
-	readCallerAnswerJSON(t, callerAnswersNewRoutesPath, &newRoutes)
-	if len(newRoutes) == 0 {
-		t.Fatalf("%s holds no mounts", callerAnswersNewRoutesPath)
-	}
-	for _, route := range newRoutes {
-		private := callerAnswersByCaller(t, route.Pattern, route.Private)
-		public := maps.Clone(private)
-		for caller, reply := range callerAnswersByCaller(t, route.Pattern, route.Public) {
-			if _, ok := private[caller]; !ok {
-				t.Fatalf("%s: %s has a public override for %s without a private answer", callerAnswersNewRoutesPath, route.Pattern, caller)
-			}
-			public[caller] = reply
-		}
-		table.Mounts = append(table.Mounts,
-			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false), Answers: private},
-			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false),
-				Projects: callerServer{public: true}.projectsSetting(), Answers: public},
-		)
-	}
 	return table
-}
-
-func callerAnswersByCaller(t *testing.T, pattern string, groups map[string]string) map[string]string {
-	t.Helper()
-	answers := map[string]string{}
-	for reply, group := range groups {
-		for _, caller := range strings.Fields(group) {
-			if _, twice := answers[caller]; twice {
-				t.Fatalf("%s: %s has two answers for %s in the same project setting", callerAnswersNewRoutesPath, pattern, caller)
-			}
-			answers[caller] = reply
-		}
-	}
-	return answers
 }
 
 func readCallerAnswerJSON(t *testing.T, path string, target any) {

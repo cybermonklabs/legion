@@ -1,0 +1,3 @@
+v1 v2 RECOVERY_UNREADABLE 503, v1 RECOVERY_UNREADABLE 503	503	application/json	{}	{"code":"RECOVERY_UNREADABLE","error":"m"}
+v2 problem v2 RECOVERY_UNREADABLE 503, v1 RECOVERY_UNREADABLE 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#recovery_unreadable","title":"Service Unavailable","status":503,"detail":"m","code":"RECOVERY_UNREADABLE","error":"m"}
+v2 v2 RECOVERY_UNREADABLE 503, v1 RECOVERY_UNREADABLE 503	503	application/json	{}	{"code":"RECOVERY_UNREADABLE","error":"m"}

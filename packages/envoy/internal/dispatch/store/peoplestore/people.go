@@ -247,14 +247,13 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	return run, held, nil
 }
 
-const membershipColumns = `refresh_token, now() - confirmed_at, coalesce(sub, ''),
+const membershipColumns = `refresh_token, asked.read_at - confirmed_at, coalesce(sub, ''),
 	coalesce(held_since > signed_in_at, false), coalesce(held_earlier_sub, ''),
-	coalesce(signed_out_at > signed_in_at, false), signed_in_at, coalesce(hosted_domain, ''), now(),
+	coalesce(signed_out_at > signed_in_at, false), signed_in_at, coalesce(hosted_domain, ''), asked.read_at,
 	people.email is not null`
 
 // Membership reads email's membership; found is false for a person who never signed in. The
-// confirmation's age is the database's: now() minus confirmed_at, both on its clock, so no server
-// process's clock takes part and every process judges a confirmation alike. A refresh token that
+// confirmation's age and read time use one reading of the database's clock. A refresh token that
 // does not open (sealed under no key of the signing key set, for another person, or stored in plain
 // text) is no refresh token: the read answers none, so the person signs in again, and logs that
 // without the value. The read writes nothing: the next boot retires a token stored in plain text
@@ -266,11 +265,13 @@ func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.Pers
 
 // MembershipOn reads the same membership on the caller's connection.
 func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email string) (auth.PersonMembership, bool, error) {
-	return s.scanMembership(q.QueryRow(ctx, `select `+membershipColumns+` from (select) as asked left join people on people.email = $1`, email), email)
+	return s.scanMembership(q.QueryRow(ctx, `select `+membershipColumns+`
+		from (select clock_timestamp() as read_at) as asked left join people on people.email = $1`, email), email)
 }
 
 func (s *PgPeopleStore) LockForShare(ctx context.Context, tx pgx.Tx, email string) (auth.PersonMembership, error) {
-	membership, _, err := s.scanMembership(tx.QueryRow(ctx, `select `+membershipColumns+` from people where email = $1 for share`, email), email)
+	membership, _, err := s.scanMembership(tx.QueryRow(ctx, `select `+membershipColumns+`
+		from (select clock_timestamp() as read_at) as asked cross join people where email = $1 for share of people`, email), email)
 	return membership, err
 }
 

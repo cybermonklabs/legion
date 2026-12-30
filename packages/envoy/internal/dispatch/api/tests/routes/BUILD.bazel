@@ -38,6 +38,7 @@ go_test(
         "export_test.go",
         "going_catalogue_v2_test.go",
         "id_prefix_hooks_test.go",
+        "json_fault_words_test.go",
         "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
@@ -49,6 +50,7 @@ go_test(
         "no_reach_test.go",
         "openapi_layer_codes_test.go",
         "openapi_serve_test.go",
+        "openapi_skip_test.go",
         "openapi_test.go",
         "person_nodes_replaced_test.go",
         "private_project_document_owner_kind_test.go",
@@ -137,7 +139,6 @@ go_test(
         "snapshot_grants_questions_test.go",
         "snapshot_grants_search_test.go",
         "snapshot_grants_test.go",
-        "sweep_runners_test.go",
         "v1_ask_bytes_test.go",
         "v1_if_none_match_test.go",
         "v1_member_bytes_test.go",
@@ -219,6 +220,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/github",
         "//packages/envoy/internal/dispatch/app",
@@ -231,6 +233,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
@@ -250,6 +253,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/platform/apiform",
@@ -291,6 +295,6 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
+    capped_parts = ["route_tour_test"],
+    long_parts = ["route_tour_test"],
 )
