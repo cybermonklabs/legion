@@ -1972,7 +1972,21 @@ func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ApplyEdits(w, r, input, body)
+	seen := &answeredStatus{ResponseWriter: w}
+	s.ApplyEdits(seen, r, input, body)
+	if seen.status == http.StatusServiceUnavailable {
+		go s.ApplyEdits(&goingAgentResponse{header: make(http.Header)}, r.WithContext(context.WithoutCancel(r.Context())), input, body)
+	}
+}
+
+type answeredStatus struct {
+	http.ResponseWriter
+	status int
+}
+
+func (a *answeredStatus) WriteHeader(status int) {
+	a.status = status
+	a.ResponseWriter.WriteHeader(status)
 }
 
 func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditArtifactInput, body []byte) {
