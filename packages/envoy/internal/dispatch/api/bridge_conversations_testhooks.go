@@ -76,7 +76,7 @@ var InboxRestoreReplyThreadsForTest = inboxRestoreReplyThreads
 
 var IntentMayRetryForTest = intentMayRetry
 
-var IssueSubscriberBasesForTest = issueSubscriberBases
+var IssueSubjectsForTest = issueSubjects
 
 const LateStopAnswerWindowForTest = lateStopAnswerWindow
 

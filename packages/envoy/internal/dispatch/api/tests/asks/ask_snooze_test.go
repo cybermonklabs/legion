@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
 
 func inboxSnoozes(t *testing.T, handler http.Handler, login string) map[string]*string {
@@ -190,6 +191,7 @@ func TestAskSnoozeAnnouncesItselfToItsWriterAlone(t *testing.T) {
 		if len(event) != 2 || event["login"] != "alice" || len(changed) != 1 || changed[0] != "snoozed" {
 			t.Fatalf("%s of %s announced %s, want exactly alice's login and changed [snoozed]", write, askID, payload)
 		}
+		payloadcases.Require(t, apitest.RecordedPayloads+"user_state.updated-writer-snooze.json", payload, map[string]any{"login": "alice"})
 		if strings.Contains(string(payload), askID) {
 			t.Fatalf("%s of %s names the ask: %s", write, askID, payload)
 		}
