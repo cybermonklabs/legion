@@ -91,7 +91,7 @@ export function ToolbarButton({
     <button
       {...props}
       aria-label={name}
-      className={`${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${joined === undefined ? "" : "any-pointer-coarse:min-w-11"}`}
+      className={`${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
       data-design-focus=""
       onKeyDown={(event) => {
         if (event.repeat && event.key === "Enter") event.preventDefault();
