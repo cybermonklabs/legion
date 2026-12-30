@@ -37,16 +37,3 @@ func TestItemClaimMarksInstalledStageDoesNotHideMissingObjects(t *testing.T) {
 		t.Fatal("installed stage with a missing settle function was silently treated as unavailable")
 	}
 }
-
-func changeRow(t *testing.T, database *Store, statement string, args ...any) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
-
-func seedContentProjects(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('ALPHA', 'alpha control', 'carol'), ('BETA', 'beta control', 'carol'), ('GAMMA', 'gamma control', 'carol'), ('SEEDA', 'seed alpha', 'carol'), ('SEEDB', 'seed beta', 'carol')`)
-	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-1', 'SEEDA', 1, 'catalog source control', '00000000000000000001', '{"kind":"user","id":"carol"}'), ('KEYCASE-2', 'SEEDB', 2, 'other source control', '00000000000000000002', '{"kind":"user","id":"dave"}')`)
-}
