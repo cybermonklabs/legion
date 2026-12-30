@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func init() { addTourSteps("snippets", snippetsTourSteps) }
+func init() { AddTourSteps("snippets", snippetsTourSteps) }
 
 func snippetsTourSteps() []TourStep {
 	alice := TourPerson("alice")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 // A side keeps a list of its own for the recorder's, so a request for a later page must name that side's
@@ -22,9 +24,9 @@ func TestALaterPageIsAskedForByTheSidesOwnToken(t *testing.T) {
 	}
 	answered := func(target string) http.Header { return http.Header{"Link": {"<" + target + `>; rel="next"`}} }
 	recorded, own, unknown, later := uuid.New(), uuid.New(), uuid.New(), expires.Add(time.Minute)
-	side := newSide(sidebyside.ComparisonHead)
+	side := newSide(comparison.Head)
 	side.learn(&sidebyside.Answer{Status: http.StatusOK, Header: answered(target(recorded, 1, expires)), Body: []byte("[]")},
-		answer{Status: http.StatusOK, Header: answered(target(own, 1, later)), Body: []byte("[]")})
+		comparison.Answer{Status: http.StatusOK, Header: answered(target(own, 1, later)), Body: []byte("[]")})
 	for name, tc := range map[string]struct{ sent, want string }{
 		"the page after it":        {target(recorded, 1, expires), target(own, 1, later)},
 		"another place":            {target(recorded, 7, expires), target(own, 7, later)},
@@ -43,9 +45,9 @@ func TestALaterPageIsAskedForByTheSidesOwnToken(t *testing.T) {
 func TestAConditionalReadOfAQuestionMapNamesTheTagTheSideGave(t *testing.T) {
 	t.Parallel()
 	const recorded, own, weak = `"qm3.cmVjb3JkZWQ"`, `"qm3.b3du"`, `W/"0"`
-	side := newSide(sidebyside.ComparisonHead)
+	side := newSide(comparison.Head)
 	side.learn(&sidebyside.Answer{Status: http.StatusOK, Header: http.Header{"Etag": {recorded}}, Body: []byte("{}")},
-		answer{Status: http.StatusOK, Header: http.Header{"Etag": {own}}, Body: []byte("{}")})
+		comparison.Answer{Status: http.StatusOK, Header: http.Header{"Etag": {own}}, Body: []byte("{}")})
 	for sent, want := range map[string]string{recorded: own, weak: weak} {
 		if got := side.rewrite(sidebyside.Request{Header: http.Header{"If-None-Match": {sent}}}).Header.Get("If-None-Match"); got != want {
 			t.Errorf("the read names %s for %s, want %s", got, sent, want)
@@ -71,11 +73,25 @@ func TestADelegationsRefusalMayNameAnyMemberOfTheBodyItWasSent(t *testing.T) {
 		"a refusal of another kind":    {served{sent: refused("target", "").sent, answer: jsonAnswer(http.StatusForbidden, `{"code":"DELEGATION_ONLY_TOKEN","error":"no"}`)}, []string{"body /error"}},
 		"the same refusal by its code": {served{sent: refused("target", "").sent, answer: jsonAnswer(http.StatusForbidden, `{"code":"FORBIDDEN","error":"no"}`)}, []string{"body /code", "body /error"}},
 	} {
-		got, err := onePlainRequest().answers(0, refused("target", ""), tc.head)
+		got, err := onePlainRequest().answers(delegationOnly, refused("target", ""), tc.head)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		t.Log(name)
 		namedOnly(t, got, tc.want...)
 	}
+	got, err := onePlainRequest().answers("cookie", refused("target", ""), refused("delivery", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	namedOnly(t, got, "body /error")
+	moved := func(member string) served {
+		side := refused(member, "")
+		side.answer.Body = bytes.Replace(side.answer.Body, []byte(delegationOnlyCode), []byte("ANOTHER_REFUSAL"), 1)
+		return side
+	}
+	if got, err = onePlainRequest().answers(delegationOnly, moved("target"), moved("delivery")); err != nil {
+		t.Fatal(err)
+	}
+	namedOnly(t, got, "body /error")
 }

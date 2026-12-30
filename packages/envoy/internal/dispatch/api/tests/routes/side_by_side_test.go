@@ -120,10 +120,16 @@ func TestSideBySideList(t *testing.T) {
 	for _, world := range sideBySideWorlds() {
 		list.Worlds = append(list.Worlds, world.String())
 	}
-	for _, step := range testserver.WrittenSteps() {
-		list.Steps = append(list.Steps, sidebyside.Step{Mount: step.Route(), Name: step.Name, File: step.File})
-	}
+	list.Steps = sideBySideStepList(testserver.WrittenSteps())
 	writeSideBySide(t, *apitest.SideBySideList, list)
+}
+
+func sideBySideStepList(steps []testserver.TourStep) []sidebyside.Step {
+	var listed []sidebyside.Step
+	for _, step := range steps {
+		listed = append(listed, sidebyside.Step{Mount: step.Route(), Name: step.Name, File: step.File})
+	}
+	return listed
 }
 
 func sideBySideSettle(t *testing.T, served *api.ServerForTest, database *store.Store) []string {

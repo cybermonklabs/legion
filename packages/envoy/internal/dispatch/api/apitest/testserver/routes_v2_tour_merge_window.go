@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { addTourSteps("merge-window", mergeWindowTourSteps) }
+func init() { AddTourSteps("merge-window", mergeWindowTourSteps) }
 
 func mergeWindowTourSteps() []TourStep {
 	day := func(t *testing.T, tour *RouteTour) TourRequest {

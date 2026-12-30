@@ -277,6 +277,7 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 	case apitest.TaskLaunchReadRow:
 		declared.NoItemReason = "getTaskLaunch checks one exact launch and returns TaskLaunchEligibility; authorizeTaskLaunch uses task to select its slot and returns errReportMissing when it does not match, never an empty list"
 	}
+	declared.Session = !route.NoSession
 	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
 	if shape.Params != nil {
 		declared.Query = sidebyside.QueryKeys(reflect.TypeOf(shape.Params))
@@ -555,8 +556,8 @@ func alwaysHeld(typ reflect.Type) []string {
 	return held
 }
 
-// Each query key the generator varies is one the route's decoder reads, and each route of the table
-// gives a declaration.
+// Each query key the generator varies is one the route's decoder reads, each one the list names
+// optional is sent empty, and each route of the table gives a declaration.
 func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 	t.Parallel()
 	bodies := 0
@@ -584,10 +585,18 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 		if declared.Body != sidebyside.BodyNone && declared.BodyLimit == 0 {
 			t.Errorf("%s takes a body and names no limit", mount.Name())
 		}
-		_, unmade := sidebyside.Generate(declared, valid, sidebyside.Answer{Status: http.StatusOK})
+		variants, unmade := sidebyside.Generate(declared, valid, sidebyside.Answer{Status: http.StatusOK})
 		for _, missing := range unmade {
 			if missing.Reason == "" {
 				t.Errorf("%s: the kind %q is not made and names no reason", mount.Name(), missing.Kind)
+			}
+		}
+		for _, part := range sideBySideOptional(mount) {
+			key, inQuery := strings.CutPrefix(part, "query ")
+			if inQuery && !slices.ContainsFunc(variants, func(variant sidebyside.Variant) bool {
+				return variant.Kind == sidebyside.KindOptionalKey && variant.Detail == key+" empty" || variant.Kind == sidebyside.KindSort && variant.Detail == key+"="
+			}) {
+				t.Errorf("%s: the list names the query key %q optional, and no request sends it empty", mount.Name(), key)
 			}
 		}
 	}
@@ -609,6 +618,7 @@ func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":                                             http.StatusOK,
 		edits + ": " + string(sidebyside.KindKeyReused) + ": ":                                                    http.StatusUnprocessableEntity,
 		edits + ": " + string(sidebyside.KindUnknownKey) + ": ":                                                   http.StatusBadRequest,
+		edits + ": " + string(sidebyside.KindOptionalKey) + ": session empty":                                     http.StatusOK,
 		edits + ": " + string(sidebyside.KindMissingRecord) + ": {id}":                                            http.StatusNotFound,
 		edits + ": " + string(sidebyside.KindPastLimit) + ": ":                                                    http.StatusRequestEntityTooLarge,
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": a refused body with an Idempotency-Key":            http.StatusBadRequest,
@@ -827,12 +837,10 @@ func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
 	}
 }
 
-func recordMounts(t *testing.T, w *callerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+func recordInMemory(t *testing.T, w *callerWorld) (*sideBySideRecording, *bytes.Buffer) {
 	t.Helper()
-	mounts := callerMounts(t)
-	requests := callerRequests(t, mounts)
-	var written bytes.Buffer
-	rec := &sideBySideRecording{world: sidebyside.World{Name: "recorded"}, lines: json.NewEncoder(&written), database: w.database.Pool,
+	written := &bytes.Buffer{}
+	rec := &sideBySideRecording{world: sidebyside.World{Name: "recorded"}, lines: json.NewEncoder(written), database: w.database.Pool,
 		settle: func(t *testing.T) { sideBySideSettle(t, w.served, w.database) }}
 	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
@@ -844,6 +852,14 @@ func recordMounts(t *testing.T, w *callerWorld, names []string, send func(t *tes
 	if w.tour != nil {
 		w.tour.Handler = w.handler
 	}
+	return rec, written
+}
+
+func recordMounts(t *testing.T, w *callerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+	t.Helper()
+	mounts := callerMounts(t)
+	requests := callerRequests(t, mounts)
+	rec, written := recordInMemory(t, w)
 	for _, mount := range mounts {
 		if slices.Contains(names, mount.Name()) {
 			t.Run(mount.Name(), func(t *testing.T) {
@@ -853,7 +869,7 @@ func recordMounts(t *testing.T, w *callerWorld, names []string, send func(t *tes
 			rec.End(t)
 		}
 	}
-	return decodeLines(t, &written), rec.unmade
+	return decodeLines(t, written), rec.unmade
 }
 
 func decodeLines(t *testing.T, written *bytes.Buffer) []sidebyside.Request {

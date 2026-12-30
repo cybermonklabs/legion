@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg"
 )
@@ -155,18 +156,18 @@ func TestARowThatNamesAnEventWithoutAForeignKeyIsHeldToThatEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrote := func(first, names int) []sidebyside.ComparisonChange {
-		return []sidebyside.ComparisonChange{
+	wrote := func(first, names int) []comparison.Change {
+		return []comparison.Change{
 			{Table: "events", Op: "INSERT", New: row("id", first, "issue_key", "ACME-1", "seq", 4, "type", "ask.answered")},
 			{Table: "events", Op: "INSERT", New: row("id", first+1, "issue_key", "ACME-1", "seq", 5, "type", "ask.edited")},
 			{Table: "graph_tuples", Op: "INSERT", New: row("seq", 9, "kind", "answer", "source_event", names)},
 		}
 	}
 	const column = "table graph_tuples column source_event"
-	namedOnly(t, onePlainRequest().Rows(0, shapes, wrote(41, 41), wrote(57, 57)))
-	namedOnly(t, onePlainRequest().Rows(0, shapes, wrote(41, 41), wrote(57, 58)), column)
-	namedOnly(t, onePlainRequest().Rows(0, shapes, wrote(41, 41), wrote(57, 0)), column)
-	namedOnly(t, onePlainRequest().Rows(0, shapes, wrote(41, 0), wrote(57, 0)))
+	namedOnly(t, onePlainRequest().Rows(shapes, wrote(41, 41), wrote(57, 57)))
+	namedOnly(t, onePlainRequest().Rows(shapes, wrote(41, 41), wrote(57, 58)), column)
+	namedOnly(t, onePlainRequest().Rows(shapes, wrote(41, 41), wrote(57, 0)), column)
+	namedOnly(t, onePlainRequest().Rows(shapes, wrote(41, 0), wrote(57, 0)))
 }
 
 // A trigger on a partitioned table runs as each partition's own. A row logged under the partition's name
