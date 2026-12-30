@@ -50,9 +50,10 @@ const (
 )
 
 const (
-	situationNone  = "none"
-	situationPage  = "page"
-	situationWrite = "write"
+	situationNone   = "none"
+	situationPage   = "page"
+	situationWrite  = "write"
+	situationSilent = "silent"
 )
 
 const (
@@ -73,6 +74,10 @@ const (
 	linkedIssues       = 20
 	holdGoal           = 1.0
 	requestGoal        = 1.8
+	silentHoldGoal     = holdGoal + 0.5
+	silentRequestGoal  = requestGoal + 1.5
+	repeats            = 4
+	repeatNeeds        = 5 * time.Minute
 )
 
 var editVocabulary = strings.Fields(`the server reads each stored block and writes one change with its version while the
@@ -555,18 +560,37 @@ func (c editCell) String() string {
 	return fmt.Sprintf("shape=%s operation=%s guard=%s situation=%s", c.shape, c.operation, guard, c.situation)
 }
 
+func (c editCell) goals() (hold, request float64) {
+	if c.situation == situationSilent {
+		return silentHoldGoal, silentRequestGoal
+	}
+	return holdGoal, requestGoal
+}
+
 type editTimes struct{ hold, request []time.Duration }
 
 type editTimeMeasure struct {
 	operations []string
 	profile    string
+	runs       int
+	control    editControl
 	cells      []editCell
 	times      map[editCell][]editTimes
 }
 
-func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit timedEdit, more string) {
-	fmt.Printf("EDIT %s run=%d edit=%d stored=%d hold=%.3f request=%.3f%s\n",
-		cell, run, number, stored, edit.hold.Seconds(), edit.request.Seconds(), more)
+func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit controlledEdit, more string) {
+	var database time.Duration
+	for _, statement := range edit.statements {
+		if statement.own && statement.phase == underTheLock {
+			database += statement.took
+		}
+	}
+	counts := "no"
+	if m.control.counts(edit) {
+		counts = "yes"
+	}
+	fmt.Printf("EDIT %s run=%d edit=%d stored=%d hold=%.3f database=%.3f request=%.3f logged=%d control=%.3f,%.3f counts=%s%s\n",
+		cell, run, number, stored, edit.hold.Seconds(), database.Seconds(), edit.request.Seconds(), edit.logged, edit.before.Seconds(), edit.after.Seconds(), counts, more)
 	if _, known := m.times[cell]; !known {
 		m.cells = append(m.cells, cell)
 		m.times[cell] = nil
@@ -575,7 +599,20 @@ func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit time
 		m.times[cell] = append(m.times[cell], editTimes{})
 	}
 	times := &m.times[cell][number-1]
+	if !m.control.counts(edit) || len(times.hold) == m.runs {
+		return
+	}
 	times.hold, times.request = append(times.hold, edit.hold), append(times.request, edit.request)
+}
+
+func (m *editTimeMeasure) wants(t *testing.T, cell editCell, run int) bool {
+	t.Helper()
+	if run <= m.runs {
+		return true
+	}
+	deadline, bounded := t.Deadline()
+	return (!bounded || time.Until(deadline) > repeatNeeds) &&
+		slices.ContainsFunc(m.times[cell], func(times editTimes) bool { return len(times.hold) < m.runs })
 }
 
 func medianSeconds(times []time.Duration) float64 {
@@ -595,10 +632,15 @@ func (m *editTimeMeasure) printMedians() {
 		return "within"
 	}
 	for _, cell := range m.cells {
+		holds, requests := cell.goals()
 		for index, times := range m.times[cell] {
+			if len(times.hold) < m.runs {
+				fmt.Printf("NOT-JUDGED %s edit=%d runs=%d of %d: the control write was slow in the others\n", cell, index+1, len(times.hold), m.runs)
+				continue
+			}
 			hold, request := medianSeconds(times.hold), medianSeconds(times.request)
 			fmt.Printf("MEDIAN %s edit=%d runs=%d hold=%.3f (%s %.1f) request=%.3f (%s %.1f)\n", cell, index+1, len(times.hold),
-				hold, over(hold, holdGoal), holdGoal, request, over(request, requestGoal), requestGoal)
+				hold, over(hold, holds), holds, request, over(request, requests), requests)
 		}
 	}
 }
@@ -642,10 +684,14 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	if cell.situation == situationPage {
 		defer rig.openPage(t, document)()
 	}
+	if cell.situation == situationSilent {
+		listenInSilence(t, rig.database)
+	}
 	last := editsInACell
 	if cell.operation == editOften {
 		last = 1
 	}
+	control := m.control.session(t, rig.database)
 	m.profiled(t, cell, run, func() {
 		for number := 1; number <= last; number++ {
 			op, place, ok := places.operation(cell.operation, number)
@@ -669,7 +715,7 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 				}
 			}
 			stored := rig.storedBytes(t, document)
-			m.note(cell, run, number, stored, rig.edit(t, document, edit), more)
+			m.note(cell, run, number, stored, control.edit(t, rig, document, edit), more)
 		}
 	})
 }
@@ -695,6 +741,7 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 	small := rig.uploadWarmUp(t)
 	rig.index(t)
 	warmUp(t, rig, small)
+	control := m.control.session(t, rig.database)
 	document := rig.upload(t, measuredDocument, shape.markdown(t))
 	op, place, ok := placesOf(t, rig.stored(t, document)).operation(editChange, 1)
 	if !ok {
@@ -706,7 +753,7 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 		t.Fatal("the block index of the uploaded document is not owed any more when the edit starts")
 	}
 	m.profiled(t, cell, run, func() {
-		timed := rig.edit(t, document, edit)
+		timed := control.edit(t, rig, document, edit)
 		var index time.Duration
 		for _, statement := range timed.statements {
 			if statement.own && indexStatement.MatchString(statement.sql) {
@@ -739,6 +786,9 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 		}
 		cell := editCell{shape: shape.name, operation: operation, situation: situationNone}
 		if operation == editFresh {
+			if !m.wants(t, cell, run) {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/%s/%d", shape.name, operation, run), func(t *testing.T) { m.freshEdit(t, cell, shape, run) })
 			continue
 		}
@@ -746,8 +796,15 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 		if operation == editOften {
 			measured = oftenShape()
 		}
-		for _, situation := range []string{situationNone, situationPage, situationWrite} {
+		situations := []string{situationNone, situationPage, situationWrite}
+		if operation == editChange {
+			situations = append(situations, situationSilent)
+		}
+		for _, situation := range situations {
 			cell.situation = situation
+			if !m.wants(t, cell, run) {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/%s/%s/%d", shape.name, operation, cell.situation, run), func(t *testing.T) { m.edits(t, cell, measured, run) })
 		}
 	}
@@ -779,10 +836,13 @@ func TestEditTimeHold(t *testing.T) {
 	}
 	measure := &editTimeMeasure{
 		operations: strings.Split(os.Getenv(editTimeOperationsEnv), ","), profile: os.Getenv(editTimeProfileEnv),
-		times: make(map[editCell][]editTimes),
+		times: make(map[editCell][]editTimes), runs: runs,
 	}
 	shapes := measure.shapes(t)
-	for run := 1; run <= runs; run++ {
+	if !t.Run("control", func(t *testing.T) { measure.control = newEditControl(t) }) {
+		return
+	}
+	for run := 1; run <= runs+repeats; run++ {
 		for _, shape := range shapes {
 			measure.run(t, shape, run)
 		}

@@ -187,11 +187,15 @@ The three share one module, which pins their dependency versions, and one image;
   The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
 
 - `docs.LoadBeforeLock` takes a document's edit turn and asks other processes to store their room updates before opening the edit's transaction or taking its owner's lock, even when this process has a resident room.
-  It then preloads a cold document and returns a release function that the caller holds through the edit's commit, so one process loads at most one uncommitted edit of that document at a time.
+  It then loads and renders the stored document, or copies the open one, reads its tree, and returns a release function that the caller holds through the edit's commit, so one process prepares at most one uncommitted edit of that document at a time.
   The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
   Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
   A failed or panicking question or preload releases the turn before returning; an acquisition failure keeps the document service's unavailable classification, while cancellation keeps its cause.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
+  Under that lock the edit takes only what changed since its load or its copy, and reads its tree again only after such a change or after an install of another block schema.
+  A loaded document then splices its earlier rendering, and renders whole where the splice declines; a copy takes the rendering that the room keeps for the same position.
+  A copy whose room was replaced, whose room is behind the stored head, or which holds items or deletions that wait for a missing one is let go before the edit copies or loads again, so one edit never holds two.
+  The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
   Under the owner's lock the joined write asks the other processes to store again before it takes its copy, so its guard, its quotes, its deletes and the comparison with a reviewed document all read their text; before the commit it asks for what they still hold, and refuses the edit whose text a page has deleted since.
   Once a process has not answered within 0.5 s, the edit asks nothing more under that lock, neither for its loss check nor for a rebuild past the decode cap, and the loss is judged after the commit.
   A process that needs longer than that to store counts as one that does not answer, so a stale guard can then still pass and an edit can still delete text that the process holds.
