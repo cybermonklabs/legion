@@ -3,12 +3,74 @@ package catchup
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/duties"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/presence"
 )
+
+// SessionCalls is what the service asks of calls.Calls.
+type SessionCalls = sessionCalls
+
+// NewFollowing is New for programs that may follow only what the patterns of mayFollow match.
+func NewFollowing(settings Values, logger *slog.Logger, c clock.Clock, mayFollow []string) *Service {
+	return newService(settings, logger, c, mayFollow)
+}
+
+// AnswerBy has c answer what sessions ask about their mail. It is for before Run, as the next two.
+func (s *Service) AnswerBy(c SessionCalls) { s.calls = c }
+
+// GateBy has the gate go by rule in place of the hub's own one.
+func (s *Service) GateBy(t testing.TB, rule natsversion.HubRule) {
+	s.newGate = func(connections ...func() *nats.Conn) *bus.HubGate {
+		return bus.NewHubGateForTest(t, natsversion.ServiceCatchUp, rule, connections...)
+	}
+}
+
+// GateNow has g decide for the standing login from now on. No call may be under way.
+func (s *Service) GateNow(g *bus.HubGate) { s.standing().gate = g }
+
+// KeepDutiesBy has keep do the duties in place of duties.Keep.
+func (s *Service) KeepDutiesBy(keep func(ctx context.Context, settings duties.Settings, name string, work duties.Work)) {
+	s.keepDuty = keep
+}
+
+func (s *Service) Seen(ctx context.Context, sid string) (lists.Attendance, error) {
+	return s.seen(ctx, sid)
+}
+
+func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
+
+// FillMailParts takes each place of a mail part until release.
+func (s *Service) FillMailParts() (release func()) { return fill(s.mailPlaces) }
+
+// FillCalls takes each place of a call until release.
+func (s *Service) FillCalls() (release func()) { return fill(s.callPlaces) }
+
+func fill(places chan struct{}) (release func()) {
+	for range cap(places) {
+		places <- struct{}{}
+	}
+	return func() {
+		for range cap(places) {
+			<-places
+		}
+	}
+}
+
+// CallsPending limits how many calls the NATS client of the standing login keeps, and tells how many it has dropped.
+func (s *Service) CallsPending(limit int) (dropped func() int, err error) {
+	sub := s.standing().calls
+	return func() int { n, _ := sub.Dropped(); return n }, sub.SetPendingLimits(limit, -1)
+}
 
 var (
 	Unavailable = unavailable

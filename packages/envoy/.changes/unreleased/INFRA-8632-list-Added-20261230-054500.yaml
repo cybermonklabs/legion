@@ -7,8 +7,8 @@ body: |-
   log after one of the two stores has a new identity.
   Its login `catchup-store` may also read the presences: `$JS.API.STREAM.INFO.KV_envoy_presence` and
   `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, each by its exact name. No other login gets a right.
-  Nine alerts are new: `envoy_catchup_lists_failed`, `envoy_catchup_list_foreign`,
-  `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`,
+  Ten alerts are new: `envoy_catchup_lists_failed`, `envoy_catchup_lists_uncompared`,
+  `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`,
   `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_value_too_large`,
   `envoy_catchup_build_refused` and `envoy_catchup_store_settings`. `alerts/README.md` says what to do
   at each. No deployment runs the service yet.

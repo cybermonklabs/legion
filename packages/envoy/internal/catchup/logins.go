@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
@@ -51,6 +52,11 @@ type logins struct {
 	underWay sync.WaitGroup
 	leaving  chan struct{}
 
+	gate         *bus.HubGate
+	askedGate    singleflight.Group
+	calls        *nats.Subscription
+	callsDropped int
+
 	mu          sync.Mutex
 	own, shared *nats.Subscription
 	dropped     map[*nats.Subscription]int
@@ -79,7 +85,7 @@ func (p *logins) subscribed(ctx context.Context) error {
 	if err := p.answer.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("the answering connection does not answer: %w", natsconn.ConnectionError(err))
 	}
-	if err := p.answer.LastError(); refusesSubscription(err) && refusesQueue(err) {
+	if err := p.answer.LastError(); refusesSubscription(err) && refusesQueue(err) && !refusesList(err) {
 		return fmt.Errorf("the NATS server refuses the heartbeats: %w", natsconn.ConnectionError(err))
 	}
 	if !slices.ContainsFunc(p.subscriptions(), (*nats.Subscription).IsValid) {
@@ -88,26 +94,43 @@ func (p *logins) subscribed(ctx context.Context) error {
 	return nil
 }
 
-func unlessEnded(ctx context.Context, signIn func() (*logins, error)) (*logins, error) {
-	type signedIn struct {
-		p   *logins
-		err error
+// serving asks whether the NATS servers of both connections have a build on which the service may give out mail. The
+// wait for a connection's server heeds no context, so all who ask at a time wait for one question beside them.
+func (p *logins) serving(ctx context.Context) error {
+	answer := p.askedGate.DoChan("", func() (any, error) { return nil, p.gate.Serving(context.Background()) })
+	select {
+	case found := <-answer:
+		return found.Err
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", natsversion.ErrHubUnread, ctx.Err())
 	}
-	result := make(chan signedIn, 1)
+}
+
+// unlessEnded gives what call returns, or ctx's error once ctx has ended. late, where it is not nil, gets what a call
+// that was left behind returns without an error.
+func unlessEnded[T any](ctx context.Context, call func() (T, error), late func(T)) (T, error) {
+	type returned struct {
+		value T
+		err   error
+	}
+	result := make(chan returned, 1)
 	go func() {
-		p, err := signIn()
-		result <- signedIn{p, err}
+		value, err := call()
+		result <- returned{value, err}
 	}()
 	select {
 	case r := <-result:
-		return r.p, r.err
+		return r.value, r.err
 	case <-ctx.Done():
-		go func() {
-			if r := <-result; r.err == nil {
-				r.p.close()
-			}
-		}()
-		return nil, ctx.Err()
+		if late != nil {
+			go func() {
+				if r := <-result; r.err == nil {
+					late(r.value)
+				}
+			}()
+		}
+		var none T
+		return none, ctx.Err()
 	}
 }
 
@@ -136,6 +159,7 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 			return nil, fmt.Errorf("sign %s in to NATS: %w", l.user, errors.Join(err, natsconn.ConnectionError(l.LastError())))
 		}
 	}
+	p.gate = s.newGate(func() *nats.Conn { return p.answer.Conn }, func() *nats.Conn { return p.store.Conn })
 	p.changed = p.answer.StatusChanged()
 	if err := s.begin(p); err != nil {
 		return nil, err
@@ -166,6 +190,9 @@ func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
 	l.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
 		switch p := s.standing(); {
 		case !refusesSubscription(err):
+		case refusesList(err):
+			s.logger.Error("the NATS server refuses catch-up the calls of list, so no session can change what it follows", "error", natsconn.ConnectionError(err))
+			return
 		case user == natsgrant.KindCatchupAnswer && !refusesQueue(err):
 			select {
 			case l.refusedOwn <- err:
@@ -305,7 +332,7 @@ func (s *Service) tokenOutlasts(p *logins) bool {
 func (s *Service) renew(ctx context.Context, old *logins) error {
 	limited, cancel := clock.WithShownTimeout(s.clock, ctx, renewLimit)
 	defer cancel()
-	next, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(limited) })
+	next, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(limited) }, (*logins).close)
 	if err != nil {
 		return err
 	}
@@ -330,6 +357,7 @@ func (s *Service) leave(ctx context.Context, p *logins) error {
 	defer cancel()
 	s.end(p, &p.own)
 	s.end(p, &p.shared)
+	s.end(p, &p.calls)
 	ended := make(chan struct{})
 	go func() {
 		p.ending.Wait()
@@ -339,7 +367,7 @@ func (s *Service) leave(ctx context.Context, p *logins) error {
 	select {
 	case <-ended:
 	case <-ctx.Done():
-		return fmt.Errorf("answer the heartbeats that were taken: %w", ctx.Err())
+		return fmt.Errorf("answer the calls that were taken: %w", ctx.Err())
 	}
 	if err := p.answer.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("send the last answers: %w", err)
