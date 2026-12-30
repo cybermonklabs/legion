@@ -28,6 +28,15 @@ CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_fil
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
 
+GAZELLE_INPUTS = (
+    '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
+    *(':(glob)**/' + name for name in (
+        '*MODULE.bazel', '*.bzl', 'default.pgo', 'go.mod', 'go.sum', '*.go', '*.proto',
+        '*.[chsSm]', '*.cc', '*.cpp', '*.cxx', '*.hh', '*.hpp', '*.hxx', '*.mm',
+    )),
+    ':(exclude,glob)**/testdata/**/*.go',
+)
+
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
@@ -260,11 +269,31 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
+def gazelle_changed(base, head):
+    diff = ('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z')
+    if git(*diff, base, head, '--', *GAZELLE_INPUTS):
+        return True
+    for status, commit in (('A', head), ('D', base)):
+        changed = git(*diff, f'--diff-filter={status}', base, head, '--').split('\0')[:-1]
+        if not changed:
+            continue
+        builds, paths = tree_files(commit)
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
+        for path in changed:
+            scope, parts = False, PurePosixPath(path).parent.parts
+            for depth in range(len(parts) + 1):
+                directory = '/'.join(parts[:depth])
+                scope = (scope and directory not in builds) or directory in go
+            if scope:
+                return True
+    return False
+
+
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed = changed_inputs(base, head)
     models, previous = set(), set()
-    gazelle = mode == 'required' and build_changed
+    gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     if mode == 'required':
         changed = before | packages
         models = model_targets(changed, new_tree)
