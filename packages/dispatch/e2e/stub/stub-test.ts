@@ -14,8 +14,14 @@ import {
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import { captureReads, type Har, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
-import { type Replay, replayByFetch, replayByRoute } from "./replay";
+import { buildPoll, entryScript, type Replay, replayByFetch, replayByRoute } from "./replay";
 import { stubRecording } from "./selection";
+
+export async function answerTheBuildPoll(page: Page): Promise<void> {
+  await page.route("**/api/v1/dashboard/builds", async (route) =>
+    route.fulfill(buildPoll(await entryScript(page)))
+  );
+}
 
 async function answerTheLiveSocket(page: Page): Promise<void> {
   await page.routeWebSocket(isLiveSocketUrl, (socket) => {

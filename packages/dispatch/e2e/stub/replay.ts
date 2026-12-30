@@ -96,7 +96,7 @@ function redirectTo(url: string): Fulfilment {
   return { body: "", headers: { location: url }, status: 302 };
 }
 
-function entryScript(page: Page): Promise<string> {
+export function entryScript(page: Page): Promise<string> {
   return page.evaluate(() => {
     const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
     return script === null ? "" : new URL(script.src).pathname;
