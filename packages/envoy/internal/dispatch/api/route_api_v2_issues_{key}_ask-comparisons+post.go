@@ -31,7 +31,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal,
 			core.ActingSessionMismatchRefusal, askComparisonNoSessionRefusal, askComparisonMissingRefusal,
 		),
-
-		DecisionBlockExempt: core.AskExemption,
 	}
 })

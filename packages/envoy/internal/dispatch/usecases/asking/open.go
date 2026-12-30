@@ -35,11 +35,12 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	var waitsOn string
 	var appended []*model.Event
 	named := threads.PeopleIn(ask.Question, a.Origins)
-	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, status, err := a.Server.HoldOwner(ctx, tx, ask.Owner)
-		if err != nil {
-			return err
-		}
+	var lock store.OwnerLock
+	var status *string
+	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner)
+		return err
+	}, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 		if err != nil {
 			return err

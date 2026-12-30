@@ -43,14 +43,14 @@ func readNodeAnswer(encoded []byte) (NodeAnswer, error) {
 	return node, nil
 }
 
-func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (model.Ask, error) {
+func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (Ask, error) {
 	ask, node, err := rowAndNode(askID, state, answer, nodeAnswer)
 	node.ApplyTo(&ask)
 	return ask, err
 }
 
 // PersonsOwn says whether the answer that ReadAnswer reads from the same columns is one that its
-// person gave themselves, and not a session or a token for them. Only the ask's row records who
+// person gave themselves, and not a session or a token for them. A NodeAnswer does not say who
 // acted. So where the ask has a node, the row has to hold the node's answer: where it does not,
 // ReadAnswer leaves the act out, and an agent's answer would look like the person's own.
 func PersonsOwn(askID, state string, answer, nodeAnswer []byte) (bool, error) {
@@ -60,17 +60,17 @@ func PersonsOwn(askID, state string, answer, nodeAnswer []byte) (bool, error) {
 	return ask.Answer != nil && ask.Answer.Act == nil && (!node.Named || row != nil && node.Gave(*row)), err
 }
 
-func rowAndNode(askID, state string, answer, nodeAnswer []byte) (model.Ask, NodeAnswer, error) {
-	ask := model.Ask{ID: askID, State: state}
+func rowAndNode(askID, state string, answer, nodeAnswer []byte) (Ask, NodeAnswer, error) {
+	ask := Ask{ID: askID, State: state}
 	if len(answer) > 0 {
 		ask.Answer = new(model.AskAnswer)
 		if err := json.Unmarshal(answer, ask.Answer); err != nil {
-			return model.Ask{}, NodeAnswer{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
+			return Ask{}, NodeAnswer{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
 		}
 	}
 	node, err := readNodeAnswer(nodeAnswer)
 	if err != nil {
-		return model.Ask{}, NodeAnswer{}, fmt.Errorf("read ask %s: %w", askID, err)
+		return Ask{}, NodeAnswer{}, fmt.Errorf("read ask %s: %w", askID, err)
 	}
 	return ask, node, nil
 }

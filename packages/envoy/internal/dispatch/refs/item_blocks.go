@@ -999,7 +999,7 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 }
 
 // ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
-// empty ids when only the window text or count is needed.
+// empty ids when only the window text is needed.
 func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
 	windowed := make([]itemblocks.WindowBlock, len(blocks))
 	for i, block := range blocks {

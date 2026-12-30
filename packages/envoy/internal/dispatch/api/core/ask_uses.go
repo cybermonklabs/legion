@@ -74,7 +74,7 @@ func (s askServer) RefuseDeleted(document *asks.Document) error {
 }
 
 func (s askServer) RefuseDeletedScope(ctx context.Context, tx pgx.Tx, ask asks.Ask) error {
-	return RefuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, ""))
+	return RefuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask.Wire(), ""))
 }
 
 func (s askServer) Quote(

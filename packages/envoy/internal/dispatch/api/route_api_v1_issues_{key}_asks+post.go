@@ -33,5 +33,4 @@ var routePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: askroutes.CreatedAsk{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
 	},
-	DecisionBlockExempt: core.AskExemption,
 })
