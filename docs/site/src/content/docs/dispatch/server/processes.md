@@ -301,13 +301,15 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
   - An image's `link` and `linkTitle` are read from version 26 and created from 27, so an open page of `legion-envoy-v59.3.0` goes on writing beside this build and after it, in every document that holds no linked picture.
-    A page of a release that creates more than this build, such as `role` or a linked picture, is read-only once no server of that release is left, until it is loaded again.
+    A page of a release that creates more than this build, such as `role` or a linked picture, is read-only once no server of that release is left.
+    It writes again once it is loaded again, or once a server of that release runs again.
     In a document that holds one, a page of `legion-envoy-v59.3.0` is read-only, because it would drop the link; a page of this build writes there.
     A write that brings a linked picture into a document that holds none stores the picture without its link, and the server logs the document and the number of links.
     A write to a document that holds one keeps every link of its text, but for three writes of this release.
     Where an earlier operation of a request takes out the only linked picture, a later one stores the picture that it inserts without its link.
     An upload that repairs a document outside the Proof schema stores every picture without its link.
     The decisions step is refused where it would move a linked picture into a spec that holds none.
+    Not only in this release, a write that fits the size limit of a document only without the links around its pictures drops them all.
     The next release sets both numbers and those of the five task fields back to 26 in `blocks.json` and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
     It then takes out what held the link back.
     In `pmdoc` that is `dropNewImageLinks` with its calls, its count (`WriteBudget.DroppedImageLinks`, `WrittenReadBack.DroppedImageLinks`), and the branches of `isImageLink` in `manifest.go`.
