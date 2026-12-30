@@ -269,6 +269,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_github_rate_contract_test": [
         "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+        "TestGitHubOutboxCallsByMethod",
         "TestGithubUseViewsReadAMinuteInParts",
         "TestOneRecordPart2",
         "TestOneRecordPart3",
@@ -283,6 +284,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_4_test": [
         "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
+        "TestTheNextPassCorrectsSnapshotRowsOfOneInstant",
     ],
     "telemetry_containers_github_use_copied_message_test": [
         "TestGithubUseViewsCountACopiedMessageOnce",

@@ -136,6 +136,13 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
+	if op.write.cold && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
+		fork, err := s.rebuildFork(ctx, op.write, op.updates)
+		if err != nil {
+			return err
+		}
+		op.fork = fork
+	}
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
 		// kept for one release: decisions-step
 		if op.capRebuild == capRebuildNone && !op.decisionsStep {
@@ -1379,6 +1386,9 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		return err
 	})
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, nil, clientEndedLoad(ctx, err)
+		}
 		if !blamesDocument(err) {
 			return nil, nil, err
 		}
@@ -1789,7 +1799,8 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 }
 
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork != nil || len(write.updates) > 0 {
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil || write.fork != nil || len(write.updates) > 0 {
 		return s.docTree(ctx, artifactID)
 	}
 	live, err := s.residentRoom(ctx, artifactID)
@@ -1798,6 +1809,13 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	}
 	if live != nil {
 		return s.liveTree(live)
+	}
+	document, err := s.preloaded(ctx, write)
+	if err != nil {
+		return nil, editLoadError(clientEndedLoad(ctx, err))
+	}
+	if document != nil {
+		return treeOf(document.Doc)
 	}
 	return s.storedTree(ctx, artifactID)
 }
@@ -2498,6 +2516,9 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 		return err
 	})
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, clientEndedLoad(ctx, err)
+		}
 		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, errWaitingTransaction) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}

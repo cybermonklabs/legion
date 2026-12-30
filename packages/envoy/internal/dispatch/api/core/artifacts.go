@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1694,14 +1693,14 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			const answerType = "text/markdown; charset=utf-8"
 			if RequestAPIVersion(r) == ApiV2 {
 				tag := versionETag(markdown, filename, answerType)
-				if versionNotModified(w, r, tag, downloadCacheControl) {
+				if versionNotModified(w, r, tag) {
 					return
 				}
 				w.Header().Set("ETag", tag)
 			}
 			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-			w.Header().Set("Cache-Control", downloadCacheControl)
+			w.Header().Set("Cache-Control", TaggedAnswerCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, markdown)
@@ -1774,7 +1773,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, options.Download, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
@@ -2019,14 +2018,15 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
 	release := func() {}
-	if input.Precondition != nil {
-		acquired, err := s.Deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
+	if len(input.Ops) != 0 || input.Precondition != nil {
+		loaded, acquired, err := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, input.Precondition != nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		release = sync.OnceFunc(acquired)
+		release = acquired
 		defer release()
+		r = r.WithContext(loaded)
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
