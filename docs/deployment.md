@@ -49,7 +49,7 @@ Legion's text for a role is its files joined whole, in a fixed order, with one b
 The daemon ignores `role_prompt_files` in `legion.yaml` and warns; use the repository's built-in role file instead.
 The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
-The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
+When it needs to read a role file from GitHub, the daemon uses the implement App's read-only token, which needs `contents: read`.
 A role that runs on Claude Code and resumes its session keeps the prompt of the launch that began that session, so it takes a changed role file, or a changed `mode`, only at its next fresh session, as it does any other changed part of its prompt; an Oh My Pi role takes it at its next launch.
 
 
@@ -1267,7 +1267,7 @@ matching `<NAME>_FILE` pointer, here `ENVOY_TOKEN_FILE` (`secretFiles`, `WriteSe
 
 The deployment's private-name rule file is a launch secret too, `LEGION_PRIVATE_NAME_RULES`, which
 the pane's `legion gh` reads through `LEGION_PRIVATE_NAME_RULES_FILE`. The daemon reads the file
-once at boot, from `private_name_rules_file` in `legion.yaml` or else
+at boot, from `private_name_rules_file` in `legion.yaml` or else
 `LEGION_PRIVATE_NAME_RULES_FILE` in its own environment, and hands its bytes to every launch. A
 pane keeps the copy its launch was handed, so a changed file reaches a pane after the daemon
 restarts and that pane launches again.
@@ -1392,7 +1392,9 @@ Legion records the role with that plan version, so later readers take it as a ro
 A later version keeps that definition while the plan in force still holds the role from a file.
 To change the role's model, define the same role in a `plan_role` block in the new version, subject to the same restrictions as any role change on a running task.
 A file that defines no role, such as one of more than 64 KiB, one that is not UTF-8 text or holds a NUL byte, or one with no front matter, no type, an empty type, a type outside the role grammar or no prompt, refuses the plan with `409 PLAN_REFUSED`, naming the file, the commit and what is wrong, beside the plan's other reasons in one answer.
-A read of GitHub that fails is answered `502 REPOSITORY_READ_FAILED`, naming the file, and the same registration given again reads the file again; unlike a launch, `register_plan` never takes a copy of the file kept from an earlier read, since the plan records the role it defines.
+A read that fails is answered `502 REPOSITORY_READ_FAILED`, naming the file.
+A retry can reuse a file kept at the branch head that the daemon resolved for the registration.
+If the daemon cannot resolve the head or read the file at that commit, the registration fails.
 A step that names a role neither Legion, the plan nor a role file of the repository defines refuses the plan, naming the step and the role.
 An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
 

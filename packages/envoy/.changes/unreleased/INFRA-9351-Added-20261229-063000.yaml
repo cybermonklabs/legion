@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Whoever is told a session's mail path is told how often the session's path was changed: 0 for a
+  session that never moved. A token's answer says it as `envoy_path_place` beside `envoy_path`, and an
+  introspection with `envoy_path=stored` as `envoy_stored_path_place`. The path and the number are of
+  one moment. The number is absent where it is not known: without a path, beside `not_moved`, whose
+  path is not the stored one, and with `unknown`. The Go client and a token file hand it on.
+time: 2026-12-29T06:30:00Z
+custom:
+  Issue: INFRA-9351

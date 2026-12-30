@@ -18,7 +18,7 @@ import (
 func ReceivingRequestKey(t *testing.T, served *api.ServerForTest, prefix string) string {
 	t.Helper()
 	key := prefix + uuid.NewString()
-	body, stop := core.ReceivingBodiesStartForTest(api.ServerReceivingForTest(served), model.CanonicalLogin("alice"), key, io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
+	body, stop := core.ReceivingBodiesStartForTest(api.ServerReceivingForTest(served), *core.NewReceivingKeyForTest(core.ReceivingKeyFieldsForTest{Login: model.CanonicalLogin("alice"), Key: key}), io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
 	testcleanup.Add(t, stop)
 	if _, err := io.CopyN(io.Discard, body, 3); err != nil {
 		t.Fatalf("read the keyed body: %v", err)

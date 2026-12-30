@@ -70,3 +70,18 @@ func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
 	require.Equal(t, "fixture-exec-auth", config.ExecProvider.Command)
 	require.Equal(t, []string{"explicit-argument"}, config.ExecProvider.Args)
 }
+
+func TestAServerAddressWithUserInformationIsRefusedAndNotPrinted(t *testing.T) {
+	for _, server := range []string{"https://CANARY@127.0.0.1:1", "https://user:CANARY@127.0.0.1:1", "CANARY@127.0.0.1:1"} {
+		kubeconfig := fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q}\nusers:\n- name: example\n  user: {token: example-token}\n", server)
+		_, err := kubeclient.Open(kubeconfig)
+		require.ErrorContains(t, err, "user information", server)
+		require.NotContains(t, err.Error(), "CANARY")
+		_, err = kubeclient.Config(kubeconfig)
+		require.ErrorContains(t, err, "user information", server)
+	}
+	for _, server := range []string{"https://127.0.0.1:1", "127.0.0.1:1", "https://hub.example/path"} {
+		_, err := kubeclient.Config(fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q}\nusers:\n- name: example\n  user: {token: example-token}\n", server))
+		require.NoError(t, err, server)
+	}
+}

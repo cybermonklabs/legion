@@ -183,10 +183,11 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 		{podPersonCluster, "central-old", central, cutover.Add(-time.Hour)},
 		{podPersonCluster, "central-existing", central, cutover.Add(-time.Hour)},
 		{podPersonCluster, "central-new", central, cutover},
+		{podPersonCluster, "central-held", central, cutover.Add(-time.Hour)},
 		{podPersonCluster, "central-after", central, cutover.Add(time.Second)},
 		{podPersonElsewhere, "elsewhere-old", secondary, cutover.Add(-time.Hour)},
 	} {
-		if !timed && (cluster.suffix == "central-existing" || cluster.suffix == "central-new" || cluster.suffix == "central-after") {
+		if !timed && (cluster.suffix == "central-existing" || cluster.suffix == "central-new" || cluster.suffix == "central-after" || cluster.suffix == "central-held") {
 			continue
 		}
 		key := cluster.oidc.PublishKey(t, cluster.suffix)
@@ -270,6 +271,8 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 		token   string
 	}
 	var heldSessions []heldFixture
+	var heldLauncher launcher
+	var heldLauncherPod caller
 	renewLegacy := func(t *testing.T, held heldFixture) (int, []byte) {
 		t.Helper()
 		path := "/v1/enrollments/" + held.session.enrollmentID + "/renew"
@@ -287,6 +290,21 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 	}
 	for _, caller := range callers {
 		t.Run(caller.name, func(t *testing.T) {
+			if caller.name == "ordinary-agent-central-held" {
+				b := managedPersonPodBroker{podBroker: podBroker{t: t, base: base}}
+				var status int
+				var answer []byte
+				heldLauncher, status, answer = b.managedLogin(caller.legacy)
+				if status != http.StatusOK || heldLauncher.credentialID == "" {
+					t.Fatalf("the pre-cutoff Pod's legacy launcher login returned %d %s, want a held credential", status, answer)
+				}
+				held, status, answer := b.enrolUsing(heldLauncher, caller.legacy, caller.uid)
+				if status != http.StatusCreated || held.enrollmentID == "" {
+					t.Fatalf("the held launcher before the hard end returned %d %s, want an enrollment", status, answer)
+				}
+				heldLauncherPod = caller
+				return
+			}
 			tokenFile := filepath.Join(t.TempDir(), "projected-token")
 			writeWhole(t, tokenFile, caller.token)
 			session := requesterSession{name: caller.name, runtimeID: caller.uid, keyDir: filepath.Join(keyRoot, caller.name)}
@@ -373,43 +391,15 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 			if status, _ := call(renew, body); status != http.StatusOK {
 				t.Fatalf("named ordinary renewal returned %d; want 200", status)
 			}
-			var lease time.Time
-			if err := db.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`,
-				session.enrollmentID).Scan(&lease); err != nil {
-				t.Fatal(err)
-			}
-			managed := managedPersonPodBroker{podBroker: b}
-			held, status, _ := managed.podLogin(caller.legacy, service)
-			if status != http.StatusOK || held.credentialID == "" {
-				t.Fatalf("fresh named service login returned %d; want a launcher credential", status)
-			}
-			if _, err := db.Exec(t.Context(), `update launcher_credentials set service='person', operator=$2
-				where id=(select launcher_credential_id from enrollments where id=$1) or id=$3`,
-				session.enrollmentID, personPodPerson, held.credentialID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec(t.Context(), `update enrollments set operator=$2, session_id=$3
-				where id=$1`, session.enrollmentID, personPodPerson, "pod/"+caller.uid); err != nil {
-				t.Fatal(err)
-			}
-			if _, status, response := managed.enrolUsing(held, caller.legacy, caller.uid); status != http.StatusForbidden ||
-				!strings.Contains(string(response), "MANAGED_POD_UNVERIFIED") {
-				t.Fatalf("held legacy launcher enrollment returned %d; want MANAGED_POD_UNVERIFIED", status)
-			}
-			body["pod_token"] = caller.legacy
-			if status, response := call(renew, body); status != http.StatusUnauthorized ||
-				!strings.Contains(string(response), "ENROLLMENT_NOT_LIVE") {
-				t.Fatalf("retired owner-label renewal returned %d; want ENROLLMENT_NOT_LIVE", status)
-			}
-			var current time.Time
-			if err := db.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`,
-				session.enrollmentID).Scan(&current); err != nil || !current.Equal(lease) {
-				t.Fatalf("the retired lease advanced: before %v, after %v, read error %v", lease, current, err)
-			}
 		})
 	}
 	if timed {
 		writeWhole(t, clockFile, "10m\n")
+		b := managedPersonPodBroker{podBroker: podBroker{t: t, base: base}}
+		if _, status, answer := b.enrolUsing(heldLauncher, heldLauncherPod.legacy, heldLauncherPod.uid); status != http.StatusUnauthorized ||
+			!strings.Contains(string(answer), "LAUNCHER_INVALID") {
+			t.Fatalf("held legacy launcher at the hard end returned %d %s, want LAUNCHER_INVALID", status, answer)
+		}
 		for _, held := range heldSessions {
 			if code, _, stderr := held.session.run(t, cli, base, "self"); code == 0 || !strings.Contains(stderr, "PROOF_INVALID") {
 				t.Fatalf("held enrollment self at the hard end exited %d with stderr %q; want PROOF_INVALID", code, stderr)

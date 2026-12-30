@@ -404,7 +404,7 @@ type slackAnswer struct {
 	User    string `json:"user_id"`
 }
 
-func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slackChainKey, seed SlackLoginValue, claimID, token string) (slackAnswer, string, int) {
+func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slackChainKey, seed SlackLoginValue, claimID, token string) (slackAnswer, string, int, error) {
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}, "client_id": {seed.ClientID}}
 	if seed.Resource != "" {
 		form.Set("resource", seed.Resource)
@@ -414,7 +414,7 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, seed.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return slackAnswer{}, "exchange_uncertain", 0
+		return slackAnswer{}, "exchange_uncertain", 0, nil
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	share := m.Retry.start(typeSlackLogin)
@@ -428,8 +428,11 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 			var sent bool
 			body, headers, err, sent = m.retryRefresh(ctx, client, request, key, claimID, attempt)
 			if !sent {
-				return slackAnswer{}, "ratelimited", attempt - 1
+				return slackAnswer{}, "ratelimited", attempt - 1, nil
 			}
+		}
+		if mintSendRefused(err) {
+			return slackAnswer{}, "", attempt - 1, err
 		}
 		var status *mintStatusError
 		limited := answeredStatus(err) == http.StatusTooManyRequests ||
@@ -437,7 +440,7 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 		if err != nil && !limited {
 			outcome, _ := classify(ctx, err)
 			share.count(outcome, attempt)
-			return slackAnswer{}, "exchange_uncertain", attempt
+			return slackAnswer{}, "exchange_uncertain", attempt, nil
 		}
 		var reply struct {
 			OK    *bool  `json:"ok"`
@@ -446,17 +449,17 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 		if !limited {
 			if json.Unmarshal(body, &reply) != nil {
 				share.count(attemptUpstream, attempt)
-				return slackAnswer{}, "exchange_uncertain", attempt
+				return slackAnswer{}, "exchange_uncertain", attempt, nil
 			}
 			if reply.OK != nil && *reply.OK {
 				var answer slackAnswer
 				if json.Unmarshal(body, &answer) == nil && answer.Access != "" && answer.Refresh != "" && answer.Refresh != token &&
 					answer.Expires > 0 && answer.Expires <= int64(math.MaxInt64)/int64(time.Second) {
 					share.count(attemptOK, attempt)
-					return answer, "", attempt
+					return answer, "", attempt, nil
 				}
 				share.count(attemptUpstream, attempt)
-				return slackAnswer{}, "exchange_uncertain", attempt
+				return slackAnswer{}, "exchange_uncertain", attempt, nil
 			}
 		}
 		if limited || reply.OK != nil && !*reply.OK && reply.Error == "ratelimited" {
@@ -465,14 +468,14 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 			if attempt == 1 && named && share.again(ctx, attempt, &mintStatusError{wait: wait, waitNamed: true}) {
 				continue
 			}
-			return slackAnswer{}, "ratelimited", attempt
+			return slackAnswer{}, "ratelimited", attempt, nil
 		}
 		if slackNeedsSignIn(reply.Error) {
 			share.count(attemptRefused, attempt)
-			return slackAnswer{}, reply.Error, attempt
+			return slackAnswer{}, reply.Error, attempt, nil
 		}
 		share.count(attemptUpstream, attempt)
-		return slackAnswer{}, "exchange_uncertain", attempt
+		return slackAnswer{}, "exchange_uncertain", attempt, nil
 	}
 }
 
@@ -506,7 +509,15 @@ func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, requ
 func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name string, key slackChainKey, seed SlackLoginValue, claimID, token string, asked time.Time) (Minted, error) {
 	ctx, cancel := m.WaitArm.within(context.WithoutCancel(ctx), 25*time.Second)
 	defer cancel()
-	answer, code, attempts := m.exchange(ctx, client, key, seed, claimID, token)
+	answer, code, attempts, refused := m.exchange(ctx, client, key, seed, claimID, token)
+	if refused != nil {
+		// The cutoff prevented the refresh send. Clear the claim without marking the
+		// existing credential uncertain or requiring a new sign-in.
+		if err := m.settle(ctx, key, claimID, ""); err != nil {
+			refused = fmt.Errorf("%w: clear the Slack refresh claim: %w", refused, err)
+		}
+		return Minted{}, &attemptsError{err: refused, attempts: attempts}
+	}
 	if code != "" {
 		if code == "ratelimited" {
 			err := m.settle(ctx, key, claimID, "")
@@ -660,6 +671,9 @@ func (m *SlackLogin) authTest(ctx context.Context, client *http.Client, access s
 	}
 	request.Header.Set("Authorization", "Bearer "+access)
 	body, _, err := mintAttempt(client, request, 1, m.Retry, "check Slack login", "Slack", http.StatusOK, mintResponseLimit, m.WaitArm, nil)
+	if mintSendRefused(err) {
+		return slackAnswer{}
+	}
 	outcome, _ := classify(ctx, err)
 	m.Retry.startOnce(typeSlackLogin).count(outcome, 1)
 	var answer slackAnswer

@@ -94,6 +94,9 @@ func (m GitHubApp) kmsJWT(ctx context.Context, mint *mintRetry, source string, s
 func (m GitHubApp) signKMSJWT(ctx context.Context, mint *mintRetry, source string, secret GitHubAppKMSValue, generation uint64, checked bool) (string, error) {
 	k := m.KMS
 	signedAt := m.now()
+	if err := checkMintSend(ctx); err != nil {
+		return "", err
+	}
 	token, err := githubappjwt.SignWith(ctx, secret.AppID, k.Signers.Signer(secret.KeyVersion), signedAt)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w: github app %s: sign the App's JSON Web Token with Cloud KMS key version %s: %w", ErrMintUpstream, ErrKMSUnsigned, secret.AppID, secret.KeyVersion, err)
@@ -126,6 +129,9 @@ func (k *KMS) forget(appID, token string) {
 }
 
 func (k *KMS) logFingerprint(ctx context.Context, logger *slog.Logger, version string, attrs []any) {
+	if checkMintSend(ctx) != nil {
+		return
+	}
 	fingerprint, err := k.Signers.Fingerprint(ctx, version)
 	if err != nil {
 		logger.Warn(KMSPublicKeyUnreadMessage, append(attrs, "error", err)...)
