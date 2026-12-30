@@ -199,27 +199,27 @@ func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if !wellFormed {
 		return nil, missing
 	}
-	tx, err := s.begin(ctx)
+	var own owner
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		own = owner{}
+		err := tx.QueryRow(ctx, `
+			select issue_key, artifact_id::text from events
+			where id = $1 and (issue_key is not null or artifact_id is not null)
+			  and type in ('subscription.removed', 'subscription.remove_requested') and `+subscriptionSessionColumn+` = $2
+			  and payload -> 'reported' is distinct from 'true'::jsonb
+		`, requestID, session.ID).Scan(&own.IssueKey, &own.ArtifactID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return missing
+		}
+		if err != nil {
+			return fmt.Errorf("read the owner of event %d: %w", requestID, err)
+		}
+		return s.deps.Events.LockOwners(ctx, tx, own.event("", session, nil))
+	})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var own owner
-	err = tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text from events
-		where id = $1 and (issue_key is not null or artifact_id is not null)
-		  and type in ('subscription.removed', 'subscription.remove_requested') and `+subscriptionSessionColumn+` = $2
-		  and payload -> 'reported' is distinct from 'true'::jsonb
-	`, requestID, session.ID).Scan(&own.IssueKey, &own.ArtifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, missing
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the owner of event %d: %w", requestID, err)
-	}
-	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", session, nil)); err != nil {
-		return nil, err
-	}
 	column, value, err := subscriptionOwnerColumn(own)
 	if err != nil {
 		return nil, err
