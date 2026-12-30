@@ -1,5 +1,5 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -10,8 +10,7 @@ import {
   useState,
 } from "react";
 
-import { api } from "../../api/client";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { artifactQueryOptions, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -30,12 +29,6 @@ import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-pl
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
-
-export const artifactQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
-    queryKey: ["artifact", artifactId],
-  });
 
 function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
   return root.querySelector<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(blockId)}"]`);

@@ -321,6 +321,12 @@ export const userAgentStateQuery = () =>
 
 export const myRepliesKey = ["me", "replies"] as const;
 
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
+  });
+
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
     queryKey: ["ask-thread", threadId],

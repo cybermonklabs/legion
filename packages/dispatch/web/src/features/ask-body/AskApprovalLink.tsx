@@ -1,32 +1,89 @@
-import type { ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { Ask } from "../../api/types";
+import { artifactQueryOptions } from "../../api/queries";
+import type { Ask, AskApprovalDocument } from "../../api/types";
+import { approvalDocuments } from "../doc/form-refusals";
 import { documentItemPath } from "../refs/routes";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
+
+interface DocumentPlace {
+  readonly primary: boolean;
+  readonly project: string;
+  readonly slug: string;
+}
+
+function DocumentLink({
+  ask,
+  document,
+  marks,
+  place,
+}: {
+  ask: Ask;
+  document: Pick<AskApprovalDocument, "name" | "version">;
+  marks: TextMarks | undefined;
+  place: DocumentPlace | undefined;
+}): ReactNode {
+  const words = (
+    <>
+      {authored(marks, document.name)}
+      <span className="whitespace-pre">{`, ${ASK_APPROVAL_WORDS.version} `}</span>
+      {authored(marks, document.version)}
+    </>
+  );
+  if (place === undefined) return <span {...marks?.pageChrome}>{words}</span>;
+  const route = documentItemPath(
+    {
+      issue_key: ask.issue_key,
+      kind: "doc",
+      primary: place.primary,
+      project: place.project,
+      session_id: null,
+      slug: place.slug,
+    },
+    { id: ask.id, kind: "ask" }
+  );
+  return (
+    <Link className="underline" to={route} {...marks?.pageChrome}>
+      {words}
+    </Link>
+  );
+}
+
+function CoveredDocumentLink({
+  ask,
+  document,
+  marks,
+}: {
+  ask: Ask;
+  document: AskApprovalDocument;
+  marks: TextMarks | undefined;
+}): ReactNode {
+  const place = useQuery(artifactQueryOptions(document.artifact_id)).data;
+  return <DocumentLink ask={ask} document={document} marks={marks} place={place} />;
+}
 
 export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks }): ReactNode {
   const { approval, approval_artifact: artifact } = ask;
   if (approval === undefined || artifact === undefined) {
     return null;
   }
-  const route = documentItemPath(
-    {
-      issue_key: ask.issue_key,
-      kind: "doc",
-      primary: artifact.primary,
-      project: artifact.project,
-      session_id: null,
-      slug: artifact.slug,
-    },
-    { id: ask.id, kind: "ask" }
+  const others = approvalDocuments(approval).filter(
+    (document) => document.artifact_id !== approval.artifact_id
   );
   return (
-    <Link className="underline" to={route} {...marks?.pageChrome}>
-      {authored(marks, approval.name)}
-      {`, ${ASK_APPROVAL_WORDS.version} `}
-      {authored(marks, approval.version)}
-    </Link>
+    <>
+      <DocumentLink ask={ask} document={approval} marks={marks} place={artifact} />
+      {others.map((document, index) => (
+        <Fragment key={document.artifact_id}>
+          <span className="whitespace-pre" {...marks?.pageChrome}>
+            {index === others.length - 1 ? ` ${ASK_APPROVAL_WORDS.and} ` : ", "}
+          </span>
+          <CoveredDocumentLink ask={ask} document={document} marks={marks} />
+        </Fragment>
+      ))}
+    </>
   );
 }

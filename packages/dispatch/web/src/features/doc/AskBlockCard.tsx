@@ -31,7 +31,7 @@ export type AskBlockCardProps = {
 } & (
   | { hostedCard?: undefined; readOnly: true }
   | {
-      // biome-ignore lint/plugin/free-element-prop: a render callback, so AskBlockCard's chunk does not carry AskCard; ProofDocument, which draws the card, supplies it (96968adc2d7, route budgets)
+      // biome-ignore lint/plugin/free-element-prop: a render callback, so AskBlockCard's chunk does not carry AskCard; ProofDocument, which draws the card, supplies it, which keeps the document routes inside their size budgets
       hostedCard: (ask: Ask) => ReactNode;
       readOnly: boolean;
     }
