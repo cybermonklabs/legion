@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,7 +54,7 @@ select s.kind, s.id,
                                  from public.artifacts a where a.id = ` + store.CanonicalUUID("s.id") + `)
          when 'comment' then (select array[` + refs.StatusCommentBodySQL("c.body", "c.author", "$2") + `]
                                 from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)
-         when 'ask' then (select ` + askSearchPiecesOf("k") + ` from public.asks k where k.id = ` + store.CanonicalUUID("s.id") + `)
+         when 'ask' then (select k.found_pieces from ` + askrows.Now(askrows.Judged(askrows.ID, askrows.FoundPieces)) + ` k where k.id = ` + store.CanonicalUUID("s.id") + `)
          when 'message' then (select array[m.body] from public.messages m where m.id = ` + store.CanonicalUUID("s.id") + `)
        end as fields
   from selected c join public.search_items s on s.kind = c.kind and s.id = c.id

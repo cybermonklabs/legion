@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -845,7 +846,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	}
 	for login, sees := range map[string]bool{"alice": false, "bob": true} {
 		response := apitest.DispatchRequest(t, world.Handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/asks/open?author_session=asks-out-of-sight&since="+since, cut), nil, login)
-		if answer := apitest.DecodeBody[api.OpenAsksResponseForTest](t, response); answer.OpenedSince != sees || (answer.Count == 1) != sees {
+		if answer := apitest.DecodeBody[askroutes.OpenAsksResponse](t, response); answer.OpenedSince != sees || (answer.Count == 1) != sees {
 			t.Errorf("at the cut, the private project's ask as %s: opened_since %v and %d asks, want it seen: %v", login, answer.OpenedSince, answer.Count, sees)
 		}
 	}
@@ -986,7 +987,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	ask("QUIET", 5, since.Add(-time.Hour), "asks-rarely", false)
 	sinceThen := "&since=" + url.QueryEscape(since.Format(time.RFC3339))
 	const project, agent = "/api/v1/asks/open?project=", "/api/v1/asks/open?author_session="
-	want := map[string]api.OpenAsksResponseForTest{
+	want := map[string]askroutes.OpenAsksResponse{
 		project + "BUSY" + sinceThen:      {Count: 40, OpenedSince: true},
 		project + "QUIET":                 {Count: 5},
 		project + "QUIET" + sinceThen:     {Count: 5},
@@ -997,7 +998,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	read := func(target string, tables ...string) apitest.RowsRead {
 		t.Helper()
 		took := recorder.ReadAtTheCut(t, handler, database, target, cut, tables...)
-		var answer api.OpenAsksResponseForTest
+		var answer askroutes.OpenAsksResponse
 		if err := json.Unmarshal([]byte(took.Answer), &answer); err != nil {
 			t.Fatalf("decode GET %s: %v", target, err)
 		}
