@@ -237,6 +237,7 @@ type Journal struct {
 	state  state
 	data   []byte
 	saved  bool
+	asked  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -326,10 +327,11 @@ func (j *Journal) WantsTask() bool {
 }
 
 // SetWantsTask records that the agent asked for a task and got no may-start. It lasts over each new
-// run, until SetLaunch.
+// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
+// so no end of a turn is recorded without the question that the agent asked before it.
 func (j *Journal) SetWantsTask() error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.WantsTask = true
+		j.asked, s.WantsTask = true, true
 		return nil
 	})
 }

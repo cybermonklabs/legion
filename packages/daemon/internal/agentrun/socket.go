@@ -214,7 +214,8 @@ func (r *runner) identity(id string) launcherwire.AgentIdentity {
 
 func (r *runner) stillWantsTask() {
 	if err := r.failure(r.journal.SetWantsTask()); err != nil {
-		r.log.Error("the open question for a task is not saved, so a new launcher does not know it", "error", err)
+		r.log.Error("the open question for a task is not saved yet, and the launcher tries again", "error", err)
+		r.poke()
 	}
 	r.setWantsTask(true)
 }

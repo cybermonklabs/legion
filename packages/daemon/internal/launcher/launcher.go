@@ -770,6 +770,7 @@ type manager struct {
 	log                *roleLog
 	writer             *shimwire.Writer
 	mu                 sync.Mutex
+	telling            sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
 	lastStop           uint64
@@ -853,6 +854,8 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 }
 
 func (m *manager) state() error {
+	m.telling.Lock()
+	defer m.telling.Unlock()
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
 	var login *AgentLogin
