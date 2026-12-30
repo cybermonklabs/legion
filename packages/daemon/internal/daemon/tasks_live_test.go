@@ -724,21 +724,6 @@ func (l *liveTasksRun) firstStepOf(task string) (*stepClaimant, taskStep) {
 	return c, step
 }
 
-func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep) {
-	l.t.Helper()
-	for !l.done {
-		c, step := l.nextStepOn(what)
-		if stop != nil && stop(step) {
-			return c, step
-		}
-		l.workStep(c, step)
-	}
-	if stop != nil {
-		l.t.Fatalf("%s reached done before the walk was given %s", l.key, what)
-	}
-	return nil, taskStep{}
-}
-
 var drainKinds = []string{string(record.OutboxKindSupervise)}
 
 func (l *liveTasksRun) queuedWork() []string {

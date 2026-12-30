@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -170,14 +169,6 @@ func (r *tasksRig) giveExamplePlan() {
 	r.giveTasksPlan(examplePlan)
 }
 
-// liveGitHubPrefix spells the GitHub lane of the proofs' repository. intake.GitHubRepositoryPrefix
-// built it until INFRA-3570 took the daemon off that lane: Dispatch consumes GitHub's envelopes
-// now, and the daemon learns of them through Dispatch's own events.
-func liveGitHubPrefix() string {
-	repo := ghrepo.MustParse(liveRepo)
-	return "notifications.github." + strings.ReplaceAll(repo.Owner(), ".", "_") + "." + strings.ReplaceAll(repo.Name(), ".", "_")
-}
-
 func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveRepo) }
 
 func (r *tasksRig) issueDir() string {
@@ -211,6 +202,7 @@ type tasksPod struct {
 	launches       []tasksPodLaunch
 	copies         map[string]podCopy
 	runs           []string
+	dropsBranch    bool
 	refusedResumes []string
 }
 
@@ -289,6 +281,9 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.dropsBranch {
+		branch = ""
+	}
 	dir, err := p.copyDir(token, branch)
 	if err != nil {
 		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
@@ -373,38 +368,6 @@ func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 	return slices.Clone(r.pod.launches), slices.Clone(r.pod.creates)
 }
 
-func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
-	r.githubMu.Lock()
-	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
-	r.githubMu.Unlock()
-	if oldPassControl {
-		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
-		return
-	}
-	rest, ofRepo := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo)
-	pull := strings.TrimPrefix(rest, "/pulls/")
-	_, numbered := strconv.Atoi(pull)
-	switch {
-	case req.Method == http.MethodPost && req.URL.Path == "/graphql":
-		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
-	case req.Method == http.MethodGet && ofRepo && rest == "/collaborators/"+stepRecordsPerson+"/permission":
-		_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
-	case req.Method == http.MethodGet && ofRepo && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
-		_, _ = io.WriteString(w, `[]`)
-	case req.Method == http.MethodGet && ofRepo && (rest == "/pulls" || (strings.HasPrefix(rest, "/pulls/") && numbered == nil)):
-		r.pullAnswers(w, req)
-	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
-		r.openPull(w, req)
-	case r.repo.Handler(w, req):
-	default:
-		r.githubMu.Lock()
-		r.unserved = append(r.unserved, req.Method+" "+req.URL.String())
-		r.githubMu.Unlock()
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-	}
-}
-
 func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 	recorded := httptest.NewRecorder()
 	r.repo.Handler(recorded, req)
@@ -447,54 +410,6 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
-}
-
-func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
-	if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer agent-of-") {
-		r.t.Errorf("the daemon attempted POST %s; only an agent may open a task's pull request", req.URL.Path)
-	}
-	recorded := httptest.NewRecorder()
-	r.repo.Handler(recorded, req)
-	if recorded.Code == http.StatusCreated {
-		if err := r.announceOpened(recorded.Body.Bytes()); err != nil {
-			r.t.Errorf("send GitHub's opened event of the pull request %s: %v", recorded.Body, err)
-		}
-	}
-	for name, values := range recorded.Header() {
-		w.Header()[name] = values
-	}
-	w.WriteHeader(recorded.Code)
-	_, _ = w.Write(recorded.Body.Bytes())
-}
-
-func (r *tasksRig) announceOpened(opened []byte) error {
-	var pull struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		HTMLURL string `json:"html_url"`
-		Head    struct {
-			Ref string `json:"ref"`
-			SHA string `json:"sha"`
-		} `json:"head"`
-		Base struct {
-			Ref string `json:"ref"`
-		} `json:"base"`
-	}
-	if err := json.Unmarshal(opened, &pull); err != nil {
-		return fmt.Errorf("decode the pull request: %w", err)
-	}
-	payload, err := json.Marshal(map[string]string{
-		"action": "opened", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(pull.Number),
-		"head_sha": pull.Head.SHA, "base_ref": pull.Base.Ref, "head_ref": pull.Head.Ref, "head_repo": liveRepo,
-		"title": pull.Title, "body": pull.Body, "url": pull.HTMLURL, "updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		return fmt.Errorf("encode the opened event of #%d: %w", pull.Number, err)
-	}
-	_, err = r.tryPublish(fmt.Sprintf("%s.pr.%d", liveGitHubPrefix(), pull.Number), "github",
-		fmt.Sprintf("pr-%d-opened", pull.Number), string(payload))
-	return err
 }
 
 func (r *tasksRig) hub(agent, method, path string, body any, want int, into any) {
@@ -949,32 +864,6 @@ func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaima
 	}
 }
 
-func (r *tasksRig) workStep(c *stepClaimant, step taskStep) {
-	r.t.Helper()
-	switch phase.Phase(step.phase) {
-	case phase.Implementing:
-		r.implement(c, step)
-	case phase.Reviewing:
-		if r.changesAsked[step.task] > 0 {
-			r.changesAsked[step.task]--
-			r.requestChanges(c, step)
-		} else {
-			r.review(c, step)
-		}
-	case phase.Testing:
-		r.test(c, step)
-	case phase.Retro:
-		r.retroOf(c, step)
-	case phase.Merging:
-		r.mergeOf(step)
-	default:
-		r.t.Fatalf("%s was given task %s in %s, a phase the rig's plans run no step in: %q", c.token, step.task, step.phase, step.text)
-	}
-	if r.afterStep != nil {
-		r.afterStep(c, step)
-	}
-}
-
 func (r *tasksRig) workOf(task string) map[string]string {
 	work := "the work of task " + task + "\n"
 	if attempt := r.took(task, phase.Implementing); attempt > 1 {
@@ -1082,49 +971,6 @@ func (r *tasksRig) mergeTaskInputs(step taskStep) {
 	}
 }
 
-func (r *tasksRig) review(c *stepClaimant, step taskStep) {
-	t := r.t
-	t.Helper()
-	number := r.openPullOf(step.branch)
-	if number == 0 {
-		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
-	}
-	head := r.repo.Head(t, step.branch)
-	r.waitProcessed(r.personReviews(number, "APPROVED", head))
-	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
-	req.Report = r.report(c.session, "review")
-	if status, body := r.complete(c, req); status != http.StatusOK {
-		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
-	}
-	c.endTurn()
-}
-
-func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
-	t := r.t
-	t.Helper()
-	number := r.openPullOf(step.branch)
-	if number == 0 {
-		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
-	}
-	c.endTurn()
-	r.waitProcessed(r.personReviews(number, "CHANGES_REQUESTED", r.repo.Head(t, step.branch)))
-}
-
-func (r *tasksRig) personReviews(number int, state, head string) string {
-	r.t.Helper()
-	r.reviews++
-	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": state,
-		"commit_id": head, "head_sha": head, "author": stepRecordsPerson, "body": "round " + strconv.Itoa(r.reviews),
-		"review_id": strconv.Itoa(number*1000 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d.review", liveGitHubPrefix(), number)
-	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
-}
-
 func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1156,36 +1002,6 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 	}
 	r.retroBy = c.token
 	c.endTurn()
-}
-
-func (r *tasksRig) mergeOf(step taskStep) {
-	t := r.t
-	t.Helper()
-	number := r.openPullOf(step.branch)
-	if number == 0 {
-		t.Fatalf("the merger of task %s is given its merge with no pull request open on %s", step.task, step.branch)
-	}
-	head := r.repo.Head(t, step.branch)
-	var merge struct {
-		SHA string `json:"sha"`
-	}
-	r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": "main", "head": step.branch,
-		"commit_message": fmt.Sprintf("Merge pull request #%d from %s", number, step.branch)}, http.StatusCreated, &merge)
-	r.hub(step.task, http.MethodPatch, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), map[string]string{"state": "closed"}, http.StatusOK, nil)
-	r.githubMu.Lock()
-	r.merged[number] = merge.SHA
-	r.githubMu.Unlock()
-	payload, err := json.Marshal(map[string]string{
-		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": merge.SHA, "head_sha": head, "base_ref": "main", "head_ref": step.branch, "head_repo": liveRepo,
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.publish(fmt.Sprintf("%s.pr.%d", liveGitHubPrefix(), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
-	r.waitPhase(phase.Done)
-	r.done = true
 }
 
 func (r *tasksRig) diagnose() string {
@@ -1273,7 +1089,14 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
-	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !r.repo.Handler(w, req) {
+			r.githubMu.Lock()
+			r.unserved = append(r.unserved, req.Method+" "+req.URL.String())
+			r.githubMu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("what the tasks rig saw:\n%s", r.diagnose())
