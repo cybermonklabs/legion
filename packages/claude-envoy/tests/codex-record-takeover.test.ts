@@ -58,7 +58,7 @@ const queueHistory = (directory: string, text: string): string =>
 
 const FILE_STATES = {
   "can be read": () => undefined,
-  "cannot be read at the first start": (file, disk) => disk.block(file),
+  "cannot be read at the first start": (file, disk) => disk.blockReads(file),
   "is gone": (file) => rmSync(file),
   "is damaged": (file) => writeFileSync(file, "{"),
 } as const satisfies Record<string, (file: string, disk: ReturnType<typeof blockedPaths>) => void>
@@ -480,7 +480,7 @@ test.each([
     }
 
     const disk = blockedPaths()
-    if (state === "cannot be read at the first start") disk.block(queueHistory(inbox, pasted))
+    if (state === "cannot be read at the first start") disk.blockReads(queueHistory(inbox, pasted))
     await run.start(journal)
     disk.release()
     await run.until("the session to register", run.subscribed)
@@ -639,7 +639,7 @@ test.each(olderFiles)(
   async (older) => {
     const { run, journal, shown, file } = await shownBeforeUpgrade(older)
     const disk = blockedPaths()
-    disk.block(file)
+    disk.blockReads(file)
     await run.start(journal)
     expect({ subscriptions: run.subscribed(), registrations: run.registrations.length }).toEqual({
       subscriptions: false,
