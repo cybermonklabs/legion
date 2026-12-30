@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"testing"
@@ -83,8 +84,8 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 // TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt runs a keyword search as the
 // server runs it, for a reader of OPEN beside VAULT, a project ten times its size that he may not
 // read, and for a reader of both who asks for OPEN alone. The candidate read, the count and the page
-// of the first each read at most a quarter more shared buffers than the second's, beside 64, where a
-// full member names OPEN and where a restricted member names both projects.
+// of the first each read at most a quarter more shared buffers than the second's, beside 64, whether
+// he names OPEN or both projects.
 //
 // auto_explain reports the plans Postgres ran. Each reader's search runs nine times on one
 // connection, whose prepared statements are dropped first, and each run gives the plan of all three
@@ -170,18 +171,28 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	restricted := model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"OPEN"}}
 	both := []string{"OPEN", "VAULT"}
 	alone := costs(t, "of OPEN by a reader of every project", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Project: "OPEN", Viewer: everyProject}))
-	for _, search := range []struct {
-		who        string
-		parameters core.SearchParametersForTest
+	for _, reader := range []struct {
+		name   string
+		viewer model.Viewer
 	}{
-		{"of OPEN by a full member who may read OPEN alone", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Project: "OPEN", Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"OPEN"}}})},
-		{"of OPEN and VAULT by a restricted member who may read OPEN alone", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Projects: both, Viewer: restricted})},
+		{"a full member", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"OPEN"}}},
+		{"a restricted member", restricted},
 	} {
-		t.Run(search.who, func(t *testing.T) {
-			for i, cost := range costs(t, search.who, search.parameters) {
-				requireReaderCost(t, stages[i].name+" of the search "+search.who, cost, alone[i])
-			}
-		})
+		for _, ask := range []struct {
+			name       string
+			parameters core.SearchParametersForTest
+		}{
+			{"of OPEN", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Project: "OPEN"})},
+			{"of OPEN and VAULT", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Projects: both})},
+		} {
+			who := fmt.Sprintf("%s by %s who may read OPEN alone", ask.name, reader.name)
+			t.Run(who, func(t *testing.T) {
+				ask.parameters.Viewer = reader.viewer
+				for i, cost := range costs(t, who, ask.parameters) {
+					requireReaderCost(t, stages[i].name+" of the search "+who, cost, alone[i])
+				}
+			})
+		}
 	}
 
 	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject})

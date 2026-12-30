@@ -170,11 +170,13 @@ func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 
 type depthTarget struct{ target, path string }
 
-const depthRoute = "/api/v2/search-results"
-
-func depthTargets(route, query, suffix string) []depthTarget {
-	every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, api.SearchMaxLimitForTest)
-	return []depthTarget{{every, hiddenRowsWide}, {every + hiddenRowsSince(route), hiddenRowsNarrow}}
+func depthTargets(query, suffix string) []depthTarget {
+	var targets []depthTarget
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, api.SearchMaxLimitForTest)
+		targets = append(targets, depthTarget{every, hiddenRowsWide}, depthTarget{every + hiddenRowsSince(route), hiddenRowsNarrow})
+	}
+	return targets
 }
 
 type depthStep struct {
@@ -185,7 +187,7 @@ type depthStep struct {
 
 func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 	fixture, twin := newDepthWorld(t, "fixture", filled), newDepthWorld(t, "twin", filled)
-	targets := depthTargets(depthRoute, depthQuery, "&keywords_only=true")
+	targets := depthTargets(depthQuery, "&keywords_only=true")
 	read := func(phase string, below bool) {
 		t.Run(phase, func(t *testing.T) {
 			var answered, wanted []depthAnswer
@@ -314,11 +316,7 @@ func TestACrowdMadeReadableFillsAKindsKeywordDepth(t *testing.T) {
 	})
 	testserver.AwaitBackgroundWrites(t, w.served)
 	apitest.DrainSearchItems(t, t.Context(), w.database)
-	var targets []depthTarget
-	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		targets = append(targets, depthTargets(route, depthQuery, "&keywords_only=true")...)
-	}
-	for _, target := range targets {
+	for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
 		answer := w.search(t, target)
 		if want := depthReadings + depthCrowd; answer.total != want || answer.reachable != contracts.SearchKindDepth {
 			t.Errorf("%s answered %s once the crowd is readable, want total %d and reachable %d", target.target, answer.rendering, want, contracts.SearchKindDepth)
@@ -348,7 +346,7 @@ func TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 	testserver.AwaitBackgroundWrites(t, served)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	readable := slices.Sorted(slices.Values(w.readable))
-	for _, target := range depthTargets(depthRoute, depthQuery, "&keywords_only=true") {
+	for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
 		if crowded := w.search(t, target); crowded.total != depthReadings+depthCrowd || crowded.reachable != contracts.SearchKindDepth {
 			t.Fatalf("%s answered %s before the deletes, want total %d and reachable %d: the readable crowd fills the depth", target.target, crowded.rendering, depthReadings+depthCrowd, contracts.SearchKindDepth)
 		}
@@ -359,7 +357,7 @@ func TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 		if phase != "before the search items worker takes the deletes" {
 			apitest.DrainSearchItems(t, t.Context(), database)
 		}
-		for _, target := range depthTargets(depthRoute, depthQuery, "&keywords_only=true") {
+		for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
 			answer := w.search(t, target)
 			if hits := slices.Sorted(slices.Values(answer.hits)); !slices.Equal(hits, readable) || answer.total != depthReadings ||
 				answer.reachable != depthReadings || answer.capped {
@@ -433,7 +431,7 @@ func TestHiddenRowsChangeNoCountPastAKindsKeywordDepth(t *testing.T) {
 				apitest.DrainSearchItems(t, t.Context(), twin.database)
 			}
 			t.Run(step.name+", "+phase, func(t *testing.T) {
-				for _, target := range depthTargets(depthRoute, "lighthouse", "&keywords_only=true") {
+				for _, target := range depthTargets("lighthouse", "&keywords_only=true") {
 					got, want := fixture.search(t, target), twin.search(t, target)
 					for _, hit := range got.hits {
 						if fixture.hidden[hit] {
@@ -457,7 +455,7 @@ const capReadable = decidedSearchCountCap
 
 // TestTheCountCapCountsOnlyRowsItsReaderMayRead holds the capped count to the rows its reader may
 // read: with exactly capReadable messages bob may read that hold the word, beside more than
-// capReadable+1 that he may not, in PRIV, the search answers total
+// capReadable+1 that he may not, in PRIV, every route answers total
 // capReadable and total_capped false, keywords_only and with its meaning arms; with one more
 // readable match it answers total_capped true. A count that read capReadable+1 rows and then
 // applied access would answer total_capped true at the first count. The count is one statement on
@@ -479,7 +477,7 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	apitest.DrainThenAnalyze(t, t.Context(), database, "analyze search_items")
 	check := func(state string, capped bool) {
 		t.Helper()
-		for _, target := range append(depthTargets(depthRoute, "sextant", "&keywords_only=true"), depthTargets(depthRoute, "sextant", "")...) {
+		for _, target := range append(depthTargets("sextant", "&keywords_only=true"), depthTargets("sextant", "")...) {
 			got := w.search(t, target)
 			if got.total != capReadable || got.capped != capped {
 				t.Errorf("%s, %s answered %s, want total %d and total_capped %t", state, target.target, got.rendering, capReadable, capped)

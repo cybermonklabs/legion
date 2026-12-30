@@ -204,7 +204,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // and three asks on it and one in another project with one ask on it (cutReadsEventlessIssue).
 // Three cases search it: no item changed after the cut, for every reader, and one in two changed,
 // for every reader and for a reader who may see few. Each is a test of its own, since both readers'
-// searches together exceed the 60 s case cap on a busy machine. The corpus (cutReadsCounts) holds
+// searches together exceed the 60 s case cap on a busy machine. The corpus (cutScenarioCounts) holds
 // many more message and ask windows than items: those two arms must hold more windows than their
 // limit. Each of these tests runs before the parallel tests of its shard: beside them its searches
 // get too little CPU to end within the cap on a busy machine.
@@ -257,7 +257,7 @@ func holdCutCase(t *testing.T, c cutReadsCase) {
 	t.Helper()
 	database := storetest.OpenFilled(t, cutScenarioFilled(t))
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	project := readCutReadsProject(t, database)
+	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database)
 	cut := written.cut
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}
@@ -342,11 +342,23 @@ func holdCutCase(t *testing.T, c cutReadsCase) {
 	}
 }
 
+var cutScenarioCounts = asOfSyntheticCounts{
+	projects: 2, issues: 175,
+	documents: 100, files: 1, images: 1, versions: 1, versionedDocuments: 1,
+	issueComments: 150, documentComments: 5,
+	messages: 225, messageAnswers: 13,
+	asks: 150, askAnswers: 25, askEdits: 13, askResolutions: 13,
+	issueUpdates: 125, issueCloses: 25, issueClaims: 13, issueReleases: 5,
+	results: 13, childStatuses: 5, handoffs: 5,
+	issueWindows: 175, documentWindows: 80, commentWindows: 80,
+	messageWindows: 1_800, askWindows: 1_800,
+}
+
 func cutScenarioFilled(t *testing.T) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v with the cut scenario (cutScenarioFilled)", cutReadsCounts),
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v with the cut scenario (cutScenarioFilled)", cutScenarioCounts),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database)
+			buildCutReadsCorpus(t, database, cutScenarioCounts, cutReadsCorpusOptions{ties: true, unindexed: true})
 			fillCutScenario(t, database)
 			asOfSyntheticFinish(t, database)
 			if apitest.RetiredGraphStands(t, database) {
@@ -359,7 +371,7 @@ func cutScenarioFilled(t *testing.T) storetest.Filled {
 
 func fillCutScenario(t *testing.T, database *store.Store) {
 	t.Helper()
-	project := readCutReadsProject(t, database)
+	project := readCutReadsCorpus(t, database).project
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}
 	handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()

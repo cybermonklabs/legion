@@ -89,42 +89,12 @@ type searchTaskOriginRecord struct {
 	TaskCommentsHeld bool            `json:"-"`
 }
 
-// searchTaskOriginCases names the cases of cases.json that this package runs through the server: one
-// for each kind of item and each place a cut can fall in its text. TestSearchTaskCommentOrigins of
-// package pmdoc holds the Go cut of every case, with no database.
-var searchTaskOriginCases = []string{
-	"short-unchecked-heading",
-	"go-partial-marker",
-	"sql-start-at-box",
-	"sql-start-inside-box",
-	"sql-start-at-comment",
-	"sql-start-inside-comment",
-	"sql-end-before-trailing-text",
-	"sql-false-task-fence",
-	"later-paragraph",
-	"ask-option-description",
-	"ask-answer-text",
-	"ask-selected-label",
-	"ask-comment-split-pieces",
-	"sql-turkish-prefix",
-	"crlf-document",
-	"ask-question-crlf",
-	"long-underscore-normalization",
-	"document-at-cut",
-	"ask-unknown-at-cut",
-	"body-comment",
-	"body-message",
-}
-
 func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 	t.Helper()
 	var fixtures []searchTaskOriginFixture
 	searchTaskOriginReadJSON(t, filepath.Join(searchTaskOriginDir, "cases.json"), &fixtures)
-	fixtures = slices.DeleteFunc(fixtures, func(fixture searchTaskOriginFixture) bool {
-		return !slices.Contains(searchTaskOriginCases, fixture.Name)
-	})
-	if len(fixtures) != len(searchTaskOriginCases) {
-		t.Fatalf("cases.json holds %d of the %d cases this package runs", len(fixtures), len(searchTaskOriginCases))
+	if len(fixtures) == 0 {
+		t.Fatal("no search-origin source fixtures")
 	}
 	counter := &apitest.StatementCounter{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: counter, Settle: time.Hour})

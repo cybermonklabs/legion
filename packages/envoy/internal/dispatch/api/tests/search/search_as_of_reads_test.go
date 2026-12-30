@@ -40,14 +40,14 @@ import (
 )
 
 var cutReadsCounts = asOfSyntheticCounts{
-	projects: 2, issues: 175,
-	documents: 100, files: 1, images: 1, versions: 1, versionedDocuments: 1,
-	issueComments: 150, documentComments: 5,
-	messages: 225, messageAnswers: 13,
-	asks: 150, askAnswers: 25, askEdits: 13, askResolutions: 13,
-	issueUpdates: 125, issueCloses: 25, issueClaims: 13, issueReleases: 5,
-	results: 13, childStatuses: 5, handoffs: 5,
-	issueWindows: 175, documentWindows: 80, commentWindows: 80,
+	projects: 2, issues: 1_600,
+	documents: 1_400, files: 1, images: 1, versions: 1, versionedDocuments: 1,
+	issueComments: 1_500, documentComments: 20,
+	messages: 900, messageAnswers: 50,
+	asks: 600, askAnswers: 100, askEdits: 50, askResolutions: 50,
+	issueUpdates: 500, issueCloses: 100, issueClaims: 50, issueReleases: 20,
+	results: 50, childStatuses: 20, handoffs: 20,
+	issueWindows: 1_600, documentWindows: 3_000, commentWindows: 3_000,
 	messageWindows: 1_800, askWindows: 1_800,
 }
 
@@ -61,21 +61,20 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
-	database := storetest.OpenFilled(t, cutScenarioFilled(t))
-	cut, searched := readCutScenario(t, database).cut, readCutReadsProject(t, database)
-	at := store.TextVersions{Cut: cut.Time()}
+	built := newCutReadsCorpus(t, cutReadsCounts)
+	at := store.TextVersions{Cut: built.cut.Time()}
 	unsorted := append(slices.Clone(*core.SearchMeaningScanForTest), "set local enable_sort = off")
 	walked := func(project, sql string) []string {
 		t.Helper()
-		bound, err := asof.Bind(sql, cut)
+		bound, err := asof.Bind(sql, built.cut)
 		if err != nil {
 			t.Fatal(err)
 		}
 		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-		args := core.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), cut), parameters, apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
+		args := core.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), built.cut), parameters, apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
 		var indexes []string
-		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs")) {
+		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs")) {
 			if strings.HasPrefix(node.Index, "embeddings_cosine") {
 				indexes = append(indexes, node.Index)
 			}
@@ -84,7 +83,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 		return slices.Compact(indexes)
 	}
 	walks := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
-	for _, project := range []string{"", searched} {
+	for _, project := range []string{"", built.project} {
 		for _, ranksFirst := range []bool{true, false} {
 			sql := core.SearchAsOfMeaningQueryForTest(at, ranksFirst, 0)
 			if project != "" {
@@ -387,34 +386,67 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	}
 }
 
-func readCutReadsProject(t *testing.T, database *store.Store) string {
-	t.Helper()
-	var project string
-	if err := database.Pool.QueryRow(t.Context(), `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
-		t.Fatalf("read the project with the most issues: %v", err)
-	}
-	return project
+type cutReadsCorpus struct {
+	database *store.Store
+	cut      asof.Cut
+	project  string
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store) {
+func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
+	t.Helper()
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, cutReadsCorpusOptions{})))
+}
+
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
+	return storetest.Filled{
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
+		Fill: func(_ context.Context, database *store.Store) error {
+			buildCutReadsCorpus(t, database, counts, options)
+			return nil
+		},
+	}
+}
+
+func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
+	t.Helper()
+	database.TextVersionsReachMargin = apitest.AsOfReachMargin
+	var project string
+	var newest time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select project_key, (select max(created_at) from corpus.events)
+		from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project, &newest); err != nil {
+		t.Fatalf("read the project with the most issues and the newest event: %v", err)
+	}
+	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project}
+}
+
+type cutReadsCorpusOptions struct {
+	ties, unindexed bool
+}
+
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	corpus := newAsOfSyntheticCorpus(t, cutReadsCounts)
+	corpus := newAsOfSyntheticCorpus(t, counts)
 	corpus.copyEvents(t, database)
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
-	project := readCutReadsProject(t, database)
+	var project string
+	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
+		t.Fatalf("read the project with the most issues: %v", err)
+	}
 	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&apitest.FakeEmbedder{}).Identity())
-	for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
-		if _, err := database.Pool.Exec(ctx, `update public.embeddings set embedding = $2::vector
-			where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
-				order by id limit 40)`,
-			searchMeaningArmKinds[kind], embed.Literal(apitest.AngledVector(0.99, 2)), project); err != nil {
-			t.Fatal(err)
+	if options.ties {
+		for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
+			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
+				where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
+					order by id limit 40)`,
+				searchMeaningArmKinds[kind], embed.Literal(apitest.AngledVector(0.99, 2)), project); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
@@ -424,6 +456,12 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store) {
 	}
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour)))
+	if !options.unindexed {
+		asOfSyntheticFinish(t, database)
+	}
+	if apitest.RetiredGraphStands(t, database) {
+		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
+	}
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
 			r record;
@@ -437,7 +475,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store) {
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.embeddings, public.search_text_versions"); err != nil {
+	maintenance := "vacuum analyze"
+	if options.unindexed {
+		maintenance += " public.embeddings, public.search_text_versions"
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }
