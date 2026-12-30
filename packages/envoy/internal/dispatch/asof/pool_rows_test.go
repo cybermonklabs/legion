@@ -105,6 +105,7 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		}},
 		"display tree fill": {count: counting(t, pool.TextTrees)},
 		"rooms":             {refusal: "Acquire from the rooms pool", count: counting(t, pool.Rooms)},
+		"document checks":   {refusal: "Acquire from the document checks pool", count: counting(t, pool.DocumentChecks)},
 		"room appends":      {refusal: "Acquire from the room appends pool", count: counting(t, pool.RoomAppends)},
 		"compaction":        {refusal: "Acquire from the compaction pool", count: counting(t, pool.Compaction)},
 		"event horizon":     {refusal: "Acquire from the event horizon pool", count: counting(t, pool.Horizon)},
