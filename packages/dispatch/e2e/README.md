@@ -47,8 +47,8 @@ when the run ends, a Ctrl-C included, and exits with its own status.
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
-Their assignments are in `browser-groups.bzl`; standalone targets such as
-`//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+Their assignments are in `browser-groups.bzl`, except the real group of `e2e/block-state.e2e.ts`, which `BUILD.bazel` adds in `_REAL_BROWSER_GROUPS`.
+Standalone targets such as `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
 
 `bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index that `e2e/tools/lane-cost.ts` and `e2e/tools/selection-replay.ts` read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects and spec files, and each spec file with the targets that run it or the reason none does.
 `e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
