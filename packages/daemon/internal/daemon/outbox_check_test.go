@@ -1196,9 +1196,9 @@ func TestContendedLegacyCheckWakeDoesNotBlockAnotherIssue(t *testing.T) {
 
 // TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement parks a verifying root and moves it
 // back to todo through the native issue worker, as production applies each move. The controller's
-// park records the root's own stop, its own todo and a person's in_progress keep that stop, and the
-// person's todo clears it in the same transaction that resumes the park (R36: a stopped root resumes
-// only on a person's todo).
+// park records the root's own stop, its own todo and a person's backlog keep that stop, and the
+// person's todo after it clears the stop in the same transaction that resumes the park (R36: a
+// stopped root resumes only on a person's todo).
 // A park that records no stop is the shape the release before wrote, which resumes on any move back
 // into the workflow.
 func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T) {
@@ -1268,8 +1268,8 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	move(3, controller, "todo", string(claim.RoleController))
 	held("the controller's todo", 3, "todo")
 	person := dispatch.Actor{Kind: "user", ID: "operator@example.org"}
-	move(4, person, "in_progress", "")
-	held("the person's in_progress", 4, "in_progress")
+	move(4, person, "backlog", "")
+	held("the person's backlog", 4, "backlog")
 	move(5, person, "todo", "")
 	var status string
 	runner.settle(ctx, row, nil)
