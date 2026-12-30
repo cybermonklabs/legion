@@ -20,7 +20,7 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { DismissControl, RowDismissContext } from "./DismissControl";
+import { DismissControl, RowDismissContext, useMutedInDone } from "./DismissControl";
 import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
@@ -107,6 +107,7 @@ export interface HeadActions {
   readonly assign?: { readonly facts: AssignFacts; readonly inMenu: boolean };
   readonly dismiss?: MyReplyRow;
   readonly more: HeadMore;
+  readonly mute?: { readonly inMenu: boolean };
   readonly snooze?:
     | { readonly kind: "held" }
     | {
@@ -385,11 +386,13 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost } = drawn;
   const { actions, mark, replied, status, urgency } = head;
-  const { assign, more, snooze } = actions;
+  const { assign, more, mute, snooze } = actions;
   const dismiss = useContext(RowDismissContext) === undefined ? undefined : actions.dismiss;
   const headActs = useContext(HeadActsContext);
   const actsInMenu = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const actsOf = actions.dismiss?.thread_id;
+  const muted = useMutedInDone(dismiss);
+  const muteInMenu = dismiss !== undefined && mute?.inMenu === true;
   const inIssue = head.issue !== undefined;
   const wrap = head.flow === "wrap";
   const ofThread =
@@ -423,18 +426,19 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         </span>
       )}
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
-      {status === undefined ? null : (
+      {status === undefined && !muted ? null : (
         <span
           className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-[26rem]/askhead:gap-1"
           data-ask-head-status=""
         >
-          {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
-          {status.record === undefined ? null : (
+          {status?.issue === undefined ? null : <StatusGlyph status={status.issue} />}
+          {status?.record === undefined ? null : (
             <span data-ask-state={status.record.state}>
               {status.record.word}
               {status.record.version === undefined ? null : ` v${status.record.version}`}
             </span>
           )}
+          {muted ? <span data-inbox-muted="">Muted</span> : null}
         </span>
       )}
       {replied === undefined ? null : (
@@ -457,7 +461,16 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         }
       >
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
-        {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
+        {dismiss === undefined ? null : (
+          <RefusalHost.Provider value={refusalHost}>
+            <DismissControl
+              mute={mute !== undefined && !muteInMenu}
+              place="head"
+              shown
+              thread={dismiss}
+            />
+          </RefusalHost.Provider>
+        )}
         {actsOf === undefined || actsInMenu ? null : headActs(actsOf)}
         <AskMoreMenu
           {...more}
@@ -465,6 +478,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
             actsOf === undefined || !actsInMenu ? undefined : (onPress) => headActs(actsOf, onPress)
           }
           assign={assign?.inMenu === true ? assign.facts : undefined}
+          mute={muteInMenu ? dismiss : undefined}
           refusalIn={refusalHost}
         />
       </span>

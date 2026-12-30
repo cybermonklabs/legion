@@ -377,7 +377,8 @@ test("the control variant keeps the host control and puts the live link beside i
     expect(live.parentElement).toBe(host.parentElement);
     expect(live.getAttribute("href")).toBe(`/agents/${LISTED_ID}/live`);
     expect(live.classList.contains("dispatch-inline-link")).toBe(false);
-    expect(live.textContent?.trim()).not.toBe("");
+    expect(live.textContent).toBe("");
+    expect(live.querySelector('svg[data-icon="arrow-up-right"]')).not.toBeNull();
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(agentNode(view.container, LISTED_ID).textContent).toContain("Planner (for alice)");
   } finally {

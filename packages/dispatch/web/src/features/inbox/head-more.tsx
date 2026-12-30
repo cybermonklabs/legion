@@ -1,5 +1,6 @@
 import { type ReactNode, useId, useRef, useState } from "react";
 
+import type { MyReplyRow } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, dsPageGhostControl, MoreIcon } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
@@ -15,6 +16,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
+import { DismissControl } from "./DismissControl";
 
 function answerControlNear(
   from: HTMLElement | null,
@@ -40,6 +42,7 @@ export function AskMoreMenu({
   askId,
   assign,
   label,
+  mute,
   namesQuestion,
   onNextChange,
   onShowInDocument,
@@ -54,6 +57,7 @@ export function AskMoreMenu({
   askId?: string;
   assign?: AssignFacts;
   label: string;
+  mute?: MyReplyRow;
   namesQuestion: boolean;
   onNextChange?: () => void;
   onShowInDocument?: () => void;
@@ -85,6 +89,7 @@ export function AskMoreMenu({
   });
   if (
     assign === undefined &&
+    mute === undefined &&
     onNextChange === undefined &&
     onShowInDocument === undefined &&
     onSkipToAnswer === undefined &&
@@ -158,6 +163,13 @@ export function AskMoreMenu({
           </span>
         )}
         {acts?.(() => shutAndHandOn(undefined))}
+        {mute === undefined ? null : (
+          <span className="flex px-2 empty:hidden">
+            <RefusalHost.Provider value={refusalIn ?? null}>
+              <DismissControl place="menu" thread={mute} />
+            </RefusalHost.Provider>
+          </span>
+        )}
         {onSkipToAnswer === undefined ? null : (
           // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
           <button

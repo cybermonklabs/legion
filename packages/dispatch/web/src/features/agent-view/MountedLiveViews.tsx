@@ -81,14 +81,13 @@ function PaneControls({
       {workspace.right === null ? (
         <Button
           aria-label="Open next agent to the side"
+          icon="square-plus"
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
           refused={unavailable}
           variant="secondary-compact"
-        >
-          ⊞
-        </Button>
+        />
       ) : (
         <Button
           aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
