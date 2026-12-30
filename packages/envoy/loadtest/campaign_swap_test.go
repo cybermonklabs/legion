@@ -49,6 +49,7 @@ func testSwapAnswer(t *testing.T, c *campaign, cluster *fakeCampaignCluster) str
 // servers' start's own bound (15 minutes) and the 2 hours that count from putting main's index
 // back: at that last minute it goes; a minute later it is refused, and the next host takes it.
 func TestCampaignStartsTheSwapOnlyWhereItsHostsLifeHoldsTheServersStartAndTwoHours(t *testing.T) {
+	t.Parallel()
 	last := testCampaignSnapshot.Add(campaignDeleteAfter - campaignLifeMargin - 15*time.Minute - 2*time.Hour)
 	for _, at := range []time.Time{last, last.Add(time.Minute)} {
 		c, cluster := testSwapCampaign(t, at)
@@ -63,6 +64,7 @@ func TestCampaignStartsTheSwapOnlyWhereItsHostsLifeHoldsTheServersStartAndTwoHou
 // The swap starts only where no run waits for a place: with a queued run of a made copy it is
 // refused, so the host ends and frees its place; with none it goes.
 func TestCampaignRefusesTheSwapWhileARunWaitsForAPlace(t *testing.T) {
+	t.Parallel()
 	at := testCampaignSnapshot.Add(10 * time.Hour)
 	for _, waits := range []bool{true, false} {
 		c, cluster := testSwapCampaign(t, at)
@@ -78,6 +80,7 @@ func TestCampaignRefusesTheSwapWhileARunWaitsForAPlace(t *testing.T) {
 // The swap starts only after its host's owed recall attempt and where no recall result of its copy
 // waits for INFRA-7302's fix or decision.
 func TestCampaignRefusesTheSwapWhileItsCopysCheckIsOwedOrWaitsForAFix(t *testing.T) {
+	t.Parallel()
 	at := testCampaignSnapshot.Add(10 * time.Hour)
 	for _, tc := range []struct {
 		name string
@@ -95,6 +98,7 @@ func TestCampaignRefusesTheSwapWhileItsCopysCheckIsOwedOrWaitsForAFix(t *testing
 		{"the check passed", func(*campaign, *campaignCopyRecall) {}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c, cluster := testSwapCampaign(t, at)
 			tc.set(c, c.st.Dumps[0].Copies[1].Recall)
 			got := testSwapAnswer(t, c, cluster)
@@ -108,6 +112,7 @@ func TestCampaignRefusesTheSwapWhileItsCopysCheckIsOwedOrWaitsForAFix(t *testing
 // The swap runs once in the campaign: a later host is refused once one swap has started, unless
 // INFRA-7302's architect asked for one more (-swap-again), which the next host then runs, once.
 func TestCampaignRunsTheSwapOnceUnlessItsArchitectAsksAgain(t *testing.T) {
+	t.Parallel()
 	at := testCampaignSnapshot.Add(10 * time.Hour)
 	ran := &campaignJob{Name: "c1a2c-d1-w1-r4", Role: campaignRoleShape, Dump: 1, Shape: campaignSwapShape, Kind: shapeKindFirst, State: jobSucceeded,
 		Swap: &campaignSwap{Mode: swapModeSwap, Answer: swapGo}}
@@ -128,6 +133,7 @@ func TestCampaignRunsTheSwapOnceUnlessItsArchitectAsksAgain(t *testing.T) {
 // where the host's step 4 ended at its own yield before the swap started; a host whose step 4
 // yielded and that runs no swap frees a place and is told nothing more.
 func TestCampaignEndsAStartedSwapForARunWaitingForAPlace(t *testing.T) {
+	t.Parallel()
 	at := testCampaignSnapshot.Add(10 * time.Hour)
 	for _, tc := range []struct {
 		name          string
@@ -143,6 +149,7 @@ func TestCampaignEndsAStartedSwapForARunWaitingForAPlace(t *testing.T) {
 		{"the host's step 4 yielded and it runs no swap", true, "prewarm-restart", "skip", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c, cluster := testSwapCampaign(t, at)
 			host := c.st.Jobs[0]
 			host.Yielded, host.Swap.Answer = tc.step4, tc.answer
@@ -174,6 +181,7 @@ func TestCampaignEndsAStartedSwapForARunWaitingForAPlace(t *testing.T) {
 // host. The test's hub grows its events stream 20 GiB an hour and holds its revisions stream at its
 // 10 GiB cap, so the swap's 2 hours take 40 GiB.
 func TestCampaignGivesTheSwapsBytesOnlyToAHostWhoseRoomHoldsThemBesideItsFullStore(t *testing.T) {
+	t.Parallel()
 	const gib = 1 << 30
 	c := testStoreCampaign(t, testShapeTable())
 	r := campaignPlannedRun{Shape: campaignSwapShape, Kind: shapeKindFirst, Headroom: true}
@@ -219,6 +227,7 @@ func TestCampaignGivesTheSwapsBytesOnlyToAHostWhoseRoomHoldsThemBesideItsFullSto
 // run of another shape; a first and a second run of n4-48-inrow are, until the swap ran. The dry run
 // gives its host the swap's first commands, with no bytes.
 func TestCampaignChoosesNoControlAsTheSwapsHost(t *testing.T) {
+	t.Parallel()
 	c := testStoreCampaign(t, testShapeTable())
 	free := float64(100 << 40)
 	for _, tc := range []struct {
@@ -260,6 +269,7 @@ func TestCampaignChoosesNoControlAsTheSwapsHost(t *testing.T) {
 // bound, item 4's lines for the step; or each host that did not run it and why. None of it is a
 // verdict.
 func TestCampaignPostsTheSwapsRecord(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"n4-48-inrow/first": {"swap-failed"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -292,6 +302,7 @@ func TestCampaignPostsTheSwapsRecord(t *testing.T) {
 
 // The dry run's host runs the swap's first commands alone, and the result posts what they read.
 func TestCampaignDryRunPostsTheSwapsFirstCommands(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"n4-48-inrow/first": {"swap-first"}})
 	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
 		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
@@ -315,6 +326,7 @@ func TestCampaignDryRunPostsTheSwapsFirstCommands(t *testing.T) {
 // when it asks) fails at its end, naming the host and its refusal, as it fails on a mark at item 2's
 // bound; its result still posts the refusal.
 func TestCampaignDryRunFailsWhereNoHostRanTheSwapsFirstCommands(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"n4-48-inrow/first": {"swap-early"}})
 	err := tc.run(testDryRunStart(tc.start)...)
 	host := jobOfState(tc.stateNow(), campaignSwapShape, shapeKindFirst)
@@ -329,6 +341,7 @@ func TestCampaignDryRunFailsWhereNoHostRanTheSwapsFirstCommands(t *testing.T) {
 }
 
 func TestCampaignDryRunEndsWithNoSwapWhereItsTableHoldsNoShapeToHostIt(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	table := testShapeTable()
 	table["shapes"] = slices.DeleteFunc(table["shapes"].([]any), func(s any) bool { return s.(map[string]any)["name"] == campaignSwapShape })
@@ -347,6 +360,7 @@ func TestCampaignDryRunEndsWithNoSwapWhereItsTableHoldsNoShapeToHostIt(t *testin
 // a check of the host's copy that ended invalid or no_proof still lets its n4-48-inrow host run the
 // swap's first commands, whose reads c-dry-run posts.
 func TestCampaignDryRunRunsTheSwapsFirstCommandsBesideAnInvalidOrNoProofCheck(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}, "recall/aprime": {"recall-no_proof"}})
 	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
 		t.Fatalf("the dry run with an invalid and a no_proof check ended with %v, want its n4-48-inrow host to run the swap's first commands; it printed:\n%s", err, &tc.out)

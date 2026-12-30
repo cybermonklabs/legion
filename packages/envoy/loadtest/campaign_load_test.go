@@ -9,6 +9,7 @@ import (
 )
 
 func TestCampaignHoldsNoRunForAnIdleDatabaseOrOneTheReplayedHourHad(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		change func(*testCampaign)
@@ -30,6 +31,7 @@ func TestCampaignHoldsNoRunForAnIdleDatabaseOrOneTheReplayedHourHad(t *testing.T
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			c.change(tc)
 			if err := tc.run(tc.start...); err != nil || testShapeRunsMade(tc) == 0 {
@@ -50,6 +52,7 @@ func TestCampaignHoldsNoRunForAnIdleDatabaseOrOneTheReplayedHourHad(t *testing.T
 }
 
 func TestCampaignRefusesTheHoursReadingWithNoStatementOfPostgres(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	delete(tc.monitoring.series[testStatementsMetric], "postgres")
 	_ = tc.run(tc.start...)
@@ -69,6 +72,7 @@ func TestCampaignRefusesTheHoursReadingWithNoStatementOfPostgres(t *testing.T) {
 }
 
 func TestCampaignPostsThePairAndWhatTheProfileTookFromItWithNoCatalogText(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -105,6 +109,7 @@ func TestCampaignPostsThePairAndWhatTheProfileTookFromItWithNoCatalogText(t *tes
 }
 
 func TestCampaignReadsNoLoadInTheDryRunOrARehearsal(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func([]string) []string{
 		"the dry run": testDryRunStart,
 		"a rehearsal": func(start []string) []string {
@@ -112,6 +117,7 @@ func TestCampaignReadsNoLoadInTheDryRunOrARehearsal(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			testLoadedDatabases(tc)
 			if err := tc.run(change(tc.start)...); err != nil || testShapeRunsMade(tc) == 0 {
