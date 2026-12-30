@@ -993,6 +993,10 @@ For the generator examples, run the local setup first to build its binary.
   Embedding queries use their sample; document batches, which have no per-call record, take the positive `--stub-embed-documents-latency`.
   Legion replays failed reads as failures and holds publishing during the stopped-worker phase except its M-fold step-3 schedule.
 
+- The copy's merge bot runs in `print`, where production's runs in `stage`: staging builds commits and pushes them through production's secrets broker, which no copy may reach.
+  So the load has the bot's reads and records of each judgement and not the statements of its staging step.
+  The copy has no ClickHouse event store and no decision model for the command bar: the one statement that production's workers send PostgreSQL for that store is not in the load.
+
 - Service tokens use the copy's issuer and audience.
   The boot gives the stand-in's refusal of each refresh token the dump masks 30 s, and goes on.
   People sign in before the window, so their hourly confirmations come in one burst at the hour's end, not spread as production's are.

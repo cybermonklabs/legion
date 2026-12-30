@@ -160,6 +160,7 @@ type campaignConfig struct {
 	DegradedEvidence    string            `json:"degraded_evidence"`
 	RulesSeedDSNFile    string            `json:"rules_seed_dsn_file"`
 	NamedChanges        string            `json:"named_changes"`
+	VersionPass         string            `json:"version_pass"`
 	ServerCommit        string            `json:"server_commit"`
 	Repo                string            `json:"repo"`
 	Floors              string            `json:"floors"`
@@ -1000,6 +1001,19 @@ type campaignSetting struct {
 	Rule  string `json:"rule"`
 	Set   *bool  `json:"set,omitempty"`
 	Why   string `json:"why,omitempty"`
+}
+
+func (c *campaign) versionPass() campaignSetting {
+	return campaignSetting{Name: tableVersionPassEnv, Value: c.st.Config.VersionPass, Rule: "production's value on the day of the calibration (-version-pass)"}
+}
+
+// runSettings holds the version pass on every kind of run, since the base's build may run the pass too
+// and would then write other versions than the runs it is compared with.
+func (c *campaign) runSettings(kind shapeRunKind, shape tableShape) []campaignSetting {
+	if kind == shapeKindControl {
+		return []campaignSetting{c.versionPass()}
+	}
+	return append(c.productionSettings(shape), c.versionPass())
 }
 
 func (c *campaign) productionSettings(shape tableShape) []campaignSetting {
@@ -2147,13 +2161,11 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	if err != nil {
 		return false, err
 	}
-	if j.Kind != shapeKindControl {
-		shape, err := c.shapeOf(j.Shape)
-		if err != nil {
-			return false, err
-		}
-		j.Settings = c.productionSettings(shape)
+	shape, err := c.shapeOf(j.Shape)
+	if err != nil {
+		return false, err
 	}
+	j.Settings = c.runSettings(j.Kind, shape)
 	j.Args, j.PrewarmSessions, j.Store, j.Asks, j.Step4, j.CreatedAt, j.State = args, sessions, store, asks, step4, c.now(), jobCreating
 	j.RecallClaimBytes = c.prospectiveRecallBytes(j)
 	if mode := argAfterFlag(args, "--swap-index"); mode != "" {
@@ -2806,6 +2818,8 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix)
 	}
 	args = append(args, "--mark-sql", cfg.MarkSQL, "--guard-sql", cfg.GuardSQL, "--neighbour-prefix", cfg.NeighbourPrefix)
+	pass := c.versionPass()
+	args = append(args, "--production-env", pass.Name+"="+pass.Value)
 	served := cp.Shapes
 	if cp.Key == tableCopyPrepared {
 		for _, other := range d.Copies {
@@ -5798,9 +5812,13 @@ func (c *campaign) recordRun(j *campaignJob) error {
 	if err != nil {
 		return err
 	}
+	servers := map[string]any{"name": fleet.Name, "args": fleet.Args}
+	if len(fleet.Differences) > 0 {
+		servers["differences"] = fleet.Differences
+	}
 	fields := map[string]any{"server_commit": rep.Run.ServerCommit, "harness_commit": rep.Run.HarnessCommit,
 		"harness_image_ref": rep.Run.HarnessImageRef, "harness_identity_unread": rep.Run.HarnessIdentityUnread,
-		"fleet": map[string]any{"name": fleet.Name, "args": fleet.Args}, "layout": shape.Layout}
+		"fleet": servers, "layout": shape.Layout}
 	if j.PrewarmSessions != nil {
 		fields["prewarm_sessions"] = j.PrewarmSessions
 	}
@@ -6945,9 +6963,9 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		for _, name := range slices.Sorted(maps.Keys(shape.DispatchEnv)) {
 			args = append(args, "--dispatch-env", name+"="+shape.DispatchEnv[name])
 		}
-		for _, s := range c.productionSettings(shape) {
-			args = append(args, "--production-env", s.Name+"="+s.Value)
-		}
+	}
+	for _, s := range c.runSettings(r.Kind, shape) {
+		args = append(args, "--production-env", s.Name+"="+s.Value)
 	}
 	size, p := c.sizeArgs(shape, r, store)
 	return append(args, size...), p.sessions, p.step4, nil
@@ -7815,7 +7833,9 @@ In order:
      memory R and its shared_buffers S (Cloud SQL's default, a third of R),
      DISPATCH_MEANING_GRAPH_BUILD_CPUS an eighth of its vCPUs (at least 1),
      DISPATCH_MEANING_GRAPH_BUILD_WORKERS 0, DISPATCH_MEANING_PREWARM_SCOPE the shape's scope and
-     DISPATCH_MEANING_PREWARM_SESSIONS the session count below at that scope. run.json's
+     DISPATCH_MEANING_PREWARM_SESSIONS the session count below at that scope. Every run, the base's
+     control too, and every prepared copy also take DISPATCH_VERSION_PASS at -version-pass,
+     production's value on the day of the calibration. run.json's
      production_settings keeps each with its value, its rule and whether the build took it, and why
      not (shape.json's production_env). The
      table's restarts and stops run in order, each carrying DISPATCH_MEANING_PREWARM_SESSIONS at its
@@ -8165,6 +8185,7 @@ A common defect stays held until -first-passed.`)
 	degradedEvidence := fs.String("degraded-mark-evidence", "", "request lines of the head's build, a log of a run of it while a meaning graph was cold, of which a search answer must carry search_degraded= (required)")
 	rulesSeed := fs.String("rules-seed-dsn-file", "", "a file holding the DSN of a seed the run's build migrated, on which each dump's check for tables with no copy rule runs (required)")
 	namedChanges := fs.String("named-changes", "", "judge -named-changes's file of the named changes the head's build carries, given to the judge of every run but the base's control (required)")
+	versionPass := fs.String("version-pass", "", "on or off, production's value of DISPATCH_VERSION_PASS on the day of the calibration (required, with no default; the whole campaign keeps it): each copy is prepared and each run made with it, the base's control too, each run's run.json records it, and a run whose record lacks it does not count")
 	serverCommit := fs.String("server-commit", "", "the commit of the head's Dispatch build, at which meaning-bounds reads each kind's exact-read bound and the depth constants (required; with -resume, the next dump's server commit where the architect and the check's owner gave one after a recall check missed, whatever its depths, or a server-code fix's)")
 	repo := fs.String("repo", "", "the git repository holding -server-commit, which meaning-bounds reads (required)")
 	floors := fs.String("floors", floorsTenfold, "judge -floors: tenfold at ten times, or none on a dry run's copy")
@@ -8647,7 +8668,7 @@ A common defect stays held until -first-passed.`)
 				ScopeBytes: scopeBytes, ColdReadRate: coldReadRate, AfterHourBound: campaignDuration(*afterHourBound),
 				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
-				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
+				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, VersionPass: *versionPass, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
 				DryRunAlone: *dryRunAlone, DryRunShared: *dryRunShared,
 				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,
@@ -8703,7 +8724,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	required := []string{"table", source, "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
 		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
-		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "server-commit", "repo",
+		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "version-pass", "server-commit", "repo",
 		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source"}
 	for _, name := range required {
 		if !given[name] {
@@ -8714,6 +8735,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if p.value == "" {
 			return fmt.Errorf("-%s is empty: the guard and the recall check take a literal prefix, never an empty one", p.flag)
 		}
+	}
+	if cfg.VersionPass != "on" && cfg.VersionPass != "off" {
+		return fmt.Errorf("-version-pass %q is neither on nor off, the two values of %s", cfg.VersionPass, tableVersionPassEnv)
 	}
 	var err error
 	if cfg.StorageCap, cfg.StorageCapSource, err = campaignStorageCap(in.storageCap, in.storageCapSource); err != nil {
