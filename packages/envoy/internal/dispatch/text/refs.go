@@ -61,6 +61,9 @@ func ReferenceSpans(body string) [][]int {
 	return spans
 }
 
+// IssueKeyShape matches an issue key without anchors.
+const IssueKeyShape = keyshape.IssueKeyShape
+
 var issueKeyPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape + `$`)
 var issueKeyPrefixPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape)
 
