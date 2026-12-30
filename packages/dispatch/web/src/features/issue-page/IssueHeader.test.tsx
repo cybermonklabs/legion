@@ -570,7 +570,7 @@ test("the header keeps state actions available while approval awaits", async () 
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await openIssueActions();
     const pin = screen.getByRole("button", { name: "Pin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
+    expect(pin).not.toHaveAttribute("aria-pressed");
 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
@@ -711,7 +711,7 @@ test("the header marks the issue pin when it is pinned", async () => {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await openIssueActions();
     const pin = await screen.findByRole("button", { name: "Unpin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "true");
+    expect(pin).not.toHaveAttribute("aria-pressed");
   } finally {
     view.unmount();
     restore();

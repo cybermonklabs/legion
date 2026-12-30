@@ -1,6 +1,7 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export { Chip, type ChipProps, type ChipTone } from "./Chip";
 export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
@@ -35,7 +36,13 @@ export {
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
-export { CONTROL_CLEARANCE, CONTROL_GAP, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
+export {
+  type BarSize,
+  CONTROL_CLEARANCE,
+  CONTROL_GAP,
+  CONTROL_ROW,
+  CONTROL_WRAP,
+} from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
@@ -134,6 +141,8 @@ export {
 } from "./panel-scroll";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
+export { SearchField, type SearchFieldProps } from "./SearchField";
+export { type Segment, SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 export {
   Select,
   SelectGroup,
@@ -164,10 +173,10 @@ export {
   type TabsProps,
 } from "./Tabs";
 export { TextButton, type TextButtonProps } from "./TextButton";
+export { ToggleIconButton, type ToggleIconButtonProps } from "./ToggleIconButton";
 export {
   ToolbarButton,
   type ToolbarButtonProps,
-  type ToolbarButtonSize,
   type ToolbarButtonTone,
   ToolbarGlyph,
   type ToolbarGlyphValue,

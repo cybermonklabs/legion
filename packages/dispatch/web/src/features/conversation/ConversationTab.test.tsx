@@ -590,7 +590,7 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
     unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
     await screen.findByText("Body of message-2");
     const pins = screen.getAllByRole("button", { name: "Pin" });
-    expect(pins.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "false"]);
+    expect(pins).toHaveLength(2);
     for (const button of pins) {
       await user.click(button);
     }

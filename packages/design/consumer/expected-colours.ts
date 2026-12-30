@@ -23,5 +23,10 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   merged: ["#57534e", "#cad5e2"],
   "surface-recessed": ["#fff", "oklch(12.9% .042 264.695)"],
   "badge-info-raised": ["oklch(95.1% .026 236.824)", "oklch(39.1% .09 240.876)"],
+  "badge-danger-ink": ["oklch(45.5% .188 13.697)", "oklch(81% .117 11.638)"],
+  "badge-danger-raised": ["oklch(94.1% .03 12.58)", "oklch(41% .159 10.272)"],
+  "ink-muted": ["oklch(55.4% .046 257.417)", "oklch(70.4% .04 256.788)"],
+  "ink-muted-strong": ["oklch(44.6% .043 257.281)", "oklch(70.4% .04 256.788)"],
+  "surface-muted-strong": ["oklch(92.9% .013 255.508)", "oklch(37.2% .044 257.287)"],
   "filter-active-ink": ["oklch(50% .134 242.749)", "oklch(82.8% .111 230.318)"],
 };

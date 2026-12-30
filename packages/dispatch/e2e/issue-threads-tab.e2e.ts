@@ -1844,10 +1844,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const pinIn = async (path: string) => {
       await page.goto(path);
       await panel.getByRole("button", { exact: true, name: "Pin" }).click();
-      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
-        "aria-pressed",
-        "true"
-      );
+      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
     };
     await pinIn(threadsAt(seeded.key, seeded.note));
     await pinIn(threadsAt(seeded.key, ask.id));
@@ -1864,7 +1861,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       page
         .locator(`[data-turn="handoff:${seeded.second}"]`)
         .getByRole("button", { exact: true, name: "Unpin" })
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toBeVisible();
     await expect(cards).toHaveCount(2);
     await expect(
       cards.filter({ hasText: "The mirror's clock setting needs a better name." })
@@ -1873,10 +1870,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
 
     await page.goto(threadsAt(seeded.key, seeded.note));
     await panel.getByRole("button", { exact: true, name: "Unpin" }).click();
-    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toBeVisible();
     cards = await pinned();
     await expect(cards).toHaveCount(1);
     await expect(

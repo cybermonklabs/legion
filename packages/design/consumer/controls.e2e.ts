@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
   CONTROL_ROWS,
   expectedRoles,
+  forceColours,
   measureTargets,
   openControls as open,
   openPage,
@@ -897,12 +898,6 @@ for (const scheme of SCHEMES) {
     await open(page, 1440, scheme);
     expect(await seriousAxeFindings(page)).toEqual([]);
   });
-}
-
-async function forceColours(page: Page): Promise<void> {
-  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
-  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
-  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
 }
 
 test("focus stays visible under forced colours", async ({ page }) => {

@@ -1366,18 +1366,12 @@ test("the header's keys and the palette reach their controls", async ({ browser 
         new URL(response.url()).pathname === `/api/v1/me/issues/${key}/state`
     );
     await page.keyboard.press("Shift+P");
-    await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(header.locator('[data-issue-action="pin"]')).toHaveText("Unpin issue");
     expect((await pinned).ok()).toBe(true);
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(priority).toHaveText("P2");
-    await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(header.locator('[data-issue-action="pin"]')).toHaveText("Unpin issue");
     await expectOpeningLanded(page);
     await focusThePage(page);
 
@@ -3537,12 +3531,12 @@ test("Shift+P pins and unpins and leaves the focus where it was", async ({ brows
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
     const pin = header.locator('[data-issue-action="pin"]');
-    await expect(pin).toHaveAttribute("aria-pressed", "false");
+    await expect(pin).toHaveText("Pin issue");
 
     await expectOpeningLanded(page);
     await focusThePage(page);
     await page.keyboard.press("Shift+P");
-    await expect(pin, "Shift+P did not pin the issue").toHaveAttribute("aria-pressed", "true");
+    await expect(pin, "Shift+P did not pin the issue").toHaveText("Unpin issue");
     await framesDrawn(page, 2);
     const fromBody = await focusNow(page);
     expect(
@@ -3554,7 +3548,7 @@ test("Shift+P pins and unpins and leaves the focus where it was", async ({ brows
     await edit.focus();
     await expect(edit).toBeFocused();
     await page.keyboard.press("Shift+P");
-    await expect(pin, "Shift+P did not unpin the issue").toHaveAttribute("aria-pressed", "false");
+    await expect(pin, "Shift+P did not unpin the issue").toHaveText("Pin issue");
     await framesDrawn(page, 2);
     await expect(edit, "Shift+P from Edit title moved the focus").toBeFocused();
   });

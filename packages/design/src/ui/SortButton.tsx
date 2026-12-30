@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 export type SortDirection = "ascending" | "descending";
@@ -21,6 +22,7 @@ export type SortButtonProps = Omit<
 export function SortButton({
   align = "start",
   children,
+  onKeyDown,
   sorted,
   title,
   wrap = false,
@@ -40,6 +42,7 @@ export function SortButton({
       {...palette}
       className={`relative flex min-h-7 min-w-0 cursor-pointer items-center gap-1 text-xs font-semibold text-text-muted any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-y-1/2 ${ALIGN[align]}`}
       data-design-focus=""
+      onKeyDown={pressOnce(onKeyDown)}
       title={tooltips ? title : undefined}
       type="button"
     >

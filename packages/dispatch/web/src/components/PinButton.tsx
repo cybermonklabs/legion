@@ -1,37 +1,12 @@
+import { Icon, ToggleIconButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import {
-  pageInkFill,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
-} from "../theme/shell-classes";
+import { pageInkFill, pageLineBorder, pageMutedText, pageQuietText } from "../theme/shell-classes";
 import { heldPress } from "./held-press";
 import { useTooltips } from "./tooltips";
 
-function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
-  return (
-    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
-      <path
-        d="M5 2.5h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.25V8.5H3.5v-1L5 5.5z"
-        fill={pinned ? "currentColor" : "none"}
-        stroke="currentColor"
-        strokeLinejoin="round"
-        strokeWidth="1.25"
-      />
-    </svg>
-  );
-}
-
 export function PinButton({
   busy,
-  className,
   label,
   onClick,
   pinned,
@@ -39,39 +14,40 @@ export function PinButton({
   title,
 }: {
   busy?: string;
-  className?: string;
   label: string;
   onClick: () => void;
   pinned: boolean;
   quiet?: boolean;
   title?: string;
 }): ReactNode {
-  const tooltips = useTooltips();
+  const press = heldPress(busy !== undefined, onClick);
+  if (useTooltips()) {
+    return (
+      <ToggleIconButton
+        aria-description={busy}
+        icon="pin"
+        label={label}
+        pressed={pinned}
+        quiet={quiet}
+        title={busy ?? title ?? label}
+        {...press}
+      />
+    );
+  }
   const resting = quiet
-    ? textMutedHoverToSecondary
-    : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-  const look = tooltips
-    ? pinned
-      ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg}`
-      : resting
-    : pinned
-      ? pageInkFill
-      : quiet
-        ? `${pageQuietText} hover:text-page-muted`
-        : `${pageLineBorder} ${pageMutedText}`;
+    ? `${pageQuietText} hover:text-page-muted`
+    : `${pageLineBorder} ${pageMutedText}`;
   return (
     <button
       aria-description={busy}
       aria-label={label}
-      aria-pressed={pinned}
       className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
         quiet ? "" : "md:min-h-8 md:min-w-8"
-      } ${look} ${className ?? ""}`}
-      {...heldPress(busy !== undefined, onClick)}
-      title={tooltips ? (busy ?? title ?? label) : undefined}
+      } ${pinned ? pageInkFill : resting}`}
+      {...press}
       type="button"
     >
-      <PinIcon pinned={pinned} />
+      <Icon filled={pinned} name="pin" />
     </button>
   );
 }

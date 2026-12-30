@@ -7650,7 +7650,6 @@ test("the live view's header pins the session, and the rail lists it", async () 
   renderLiveView({ agentState: {}, messages: [], putAgentState });
 
   const pin = await screen.findByRole("button", { name: "Pin Planner" });
-  expect(pin).toHaveAttribute("aria-pressed", "false");
   expect(
     screen.queryByRole("button", { name: "Unpin Planner from the sidebar" })
   ).not.toBeInTheDocument();
@@ -7660,10 +7659,7 @@ test("the live view's header pins the session, and the rail lists it", async () 
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Unpin Planner from the sidebar" })).toBeTruthy()
   );
-  expect(screen.getByRole("button", { name: "Unpin Planner" })).toHaveAttribute(
-    "aria-pressed",
-    "true"
-  );
+  expect(screen.getByRole("button", { name: "Unpin Planner" })).toBeInTheDocument();
   expect(putAgentState).toHaveBeenCalledWith(SESSION, { pinned: true }, keyedAttempt);
 });
 
@@ -7677,7 +7673,6 @@ test("the live view's header unpins the session, and the rail's row goes", async
   });
 
   const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
-  expect(unpin).toHaveAttribute("aria-pressed", "true");
   await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
 
   await user.click(unpin);
@@ -7687,10 +7682,7 @@ test("the live view's header unpins the session, and the rail's row goes", async
       screen.queryByRole("button", { name: "Unpin Planner from the sidebar" })
     ).not.toBeInTheDocument()
   );
-  expect(screen.getByRole("button", { name: "Pin Planner" })).toHaveAttribute(
-    "aria-pressed",
-    "false"
-  );
+  expect(screen.getByRole("button", { name: "Pin Planner" })).toBeInTheDocument();
   expect(putAgentState).toHaveBeenCalledWith(SESSION, { pinned: false }, keyedAttempt);
 });
 

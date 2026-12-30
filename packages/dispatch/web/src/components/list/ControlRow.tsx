@@ -15,7 +15,7 @@ import {
 import { focusOnDocument } from "../../features/shell/roving";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { borderDefault, borderTransparent } from "../../theme/shell-classes";
+import { borderDefault, borderTransparent, pressClearanceCompact } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
 import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
@@ -31,7 +31,7 @@ import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${pressClearanceCompact}`;
 
 export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
 
@@ -207,7 +207,7 @@ function PanelChips({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
     <div
-      className="flex w-full flex-col items-start gap-2"
+      className={`flex w-full flex-col items-start gap-2 ${pressClearanceCompact}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={list}

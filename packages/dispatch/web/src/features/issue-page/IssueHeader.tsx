@@ -69,7 +69,6 @@ export function IssueHeader({
     {
       disabled: writes.pin.isPending,
       id: "pin",
-      pressed: state.pinned,
       run: () =>
         writes.pinGuard.guard(() =>
           writes.pin.mutate({ issueKey: issue.key, pinned: !state.pinned })
