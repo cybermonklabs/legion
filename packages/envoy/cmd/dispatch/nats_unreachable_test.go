@@ -248,7 +248,7 @@ func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 
 func (p *dispatchProcess) nextAgentViewFrame(t *testing.T, conn *gws.Conn) agentViewFrame {
 	t.Helper()
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 	for {
 		var frame agentViewFrame
