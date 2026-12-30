@@ -2,61 +2,39 @@ import type { SessionMailPage } from "@legion/contracts/envoy-native";
 
 const DAY_MS = 24 * 60 * 60_000;
 
-interface Rest {
+interface Wait {
   readonly from: number;
   readonly to: number;
-  readonly isMore: boolean;
 }
 
-function restOf({ more, retry_after_ms: ms }: SessionMailPage, now: number): Rest {
-  if (ms === undefined) return { from: 0, to: 0, isMore: more };
-  const [from, to] = [ms, ms * 1.25].map((wait) => now + Math.min(wait, DAY_MS));
-  return { from, to, isMore: true };
-}
+export type Hold = "yes" | "perhaps" | "no";
 
-/**
- * What the last page left. No read may go before `from`, and one that is owed goes by `to`. Of two answers to one
- * reading the library can go by either, so what they leave is unsure.
- */
 export class PageRest {
-  #rest: Rest = { from: 0, to: 0, isMore: false };
-  #isUnsure = false;
-
-  get kind(): "none" | "unsure" | "stands" {
-    if (this.#isUnsure) return "unsure";
-    return this.#rest.isMore ? "stands" : "none";
-  }
-
-  clears(): void {
-    this.#rest = { from: 0, to: 0, isMore: false };
-    this.#isUnsure = false;
-  }
+  readonly #waits = new Map<string, Wait>();
+  isMore = false;
 
   takes(page: SessionMailPage, now: number): void {
-    this.#rest = restOf(page, now);
-    this.#isUnsure = false;
+    this.isMore = page.more || page.retry_after_ms !== undefined;
+    this.waits(page, now);
   }
 
-  doubts(page: SessionMailPage, now: number): void {
-    const next = restOf(page, now);
-    const from = Math.min(this.#rest.from, next.from);
-    this.#rest = { ...this.#rest, from, to: Math.max(this.#rest.to, next.to) };
-    this.#isUnsure = true;
+  waits({ mailbox_id: store, retry_after_ms: ms }: SessionMailPage, now: number): void {
+    if (ms === undefined) return;
+    const { from = 0, to = 0 } = this.#waits.get(store) ?? {};
+    this.#waits.set(store, {
+      from: Math.max(from, now + Math.min(ms, DAY_MS)),
+      to: Math.max(to, now + Math.min(ms * 1.25, DAY_MS)),
+    });
   }
 
-  doubtsOld(page: SessionMailPage, now: number): void {
-    if (!page.more && page.retry_after_ms === undefined) return;
-    this.#rest = { ...this.#rest, to: Math.max(this.#rest.to, restOf(page, now).to) };
-    this.#isUnsure = true;
+  follows(store: string | undefined): void {
+    this.isMore = false;
+    for (const named of this.#waits.keys()) if (named !== store) this.#waits.delete(named);
   }
 
-  restarts(isFirm: boolean): void {
-    this.#rest = { ...this.#rest, from: isFirm ? this.#rest.from : 0, isMore: false };
-    this.#isUnsure = false;
-  }
-
-  holds(now: number): "yes" | "perhaps" | "no" {
-    if (now >= this.#rest.to) return "no";
-    return now < this.#rest.from ? "yes" : "perhaps";
+  holds(store: string | undefined, now: number): Hold {
+    const waits = [...this.#waits].filter(([named]) => store === undefined || named === store);
+    if (waits.some(([, { from }]) => now < from)) return "yes";
+    return waits.some(([, { to }]) => now < to) ? "perhaps" : "no";
   }
 }
