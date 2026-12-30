@@ -1483,7 +1483,7 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	}
 
 	eventsAt, absentAt := world.ReadAt(t, issue+"/events", cut)
-	apitest.SeedExec(t, api.ServerDepsForTest(world.Served).Store, "the events of the answered ask do not decode",
+	apitest.SeedExec(t, api.ServerDepsForTest(world.Served).System, "the events of the answered ask do not decode",
 		`update events set payload = jsonb_set(payload, '{urgency}', '7') where type like 'ask.%' and payload->>'id' = $1`, answered)
 	undecoded, absent := world.ReadAt(t, issue+"/events", cut)
 	if !slices.Equal(absent, absentAt) {
