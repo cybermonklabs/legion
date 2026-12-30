@@ -1537,6 +1537,14 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		if err := reranking.finishPage(ctx, parameters, &page); err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
+		if len(page.plans) != 0 {
+			started := time.Now()
+			if err := s.drawSearchPlans(ctx, s.SearchReads(parameters).afterPage(), parameters, page.planQuery, page.plans, page.Results); err != nil {
+				return displaymodel.SearchResponse{}, SearchFailed(ctx, err)
+			}
+			page.TookMS += time.Since(started).Milliseconds()
+			page.showRerankPassages(page.start)
+		}
 		response = page.SearchResponse
 	}
 	return response, nil
@@ -2044,6 +2052,10 @@ func (s *Server) scanVisibleSearchRows(ctx context.Context, tx pgx.Tx, rows pgx.
 		return response, err
 	}
 	rows.Close()
+	if parameters.rerank {
+		response.plans, response.planQuery = documents, snippet
+		return response, nil
+	}
 	reads := s.SearchReads(parameters).afterPage()
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
@@ -2052,14 +2064,20 @@ func (s *Server) scanVisibleSearchRows(ctx context.Context, tx pgx.Tx, rows pgx.
 	} else {
 		reads.tx = tx
 	}
-	ctx = asof.WithoutCut(ctx)
+	if err := s.drawSearchPlans(asof.WithoutCut(ctx), reads, parameters, snippet, documents, response.Results); err != nil {
+		return searchPage{}, err
+	}
+	return response, nil
+}
+
+func (s *Server) drawSearchPlans(ctx context.Context, reads searchReads, parameters SearchParameters, snippet searchSnippetQuery, documents []searchDocumentDisplay, results []displaymodel.SearchResult) error {
 	sources := make([]string, len(documents))
 	for i, document := range documents {
 		sources[i] = Deref(document.read.originText)
 	}
 	projected, err := s.visiblePlanMarkdowns(ctx, reads, sources)
 	if err != nil {
-		return searchPage{}, err
+		return err
 	}
 	var changedTexts []string
 	var changedResults []int
@@ -2068,18 +2086,16 @@ func (s *Server) scanVisibleSearchRows(ctx context.Context, tx pgx.Tx, rows pgx.
 			if !strings.Contains(Deref(document.read.source), pmdoc.TaskFormComment) {
 				document.read.originText = nil
 			}
-			document.read.draw(&response.Results[document.index], parameters.Trees)
+			document.read.draw(&results[document.index], parameters.Trees)
 		} else {
 			changedTexts = append(changedTexts, projected[i])
 			changedResults = append(changedResults, document.index)
 		}
 	}
 	if len(changedTexts) != 0 {
-		if err := drawProjectedSearchSnippets(ctx, reads, parameters, snippet, changedTexts, changedResults, response.Results); err != nil {
-			return searchPage{}, err
-		}
+		return drawProjectedSearchSnippets(ctx, reads, parameters, snippet, changedTexts, changedResults, results)
 	}
-	return response, nil
+	return nil
 }
 
 var projectedSearchSnippetSQL = `

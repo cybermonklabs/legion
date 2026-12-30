@@ -33,6 +33,9 @@ type searchPage struct {
 	passageIDs []string
 	leads      int
 	reordered  bool
+	start      int
+	plans      []searchDocumentDisplay
+	planQuery  searchSnippetQuery
 }
 
 func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) {
@@ -110,7 +113,15 @@ func (r SearchReranking) finishPage(ctx context.Context, params SearchParameters
 func (p *searchPage) cut(params SearchParameters) {
 	start := min(params.Offset, len(p.Results))
 	end := min(params.Offset+params.Limit, len(p.Results))
-	p.Results = p.Results[start:end]
+	p.Results, p.start = p.Results[start:end], start
+	plans := p.plans[:0]
+	for _, plan := range p.plans {
+		if plan.index >= start && plan.index < end {
+			plan.index -= start
+			plans = append(plans, plan)
+		}
+	}
+	p.plans = plans
 	p.showRerankPassages(start)
 }
 
@@ -150,12 +161,13 @@ func placeSearchRerank(page *searchPage, order []int) {
 		}
 	}
 	var placed [SearchRerankDepth]bool
+	var moved [SearchRerankDepth]int
 	var sorted [SearchRerankDepth]displaymodel.SearchResult
 	n := 0
 	place := func(pos int) {
 		if !placed[pos] {
 			sorted[n] = page.Results[pos]
-			placed[pos] = true
+			placed[pos], moved[pos] = true, n
 			n++
 		}
 	}
@@ -172,6 +184,11 @@ func placeSearchRerank(page *searchPage, order []int) {
 		place(pos)
 	}
 	copy(page.Results, sorted[:n])
+	for i := range page.plans {
+		if index := page.plans[i].index; index < n {
+			page.plans[i].index = moved[index]
+		}
+	}
 }
 
 func (page *searchPage) showRerankPassages(offset int) {
