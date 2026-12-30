@@ -4,8 +4,12 @@ import { coversList } from "./service-order-gaps";
 import { counted, gapsIn, listsIn, type Reader, unreadLists } from "./service-order-reader";
 import type { Moment } from "./types";
 
+export type ListNumber = { readonly log_id: string; readonly list_seq: bigint };
+
 interface Watch {
   readonly confirmed: string;
+  /** @internal The lowest number at which this write was confirmed under its log. */
+  readonly at: ListNumber;
   /** @internal The confirmed write and every one that rests on it. */
   readonly writes: Set<string>;
   isRenewed: boolean;
@@ -16,6 +20,10 @@ const isLogged = ({ log }: Moment, { writes }: Watch) =>
   writes.has(log.lists.get(SESSION)?.write_id ?? "");
 const isLost = (moment: Moment, watch: Watch) =>
   !isLogged(moment, watch) && !watch.writes.has(moment.records.lists.get(SESSION)?.write_id ?? "");
+
+/** @internal A lost `base` says nothing of a list above its own number. */
+const isNamedBy = (base: ListNumber | undefined, { at }: Watch) =>
+  base !== undefined && (base.log_id !== at.log_id || base.list_seq >= at.list_seq);
 
 export type ToldLosses = ReadonlyMap<string, ReadonlySet<string>>;
 
@@ -55,13 +63,14 @@ export class ConfirmedLists {
     );
   }
 
-  /** @internal Takes a call's answer. True where it gives mail or a list although a loss that is proven stands untold. */
+  /** @internal Takes a call's answer. True where it gives mail or a list although a loss that is proven stands untold. `lostBase` is the
+   * call's `base` where it lies above every list that the service still has. */
   answered(
     before: Moment,
     after: Moment,
     answer: ServiceAnswer,
     shown: ReadonlySet<Watch>,
-    isNamed: boolean,
+    lostBase: ListNumber | undefined,
     nowAt: number
   ): boolean {
     for (const { log_seq, write_before, write_id } of listsIn(after)) {
@@ -70,9 +79,13 @@ export class ConfirmedLists {
       for (const { writes } of this.#watches) if (writes.has(write_before)) writes.add(write_id);
     }
     const [old, now] = [gapsIn(before), gapsIn(after)];
+    const isNewLog = before.records.sessions.get(SESSION)?.log_id !== before.log.id;
     const joined = [...old.keys()].filter((name) => !now.has(name));
     const isProven = (watch: Watch) =>
-      isNamed || shown.has(watch) || watch.pending !== undefined || !isLost(before, watch);
+      isNamedBy(lostBase, watch) ||
+      shown.has(watch) ||
+      watch.pending !== undefined ||
+      !isLost(before, watch);
     const found = this.#watches.filter((watch) => !isLogged(after, watch) && isProven(watch));
     const fresh = [...now.keys()].filter((name) => !old.has(name));
     const lastFanout = after.mailboxes.entries
@@ -94,7 +107,7 @@ export class ConfirmedLists {
                     coversList(
                       gap,
                       nowAt,
-                      watch.isRenewed,
+                      watch.isRenewed || isNewLog,
                       watch.pending === undefined ? undefined : fanoutAt
                     )
                   );
@@ -109,7 +122,8 @@ export class ConfirmedLists {
     const isUntold =
       answer.gives &&
       this.#watches.some(
-        (watch) => isLost(after, watch) && (isNamed || shown.has(watch)) && !isTold(watch)
+        (watch) =>
+          isLost(after, watch) && (isNamedBy(lostBase, watch) || shown.has(watch)) && !isTold(watch)
       );
     this.#watches = this.#watches.filter(
       (watch) => isLogged(after, watch) || !(answer.absent || isTold(watch))
@@ -132,12 +146,16 @@ export class ConfirmedLists {
   }
 
   confirm(list_seq: bigint, moment: Moment, { row }: Reader): void {
-    const write = [row, counted(moment)].find((list) => list?.list.list_seq === list_seq)?.write_id;
-    if (write === undefined) return;
+    const list = [row, counted(moment)].find((one) => one?.list.list_seq === list_seq);
+    if (list === undefined) return;
+    const write = list.write_id;
+    const { log_id } = list.list;
+    const prior = this.#watches.find(({ confirmed }) => confirmed === write)?.at;
+    const at = prior?.log_id === log_id && prior.list_seq < list_seq ? prior : { log_id, list_seq };
     this.#watches = this.#watches.filter(({ writes }) => !writes.has(write));
     const writes = new Set([write]);
     for (const [later, earlier] of this.#restsOn) if (writes.has(earlier)) writes.add(later);
-    this.#watches.push({ confirmed: write, writes, isRenewed: false });
+    this.#watches.push({ confirmed: write, at, writes, isRenewed: false });
   }
 
   isOpen(moment: Moment): boolean {
