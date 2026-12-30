@@ -1270,8 +1270,13 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
-	if helper, ok := signer.(*helperSigner); ok {
-		if err := helper.checkSelection(); err != nil {
+	switch signer := signer.(type) {
+	case *fileSigner:
+		if err := signer.checkSelection(); err != nil {
+			return sessionFailed(stderr, "agent-secrets", err)
+		}
+	case *helperSigner:
+		if err := signer.checkSelection(); err != nil {
 			return sessionFailed(stderr, "agent-secrets", err)
 		}
 	}
