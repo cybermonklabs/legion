@@ -192,9 +192,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// (exchangeToken), which comes after the exchange at the token endpoint. A long upload or a
 	// slow exchange could otherwise leave them this bound already ended, and a false ERROR line.
 	// The call carried to the service runs on the call's own context, and its watch reads under a
-	// bound of its own from the context of its grant's entry (readCarried).
+	// bound of its own (watchReadBound) from the context of its grant's entry (readCarried).
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
+	leave := s.enterCall(info.cut)
+	defer leave(false)
+	read := s.clock.Now()
 	connection, removed, err := s.readConnection(reads, info.password)
 	if err != nil {
 		// The one rule for a failed grant read (grantRefusal): the read's own answer about
@@ -211,6 +214,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, refused, status, code, why)
 		return
 	}
+	admitted := s.carried.admit(read)
 	// Until handledFor answers, a refusal's line names the connection's own grant, as this
 	// request read it.
 	info.grant = connection
@@ -218,10 +222,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The person the grant's session acts for, asked of the hold for this request as for the
 	// CONNECT, and before any value is read: a request on a connection opened before Dispatch
 	// held them stops here, the values this pod holds for the grant left unread (holdRefusal).
-	if status, code, why := s.holdRefusal(reads, connection.Operator); status != 0 {
+	heldUntil, status, code, why := s.holdRefusal(reads, connection.Operator)
+	if status != 0 {
 		s.refuse(w, r, info.callFor(pair{}), status, code, why)
 		return
 	}
+	admitted.heldUntil = heldUntil
 	request := &proxyrules.Request{
 		ConnectHost: info.host,
 		// The port the CONNECT named, which is 443 for every connection the proxy decrypts
@@ -258,6 +264,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The grant and the (name, slot) pair this request is handled for, from the grants as they are
 	// now: a name the operator has withheld since the CONNECT is not among them, and its placeholder
 	// stops at this request while the grant's other names go on.
+	read = s.clock.Now()
 	handled, found, err := s.handledFor(reads, rules, connection, request)
 	if err != nil {
 		// The same rule as the connection read above (grantRefusal): a read of the enrollment's other
@@ -273,10 +280,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(pair{}), http.StatusForbidden, codeNoBoundName, "no name of a live grant of this session is bound to "+info.host)
 		return
 	}
+	carriedFor := admitted
 	if handled.grant.GrantID != connection.GrantID {
 		// Another grant of the enrollment than the one the password proves, which the watch of the
 		// call reads again by the placeholder this request is handled for (watchCarried).
 		info.handledBy = handled.grant.Names[handled.chosen.name].Slots[handled.chosen.slot]
+		carriedFor = s.carried.admit(read)
+		carriedFor.heldUntil = heldUntil
 	}
 	// Everything below reads the grant this request is handled for (handledFor): the connection's
 	// own, read again above, or another live grant of its enrollment whose placeholder the request
@@ -350,6 +360,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return
 	}
+	admitted, removed, err = s.renewed(r.Context(), admitted, info.password)
+	if err == nil && info.handledBy != "" {
+		carriedFor, removed, err = s.renewed(r.Context(), carriedFor, info.handledBy)
+	}
+	if err != nil {
+		valuesRemoved(w, removed)
+		status, code, why := s.grantRefusal(r.Context(), "connection", err)
+		refused := info.callFor(chosen)
+		refused.ended = endedOf(err)
+		s.refuse(w, r, refused, status, code, why)
+		return
+	}
 	id := answerOf(w).ID()
 	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
 	// this connection is held to it when it starts. A call can run for as long as its service
@@ -370,13 +392,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// to the command is ended by it (commandSide).
 	toCommand := &commandSide{w: served}
 	defer toCommand.finish()
-	end, message := func(why *cutCall) { cut(why); toCommand.stop(why) }, cutMessage
+	end, message := func(why *cutCall) { leave(true); cut(why); toCommand.stop(why) }, cutMessage
 	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) && !exchange {
 		// An upgrade is the one request whose connection outlives it, but for a token request,
 		// which the proxy answers itself. ReverseProxy joins the two connections inside the call
 		// below and copies bytes until one end closes, so it is the connection the watcher ends,
-		// the command's side first (cutJoined).
-		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
+		// the command's side first (cutJoined). The cancel after it ends the service's side of a
+		// join whose copy waits for a service that reads nothing.
+		end, message = func(why *cutCall) { leave(true); cutJoined(info.cut, decrypted); cut(why) }, joinMessage
 	}
 	// A bound App's call takes the slot of the account it names, which its GraphQL body may say.
 	picksAccount := holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
@@ -385,7 +408,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if picksAccount {
 		watched.slot = ""
 	}
-	joined := s.watchCarried(connection, info, r, watched, id, message, end)
+	joined := s.watchCarried(connection, admitted, carriedFor, &carriedCall{info: info, chosen: watched, r: r, id: id, message: message, end: end})
 	// The call leaves the watch as this function returns, before the cancel above.
 	defer s.leaveCarried(joined)
 	refuseCut := func(w http.ResponseWriter, why *cutCall) {
@@ -1097,13 +1120,14 @@ type cutCall struct {
 
 func (c *cutCall) Error() string { return c.why }
 
-// cutJoined stops the bytes of a joined connection and then closes it. The stop comes first
-// because the connection is a *tls.Conn, and tls.Conn.Close writes close_notify, which the
-// command reads as the end of the stream, and closes the socket under it only after that
-// write, which crypto/tls gives five seconds of its own: in that window the copy from the
-// command is still running on an open socket, so a command that answers the end of the stream
-// with one more frame would have that frame carried to the service after the airlock decided
-// the grant no longer carries this connection.
+// cutJoined stops the bytes of a joined connection and then closes it. A command that reads
+// nothing holds that close until the connection is closed under it, watchCloseBound after the
+// cut (enterCall). The stop comes first because the connection is a *tls.Conn, and
+// tls.Conn.Close writes close_notify, which the command reads as the end of the stream, and closes
+// the socket under it only after that write, which crypto/tls gives five seconds of its own: in
+// that window the copy from the command is still running on an open socket, so a command that
+// answers the end of the stream with one more frame would have that frame carried to the service
+// after the airlock decided the grant no longer carries this connection.
 //
 // What shuts that window is the connection under the TLS, which carries no byte it reads once
 // the cut is decided (cutConn, where why a read deadline does not decide it is written out).
@@ -1133,7 +1157,8 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // checks after the readings are about. The checks read nothing, so every call of a grant is
 // checked at each of its reads for the cost of one read.
 // A failed presented-grant read does not skip those checks when the handled grant was read:
-// only a missing or inconclusive handled reading leaves its name, values and slot unchecked.
+// only a missing or inconclusive handled reading leaves its name, values and slot unchecked, and a
+// call that carries no value (carriedCall) has none of them.
 func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, presented, handled *grantReading) *cutCall {
 	if expires := info.grant.Expires; expires != nil && !now.Before(*expires) {
 		return &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
@@ -1144,7 +1169,7 @@ func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, present
 	if handled != nil && handled.cut != nil {
 		return handled.cut
 	}
-	if handled == nil || handled.decided {
+	if handled == nil || handled.decided || chosen.name == "" {
 		return nil
 	}
 	if _, carried := handled.grant.Names[chosen.name]; !carried {
@@ -1167,27 +1192,34 @@ func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, present
 // carryHold is the hold of operator, the person a carried call's grant acts for, as the watch's
 // read of that grant asks it (readCarried), by the gate's Verdict: nil for no person (an unmapped
 // pod's grant, a service's) and while the gate serves them, else the cut a held answer or a passed
-// deadline makes, as readCarried says.
-func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
+// deadline makes, as readCarried says. until is the deadline of the last not-held answer the calls are
+// known to be served under, and the first answer that of a new one, nil where the check got none. Such
+// a check ends the calls once until has passed: the gate reads its kept answer from the store, so
+// while the store cannot be read it does not see that deadline itself.
+func (s *Server) carryHold(ctx context.Context, operator string, until time.Time) (*time.Time, *cutCall) {
 	if operator == "" {
-		return nil
+		return nil, nil
 	}
 	switch v := s.hold.Decide(ctx, operator); v.Kind {
 	case hold.Served:
-		return nil
+		return &v.Until, nil
 	case hold.Held, hold.HeldUnkept:
-		return &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
+		return nil, &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
 	case hold.DeadlinePassed:
 		s.logHoldUnread(ctx, operator, v.Err)
 		status, code, words := v.Refusal()
-		return &cutCall{status, code, words}
+		return nil, &cutCall{status, code, words}
 	default:
 		// Every other check that decides nothing — Dispatch refusing the broker's own account
 		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)
 		// — leaves the calls to the checks after it, logged as a read that failed is.
 		s.logHoldUnread(ctx, operator, v.Err)
+		if !until.IsZero() && !s.clock.Now().Before(until) {
+			status, code, words := hold.Verdict{Kind: hold.DeadlinePassed, Person: operator}.Refusal()
+			return nil, &cutCall{status, code, words}
+		}
 	}
-	return nil
+	return nil, nil
 }
 
 // slotReleased is whether the broker's read of a name still fills the slot a call is handled

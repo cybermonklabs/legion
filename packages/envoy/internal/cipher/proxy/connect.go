@@ -10,6 +10,7 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -27,11 +28,11 @@ import (
 // before any dial when the host resolves somewhere this proxy never goes; the private
 // destination's bound host, when it is bound for the session, is refused when the destination
 // resolves anywhere but where upstreamAddresses allows. reads is the context of the CONNECT's
-// grant reads (grantReads), which its enrollment read runs under; the lookup, the dial and the
-// tunnel keep the request's own, since a tunnel runs for as long as its service answers. user is
-// the caller the CONNECT's proxy credential named, which each refusal of the CONNECT names, and
-// which the decrypted connection carries for its calls' lines.
-func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection) {
+// grant reads (grantReads), which its enrollment read runs under; the lookup and the dial keep the
+// request's own. user is the caller the CONNECT's proxy credential named, which each refusal of the
+// CONNECT names, and which the decrypted connection carries for its calls' lines. admitted is the
+// read that admitted the CONNECT, from which the watch of a tunnel goes on (watchCarried).
+func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection, admitted admission) {
 	target := r.Host
 	if _, _, err := net.SplitHostPort(target); err != nil {
 		target = net.JoinHostPort(target, "443")
@@ -114,7 +115,7 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 		s.connectBound(w, hijacker, placeholder, user, grant, target, host, connectPort)
 		return
 	}
-	s.connectTunnel(w, r, hijacker, target, host, addrs, port)
+	s.connectTunnel(w, r, hijacker, connInfo{target: target, host: host, port: connectPort, password: placeholder, caller: user, grant: grant}, admitted, addrs)
 }
 
 // portNumber is the port a caller wrote as the number it names, and false for text that names no
@@ -210,14 +211,47 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 // what the broker knows about where a command went through it. The line comes before the hijack
 // and the 200, so a command that went away between its dial and its answer, whose tunnel never
 // carries a byte, still leaves the line of the socket the proxy opened for it.
-func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker http.Hijacker, target, host string, addrs []netip.Addr, port string) {
-	upstream, dialed, err := s.dialAddrs(r.Context(), "tcp", addrs, port)
+//
+// The tunnel is an open call of the grant that opened it, from before its dial until both of its
+// ends are closed, and carries no value of that grant (watchCarried).
+func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker http.Hijacker, info connInfo, admitted admission, addrs []netip.Addr) {
+	asked, port := call{grant: info.grant, host: info.host, caller: info.caller}, strconv.FormatUint(uint64(info.port), 10)
+	admitted, removed, err := s.renewed(r.Context(), admitted, info.password)
 	if err != nil {
-		s.logUnreachable(r.Context(), host, port, addrs, err)
-		fail(w, http.StatusBadGateway, codeUpstream, "dial "+target+": "+err.Error())
+		valuesRemoved(w, removed)
+		s.refuseRead(r.Context(), w, r, asked, "connection", err)
 		return
 	}
-	s.logTunnel(r.Context(), host, port, dialed)
+	dialing, stop := context.WithCancelCause(r.Context())
+	defer stop(nil)
+	tunnel := &tunnelCut{}
+	joined := s.watchCarried(info.grant, admitted, admitted, &carriedCall{
+		info: info, r: r, id: answerOf(w).ID(), message: cutMessage,
+		end: func(why *cutCall) { stop(why); tunnel.end() },
+	})
+	opened := false
+	defer func() {
+		if !opened {
+			s.leaveCarried(joined)
+		}
+	}()
+	upstream, dialed, err := s.dialAddrs(dialing, "tcp", addrs, port)
+	if err == nil {
+		s.logTunnel(r.Context(), info.host, port, dialed)
+	}
+	var why *cutCall
+	if errors.As(context.Cause(dialing), &why) {
+		if err == nil {
+			upstream.Close()
+		}
+		s.refuse(w, r, asked, why.status, why.code, why.why)
+		return
+	}
+	if err != nil {
+		s.logUnreachable(r.Context(), info.host, port, addrs, err)
+		fail(w, http.StatusBadGateway, codeUpstream, "dial "+info.target+": "+err.Error())
+		return
+	}
 	client, err := hijack(hijacker)
 	if err != nil {
 		upstream.Close()
@@ -238,15 +272,18 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	boundedUpstream := newIdleConn(upstream, s.idle, s.clock)
 	ends := bothEnds{client: bounded, upstream: boundedUpstream}
 	s.track(ends)
-	// The one end of this tunnel, whichever copy reaches it first: both connections closed and
-	// the registry's entry dropped, so nothing of a tunnel outlives the copy that ended it.
+	// The one end of this tunnel, whichever copy or cut reaches it first: both connections closed,
+	// the registry's entry dropped and the watch left, so nothing of a tunnel outlives its end.
 	var closed sync.Once
 	end := func() {
 		closed.Do(func() {
 			ends.Close()
 			s.forget(ends)
+			s.leaveCarried(joined)
 		})
 	}
+	opened = true
+	tunnel.open(end)
 	go func() {
 		if _, err := io.Copy(boundedUpstream, bounded); err != nil {
 			// The command's side is gone, or the idle limit closed it: there is nothing left

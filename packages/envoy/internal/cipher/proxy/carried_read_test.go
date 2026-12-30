@@ -311,9 +311,9 @@ func readCounts(watched *watchedGrants, placeholders ...string) map[string]int {
 // call and writes one ERROR line, not one for each call. A grant the read finds ended ends all of
 // its calls and takes its values out of the pod. Ending one call leaves the others and the watch;
 // ending the last takes the watch out, its timer and its count with it, and the next interval
-// reads nothing. Beside the shared rig, two rows of their own: intervals that pass while a read is
-// held queue no read, and a read begun before its grant's values were made again takes nothing of
-// the new generation.
+// reads nothing. Beside the shared rig, two rows of their own: the intervals that pass while a read
+// is held are read for once, at once, and a read begun before its grant's values were made again
+// takes nothing of the new generation.
 //
 // The control: proxy-carried-read-per-call, one watch for each call; the hundred calls cost a
 // hundred reads at one interval, and the rows of the watch's count fail with it.
@@ -487,7 +487,7 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		}
 	})
 
-	t.Run("intervals that pass while a read is held queue no read", func(t *testing.T) {
+	t.Run("the intervals that pass while a read is held are read for once, at once", func(t *testing.T) {
 		r, watched, registry := newCarriedRig(t, testRules())
 		holdCalls(r)
 		fake := r.fake(t)
@@ -499,16 +499,12 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		gate := watched.shut(t, "connection "+workerPlaceholder)
 		r.watchTick(t)
 		testwait.Receive(t, "the watch's read at the first interval to begin", gate.arrived)
-		fake.Advance(3 * watchInterval)
+		fake.Advance(3*watchInterval + time.Second)
 		gate.open()
-		r.watchTick(t)
-		reads := testwait.Until(t, "the watch's read after the held one", func() ([]time.Time, bool) {
-			reads := watched.readsOf(workerPlaceholder)[from:]
-			return reads, len(reads) >= 2
-		})
-		want := []time.Time{start.Add(watchInterval), start.Add(5 * watchInterval)}
-		if !slices.EqualFunc(reads[:2], want, time.Time.Equal) {
-			t.Fatalf("the watch read the grant at %v; want %v: the held read, and the read at the grid's next moment after it", reads, want)
+		fake.AwaitArmedAt(t, "the watch to arm on its grid after the read that follows the held one", start.Add(5*watchInterval))
+		want := []time.Time{start.Add(watchInterval), start.Add(4*watchInterval + time.Second)}
+		if reads := watched.readsOf(workerPlaceholder)[from:]; !slices.EqualFunc(reads, want, time.Time.Equal) {
+			t.Fatalf("the watch read the grant at %v; want %v: the held read, and one read as it returned for the three intervals it took", reads, want)
 		}
 		stillOpen(t, "while the grant carries it", []*heldCall{call})
 	})
@@ -731,8 +727,8 @@ func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
 			info := connInfo{grant: watchedConnection(t, watched, peerPlaceholder)}
 			chosen := pair{name: peerName, slot: requests.SlotValue}
 			watched.refuseConnection(failed, databaseDown)
-			presented := r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
-			handled := r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+			presented := lastCarriedReading(t.Context(), r.proxy, workerPlaceholder, "", false)
+			handled := lastCarriedReading(t.Context(), r.proxy, peerPlaceholder, "", true)
 			if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
 				t.Fatalf("a failed read beside a live grant ended the call: %+v", cut)
 			}
@@ -743,9 +739,9 @@ func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
 			}
 			watched.endGrant(revoked, grantID)
 			if revoked == workerPlaceholder {
-				presented = r.proxy.readCarried(t.Context(), revoked, "", false)
+				presented = lastCarriedReading(t.Context(), r.proxy, revoked, "", false)
 			} else {
-				handled = r.proxy.readCarried(t.Context(), revoked, "", true)
+				handled = lastCarriedReading(t.Context(), r.proxy, revoked, "", true)
 			}
 			cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled)
 			if cut == nil || cut.status != http.StatusProxyAuthRequired || cut.code != codeGrantNotLive {
@@ -758,14 +754,14 @@ func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
 		r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
 		info := connInfo{grant: watchedConnection(t, watched, peerPlaceholder)}
 		chosen := pair{name: peerName, slot: requests.SlotValue}
-		presented := r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
-		handled := r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+		presented := lastCarriedReading(t.Context(), r.proxy, workerPlaceholder, "", false)
+		handled := lastCarriedReading(t.Context(), r.proxy, peerPlaceholder, "", true)
 		if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
 			t.Fatalf("live grants keeping the chosen name ended the call: %+v", cut)
 		}
 
 		watched.refuseConnection(workerPlaceholder, databaseDown)
-		presented = r.proxy.readCarried(t.Context(), workerPlaceholder, "", false)
+		presented = lastCarriedReading(t.Context(), r.proxy, workerPlaceholder, "", false)
 		if cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled); cut != nil {
 			t.Fatalf("a failed presented read with the handled name kept ended the call: %+v", cut)
 		}
@@ -774,12 +770,20 @@ func TestAFailedGrantReadingCannotHideTheOtherGrantsRefusal(t *testing.T) {
 		withheld.Names = maps.Clone(withheld.Names)
 		delete(withheld.Names, chosen.name)
 		watched.setConnection(peerPlaceholder, withheld)
-		handled = r.proxy.readCarried(t.Context(), peerPlaceholder, "", true)
+		handled = lastCarriedReading(t.Context(), r.proxy, peerPlaceholder, "", true)
 		cut := r.proxy.carryRefusal(r.fake(t).Now(), info, chosen, presented, handled)
 		if cut == nil || cut.status != http.StatusForbidden || cut.code != codeNoBoundName {
 			t.Fatalf("the handled read withdrawing the chosen name beside a failed presented read decided %+v; want 403 %s at that read", cut, codeNoBoundName)
 		}
 	})
+}
+
+// lastCarriedReading is the last reading that one watch read of placeholder's grant publishes, for
+// calls admitted under operator, handled for the grant when values is set.
+func lastCarriedReading(ctx context.Context, s *Server, placeholder, operator string, values bool) *grantReading {
+	var last *grantReading
+	s.readCarried(ctx, carriedRead{placeholder: placeholder, operator: operator, values: values}, func(reading *grantReading) { last = reading })
+	return last
 }
 
 // watchedConnection is what the fake answers for placeholder now.
@@ -1039,19 +1043,19 @@ func exchange(t *testing.T, conn *websocket.Conn, kind int, message string) {
 
 // carriedCloseBound is how long an open call may run after its grant's revocation commits, and
 // carriedReadBudget the part of it that the watch read after the revocation, its hold check, any
-// values it reads and the cut may take from that read's start. So that read must begin within
-// carriedCloseBound less carriedReadBudget of the revocation, thirteen seconds, whatever moment
-// of the interval the revocation commits at.
+// values it reads and the cut may take from that read's start: watchReadBound and watchCloseBound.
+// So that read must begin within carriedCloseBound less carriedReadBudget of the revocation,
+// whatever moment of the interval the revocation commits at.
 const (
-	carriedCloseBound = 15 * time.Second
-	carriedReadBudget = 2 * time.Second
+	carriedCloseBound = 10 * time.Second
+	carriedReadBudget = 5 * time.Second
 )
 
 // revokedAfterRead is how long after a watch read the WebSocket row revokes the grant: just after
 // the read, the worst case, since the next read is then nearly a whole interval away.
 const revokedAfterRead = 300 * time.Millisecond
 
-// TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds: a real RFC 6455 WebSocket through the
+// TestARevokedGrantsOpenWebSocketEndsWithinTenSeconds: a real RFC 6455 WebSocket through the
 // airlock, gorilla/websocket at both ends. Its handshake is swapped and carried: the service reads
 // the real value in the upgrade's Authorization and answers 101 with the Sec-WebSocket-Accept the
 // command's Dialer checks. Text and binary messages cross both ways; every frame the command sent
@@ -1059,11 +1063,11 @@ const revokedAfterRead = 300 * time.Millisecond
 // the command unmasked, which the Dialer's reader refuses otherwise. A close the command sends is
 // carried to the service and answered, and the call then leaves the watch. A grant revoked just
 // after a watch read that found it live ends its open WebSocket at the watch's next read, with the
-// proxy's clock moved no further than that read: thirteen seconds at most after the revocation, so
-// two of the fifteen seconds are left for the read and the cut. The command's read ends with no close
-// frame, the service's ends too, the close's line names the grant's end, and the grant's values
-// leave the pod.
-func TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds(t *testing.T) {
+// proxy's clock moved no further than that read: carriedCloseBound less carriedReadBudget at most
+// after the revocation, so that the budget is left for the read and the cut. The command's read ends
+// with no close frame, the service's ends too, the close's line names the grant's end, and the
+// grant's values leave the pod.
+func TestARevokedGrantsOpenWebSocketEndsWithinTenSeconds(t *testing.T) {
 	t.Run("the handshake, masked frames both ways and the close cross the airlock", func(t *testing.T) {
 		r, _, registry := newCarriedRig(t, testRules())
 		stand := newSocketStand(r)

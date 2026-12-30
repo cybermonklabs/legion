@@ -353,7 +353,7 @@ func checkInBackground(s *Server, watch context.Context, grant requests.AirlockC
 	done := make(chan *cutCall, 1)
 	info, chosen := rigCarriedCall(grant)
 	go func() {
-		reading := s.readCarried(watch, info.password, grant.Operator, true)
+		reading := lastCarriedReading(watch, s, info.password, grant.Operator, true)
 		done <- s.carryRefusal(s.clock.Now(), info, chosen, reading, reading)
 	}()
 	return done
@@ -394,7 +394,7 @@ func TestACarriedCallsCheckPastItsBoundWritesItsError(t *testing.T) {
 	grants := newStalledGrants(0)
 	logs := newLogCapture()
 	s := New(Options{Grants: grants, Log: slog.New(logs)})
-	s.grantReadBound = shortBound
+	s.watchBound = shortBound
 	if cut := testwait.Receive(t, "the check to return at its bound", checkInBackground(s, t.Context(), testConnection())); cut != nil {
 		t.Fatalf("the check whose read outlasted its bound cut the call with %+v; want nothing", cut)
 	}
@@ -416,7 +416,10 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	watch, end := context.WithCancel(t.Context())
 	defer end()
 	done := make(chan *cutCall, 1)
-	go func() { done <- s.carryHold(watch, holdPerson) }()
+	go func() {
+		_, cut := s.carryHold(watch, holdPerson, time.Time{})
+		done <- cut
+	}()
 	testwait.Receive(t, "the hold check to start", keeper.stalled)
 	end()
 	if cut := testwait.Receive(t, "the hold check to return", done); cut != nil {
@@ -441,7 +444,7 @@ func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	grants.setConnection(workerPlaceholder, heldConnection())
 	logs := newLogCapture()
 	s := New(Options{Grants: grants, Hold: gate, Log: slog.New(logs)})
-	s.grantReadBound = shortBound
+	s.watchBound = shortBound
 	if cut := testwait.Receive(t, "the check to return at its bound", checkInBackground(s, t.Context(), heldConnection())); cut != nil {
 		t.Fatalf("the check whose hold check outlasted its bound cut the call with %+v; want nothing", cut)
 	}
