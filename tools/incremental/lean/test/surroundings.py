@@ -498,7 +498,8 @@ def unsaid(what, head, more=None, is_said_before=False, **settings):
     has compiled already. Then it does not start again: it says what it says in a build from nothing in which `Give` makes the file,
     and the next build compiles it. With `is_said_before`, `List` imports a module that writes another file there with
     `IO.FS.writeFile`, which its record holds: that one says that it wrote in the directory, and it can not speak for what comes after
-    the listing. It writes only where the file is missing, as `put` does: a module that writes a file in each compile is never kept.
+    the listing. Its file is an answer of `List` that is another one, so there `List` has compiled already after the edit too. It
+    writes only where the file is missing, as `put` does: a module that writes a file in each compile is never kept.
 
     A module that found a file missing and then made it finds it there in the next build, which compiles it once more."""
     runs = lambda imports, act: f"import Lean.Elab.Command\n{imports}\nrun_cmd do\n  {act}\n"
@@ -513,22 +514,28 @@ def unsaid(what, head, more=None, is_said_before=False, **settings):
         edits.append(write("Garden/Say.lean", runs("", 'unless ← System.FilePath.pathExists "shared/said" do\n    IO.FS.writeFile "shared/said" ""')))
     are_there = lambda one: [write(path, "")(one) for path in come] if one.name == "nothing" else None
     others = tuple(name for name in every if name not in ("Garden.List", "Garden.Give", "Garden.Say"))
+    # The builds in which `List` had compiled before the file came, and the ones after them, which compile it for that.
+    waits, late = ["the first build of all writes it"], ["nothing changes after that"]
+    if is_said_before:
+        waits.append("one more entry is written")
+        late.append("nothing changes after it")
     return Case(
         what,
         all_of,
         [
             ("nothing changes", nothing),
-            ("one more entry is written", also(are_there, *edits)),
-            ("nothing changes after it", nothing),
+            ("one more entry is written", also(*edits) if is_said_before else also(are_there, *edits)),
+            ("nothing changes after it", are_there),
             ("nor now", nothing),
             ("the first build of all writes it", also(*map(remove, come), forget)),
             ("nothing changes after that", are_there),
             ("nor then", nothing),
         ],
-        waits={"the first build of all writes it": ("Garden.List",)},
-        because={"nothing changes after that": {"Garden.List": ""}},
+        waits=dict.fromkeys(waits, ("Garden.List",)),
+        because=dict.fromkeys(late, {"Garden.List": ""}),
         kept=dict.fromkeys(("nothing changes", "nor now", "nor then"), every)
-        | {"nothing changes after it": (*others, "Garden.List"), "nothing changes after that": others},
+        | {"nothing changes after it": (*others, "Garden.List")}
+        | dict.fromkeys(late, others),
         # as in `written-beside`
         lake=False,
         found_by=("unlooked",),
