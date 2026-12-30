@@ -208,6 +208,7 @@ go_test(
         "visibility_census_test.go",
         "visibility_comparison_test.go",
         "window_enqueue_test.go",
+        "windows_of_a_request_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
         "writes_mention_test.go",

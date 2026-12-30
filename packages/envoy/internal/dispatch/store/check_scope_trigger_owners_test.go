@@ -188,11 +188,16 @@ const (
 
 func ownersMigrationWithout(t *testing.T, from, to string) string {
 	t.Helper()
-	text := readMigrationText(t, checkScopeOwnersUp)
+	return migrationWithout(t, checkScopeOwnersUp, from, to)
+}
+
+func migrationWithout(t *testing.T, name, from, to string) string {
+	t.Helper()
+	text := readMigrationText(t, name)
 	before, rest, found := strings.Cut(text, from)
 	_, after, ends := strings.Cut(rest, to)
 	if !found || !ends {
-		t.Fatalf("%s holds no text from %q to %q, so the control takes nothing out", checkScopeOwnersUp, from, to)
+		t.Fatalf("%s holds no text from %q to %q, so the control takes nothing out", name, from, to)
 	}
 	return before + to + after
 }
@@ -328,6 +333,11 @@ func forbiddenTriggerBindings(t *testing.T, database *Store, bindable, migration
 
 func requireTheOwnersMigrationRefused(t *testing.T, database *Store, err error, code, before string, names ...string) {
 	t.Helper()
+	requireMigrationRefused(t, database, checkScopeOwnersVersion, err, code, before, names...)
+}
+
+func requireMigrationRefused(t *testing.T, database *Store, version int, err error, code, before string, names ...string) {
+	t.Helper()
 	if !ReadSQLState(err).Is(code) {
 		t.Fatalf("the migration beside %q answers %v, want it refused with SQLSTATE %s", names, err, code)
 	}
@@ -340,7 +350,7 @@ func requireTheOwnersMigrationRefused(t *testing.T, database *Store, err error, 
 		t.Errorf("the refused migration changed functions:\n%s", diff)
 	}
 	var recorded int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations where version = $1`, checkScopeOwnersVersion).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations where version = $1`, version).Scan(&recorded); err != nil {
 		t.Fatal(err)
 	}
 	if recorded != 0 {
