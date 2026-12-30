@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) error {
@@ -33,7 +35,8 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		return err
 	}
 	w.log.Info("control: the task start waits on the legacy project barrier", "issue", snapshot.Issue, "project", w.pool.Project())
-	if _, err := w.pool.Exec(ctx, "select pg_advisory_xact_lock_shared(1208004, hashtext($1))", w.pool.Project()); err != nil {
+	if err := store.TransactScoped(ctx, w.pool, "control: start a task under the legacy project barrier", treelock.ForIssues(snapshot.Issue),
+		func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		w.log.Info("control: the wait on the legacy project barrier ended", "issue", snapshot.Issue, "error", err)
 		return err
 	}
