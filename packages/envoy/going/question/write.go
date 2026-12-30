@@ -302,11 +302,8 @@ var (
 	itemRef    = regexp.MustCompile(`\[\d+\]`)
 )
 
-func (a *answer) check(text string) string {
-	if text == "" {
-		return "it was empty."
-	}
-	held := map[int64]bool{}
+// given is every text that the writer was given.
+func (a *answer) given() []string {
 	sources := []string{a.request.Words}
 	for _, fact := range a.facts {
 		sources = append(sources, itemRef.ReplaceAllString(fact, ""))
@@ -316,12 +313,32 @@ func (a *answer) check(text string) string {
 	}
 	for _, block := range a.blocks {
 		encoded, _ := json.Marshal(block.Rows)
-		sources = append(sources, string(encoded), rowsText(block.Rows, a.request.Now))
+		sources = append(sources, block.Title, string(encoded), rowsText(block.Rows, a.request.Now))
 	}
 	for _, cited := range a.cites {
 		sources = append(sources, cited.text)
 	}
-	for _, source := range sources {
+	return sources
+}
+
+// years is each year of a date that the writer was given, today's date among them. An answer that
+// writes one tells a time and no count.
+func (a *answer) years() map[int64]bool {
+	years := map[int64]bool{int64(a.request.Now.UTC().Year()): true}
+	for _, source := range a.given() {
+		for year := range going.AnswerYears(source) {
+			years[year] = true
+		}
+	}
+	return years
+}
+
+func (a *answer) check(text string) string {
+	if text == "" {
+		return "it was empty."
+	}
+	held := a.years()
+	for _, source := range a.given() {
 		for number := range going.AnswerNumbers(source) {
 			held[number] = true
 		}

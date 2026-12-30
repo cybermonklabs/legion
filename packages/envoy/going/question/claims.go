@@ -64,11 +64,14 @@ func (a *answer) unsupported(ctx context.Context, text string) (string, error) {
 func (a *answer) claims(text string) []claim {
 	var claims []claim
 	first, rest := a.sources(text)
+	years := a.years()
 	for _, written := range sentences(listMarker.ReplaceAllString(text, "")) {
 		says := markdownLink.ReplaceAllString(written, "$2")
 		numbers := map[int64]bool{}
 		for number := range going.AnswerNumbers(says) {
-			numbers[number] = true
+			if !years[number] {
+				numbers[number] = true
+			}
 		}
 		if len(numbers) == 0 {
 			continue

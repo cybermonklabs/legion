@@ -64,6 +64,25 @@ var wordDates = func() *regexp.Regexp {
 		days + `\s+` + month + `(?:,?\s+` + year + `)?\b`)
 }()
 
+var (
+	isoDates   = regexp.MustCompile(`\b[0-9]{4}-[0-9]{2}-[0-9]{2}`)
+	fourDigits = regexp.MustCompile(`[0-9]{4}`)
+)
+
+// AnswerYears yields the year of each date that text writes, such as 3 December 2024 or
+// 2024-12-03.
+func AnswerYears(text string) iter.Seq[int64] {
+	return func(yield func(int64) bool) {
+		for _, dates := range []*regexp.Regexp{wordDates, isoDates} {
+			for _, date := range dates.FindAllString(text, -1) {
+				if year, ok := wholeNumber(fourDigits.FindString(date)); ok && !yield(year) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func givesACount(text string, counts map[int64]bool) bool {
 	for number := range answerNumbers(text) {
 		if counts == nil || counts[number] {

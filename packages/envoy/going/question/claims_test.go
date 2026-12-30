@@ -124,6 +124,20 @@ func TestASpanOfDaysIsADateAndNoCount(t *testing.T) {
 	}
 }
 
+func TestAYearOfADateTheWriterWasGivenIsNoCount(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "how many issues were made this year", Now: noon})
+	a.facts = []string{"Number of issues created this year: 42."}
+	a.cite(Item{Kind: "issue", ID: "OPS-1", Href: "dispatch://OPS-1"}, "issue OPS-1: Backups; closed 3 December 2024, 09:00 UTC")
+	if claims := a.claims("42 issues were made in 2026. OPS-1 was closed in 2024."); len(claims) != 1 || claims[0].Says != "42 issues were made in 2026." || !strings.Contains(strings.Join(claims[0].Held, " "), "42") {
+		t.Errorf("the claims are %+v, want the one with the count", claims)
+	}
+	for text, refused := range map[string]bool{"42 issues were made in 2026.": false, "OPS-1 was closed in 2024.": false, "OPS-1 was closed in 2023.": true} {
+		if refusal := a.check(text); (refusal != "") != refused {
+			t.Errorf("%q: the check says %q, want a refusal: %v", text, refusal, refused)
+		}
+	}
+}
+
 func TestEachClaimIsJudgedAloneAndTheRefusalNamesTheFirstUnsupportedOne(t *testing.T) {
 	run := &fakeRun{denied: "11 jobs"}
 	a := newAnswer(run, Request{Words: "how did the workers do", Now: noon})
