@@ -2,7 +2,6 @@ package oauth_test
 
 import (
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -85,45 +84,49 @@ func TestATokenOutlivesTheHandoverOfItsSessionAndSaysSo(t *testing.T) {
 func TestOfTwoTradesOfOneNameAtOnceOnlyTheHoldersTokenIsItsHolders(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
-	const session = "traded-by-two-at-once"
-	status, body := personTrade(t, f, person, signInMachine, session)
-	accessTokenOf(t, status, body)
-	f.handsOver(session, exchange.PersonPrincipal(person), exchange.PersonPrincipal(otherPerson))
+	for _, order := range [][]string{{person, otherPerson}, {otherPerson, person}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			session := "traded-by-two-at-once-" + strings.TrimSuffix(order[0], "@"+signInDomain)
+			status, body := personTrade(t, f, person, signInMachine, session)
+			accessTokenOf(t, status, body)
+			f.handsOver(session, exchange.PersonPrincipal(person), exchange.PersonPrincipal(otherPerson))
 
-	claim, err := f.pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = claim.Rollback(t.Context()) }()
-	if _, err := claim.Exec(t.Context(), `select 1 from oauth_session_bindings where session = $1 for update`, session); err != nil {
-		t.Fatal(err)
-	}
-	type traded struct {
-		login  string
-		status int
-		body   map[string]any
-	}
-	done := make(chan traded, 2)
-	for _, login := range []string{person, otherPerson} {
-		form := signInForm(f.personToken(t, login, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), session)
-		key := newKey(t)
-		go func(form url.Values) {
-			status, body := f.exchange(t, form, key)
-			done <- traded{login, status, body}
-		}(form)
-	}
-	testwait.Eventually(t, "both trades to wait for the name's row", func() bool {
-		return len(storetest.LockWaitersBehind(t, f.pool, claim.Conn().PgConn().PID())) == 2
-	})
-	if err := claim.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	for _, trade := range []traded{<-done, <-done} {
-		if trade.login == person && trade.status != http.StatusOK {
-			refusedTheName(t, trade.status, trade.body, session)
-			continue
-		}
-		f.introspectsHeldByAnother(t, trade.login+"'s token", accessTokenOf(t, trade.status, trade.body), trade.login, session, trade.login == person)
+			claim, err := f.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = claim.Rollback(t.Context()) }()
+			if _, err := claim.Exec(t.Context(), `select 1 from oauth_session_bindings where session = $1 for update`, session); err != nil {
+				t.Fatal(err)
+			}
+			type traded struct {
+				status int
+				body   map[string]any
+			}
+			trades := make(map[string]chan traded)
+			for waiting, login := range order {
+				form := signInForm(f.personToken(t, login, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), session)
+				key, done := newKey(t), make(chan traded, 1)
+				trades[login] = done
+				go func() {
+					status, body := f.exchange(t, form, key)
+					done <- traded{status, body}
+				}()
+				testwait.Eventually(t, login+"'s trade to wait for the name's row", func() bool {
+					return len(storetest.LockWaitersBehind(t, f.pool, claim.Conn().PgConn().PID())) == waiting+1
+				})
+			}
+			if err := claim.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			earlier, holder := testwait.Receive(t, person+"'s trade", trades[person]), testwait.Receive(t, otherPerson+"'s trade", trades[otherPerson])
+			if order[0] == person {
+				f.introspectsHeldByAnother(t, person+"'s token", accessTokenOf(t, earlier.status, earlier.body), person, session, true)
+			} else {
+				refusedTheName(t, earlier.status, earlier.body, session)
+			}
+			f.introspectsHeldByAnother(t, otherPerson+"'s token", accessTokenOf(t, holder.status, holder.body), otherPerson, session, false)
+		})
 	}
 }
 
