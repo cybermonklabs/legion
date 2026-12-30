@@ -173,6 +173,32 @@ func TestAReadBehindTheHeadLeavesOutAnEditThatIsBeingRefused(t *testing.T) {
 	}
 }
 
+func TestAReadBehindAnElementOfANewerBuildIsRefusedAsALoadIs(t *testing.T) {
+	t.Parallel()
+	writer, artifactID := newTestService(t)
+	writer.settle = time.Hour
+	seedServiceText(t, writer, artifactID, "before")
+	behind, cold := newBehindReader(t, writer.store), newBehindReader(t, writer.store)
+	behind.open(t, artifactID)
+	if err := writer.InjectUnknownElementForTest(context.Background(), artifactID); err != nil {
+		t.Fatalf("write an element that only a newer build knows: %v", err)
+	}
+	waitForPersistedUpdates(t, writer, artifactID, 2)
+	if !roomBehind(t, behind.Service, artifactID) {
+		t.Fatal("the reader's room stands at the head, so nothing here is tested")
+	}
+	opened := behind.loads.loads.Load()
+	for name, reader := range map[string]behindReader{"a room that lacks the element": behind, "a whole load": cold} {
+		text, _, blocks, err := reader.TextWithTokenAndBlocks(context.Background(), artifactID)
+		if !errors.Is(err, ErrDocNewerContent) || text != "" || len(blocks) != 0 {
+			t.Errorf("the read through %s = %q with %d blocks, %v; want %v and no text", name, text, len(blocks), err, ErrDocNewerContent)
+		}
+	}
+	if loads := behind.loads.loads.Load() - opened; loads != 0 {
+		t.Errorf("the read of the room that lacks the element loaded the whole document %d times, want 0", loads)
+	}
+}
+
 func TestReadsBehindTheHeadDecodeAFewAtATimeAndHoldNoConnection(t *testing.T) {
 	t.Parallel()
 	for name, options := range map[string][]store.OpenOption{
