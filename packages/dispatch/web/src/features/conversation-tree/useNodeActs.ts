@@ -14,6 +14,7 @@ import {
   type NodeOperationResult,
   type NodeOperationsAnswer,
   nodeAddress,
+  type StateOperation,
   sendNodeOperations,
 } from "./conversation-wire";
 import {
@@ -29,7 +30,12 @@ import { TREE_WORDS } from "./tree-words";
 export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
 export const NODE_OPERATION_INPUT = "NODE_OPERATION_INPUT";
 
-export type ActKind = "accept" | "move" | "reject" | "text" | "undo";
+const UNDO_OP: Partial<Record<UndoStep["kind"], StateOperation>> = {
+  accept: "unsettle",
+  reopen: "settle",
+};
+
+export type ActKind = "accept" | "move" | "reject" | "reopen" | "text" | "undo";
 
 /** Where a row stands: under this node, after this one of its children, and, for a check, the
  *  requirements it serves there. */
@@ -93,6 +99,8 @@ export interface NodeActs {
   /** Moves the row's node to its new place, with the place it came from for Ctrl+Z. */
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
+  /** Puts an accepted proposal back to wait for the person, with Ctrl+Z to accept it again. */
+  reopen(row: TreeRow): void;
   /** What a key or a menu item could not do, said on the row the reader is on. */
   say(row: string, words: string | undefined): void;
   save(session: EditSession, text: string): void;
@@ -321,6 +329,19 @@ export function useNodeActs({
     [send, withRevision]
   );
 
+  const reopen = useCallback(
+    (row: TreeRow) => {
+      if (row.address === undefined) return;
+      send({
+        act: "reopen",
+        ops: [withRevision({ node: row.address, op: "unsettle" })],
+        rows: [row.id],
+        step: { addresses: [row.address], kind: "reopen", rows: [row.id] },
+      });
+    },
+    [send, withRevision]
+  );
+
   const placeOps = useCallback(
     (address: string, place: NodePlace): NodeOperation[] => {
       const moved: NodeOperation = withRevision({
@@ -510,12 +531,25 @@ export function useNodeActs({
     const ops: NodeOperation[] = step.addresses.map((address) =>
       step.kind === "text"
         ? withRevision({ node: address, op: "text", text: step.text ?? "" })
-        : withRevision({ node: address, op: step.kind === "accept" ? "unsettle" : "restore" })
+        : withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
     );
     send({ act: "undo", ops, rows: step.rows, undone: step });
   }, [forget, placeOps, send, takeBack, undoSteps, withRevision]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
-  return { accept, drop, move, notes, pending, reject, remember, save, say, undo, undoSteps };
+  return {
+    accept,
+    drop,
+    move,
+    notes,
+    pending,
+    reject,
+    remember,
+    reopen,
+    save,
+    say,
+    undo,
+    undoSteps,
+  };
 }

@@ -334,6 +334,60 @@ test("tree-accept: Accept settles a session's proposal in place, Ctrl+Z puts it 
   await expect(act(first, "Accept")).toBeVisible();
 });
 
+// SLOW(>=2s): a seeded issue, an Accept by one person, a Reopen by another in a second browser,
+// their reads, and the Spec view for each.
+test("tree-reopen: a person reopens a requirement another person accepted, from its place in the tree; it then waits again in both people's tree and in the Spec view", async ({
+  browser,
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  await openTree(page, seeded);
+  const rule = rowOf(page, seeded.second);
+  await act(rule, "Accept").click();
+  await expect(rule).toHaveAttribute("data-tree-state", "settled");
+  await expect
+    .poll(async () => storedOf(await readTree(seeded.key), seeded.second)?.state)
+    .toBe("settled");
+
+  const other = await asUser(browser, "bob");
+  try {
+    const later = await other.newPage();
+    await later.setViewportSize(DESK);
+    await later.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+    await expect(later.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+    const theirs = rowOf(later, seeded.second);
+    await expect(theirs).toHaveAttribute("data-tree-state", "settled");
+    await theirs.getByRole("button", { name: "Menu of this row" }).click();
+    await later.getByRole("menuitem", { name: /^Reopen/ }).click();
+    await expect(theirs).toHaveAttribute("data-tree-state", "proposed");
+    await expect(act(theirs, "Accept")).toBeVisible();
+    await expect
+      .poll(async () => storedOf(await readTree(seeded.key), seeded.second)?.state)
+      .toBe("proposed");
+
+    await later.goto(`/issues/${seeded.key}/spec?conversation=tree`);
+    const inSpec = later.locator(`[data-view-requirement="${rowIdOf(seeded.second.address)}"]`);
+    await expect(inSpec.locator("[data-view-waits]"), "the Spec view shows it waiting").toHaveCount(
+      1
+    );
+  } finally {
+    await other.close();
+  }
+
+  await page.reload();
+  await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+  await expect(rule, "it waits for the person again").toHaveAttribute(
+    "data-tree-state",
+    "proposed"
+  );
+  await expect(act(rule, "Accept")).toBeVisible();
+  await page.goto(`/issues/${seeded.key}/spec?conversation=tree`);
+  await expect(
+    page.locator(`[data-view-requirement="${rowIdOf(seeded.second.address)}"] [data-view-waits]`)
+  ).toHaveCount(1);
+});
+
 // SLOW(>=2s): a seeded issue, two stored edits and their reads, an undo, and a reload.
 test("tree-edit: Edit changes a proposal's words in place, Ctrl+Z puts the old words back, and a reload shows the stored words", async ({
   page,
