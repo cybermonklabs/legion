@@ -45,7 +45,11 @@ func (s *server) judgeHolder(
 	if !errors.Is(core.ClaimBlockedBy(holder, actor, rule, judged, time.Now()), core.ErrHolderUnjudged) {
 		return judged, nil
 	}
-	judged.Live, err = s.FetchHolderLiveness(ctx, *holder)
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return core.Judgement{}, err
+	}
+	judged.Live, err = s.FetchHolderLiveness(ctx, s.Deps.Store.Pool, viewer, *holder)
 	if err != nil {
 		return core.Judgement{}, err
 	}

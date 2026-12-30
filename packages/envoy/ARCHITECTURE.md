@@ -1435,6 +1435,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A cursor binds no membership snapshot across builds: a continuation served by a preceding build uses its listing and can omit ordinary documents newly included by a later build.
   Each build preserves its own complete membership, ordering and same-build continuation.
 
+- An answer of Dispatch's API names an agent only to a caller who may see it, in the refusal of a claim or a release, in a delivery attempt or a mention, and in `write_recipients` (`internal/dispatch/api/core/agent_sight.go`).
+  An agent of a project that the caller may not see reads as an id that names no session, and a role that it holds as a role that nobody holds.
+  An agent that the caller sees but whose conversation it may not read keeps its id, and loses its title and the place where it runs.
+  Where an answer has the whole actor of an agent, which is the holder of a claim (`issues.claimed_by`), the project and the owner on it count too (`AgentSight.HidesActor`): a holder whose own project the caller may not see is hidden whatever is stored of its session, and one of which nothing is stored is shown to the person it acts for.
+  One statement asks this for all agents of an answer, and a caller who sees every row costs none.
+  `ReadAgentSight` holds an agent that it was not asked about, or whose question failed, for a hidden one, so a fault withholds a name and never tells one.
+  `ShowAgentsByCaller` judges the answer outside the layer of the request keys, so the key store keeps the answer as the write made it and each repeat is judged for the caller of that moment.
+  A handler that writes attempts past `WriteJSON` calls `AnswerShown` or `ListAttemptsShown` itself.
+  The layer judges `application/json` alone, so a route that begins to answer with `apirefusal.V2Problem` needs its `detail` judged too, because that member repeats the sentence of `error`.
+  A kept comment list has in its key what the caller may be told of its agents (`ReadCommentListBasis`), so an agent that becomes hidden ends the kept lists that name it.
+  A delivery's reason goes out where it is a listed text that names no agent, where the whole of it is a known form and the caller may see each agent in it, or where the attempt records an agent whose conversation the caller may read, because an agent's own report belongs to that conversation.
+  A reason that names a hidden agent in a known form goes out in none of these cases, and every other reason is withheld, so a new wording is held back until `attempt_names.go` lists it.
+  A server text about an attempt that names an agent other than the attempt's own is written in one of the known forms, because Dispatch does not find it in any other.
+  The target that a post names stays, and so does a recipient that the caller's own write names, because the post itself gives them.
+
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.

@@ -60,6 +60,7 @@ A replay of a stored success of a command run's plan review or reversal checks o
 A replay of a status change leaves out of `changed` each issue that the present caller may not see, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of such a write keeps its code, and its text names only issues that the present caller may see.
 Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer.
+A repeat names an agent, its title and its role only as a first answer to the present caller would, in the refusal of a claim, in a delivery attempt and in `write_recipients`.
 A replay leaves out each related item and near copy that the caller may no longer read before it asks whether a delete ended the answer, so the delete of such an item ends nothing.
 A repeat of a write whose route declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.

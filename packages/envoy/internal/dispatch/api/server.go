@@ -793,6 +793,9 @@ func routeLayerTable() []routeLayer {
 			return s.readV2Upload(mustV2Decoder(route), next)
 		}, judge: (*server).judgeV2Upload},
 		{applies: core.KeyedMethod, wrap: (*server).keyedWrites, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.ShowAgentsByCaller(next)
+		}, judge: (*server).judgesNothing},
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.

@@ -14,7 +14,6 @@ import (
 
 	"os"
 	"regexp"
-	"slices"
 
 	"strings"
 
@@ -552,9 +551,8 @@ type KeyedAnswer struct {
 	Request    *http.Request       `json:"-" dispatch:"private"`
 	header     http.Header
 	status     int
-	Body       bytes.Buffer `json:"-" dispatch:"private"`
-	Passed     bool         `json:"-" dispatch:"private"`
-	passedCode string
+	Body       bytes.Buffer           `json:"-" dispatch:"private"`
+	Passed     bool                   `json:"-" dispatch:"private"`
 	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
 	refusal    string
 }
@@ -569,18 +567,10 @@ func (a *KeyedAnswer) noteRefusal() {
 	}
 }
 
-// RefusalCode is the code that a refusal's body states, "" where it states none. Of a refusal too
-// long to keep it is "" too, unless the write that passed the limit completed the body.
+// RefusalCode is the code that a refusal's body states, "" where it states none.
 func (a *KeyedAnswer) RefusalCode() string {
-	if a.Passed {
-		return a.passedCode
-	}
-	return keptRefusalCode(a.Body.Bytes())
-}
-
-func keptRefusalCode(body []byte) string {
 	var refusal ErrorBody
-	if json.Unmarshal(body, &refusal) != nil {
+	if json.Unmarshal(a.Body.Bytes(), &refusal) != nil {
 		return ""
 	}
 	return refusal.Code
@@ -603,40 +593,8 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 	if a.status == 0 {
 		a.status = http.StatusOK
 	}
-	if a.Passed {
-		return a.W.Write(p)
-	}
-	if a.Body.Len()+len(p) <= KeyedAnswerKept {
-		return a.Body.Write(p)
-	}
-	a.Passed = true
-	if a.status >= http.StatusBadRequest {
-		a.passedCode = keptRefusalCode(slices.Concat(a.Body.Bytes(), p))
-	}
-	a.noteRefusal()
-	if a.Recipients != nil {
-		body := append(a.Body.Bytes(), p...)
-		err := deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
-		a.Body = bytes.Buffer{}
-		return len(p), err
-	}
-	a.writeHeader()
-	if _, err := a.W.Write(a.Body.Bytes()); err != nil {
-		return 0, err
-	}
-	a.Body = bytes.Buffer{}
-	return a.W.Write(p)
-}
-
-func (a *KeyedAnswer) writeHeader() {
-	for key, values := range a.header {
-		if strings.EqualFold(key, "Vary") {
-			mergeWriteVary(a.W.Header(), values)
-		} else {
-			a.W.Header()[key] = values
-		}
-	}
-	a.W.WriteHeader(a.FinalStatus())
+	a.Passed = a.Passed || a.Body.Len()+len(p) > KeyedAnswerKept
+	return a.Body.Write(p)
 }
 
 func (a *KeyedAnswer) FinalStatus() int {
@@ -647,9 +605,8 @@ func (a *KeyedAnswer) FinalStatus() int {
 }
 
 func (a *KeyedAnswer) Deliver() {
-	if a.Passed {
-		return
-	}
 	a.noteRefusal()
-	_ = deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), a.Body.Bytes(), a.Recipients)
+	body := a.Body.Bytes()
+	a.Body = bytes.Buffer{}
+	_ = deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
 }

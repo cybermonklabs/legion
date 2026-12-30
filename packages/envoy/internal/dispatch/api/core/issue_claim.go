@@ -1,9 +1,14 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
 
 	"strings"
 	"time"
@@ -75,6 +80,81 @@ type IssueClaimedError struct {
 	Error string            `json:"error"`
 }
 
+const hiddenHolder = "a session that you may not see"
+
+func (s *Server) claimRefusalShown(r *http.Request, encoded []byte) []byte {
+	claimAt, claimEnd, claimed := TopLevelMember(encoded, "claim")
+	errorAt, errorEnd, worded := TopLevelMember(encoded, "error")
+	if !claimed || !worded || bytes.Equal(encoded[claimAt:claimEnd], []byte("null")) {
+		return encoded
+	}
+	tells := func(claim []byte, sentence string) []byte {
+		text, _ := json.Marshal(sentence)
+		return withChanges(encoded, []textChange{{textSpan{claimAt, claimEnd}, claim}, {textSpan{errorAt, errorEnd}, text}})
+	}
+	var refusal struct {
+		Claim model.IssueClaim `json:"claim"`
+		Error string           `json:"error"`
+	}
+	agents, err := contracts.FindDispatchAgents(encoded[claimAt:claimEnd])
+	if err = errors.Join(err, json.Unmarshal(encoded, &refusal)); err != nil {
+		slog.Error("dispatch: a claim's refusal names no holder, since it was not read", "error", err)
+		return tells([]byte("null"), hiddenHolder+" holds the claim")
+	}
+	var named []string
+	_, unread := agents.Hide(func(agent contracts.DispatchWorkflowActor) bool {
+		named = append(named, agent.ID)
+		return false
+	})
+	if len(named) == 0 && !unread {
+		return encoded
+	}
+	sight, holder := s.requestAgentSight(r, named), refusal.Claim.Actor
+	holderHidden := sight.HidesActor(holder)
+	claim, _ := agents.Hide(func(agent contracts.DispatchWorkflowActor) bool {
+		if agent.Alone {
+			return sight.Hides(agent.ID)
+		}
+		return holderHidden
+	})
+	switch {
+	case holderHidden:
+		return tells(claim, hiddenHolder+claimWithoutLiveness(claimSaid(refusal.Error)))
+	case holder.Kind == "session" && sight.HidesConversation(holder.ID):
+		return tells(claimWithoutOrigin(claim), "session "+holder.ID+claimSaid(refusal.Error))
+	case slices.ContainsFunc(named, sight.HidesConversation):
+		return tells(claimWithoutOrigin(claim), refusal.Error)
+	}
+	return encoded
+}
+
+func claimSaid(sentence string) string {
+	at := max(strings.LastIndex(sentence, " claimed this issue at "), strings.LastIndex(sentence, " holds the claim on "))
+	if at < 0 {
+		return " holds the claim"
+	}
+	return sentence[at:]
+}
+
+func claimWithoutLiveness(said string) string {
+	claimed, rest, live := strings.Cut(said, " and is ")
+	alternative := strings.LastIndex(rest, ", or ")
+	if !live || alternative < 0 {
+		return said
+	}
+	return claimed + "; it can release the claim" + rest[alternative:]
+}
+
+func claimWithoutOrigin(encoded []byte) []byte {
+	var claim model.IssueClaim
+	if json.Unmarshal(encoded, &claim) != nil {
+		return []byte("null")
+	}
+	claim.Actor.Origin = nil
+	shown, _ := json.Marshal(claim)
+	return shown
+}
+
 type holderLiveness struct {
 	fetched bool
 	holder  *envoy.Session
@@ -82,10 +162,11 @@ type holderLiveness struct {
 
 var ErrHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
 
-func (s *Server) FetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
+func (s *Server) FetchHolderLiveness(ctx context.Context, q Queryer, viewer model.Viewer, holder model.IssueClaim) (holderLiveness, error) {
 	if s.Deps.Envoy == nil {
-		return holderLiveness{}, Errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", ClaimHolder(holder.Actor, ""))
+		return holderLiveness{}, holderUnread(ctx, q, viewer, holder.Actor, func(name string) string {
+			return "ENVOY_URL is not configured, so Dispatch cannot tell whether " + name + " is still working"
+		})
 	}
 	session, err := s.Deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -93,11 +174,26 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			return holderLiveness{}, Errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+			return holderLiveness{}, holderUnread(ctx, q, viewer, holder.Actor, func(string) string { return err.Error() })
 		}
 		return holderLiveness{}, err
 	}
 	return holderLiveness{fetched: true, holder: &session}, nil
+}
+
+func holderUnread(ctx context.Context, q Queryer, viewer model.Viewer, holder model.Actor, words func(name string) string) error {
+	sight, err := ReadAgentSight(ctx, q, viewer, []string{holder.ID})
+	if err != nil {
+		slog.Warn("dispatch: a claim's refusal names no holder", "error", err)
+	}
+	if sight.HidesActor(holder) {
+		return Errorf(apicode.EnvoyUnavailable,
+			"Dispatch could not reach the Envoy listener, so it cannot tell whether %s is still working", hiddenHolder)
+	}
+	if sight.HidesConversation(holder.ID) {
+		holder.Origin = nil
+	}
+	return Errorf(apicode.EnvoyUnavailable, "%s", words(ClaimHolder(holder, "")))
 }
 
 type PersonRule struct {

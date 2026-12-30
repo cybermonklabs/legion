@@ -619,8 +619,8 @@ func finishPendingMessageDelivery(
 }
 
 const (
-	untriedReplacedText      = "not sent: replaced by a retry in another mode"
-	possiblySentReplacedText = "superseded by a retry in another mode; it may already have been delivered"
+	untriedReplacedText      = core.UntriedReplacedText
+	possiblySentReplacedText = core.PossiblySentReplacedText
 )
 
 func replacedInAnotherModeText(untried bool) string {

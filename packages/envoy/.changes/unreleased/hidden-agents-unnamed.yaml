@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Three answers of Dispatch's API name an agent, or the role that it holds, only to a caller who may
+  see the agent's project: the refusal of a claim or a release, the reason of a failed delivery, and
+  `write_recipients`. An agent that the caller sees but whose conversation it may not read has its id
+  there, without its title and the place where it runs. While no project is private, a full member
+  reads each answer complete.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: INFRA-10021

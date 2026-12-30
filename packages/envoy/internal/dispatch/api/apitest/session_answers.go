@@ -41,6 +41,21 @@ func (UnclaimedRoles) Holder(context.Context, string) (session.SessionEntry, err
 
 func (UnclaimedRoles) LastSeen(string) int64 { return 0 }
 
+type HeldRoles struct {
+	roles.Windows
+	Holders map[string]string
+}
+
+func (h HeldRoles) RoleClaim(_ context.Context, role string) (envoystore.RoleClaim, error) {
+	return envoystore.RoleClaim{HolderSessionID: h.Holders[role]}, nil
+}
+
+func (HeldRoles) Holder(_ context.Context, id string) (session.SessionEntry, error) {
+	return session.SessionEntry{SessionID: id, UpdatedAt: time.Now().UnixMilli()}, nil
+}
+
+func (HeldRoles) LastSeen(string) int64 { return 0 }
+
 func (p *RecordingOutboxPublisher) CopiesOf(t *testing.T, eventType, id string) map[string]contracts.Envelope {
 	t.Helper()
 	p.Mu.Lock()

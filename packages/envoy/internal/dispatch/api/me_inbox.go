@@ -163,17 +163,22 @@ func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInb
 		return
 	}
 	head, tail := empty[:len(opening)], append(empty[len(opening):], '\n')
-	chunks := make([][]byte, (len(body.Items)+meInboxChunkEntries-1)/meInboxChunkEntries)
+	perChunk := meInboxChunkEntries
+	if core.ViewerHidesRows(r.Context()) {
+		perChunk = max(1, len(body.Items))
+	}
+	chunks := make([][]byte, (len(body.Items)+perChunk-1)/perChunk)
 	sums := make([][sha256.Size]byte, len(chunks))
 	var group errgroup.Group
 	group.SetLimit(runtime.GOMAXPROCS(0))
 	for index := range chunks {
 		group.Go(func() error {
-			entries := body.Items[index*meInboxChunkEntries : min((index+1)*meInboxChunkEntries, len(body.Items))]
+			entries := body.Items[index*perChunk : min((index+1)*perChunk, len(body.Items))]
 			encoded, err := json.Marshal(entries)
 			if err != nil {
 				return fmt.Errorf("encode the inbox answer: %w", err)
 			}
+			encoded = s.AnswerShown(r, http.StatusOK, encoded)
 			chunks[index] = encoded[1 : len(encoded)-1]
 			sums[index] = sha256.Sum256(chunks[index])
 			return nil
