@@ -33,10 +33,7 @@ export function selectionMembers(
   };
 }
 
-/**
- * The selection's issue count, from the issues at the cut, and its session count. The session
- * count runs only when its claim is not unknown, and is null otherwise.
- */
+/** The selection's issue count and its recorded session count when its claim allows it. */
 export function readActivitySummary(
   db: Database,
   read: SelectionRead,
@@ -47,16 +44,9 @@ export function readActivitySummary(
       `${issuesAtCut(read, sources.overview.state !== "missing")} SELECT count(*) AS count FROM work`
     )
     .get({ ...read.bindings, observedAt: tablesObserved(sources, observedAt) });
-  const sessions = (() => {
-    if (claims.sessions.state === "unknown") return null;
-    const members = selectionMembers(db, read);
-    return (
-      db
-        .query<{ count: number }, Bindings>(
-          `SELECT count(*) AS count FROM (SELECT DISTINCT host, session_id FROM (${members.sql}))`
-        )
-        .get(members.bindings)?.count ?? 0
-    );
-  })();
-  return { issues: issues?.count ?? 0, linkedSessions: sessions };
+  return {
+    issues: issues?.count ?? 0,
+    linkedSessions:
+      claims.sessions.state === "unknown" ? null : (sources.sessionCount?.recorded ?? null),
+  };
 }

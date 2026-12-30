@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Coverage } from "../../../shared/contract";
+import { sessionMembershipGapReason } from "../../../shared/session-membership";
 import { type SurfacePreparation, spansDescribe, surfacePreparation } from "../../model";
 import {
   type Bindings,
@@ -25,6 +26,7 @@ export type SourceState =
 export interface OverviewSources {
   /** S2: the session periods of this generation. */
   sessions: SourceState;
+  sessionCount?: { recorded: number; membershipComplete: boolean };
   /** S3 and S4: the check-in and work tables, one preparation. */
   overview: SourceState;
   /** S5: the Pulls surface. */
@@ -126,28 +128,45 @@ function preparationState(
   return { state: "current", observed, completeFrom };
 }
 
+type PopulationRead = () => { sql: string; bindings: Bindings };
+
 /**
- * Reads the state of each source once, inside the route's `withSelection`, and marks the
- * receipt with the age of the Overview's own data. `hosts` builds the query of the sessions whose
- * hosts' receipts the route shows, as `readHostCoverage` takes them; it runs only when the
- * session spans describe this generation.
+ * Reads the state of each source inside the route's `withSelection`. For routes that count
+ * sessions, `members` supplies the selected session population. `hosts` can supply a different
+ * population for host receipts. Both require session spans for the selected generation.
  */
 export function readOverviewSources(
   db: Database,
   read: SelectionRead,
-  { observedAt, hosts }: { observedAt: number; hosts?: () => { sql: string; bindings: Bindings } }
+  {
+    observedAt,
+    hosts,
+    members,
+  }: { observedAt: number; hosts?: PopulationRead; members?: PopulationRead }
 ): OverviewSources {
   const preparation = surfacePreparation(db, "overview");
   markSurfaceAge(read.receipt, preparation, read.from);
   const sessions: SourceState = spansDescribe(db, read.receipt.generation)
     ? { state: "current", observed: observedAt, completeFrom: null }
     : { state: "missing", reason: "the read model has no session periods for the data it shows" };
+  const population = sessions.state === "current" ? members?.() : undefined;
+  const hostPopulation = sessions.state === "current" ? (hosts?.() ?? population) : undefined;
+  const sessionCount = population && {
+    recorded:
+      db
+        .query<{ count: number }, Bindings>(
+          `SELECT count(*) AS count FROM (SELECT DISTINCT host, session_id FROM (${population.sql}))`
+        )
+        .get(population.bindings)?.count ?? 0,
+    membershipComplete: sessionMembershipGapReason(read.receipt) === undefined,
+  };
   return {
     sessions,
     overview: preparationState(preparation, read, observedAt),
     pulls: preparationState(surfacePreparation(db, "pulls"), read, observedAt),
     deploys: preparationState(surfacePreparation(db, deploysSurface), read, observedAt),
-    hosts: sessions.state === "current" && hosts ? readHostCoverage(db, read, hosts()) : [],
+    sessionCount,
+    hosts: hostPopulation ? readHostCoverage(db, read, hostPopulation) : [],
     refreshError: read.receipt.refreshError,
   };
 }
@@ -214,7 +233,7 @@ function through(sources: readonly SourceState[], to: number) {
  * Overview README. A source that is not current never gives `complete`.
  */
 export function claimsFor(sources: OverviewSources, context: ClaimContext): Claims {
-  const { sessions, overview, pulls, hosts, refreshError } = sources;
+  const { sessions, sessionCount, overview, pulls, hosts, refreshError } = sources;
   const hours: SourceState = sources.hours ?? {
     state: "missing",
     reason: "the issue rows that hold them were not read",
@@ -235,6 +254,11 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     sessions.state === "current"
       ? null
       : "The read model has no session periods for the data it shows.";
+  const unverifiedEmptySessionCount =
+    sessionCount?.recorded === 0 && !sessionCount.membershipComplete;
+  const unknownSessionCount = unverifiedEmptySessionCount
+    ? "Activity could not verify which sessions belong to this selection."
+    : noSessions;
   const lagging = hosts
     .filter(laggingHost)
     .map(({ host, through: read, detail }) =>
@@ -334,7 +358,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     issues: figure("Dispatch issues", [], null, [
       workData && `${workData} The count may include issues created after ${time(to)}.`,
     ]),
-    sessions: figure("session periods", [sessions], noSessions, [
+    sessions: figure("session periods", [sessions], unknownSessionCount, [
       lagging.length > 0
         ? `The count can miss sessions on hosts whose agent records are not complete. ${lagging.join(" ")}`
         : null,

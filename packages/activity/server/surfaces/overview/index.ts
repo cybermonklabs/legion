@@ -1,6 +1,5 @@
 import { dirname, join, resolve } from "node:path";
-import { type Coverage, timestampSchema } from "../../../shared/contract";
-import { sessionMembershipGapReason } from "../../../shared/session-membership";
+import { timestampSchema } from "../../../shared/contract";
 import { defineRoute, HttpError } from "../../http";
 import { identifier, param } from "../../pages";
 import { iso, withSelection } from "../../selection";
@@ -84,21 +83,10 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
               );
             const sources = readOverviewSources(model.db, read, {
               observedAt,
-              hosts: () => selectionMembers(model.db, read),
+              members: () => selectionMembers(model.db, read),
             });
             const claims = claimsFor(sources, claimContext(read));
             const activity = readActivitySummary(model.db, read, { sources, claims, observedAt });
-            const incompleteMembership =
-              activity.linkedSessions === 0 &&
-              sessionMembershipGapReason(read.receipt) !== undefined;
-            const sessions: Coverage = incompleteMembership
-              ? {
-                  ...claims.sessions,
-                  state: "unknown",
-                  through: null,
-                  detail: "Activity could not verify which sessions belong to this selection.",
-                }
-              : claims.sessions;
             // The card reads the checkpoint the page was asked for: the reader's own `since`,
             // else the default the check-in resolves, so both show one period.
             const checkpoint =
@@ -114,8 +102,8 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
             return {
               receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...sources.hosts] },
               observedAt: iso(observedAt),
-              claims: { issues: claims.issues, sessions },
-              activity: incompleteMembership ? { ...activity, linkedSessions: null } : activity,
+              claims: { issues: claims.issues, sessions: claims.sessions },
+              activity,
               work: readWork(model.db, read, {
                 observedAt,
                 dispatchOrigin,

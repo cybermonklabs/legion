@@ -39,7 +39,10 @@ test("Overview counts each linked session once, only while it belongs to the sco
   try {
     const summary = (scope: Parameters<typeof withSelection>[1]["scope"]) =>
       withSelection(model, { scope, window }, (read) => {
-        const sources = readOverviewSources(model.db, read, { observedAt: read.observedAt });
+        const sources = readOverviewSources(model.db, read, {
+          observedAt: read.observedAt,
+          members: () => selectionMembers(model.db, read),
+        });
         const claims = claimsFor(sources, claimContext(read));
         const summary = readActivitySummary(model.db, read, {
           sources,
@@ -60,6 +63,16 @@ test("Overview counts each linked session once, only while it belongs to the sco
       summary: { issues: 2, linkedSessions: 2 },
       hosts: ["one", "two"],
     });
+    expect(summary({ kind: "roots", roots: ["TEST-999"] })).toEqual({
+      summary: { issues: 0, linkedSessions: null },
+      hosts: null,
+    });
+    model.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through) VALUES
+        ('issue links', NULL, ?, 'complete', NULL, ?),
+        ('memberships', NULL, ?, 'complete', NULL, ?)`,
+      [to, to, to, to]
+    );
     expect(summary({ kind: "roots", roots: ["TEST-999"] })).toEqual({
       summary: { issues: 0, linkedSessions: 0 },
       hosts: [],

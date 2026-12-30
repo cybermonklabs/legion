@@ -730,6 +730,22 @@ test("the Overview API qualifies an empty experiment count with the recorded mem
   }
 });
 
+test("the Overview API keeps counted sessions when the membership evidence is incomplete", () =>
+  withFixture(async (f) => {
+    const restore = f.flip.issueLinksUnknown();
+    try {
+      const response = await f.get("/api/overview");
+      expect(response.status).toBe(200);
+      const page = overviewSchema.parse(response.body);
+      expect(page.receipt.coverage).toContainEqual(
+        expect.objectContaining({ source: "issue links", state: "unknown" })
+      );
+      expect(page.activity.linkedSessions).toBe(2);
+    } finally {
+      restore();
+    }
+  }));
+
 test("S7 a participating host with no transcript receipt: the session count and host receipts are partial, and the host is listed as not read", () =>
   withFixture(async (f) => {
     const restore = f.flip.hostMissing("beta");
