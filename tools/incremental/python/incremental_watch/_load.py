@@ -185,6 +185,9 @@ class _Load:
     def makes_inside(self, path: str) -> bool:
         return False
 
+    def may(self, path: str, right: str) -> None: ...
+    def may_write(self, path: str) -> None: ...
+    def sets_rights(self, path: str) -> None: ...
     def remove(self, path: str) -> None:
         at = there(path, follow=False)
         if at is not None and stat.S_ISDIR(at.st_mode):  # it goes only where nothing is in it

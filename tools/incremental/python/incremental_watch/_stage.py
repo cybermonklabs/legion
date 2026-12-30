@@ -35,6 +35,7 @@ from incremental_watch._places import (
     there,
     whole,
 )
+from incremental_watch._places import folder_of as _folder
 
 
 class Record(TypedDict):
@@ -84,6 +85,12 @@ class Record(TypedDict):
     """What each look of the stage found, for those of `files`, `links` and `left` where that is
     known: None for nothing, `directory`, `file`, or `nowhere` for a link that leads to nothing. For
     the others, what is there now is it, as `began` and `as_of` say."""
+    may: dict[str, dict[str, bool]]
+    """For each path of which it asked whether it may `read`, `write` or `run` it: the answer. And for
+    each directory in which it changed names, whether it might, as `write`."""
+    may_write: dict[str, bool]
+    """Each file that was there as the stage opened it to write, and whether it might. The stage does
+    not need the file: where it is not there, that open makes it."""
     wrote_in: list[str]
     """The directories in which the stage gave something a name, or took one away."""
     found_in: dict[str, str | None]
@@ -191,6 +198,9 @@ class Seen:
         self.given: dict[str, list[Names | None]] = {}
         self.untold: collections.Counter[str] = collections.Counter()
         self.places: set[str] = set()  # directories that the host made for its outputs
+        self.rights: dict[tuple[str, str], bool] = {}  # as it found them first, for `may`
+        self.opens: dict[str, bool] = {}  # as it found them first, for `may_write`
+        self.sets: set[str] = set()  # those of which it set the rights itself
 
     def read(self, path: str) -> None:
         if path not in self.wrote:
@@ -351,6 +361,35 @@ class Seen:
         self.made.add(path)
         return True
 
+    def may(self, path: str, right: str) -> None:
+        asked = path, right
+        is_own = path in self.wrote or path in self.folders
+        if asked not in self.rights and not is_own and there(path) is not None:
+            self.rights[asked] = _may(path, right)
+
+    def may_as_told(self, path: str, asked: int, *, is_given: bool) -> None:
+        """A program asked, or was refused. What it was told is known only when its notes are read:
+        somebody else can have set other rights since then, and a refusal can have another cause than
+        the rights, which stays."""
+        if _places.is_installed(path + "/") or (at := there(path)) is None:
+            return
+        self.ask(path)
+        self.found(path, _hooks.SOMETHING)
+        rights = [right for right, bit in _hooks.RIGHTS.items() if asked & bit]
+        is_known = (is_given or len(rights) == 1) and at.st_ctime_ns >= self.began
+        for right in rights:
+            is_new = (path, right) not in self.rights
+            self.may(path, right)
+            if is_new and is_known and not stat.S_ISDIR(at.st_mode) and path not in self.sets:
+                self.rights[path, right] = is_given
+
+    def may_write(self, path: str) -> None:
+        if path not in self.opens and path not in self.wrote:
+            self.opens[path] = _may(path, "write")
+
+    def sets_rights(self, path: str) -> None:
+        self.sets.add(path)
+
     def remove(self, path: str) -> None:
         self._changes(path)
         self.stands.clear()  # one of them can be below it
@@ -510,6 +549,12 @@ class _Forked:
 
     def makes_inside(self, path: str) -> bool:
         return False
+
+    def may(self, path: str, right: str) -> None: ...
+
+    def may_write(self, path: str) -> None: ...
+
+    def sets_rights(self, path: str) -> None: ...
 
     def remove(self, path: str) -> None:
         self._tell(b"g", path)
@@ -876,6 +921,9 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         elif kind == "n":
             folder, *entries = text.split("\0")[:-1]
             seen.had(normal(folder), {one[1:]: _KINDS[one[0]] for one in entries})
+        elif kind == "o":
+            asked, path = text.split("\0")
+            seen.may_as_told(normal(path), int(asked[0]), is_given=asked[1] == "1")
         else:
             _hear_path(seen, kind, normal(text))
     programs.end()
@@ -886,6 +934,8 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
 def _hear_path(seen: Seen, kind: str, path: str) -> None:
     if _places.is_installed(path + "/"):
         return
+    if kind in "wabmg":
+        _hear_right(seen, kind, path)
     if kind == "r":
         seen.read(path)
     elif kind == "w":
@@ -923,11 +973,25 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
             seen.names.setdefault(path, {})
     elif kind == "g":
         seen.remove(path)
+    elif kind == "t":
+        seen.sets_rights(path)
     elif kind in "ij":  # j: where no name in the directory was that of the module
         seen.look_for(_folder(path), path.rpartition("/")[2], () if kind == "j" else None)
     else:
         seen.ask(path)
         seen.found(path, _hooks.NOTHING if kind == "s" else _hooks.SOMETHING)
+
+
+def _hear_right(seen: Seen, kind: str, path: str) -> None:
+    """What a change that worked needed: to write what was there, or the directory of its name. Where
+    nobody knows which, neither."""
+    folder, is_new = _folder(path), _is_new(seen, path)
+    if is_new is None and folder not in seen.names and not _is_newer(folder, seen.began):
+        is_new = False  # nobody gave a name there since the begin
+    if kind in "mg" or is_new:
+        seen.may(folder, "write")
+    elif is_new is False and path not in seen.removed:
+        seen.may_write(path)
 
 
 def _is_new(seen: Seen, path: str) -> bool | None:
@@ -1166,8 +1230,47 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
             **{short(path): what for path, what in _got(seen, files, links)},
             **{short(path): None for path in left if path in seen.absent},
         },
+        **_rights(seen, counts, temporary),
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
         "found_in": {short(path): answer for path, answer in found_in.items()},
+    }
+
+
+def _may(path: str, right: str) -> bool:
+    return posix.access(path, _hooks.RIGHTS[right], effective_ids=True)
+
+
+class _Rights(TypedDict):
+    may: dict[str, dict[str, bool]]
+    may_write: dict[str, bool]
+
+
+def _rights(seen: Seen, counts: _Counts, temporary: str) -> _Rights:
+    """What it made has the rights that it gets. Where the stage set them itself, those that it
+    left count, and it finds them there in its next run. The host changes the directories of the
+    declared outputs in any case, so of a directory it counts only where the stage did more. The
+    one for temporary files is another one in each session."""
+
+    def is_asked(path: str) -> bool:
+        is_ours = path.startswith(_places.root) and not temporary.startswith(_places.root)
+        is_kept = is_ours or not (path + "/").startswith(temporary)
+        return is_kept and counts.outside_of_folders(path) and not counts.is_below(path)
+
+    def now(path: str, right: str, then: bool) -> bool:
+        return _may(path, right) if path in seen.sets else then
+
+    may = collections.defaultdict[str, dict[str, bool]](dict)
+    asked = {one: then for one, then in seen.rights.items() if is_asked(one[0])}
+    if asked:
+        used = {_folder(path) for path in seen.changed() if counts.outside_of_folders(path)}
+        used |= seen.links.keys()
+        for (path, right), then in sorted(asked.items()):
+            if path in used:
+                may[_places.short(path)][right] = now(path, right, then)
+    opens = {path: then for path, then in seen.opens.items() if is_asked(path)}
+    return {
+        "may": dict(may),
+        "may_write": {_places.short(path): now(path, "write", opens[path]) for path in sorted(opens)},
     }
 
 
@@ -1259,10 +1362,6 @@ def _is_named(path: str) -> bool:
     return found is not None and not stat.S_ISLNK(found.st_mode)
 
 
-def _folder(path: str) -> str:
-    return path.rpartition("/")[0] or "/"
-
-
 def _as_of(
     seen: Seen, files: Iterable[str], links: Iterable[str], dirs: Iterable[str]
 ) -> dict[str, int]:
@@ -1311,16 +1410,16 @@ class _Counts:
         )
 
     def __call__(self, path: str) -> bool:
-        return self._is_there_for_others(path) and not self._is_below(path)
+        return self._is_there_for_others(path) and not self.is_below(path)
 
     def is_in_folders(self, path: str) -> bool:
         """Whether the user could declare it, had the stage not made the directory itself."""
-        return self._is_there_for_others(path) and self._is_below(path)
+        return self._is_there_for_others(path) and self.is_below(path)
 
     def _is_there_for_others(self, path: str) -> bool:
         return path not in self._made and self.outside_of_folders(path)
 
-    def _is_below(self, path: str) -> bool:
+    def is_below(self, path: str) -> bool:
         while self._folders and path and path not in self._before:
             if path in self._folders:
                 return True
