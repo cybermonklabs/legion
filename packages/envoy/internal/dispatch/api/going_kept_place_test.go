@@ -1,0 +1,251 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const goingTestTry = 200 * time.Millisecond
+
+type goingCallScene struct {
+	commandDocumentFixture
+	run   string
+	undo  bool
+	start func(ctx context.Context) <-chan func(*testing.T)
+}
+
+func newGoingCallScene(t *testing.T, undo bool, options testServerOptions) goingCallScene {
+	t.Helper()
+	f := seedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, options))
+	scene := goingCallScene{commandDocumentFixture: f, undo: undo}
+	if undo {
+		scene.run = f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0).Run
+		scene.start = func(ctx context.Context) <-chan func(*testing.T) {
+			ended := make(chan func(*testing.T), 1)
+			go func() {
+				answer := httptest.NewRecorder()
+				f.alice.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodPut, commandBarRuns+"/"+scene.run+"/reversal", nil))
+				ended <- func(t *testing.T) {
+					t.Helper()
+					requireCommandStatus(t, "undo the run once its issue is free", answer, http.StatusOK)
+				}
+			}()
+			return ended
+		}
+	} else {
+		_, client, calls := f.approvedSuggestions(t, f)
+		scene.run = calls[0].Run
+		scene.start = func(ctx context.Context) <-chan func(*testing.T) {
+			ended := make(chan func(*testing.T), 1)
+			go func() {
+				answer, err := client.Call(ctx, calls[0])
+				ended <- rowEnding{answer, err}.requireCarriedOut
+			}()
+			return ended
+		}
+	}
+	f.server.goingTurnLimit = goingTestTry
+	limits := f.db.Pool.TurnLimits()
+	limits.Release = goingTestTry
+	f.db.Pool.SetTurnLimitsForTest(limits)
+	awaitSettled(t, f.db, f.artifact)
+	return scene
+}
+
+func (s goingCallScene) landed(t *testing.T) bool {
+	t.Helper()
+	var landed bool
+	if err := s.db.Pool.QueryRow(testwait.ReadingContext(t), `select exists(
+		select from going_plan_landings where run_id = $1::uuid and (not $2 or reversal is not null))`, s.run, s.undo).Scan(&landed); err != nil {
+		t.Fatalf("read whether the call is stored: %v", err)
+	}
+	return landed
+}
+
+func (s goingCallScene) comment(t *testing.T, body string) <-chan *httptest.ResponseRecorder {
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- dispatchRequest(t, s.alice, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", map[string]any{"body": body}, "")
+	}()
+	return answered
+}
+
+func (s goingCallScene) aroundEachTry(around func(try int, r *http.Request, serve func())) {
+	canonical, gate := s.server.goingWrites, http.NewServeMux()
+	var tries atomic.Int32
+	gate.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		around(int(tries.Add(1)), r, func() { canonical.ServeHTTP(w, r) })
+	})
+	s.server.goingWrites = gate
+}
+
+func (s goingCallScene) stopBeforeTheSecondTry() (stopped <-chan struct{}, goOn func()) {
+	reached, let := make(chan struct{}), make(chan struct{})
+	s.aroundEachTry(func(try int, r *http.Request, serve func()) {
+		if try == 2 {
+			close(reached)
+			select {
+			case <-let:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		serve()
+	})
+	return reached, sync.OnceFunc(func() { close(let) })
+}
+
+func eachGoingCall(t *testing.T, test func(t *testing.T, scene goingCallScene)) {
+	t.Helper()
+	for name, undo := range map[string]bool{"a row": false, "an undo": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, newGoingCallScene(t, undo, testServerOptions{}))
+		})
+	}
+}
+
+// A Going call has no transaction between two tries. A later write of its issue still waits for it
+// when the issue is free by then.
+func TestALaterWriteWaitsForAGoingCallBetweenItsTries(t *testing.T) {
+	t.Parallel()
+	const later = "the later comment"
+	eachGoingCall(t, func(t *testing.T, scene goingCallScene) {
+		stopped, goOn := scene.stopBeforeTheSecondTry()
+		defer goOn()
+		other := storetest.SecondProcess(t, scene.db)
+		hold := holdIssueElsewhere(t, other, scene.issue)
+		ended := scene.start(t.Context())
+		testwait.Receive(t, "the first try to end", stopped)
+		answered := scene.comment(t, later)
+		testwait.Until(t, "the later comment to wait in memory or in Postgres", func() ([2]int, bool) {
+			standing, err := storetest.LockWaiters(testwait.ReadingContext(t), hold.Tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inMemory := scene.db.Pool.WritersInMemoryForTest()
+			return [2]int{inMemory, standing}, inMemory == 2 || standing == 1
+		})
+		hold.Release()
+		holdIssueElsewhere(t, other, scene.issue).Release()
+		if stored := commentsNamed(t, scene.db, scene.issue, later); stored != 0 {
+			t.Fatal("a later comment had the issue between two tries of the call")
+		}
+		goOn()
+		testwait.Receive(t, "the call to end", ended)(t)
+		requireCommandStatus(t, "the later comment", testwait.Receive(t, "the later comment to be stored", answered), http.StatusCreated)
+	})
+}
+
+// While another connection holds the lock of the run, the next try cannot begin. So the call holds up
+// no write of its issue.
+func TestAGoingCallThatWaitsForItsRunHoldsUpNoWriteOfTheIssue(t *testing.T) {
+	t.Parallel()
+	eachGoingCall(t, func(t *testing.T, scene goingCallScene) {
+		other := storetest.SecondProcess(t, scene.db)
+		hold := holdIssueElsewhere(t, other, scene.issue)
+		ended := scene.start(t.Context())
+		storetest.WaitForLockWaiters(t, hold.Tx, 1)
+		rival := &lockstep.Hold{Name: "the lock of the run in another process", Step: lockstep.StepOwner}
+		lockstep.Begin(t, other, rival)
+		if err := lockGoingWrites(t.Context(), rival.Tx, scene.run); err != nil {
+			t.Fatalf("hold the run between two tries: %v", err)
+		}
+		answered := scene.comment(t, "the later comment")
+		hold.Release()
+		requireCommandStatus(t, "the later comment", testwait.Receive(t, "the later comment to be stored", answered), http.StatusCreated)
+		if scene.landed(t) {
+			t.Fatal("the call is stored while another connection holds its run")
+		}
+		rival.Release()
+		testwait.Receive(t, "the call to end", ended)(t)
+		if !scene.landed(t) {
+			t.Fatal("the call ended and is not stored")
+		}
+	})
+}
+
+func TestAGoingCallWhoseCallerLeftHoldsUpNoWriteOfTheIssue(t *testing.T) {
+	t.Parallel()
+	eachGoingCall(t, func(t *testing.T, scene goingCallScene) {
+		stopped, goOn := scene.stopBeforeTheSecondTry()
+		defer goOn()
+		hold := holdIssueElsewhere(t, storetest.SecondProcess(t, scene.db), scene.issue)
+		ctx, leave := context.WithCancel(t.Context())
+		defer leave()
+		scene.start(ctx)
+		testwait.Receive(t, "the first try to end", stopped)
+		answered := scene.comment(t, "the later comment")
+		hold.Release()
+		leave()
+		requireCommandStatus(t, "the later comment", testwait.Receive(t, "the later comment to be stored", answered), http.StatusCreated)
+		if scene.landed(t) {
+			t.Fatal("the call of a caller that left is stored")
+		}
+	})
+}
+
+// A full queue makes a call pause before its next try. A caller that leaves in that pause ends it.
+func TestAnUndoWhoseCallerLeavesInItsPauseChangesNothing(t *testing.T) {
+	t.Parallel()
+	pauses := clocktest.New(time.Now())
+	scene := newGoingCallScene(t, true, testServerOptions{clock: pauses})
+	limits := scene.db.Pool.TurnLimits()
+	limits.Requests = 1
+	scene.db.Pool.SetTurnLimitsForTest(limits)
+	hold := holdIssueElsewhere(t, storetest.SecondProcess(t, scene.db), scene.issue)
+	waiting := scene.comment(t, "the comment that fills the queue")
+	storetest.WaitForLockWaiters(t, hold.Tx, 1)
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	ended := scene.start(ctx)
+	testwait.Until(t, "the undo to pause before its next try", func() ([]time.Time, bool) {
+		now, armed := pauses.Now(), pauses.Armed()
+		return armed, slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(now) && !at.After(now.Add(3*time.Second)) })
+	})
+	leave()
+	testwait.Receive(t, "the undo to end while its issue is busy", ended)
+	hold.Release()
+	requireCommandStatus(t, "the comment that waited", testwait.Receive(t, "the comment to be stored", waiting), http.StatusCreated)
+	if scene.landed(t) {
+		t.Fatal("the undo of a caller that left is stored")
+	}
+	scene.requireSuggestions(t, 1, 1)
+	testwait.Receive(t, "a second undo", scene.start(t.Context()))(t)
+	scene.requireSuggestions(t, 1, 0)
+}
+
+// Each try waits its whole time, also when the call has waited for longer in all. Otherwise it would
+// try again and again with no wait.
+func TestEachTryOfAGoingCallWaitsItsWholeTime(t *testing.T) {
+	t.Parallel()
+	const expired = 4
+	eachGoingCall(t, func(t *testing.T, scene goingCallScene) {
+		tries := make(chan time.Duration, 100)
+		scene.aroundEachTry(func(_ int, _ *http.Request, serve func()) {
+			began := time.Now()
+			serve()
+			tries <- time.Since(began)
+		})
+		hold := holdIssueElsewhere(t, storetest.SecondProcess(t, scene.db), scene.issue)
+		ended := scene.start(t.Context())
+		for try := range expired {
+			if took := testwait.Receive(t, "a try to end", tries); took < goingTestTry {
+				t.Errorf("try %d ended after %s, want at least %s", try+1, took, goingTestTry)
+			}
+		}
+		hold.Release()
+		testwait.Receive(t, "the call to end", ended)(t)
+	})
+}

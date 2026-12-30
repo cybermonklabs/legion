@@ -33,11 +33,9 @@ type turnMetrics struct {
 // each by writer: a request that has committed nothing, a request that has, and the server's own.
 func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 	writers := metrics.Label{Name: "writer", Values: []string{turnOfRequest, turnOfCommitted, turnOfServer}}
-	if p.TurnLimits().Wait > 0 {
-		registry.NewGaugeFunc("envoy_dispatch_owner_turn_wait_bound_seconds",
-			"How long a request waits in all for its turn on the issues, documents and projects it writes, before it is refused with EDIT_QUEUE_FULL.",
-			func() int64 { return int64(p.TurnLimits().Wait / time.Second) })
-	}
+	registry.NewGaugeFunc("envoy_dispatch_owner_turn_wait_bound_seconds",
+		"How long a request may wait for its turn on the issues, documents and projects it writes. 0 is no limit: only a full queue refuses it, with EDIT_QUEUE_FULL.",
+		func() int64 { return 0 })
 	steps := metrics.Label{Name: "step", Values: BackgroundStepNames}
 	served := &turnMetrics{
 		waits: registry.NewFixedHistogram("envoy_dispatch_owner_turn_wait_seconds",
