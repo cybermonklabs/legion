@@ -1594,12 +1594,23 @@ impl World {
                             // Whether anybody listens at loopback in the recorder's own network is a fact of the machine,
                             // and a refusal is all that the call can get there.
                             None if port.0 == IPPROTO_TCP && ip.is_loopback() && has_ours(call.tid) == Ok(true) => {
-                                // The look at the call found nobody, and that is the answer, whoever comes before a later look.
                                 let target = state.spans.target(call.tid);
                                 drop(state);
-                                let what = answer::listens(SocketAddr::new(ip, address.port()));
-                                self.host_as(target, what.into(), Some(Got::Found(answer::NOBODY.to_owned())));
-                                Ok(Vec::new())
+                                // The kernel lists nobody there. A call of the recorder's own says whether a packet rule
+                                // passes the port on all the same: then what answers the unit is in no record.
+                                let at = SocketAddr::new(ip, address.port());
+                                if answer::called(at) != Got::Found(answer::NOBODY.to_owned()) {
+                                    Err("what it answers is not in the record".to_owned())
+                                } else {
+                                    // The look at the call found nobody, and that is the answer, whoever comes before a
+                                    // later look.
+                                    self.host_as(
+                                        target,
+                                        answer::listens(at).into(),
+                                        Some(Got::Found(answer::NOBODY.to_owned())),
+                                    );
+                                    Ok(Vec::new())
+                                }
                             }
                             None => Err("nobody listens there, and that is in no record".to_owned()),
                         }
@@ -3470,13 +3481,18 @@ fn has_ours(tid: i32) -> Result<bool, i32> {
 }
 
 /// A fact of the machine as it is now ([`answer::host`]). Who listens counts without the sockets of the work: those of the unit
-/// itself are its own doing, and a unit beside it that listens there raced with it ([`World::raced`]).
+/// itself are its own doing, and a unit beside it that listens there raced with it ([`World::raced`]). So where the kernel lists
+/// only sockets of the work, nobody listens, and no call is made, since it would reach them. Where it lists none at all, a call
+/// says whether a packet rule passes the port on ([`answer::called`]); where it lists one of somebody else, somebody does.
 fn host_now(state: &State, what: &str) -> Got {
-    match answer::listeners_of(what) {
-        Some(found) => answer::who_listens(
-            found.map(|all| all.into_iter().filter(|one| !state.own_sockets.contains_key(one)).collect()),
-        ),
-        None => answer::host(what),
+    let (Some(at), Some(found)) = (answer::listened(what), answer::listeners_of(what)) else {
+        return answer::host(what);
+    };
+    match found {
+        Ok(all) if !all.is_empty() && all.iter().all(|one| state.own_sockets.contains_key(one)) => {
+            Got::Found(answer::NOBODY.to_owned())
+        }
+        found => answer::who_listens(at, found),
     }
 }
 
