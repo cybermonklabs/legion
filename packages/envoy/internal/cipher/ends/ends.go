@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 const (
@@ -180,6 +181,52 @@ func (s Store) end(ctx context.Context, kind, record, reason, by, cause string) 
 		return Ended{}, err
 	}
 	return ended, nil
+}
+
+// Ends answers each pod and each account that has ended.
+func (s Store) Ends(ctx context.Context) ([]serviceends.End, error) {
+	rows, err := s.Pool.Query(ctx, `select kind, record, reason, ended_by, ended_at from `+s.table("nats_ended")+` order by kind, record`)
+	if err != nil {
+		return nil, fmt.Errorf("ends: read the ended pods and accounts: %w", err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[serviceends.End])
+	if err != nil {
+		return nil, fmt.Errorf("ends: read the ended pods and accounts: %w", err)
+	}
+	return stored, nil
+}
+
+// Take stores an end that the broker's own database has, with the time that it counts from there, and answers
+// whether this database had none or another one. A pod keeps its earliest end and an account its latest. The
+// row that has the connections cut is written only where a connection can be left: for a pod that had not ended
+// here, and for an account whose tokens end later than before.
+func (s Store) Take(ctx context.Context, end serviceends.End) (changed bool, err error) {
+	cause := causePod
+	if end.Kind == kindAccount {
+		cause = causeAccount
+	}
+	err = logindb.InTx(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+		stored, err := tx.Exec(ctx, `insert into `+s.table("nats_ended")+` (kind, record, ended_at, reason, ended_by)
+			values ($1, $2, $3, $4, $5) on conflict (kind, record) do nothing`, end.Kind, end.Record, end.At, end.Reason, end.By)
+		if err != nil {
+			return false, fmt.Errorf("ends: take the end of a %s: %w", end.Kind, err)
+		}
+		first := stored.RowsAffected() == 1
+		if !first {
+			stored, err = tx.Exec(ctx, `update `+s.table("nats_ended")+` set ended_at = $3, reason = $4, ended_by = $5
+				where kind = $1 and record = $2 and case kind when 'pod' then ended_at > $3 else ended_at < $3 end`,
+				end.Kind, end.Record, end.At, end.Reason, end.By)
+			if err != nil {
+				return false, fmt.Errorf("ends: take the end of a %s: %w", end.Kind, err)
+			}
+		}
+		changed = stored.RowsAffected() == 1
+		if first || changed && end.Kind == kindAccount {
+			_, err = s.Write(ctx, tx, end.Kind, end.Record, cause)
+		}
+		return err == nil, err
+	})
+	return changed && err == nil, err
 }
 
 func (s Store) selectIsEnded() string {
