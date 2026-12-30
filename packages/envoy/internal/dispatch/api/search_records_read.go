@@ -455,12 +455,12 @@ func searchHitTarget(kind, id string) refs.Target {
 
 func (reading searchRecordReading) readable(item searchRecordShown) (refs.TargetNode, bool) {
 	node, found := reading.nodes[searchHitTarget(item.Kind, item.ID)]
-	return node, found && node.DeletedAt == nil && (node.Project == "" || reading.viewer.Reads(node.Project))
+	return node, found && node.DeletedAt == nil
 }
 
 func (reading searchRecordReading) shown(item searchRecordShown) searchRecordShown {
 	node, readable := reading.readable(item)
-	if !readable || node.Project == "" {
+	if !readable || !reading.viewer.Reads(node.Project) {
 		return searchRecordShown{}
 	}
 	return searchRecordShown{
