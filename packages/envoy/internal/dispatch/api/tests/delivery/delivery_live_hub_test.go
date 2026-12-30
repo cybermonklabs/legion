@@ -1792,7 +1792,7 @@ func TestALoginThatListensHearsNoReconcileErrorAndThePageShowsItWhole(t *testing
 		if said, named := heard["last_error"]; !named || (said != nil) != write.error {
 			t.Errorf("the notification of %s names last_error %v, so a server that takes the error from it shows the wrong thing: want one: %t", write.name, said, write.error)
 		}
-		for _, word := range []string{"GitHub", "502", "acme", "quillfeather", "marmalade"} {
+		for _, word := range []string{"GitHub", "answered", "acme", "quillfeather", "marmalade"} {
 			if strings.Contains(notification.Payload, word) {
 				t.Errorf("a login with no right in the database hears %q in the notification of %s: %.200s", word, write.name, notification.Payload)
 			}
