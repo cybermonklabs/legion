@@ -510,7 +510,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if !current || identity != client.Identity() {
 		t.Fatalf("the message's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
 	}
-	report := searchCoverageResponse(t, handler)
+	report := apitest.SearchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, report, client.Identity(), "azure", "embed-v-4-0")
 	if report.Kinds.MessageBlock.Current != 1 || report.Kinds.MessageBlock.Lacking != 0 {
 		t.Errorf("message_block coverage = %+v, want the message's one window current", report.Kinds.MessageBlock)
