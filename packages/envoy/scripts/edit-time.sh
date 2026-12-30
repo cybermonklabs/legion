@@ -22,8 +22,9 @@ usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
               (these by default), fresh
   profile     also writes a CPU profile of each run to $out
 
-It fails when a median is over its limit. The limits are those of the processor 8481C,
-so on another one a pass or a failure says nothing about them.
+It fails when a median is over its limit, and exits with 3 when none is and a row is NOT-JUDGED.
+The limits are those of the processor 8481C, so on another one a pass or a failure says nothing
+about them.
 USAGE
 }
 
@@ -100,7 +101,7 @@ for archive in "${archives[@]}"; do
   tar -xf "$RT_INPUTS/$archive" -C "$directory" --transform='s#^.*/##' --wildcards '*.bin'
 done
 
-log=/dev/null
+log="$states/edit-time.log"
 [[ ! -d $out ]] || log="$out/edit-time.log"
 pattern=$(IFS='|'; echo "${tests[*]}")
 set +e
@@ -109,4 +110,9 @@ EDIT_TIME_SHAPES=$(IFS=,; echo "${timed[*]}") EDIT_TIME_OPERATIONS=$operations E
   go test -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" "./$edit_tests/" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
+unjudged=$(sed -n 's/^ROWS-NOT-JUDGED //p' "$log")
+if ((status == 0 && ${unjudged:-0} > 0)); then
+  echo "edit-time.sh: no median is over its limit, and $unjudged rows are not judged" >&2
+  exit 3
+fi
 exit "$status"

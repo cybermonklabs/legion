@@ -178,6 +178,32 @@ func allOf(texts []string, holds func(text string) bool) bool {
 	return !slices.ContainsFunc(texts, func(text string) bool { return !holds(text) })
 }
 
+type editAnswer struct {
+	edit timedEdit
+	err  error
+}
+
+func (r *editRig) sends(t *testing.T, document editedDocument, edit editRequest) <-chan editAnswer {
+	t.Helper()
+	answered := make(chan editAnswer, 1)
+	go func() {
+		timed, err := r.try(t, document, edit)
+		answered <- editAnswer{edit: timed, err: err}
+	}()
+	return answered
+}
+
+func replaces(find, with string) []model.EditOp {
+	return []model.EditOp{{Op: "replace", Find: find, With: with}}
+}
+
+func requireEditRefused(t *testing.T, what string, err error, code apicode.Code) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), code.V1Name()) {
+		t.Fatalf("%s: %v, want the refusal %s", what, err, code.V1Name())
+	}
+}
+
 func newRebuildingEditRig(t *testing.T) (rig *editRig, rebuilds func(t *testing.T, document editedDocument, markdown string)) {
 	t.Helper()
 	database, tracer := storetest.Open(t), &editTracer{}
@@ -474,4 +500,21 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			rig.requireTexts(t, document, texts, []string{"The first place."})
 		})
 	}
+}
+
+func TestAnEditAsksASilentOwnerOnce(t *testing.T) {
+	t.Parallel()
+	owner := newSilentOwner()
+	rig := newServerEditRig(t, storetest.Open(t), owner.joins)
+	document := rig.upload(t, "owned.md", "# Owned\n\nThe first place.\n\nThe second place.\n")
+	owner.owns(t, rig.database, document)
+	asked := owner.asked.Load()
+
+	if _, err := rig.try(t, document, editRequest{ops: replaces("The first place.", "The changed place.")}); err != nil {
+		t.Fatalf("the edit of a document whose owner answers nothing: %v", err)
+	}
+	if times := owner.asked.Load() - asked; times != 1 {
+		t.Errorf("the edit asked the silent owner %d times, want once", times)
+	}
+	rig.requireTexts(t, document, []string{"The changed place."}, []string{"The first place."})
 }

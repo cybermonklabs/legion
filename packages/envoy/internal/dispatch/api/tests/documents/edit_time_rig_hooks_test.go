@@ -25,13 +25,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -238,16 +241,20 @@ type editServer struct {
 
 const editProject = "EDIT"
 
-func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *editServer {
+func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer, customize ...func(*testserver.TestServerOptions)) *editServer {
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
-	handler, deps, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
+	options := testserver.TestServerOptions{
 		Store: database, Tracer: tracer, Settle: time.Hour, Logger: quiet,
 		DocsTestOptions: apitest.DocsTestOptions{
 			DocumentSocket: true, LeavesOwedSettlements: true, DocumentLogger: quiet,
 		},
 		GraphTestOptions: testserver.GraphTestOptions{GraphExcerptLogs: quiet},
-	})
+	}
+	for _, change := range customize {
+		change(&options)
+	}
+	handler, deps, _, stop := testserver.NewStoppableTestServer(t, options)
 	testcleanup.Add(t, stop)
 	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
 }
@@ -403,18 +410,53 @@ type editRig struct {
 	tracer *editTracer
 }
 
-func newEditRig(t *testing.T, database *store.Store) *editRig {
+func newServerEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
 	t.Helper()
 	tracer := &editTracer{}
+	return &editRig{
+		editServer: newEditServer(t, database, tracer, customize...),
+		second:     newEditServer(t, database, nil, customize...),
+		tracer:     tracer,
+	}
+}
+
+func newEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
+	t.Helper()
+	rig := newServerEditRig(t, database, customize...)
 	counts := func(kind string, bytes int) {
-		if trace := tracer.current.Load(); trace != nil {
+		if trace := rig.tracer.current.Load(); trace != nil {
 			trace.counts(kind, bytes)
 		}
 	}
 	testcleanup.Add(t, docs.CountStoredWorkForTest(func(work docs.StoredWork) { counts(string(work.Kind), work.Bytes) }))
 	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { counts(workBlock, bytes) }))
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { counts(workReadBack, bytes) }))
-	return &editRig{editServer: newEditServer(t, database, tracer), second: newEditServer(t, database, nil), tracer: tracer}
+	return rig
+}
+
+type silentOwner struct {
+	roombus.Transport
+	asked atomic.Int64
+}
+
+func newSilentOwner() *silentOwner { return &silentOwner{Transport: roombus.Unreachable()} }
+
+func (o *silentOwner) joins(options *testserver.TestServerOptions) { options.Rooms = o }
+
+func (o *silentOwner) owns(t *testing.T, database *store.Store, document editedDocument) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the server that owns the document and answers nothing", `
+		insert into doc_room_state (artifact_id, owner, owner_fence) values ($1, $2, 1)
+		on conflict (artifact_id) do update set owner = excluded.owner, owner_fence = doc_room_state.owner_fence + 1
+	`, document.id, uuid.NewString())
+}
+
+func (o *silentOwner) Request(ctx context.Context, subject string, _ []byte, _ envoybus.QueueBound, _ func(envoybus.RoomMessage) bool) (envoybus.Replies, error) {
+	if strings.HasSuffix(subject, "."+string(roombus.KindOwner)) {
+		o.asked.Add(1)
+	}
+	<-ctx.Done()
+	return envoybus.Replies{}, ctx.Err()
 }
 
 var errEditLoadedNothingBefore = errors.New("the edit had loaded nothing before the lock, so nothing can act between the load and the lock")
@@ -608,24 +650,28 @@ func (r *editRig) openPage(t *testing.T, document editedDocument) (closePage fun
 	}
 }
 
-func TestARowIsOverItsLimitByItsMedian(t *testing.T) {
+func TestARowIsJudgedByItsMedianAndItsLimits(t *testing.T) {
 	t.Parallel()
 	const within, overHold, overRequest = 500 * time.Millisecond, 1100 * time.Millisecond, 1900 * time.Millisecond
 	for name, test := range map[string]struct {
-		hold, request []time.Duration
-		missed        int
+		situation        string
+		hold, request    []time.Duration
+		missed, unjudged int
 	}{
-		"within both limits":            {[]time.Duration{within, within, within}, []time.Duration{within, within, within}, 0},
-		"one slow run of three":         {[]time.Duration{within, overHold, within}, []time.Duration{within, overRequest, within}, 0},
-		"a median hold that is over":    {[]time.Duration{overHold, within, overHold}, []time.Duration{overHold, within, overHold}, 1},
-		"a median request that is over": {[]time.Duration{within, within, within}, []time.Duration{overRequest, within, overRequest}, 1},
+		"within both limits":            {situationNone, []time.Duration{within, within, within}, []time.Duration{within, within, within}, 0, 0},
+		"one slow run of three":         {situationNone, []time.Duration{within, overHold, within}, []time.Duration{within, overRequest, within}, 0, 0},
+		"a median hold that is over":    {situationNone, []time.Duration{overHold, within, overHold}, []time.Duration{overHold, within, overHold}, 1, 0},
+		"a median request that is over": {situationNone, []time.Duration{within, within, within}, []time.Duration{overRequest, within, overRequest}, 1, 0},
+		"a silent owner's limits":       {situationSilent, []time.Duration{overHold, overHold, overHold}, []time.Duration{overRequest, overRequest, overRequest}, 0, 0},
+		"over a silent owner's limits":  {situationSilent, []time.Duration{2 * overHold, 2 * overHold, 2 * overHold}, []time.Duration{overRequest, overRequest, overRequest}, 1, 0},
+		"a run too few":                 {situationNone, []time.Duration{overHold, overHold}, []time.Duration{overRequest, overRequest}, 0, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			cell := editCell{"prose", editChange, situationNone}
-			measure := &editTimeMeasure{cells: []editCell{cell}, times: map[editCell][]editTimes{cell: {{hold: test.hold, request: test.request}}}}
-			if missed := measure.printMedians(); missed != test.missed {
-				t.Fatalf("%d rows are over a limit, want %d", missed, test.missed)
+			cell := editCell{"prose", editChange, test.situation}
+			measure := &editTimeMeasure{runs: 3, cells: []editCell{cell}, times: map[editCell][]editTimes{cell: {{hold: test.hold, request: test.request}}}}
+			if missed, unjudged := measure.printMedians(); missed != test.missed || unjudged != test.unjudged {
+				t.Fatalf("%d rows are over a limit and %d are not judged, want %d and %d", missed, unjudged, test.missed, test.unjudged)
 			}
 		})
 	}

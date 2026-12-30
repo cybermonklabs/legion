@@ -22,7 +22,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -625,7 +625,7 @@ func medianSeconds(times []time.Duration) float64 {
 	return sorted[middle].Seconds()
 }
 
-func (m *editTimeMeasure) printMedians() (missed int) {
+func (m *editTimeMeasure) printMedians() (missed, unjudged int) {
 	over := func(seconds, goal float64) string {
 		if seconds > goal {
 			return "over"
@@ -636,18 +636,19 @@ func (m *editTimeMeasure) printMedians() (missed int) {
 		holds, requests := cell.goals()
 		for index, times := range m.times[cell] {
 			if len(times.hold) < m.runs {
+				unjudged++
 				fmt.Printf("NOT-JUDGED %s edit=%d runs=%d of %d: the control write was slow in the others\n", cell, index+1, len(times.hold), m.runs)
 				continue
 			}
 			hold, request := medianSeconds(times.hold), medianSeconds(times.request)
-			if hold > holdGoal || request > requestGoal {
+			if hold > holds || request > requests {
 				missed++
 			}
 			fmt.Printf("MEDIAN %s edit=%d runs=%d hold=%.3f (%s %.1f) request=%.3f (%s %.1f)\n", cell, index+1, len(times.hold),
 				hold, over(hold, holds), holds, request, over(request, requests), requests)
 		}
 	}
-	return missed
+	return missed, unjudged
 }
 
 func (m *editTimeMeasure) profiled(t *testing.T, cell editCell, run int, edits func()) {
@@ -679,7 +680,13 @@ func warmUp(t *testing.T, rig *editRig, document editedDocument) timedEdit {
 
 func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, run int) {
 	t.Helper()
-	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)))
+	var customize []func(*testserver.TestServerOptions)
+	var owner *silentOwner
+	if cell.situation == situationSilent {
+		owner = newSilentOwner()
+		customize = append(customize, owner.joins)
+	}
+	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)), customize...)
 	loadsFirst := warmUp(t, rig, rig.named(t, warmUpDocument)).loadedBeforeTheLock()
 	document := rig.named(t, measuredDocument)
 	places := placesOf(t, rig.stored(t, document))
@@ -689,14 +696,8 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	if cell.situation == situationPage {
 		defer rig.openPage(t, document)()
 	}
-	if cell.situation == situationSilent {
-		apitest.RunDocumentRoomSync(t, rig.database, rig.documents)
-		questions := listenInSilence(t, rig.database)
-		defer func() {
-			if len(questions) == 0 {
-				t.Errorf("no edit asked the silent server, so none waited for its answer")
-			}
-		}()
+	if owner != nil {
+		owner.owns(t, rig.database, document)
 	}
 	last := editsInACell
 	if cell.operation == editOften {
@@ -725,8 +726,17 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 					edit.before, more = write, " write=before-the-first-begin"
 				}
 			}
-			stored := rig.storedBytes(t, document)
+			stored, asked := rig.storedBytes(t, document), int64(0)
+			if owner != nil {
+				asked = owner.asked.Load()
+			}
 			m.note(cell, run, number, stored, control.edit(t, rig, document, edit), more)
+			if owner == nil {
+				continue
+			}
+			if times := owner.asked.Load() - asked; times != 1 {
+				t.Errorf("edit %d asked the silent owner %d times, want once", number, times)
+			}
 		}
 	})
 }
@@ -864,7 +874,11 @@ func TestEditTimeHold(t *testing.T) {
 	if len(measure.cells) == 0 {
 		t.Fatalf("no edit was timed: none of the operations %s is one of the shapes %s", os.Getenv(editTimeOperationsEnv), os.Getenv(editTimeShapesEnv))
 	}
-	if missed := measure.printMedians(); missed > 0 {
-		t.Errorf("%d rows are over a limit: the median hold of an edit is at most %.1f s and its median request at most %.1f s", missed, holdGoal, requestGoal)
+	missed, unjudged := measure.printMedians()
+	if missed > 0 {
+		t.Errorf("%d rows are over a limit; their MEDIAN lines say which one", missed)
+	}
+	if unjudged > 0 {
+		fmt.Printf("ROWS-NOT-JUDGED %d\n", unjudged)
 	}
 }
