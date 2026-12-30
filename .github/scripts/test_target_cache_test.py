@@ -421,6 +421,17 @@ esac
             '<testcase name="TestNeedsFixture"><skipped><testsuite><testcase name="TestGhost"/></testsuite>'
             '</skipped></testcase></testsuite>'
         )
+        beside_a_suite = (
+            '<testsuites><testsuite tests="1" skipped="1">'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+            '<testcase name="TestGhost"/></testsuites>'
+        )
+        wrapper_beside_a_skip = (
+            '<testsuites><testsuite name="wrapper"><testcase name="wrapper"/>'
+            '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):'
+            '</system-out></testsuite><testsuite tests="1" skipped="1">'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite></testsuites>'
+        )
         declared_error = (
             '<testsuite tests="2" skipped="1" errors="1"><testcase name="TestRan"/>'
             '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
@@ -443,6 +454,9 @@ esac
             ("a skip outside a case", outside_a_case, None, "declares a skip outside a test case"),
             ("a case inside a skip", inside_a_skip, None, "test.xml has a test case outside a suite"),
             ("a suite inside a skip", suite_inside_a_skip, None, "test.xml has a test case outside a suite"),
+            ("a case beside a suite", beside_a_suite, None, "test.xml has a test case outside a suite"),
+            ("a generated wrapper beside a skip", wrapper_beside_a_skip, None,
+             "mixes a Bazel-generated wrapper with other suites"),
             ("a declared error beside a skip", declared_error, None, "test.xml reports errors cases"),
             ("a reported error beside a skip", reported_error, None, "test.xml contains a error case"),
             ("a disabled count beside a skip", declared_disabled, None, "test.xml reports disabled cases"),

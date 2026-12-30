@@ -291,18 +291,19 @@ def launch_bazel_test(args, command):
     return status
 
 
-def generated_wrapper(root):
-    suites = list(root)
-    if root.tag != "testsuites" or len(suites) != 1 or suites[0].tag != "testsuite":
-        return False
-    suite = suites[0]
+def wrapper_suite(suite):
     cases = [child for child in suite if child.tag == "testcase"]
     outputs = [child for child in suite if child.tag == "system-out"]
     return (
-        len(list(suite)) == 2 and len(cases) == 1 and len(outputs) == 1
+        suite.tag == "testsuite" and len(list(suite)) == 2 and len(cases) == 1 and len(outputs) == 1
         and cases[0].get("name") == suite.get("name")
         and (outputs[0].text or "").lstrip().startswith(GENERATED_LOG_MARKER)
     )
+
+
+def generated_wrapper(root):
+    suites = list(root)
+    return root.tag == "testsuites" and len(suites) == 1 and wrapper_suite(suites[0])
 
 
 def report_root(path):
@@ -327,10 +328,13 @@ def suite_cases(root):
         for child in suite:
             if child.tag in {"testsuite", "testsuites"}:
                 suites.append(child)
-            elif child.tag == "testcase":
+            elif child.tag == "testcase" and suite.tag == "testsuite":
                 cases.append(child)
     if len(cases) != len(list(root.iter("testcase"))):
         raise ValueError("test.xml has a test case outside a suite")
+    wrapped = [case for suite in root.iter("testsuite") if wrapper_suite(suite) for case in suite if case.tag == "testcase"]
+    if wrapped and len(wrapped) != len(cases):
+        raise ValueError("test.xml mixes a Bazel-generated wrapper with other suites")
     return cases
 
 
