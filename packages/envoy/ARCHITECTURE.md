@@ -219,7 +219,7 @@ The three share one module, which pins their dependency versions, and one image;
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
   Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle.
 
-- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `cmd/dispatch/doc.go` leaves out.
+- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/core/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `cmd/dispatch/doc.go` leaves out.
   No other work runs on it.
   Dispatch's limit on that time is judged from the series the timer feeds, `envoy_dispatch_auth_duration_seconds`, so a gate that is not timed, a wait that is, or a request nothing observes makes the judgement false.
   A timer stops before an answer is written, since the answer can wait for the client, and each request is observed once, under the credential the server acted on.
@@ -230,7 +230,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`), but for a command bar change that its person approved, which carries no credential and whose transaction checks that person's grant.
   A body asks at the bytes that come a second or more after its last question, and a socket's checks run each second beside its frames.
   An event stream sends its header before the first read that a frame comes from, and after that asks, writes and flushes each frame with nothing between, since the credential can end during any wait (`sendFrame`; a draft's stream reads and asks before each of its frames).
-  A new event stream, and a route outside the table that reads a body, has to ask for itself (`callerStillResolves`, `routes/rum.go`).
+  A new event stream, and a route outside the table that reads a body, has to ask for itself (`CallerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
