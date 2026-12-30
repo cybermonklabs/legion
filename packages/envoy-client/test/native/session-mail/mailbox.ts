@@ -10,6 +10,10 @@ import { maySee } from "./copies";
 import type { Ledger } from "./ledger";
 
 const bytes = new TextEncoder();
+const YOUNG_MS = 3_000;
+
+/** @internal How long a page asks its reader to wait, but for a copy so young that fan-out's row can be behind it. */
+export const PAGE_WAIT_MS = 5_000;
 
 /** @internal Bodies already represent stored envelopes; topic fan-out and envelope sanitizing are outside the read-service model. */
 export interface StoredMessage {
@@ -72,7 +76,12 @@ export class Mailbox {
       }
       through = { seq: entry.seq, log_id: entry.log_id, log_seq: entry.log_seq };
     }
-    if (!more && reach !== undefined && reach > through.seq) retry ??= 1_000;
+    if (!more && reach !== undefined && reach > through.seq) {
+      const missing = entries.find(({ seq }) => seq > through.seq);
+      const storedAt = missing?.type === "gap" ? missing.first_at : missing?.storedAt;
+      const isYoung = storedAt !== undefined && this.ledger.clock.now() - storedAt < YOUNG_MS;
+      retry ??= isYoung ? 1_000 : PAGE_WAIT_MS;
+    }
     return {
       mailbox_id: state.mailboxes.id,
       log_id: state.log.id,

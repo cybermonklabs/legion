@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { B, bench, C, lost, openLost, SESSION, START } from "../../test/native/session-mail/bench";
+import {
+  B,
+  bench,
+  C,
+  lost,
+  noList,
+  openLost,
+  SESSION,
+  START,
+} from "../../test/native/session-mail/bench";
 
 test("a lost equal base brings its current recorded gap in changed", async () => {
   const { service, program } = bench();
@@ -30,7 +39,7 @@ test("the list that ends whole_wanted reports what could be missed since its fir
   const older = service.moment();
   const lost = (await program.stored({ start: false, base: first, add: [B] })).list;
   service.restore({ log: older.log, records: older.records });
-  expect(await program.list({ base: lost })).toMatchObject({ status: "no_list" });
+  expect(await program.list({ base: lost })).toEqual(noList(1));
   const before = service.gaps(SESSION)[0];
   await program.receipt({ gaps: service.gaps(SESSION) });
   service.growLog(lost.list_seq);
@@ -66,7 +75,7 @@ test("a full record exposes its gaps while the next identity cannot be recorded"
       copies: [],
       given_again: [],
       more: false,
-      retry_after_ms: 1_000,
+      retry_after_ms: 5_000,
     })
   );
   await program.receipt({ gaps: full });
@@ -155,12 +164,12 @@ test("a base above the first number of a renewed list is lost in both stores, th
   const { log, records } = service.moment();
   const { list: base } = await program.stored({ start: false, base: first, add: [B] });
   service.restore({ log, records });
-  expect(await program.list({ start: false, base })).toEqual({ status: "no_list" });
+  expect(await program.list({ start: false, base })).toEqual(noList(1));
   service.growLog(5n);
   await pass(60_000);
   expect(await program.known()).toMatchObject({ list_seq: first.list_seq });
   expect(service.moment().log.last).toBeGreaterThan(5n);
   const later = { ...first, list_seq: 4n, write: "f".repeat(32) };
-  expect(await program.list({ start: false, base: later })).toEqual({ status: "no_list" });
+  expect(await program.list({ start: false, base: later })).toEqual(noList(1));
   expect(service.moment().records.sessions.get(SESSION)?.whole_wanted).toMatchObject({ above: 4n });
 });

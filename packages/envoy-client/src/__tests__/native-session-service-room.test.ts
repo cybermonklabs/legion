@@ -4,7 +4,9 @@ import {
   B,
   bench,
   HOUR,
+  noList,
   openLost,
+  Program,
   SESSION,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
@@ -41,7 +43,7 @@ describe("a record that holds 32 gaps", () => {
         gaps: full,
         copies: [],
         through: new Map(),
-        retry_after_ms: 1_000,
+        retry_after_ms: 5_000,
       })
     );
     expect(service.gaps(SESSION)).toEqual(full);
@@ -184,7 +186,20 @@ test("a first list whose gap cannot be noted leaves no record of the session", a
   expect(service.moment()).toEqual(before);
 });
 
-test("a start leaves its presence once it is answered, and a change that the short log refuses renews nothing", async () => {
+test("a start that stores no list leaves no presence, and needs none that can be written", async () => {
+  const { service, clock, program } = bench();
+  service.settings.canWritePresence = false;
+  expect(await program.list()).toEqual(noList(null));
+  expect(await program.list({ whole: true, add: [A] })).toEqual(TRY_AGAIN);
+  expect([service.presences(SESSION), service.gaps(SESSION)]).toEqual([{}, []]);
+  service.settings.canWritePresence = true;
+  const { list } = await program.stored({ whole: true, add: [A] });
+  const other = new Program(service, clock, "program-2");
+  expect(await other.list()).toEqual(expect.objectContaining({ status: "changed", list }));
+  expect(Object.keys(service.presences(SESSION))).toEqual(["program-1"]);
+});
+
+test("a start leaves its presence once its list is stored, and a change that the short log refuses renews nothing", async () => {
   const { service, program, clock, pass } = bench();
   const base = await program.signIn();
   expect(service.presences(SESSION)).toMatchObject({ "program-1": { at: clock.now() } });

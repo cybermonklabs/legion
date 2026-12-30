@@ -1,7 +1,11 @@
 import type { SessionListBase } from "@legion/contracts/envoy-native";
 import type { Loss } from "./gaps";
-import { RETAIN_MS, unknownLoss } from "./recovery-view";
+import { endedThrough } from "./log";
+import { unknownLoss } from "./recovery-view";
 import type { ServiceState, StoredList } from "./types";
+
+/** @internal How long the log has to say that nothing stands at the number of a `base` before its list counts as lost. */
+const EMPTY_MS = 600_000;
 
 export interface ListBase {
   /** @internal The `base` as a number of the present log, or null where it counts for none. */
@@ -10,6 +14,8 @@ export interface ListBase {
   readonly named?: bigint;
   readonly lost?: Loss;
   readonly unavailable: boolean;
+  /** @internal What the log said of the number, where it was asked and gave an answer. */
+  readonly look?: { readonly at: string; readonly isEmpty: boolean };
   readonly tooHigh: boolean;
 }
 
@@ -47,17 +53,21 @@ export function listBase(
     lost: isPrevious && counts === null ? { since: recovery.at } : unknownLoss(now),
   };
   if (settings.unreadableLog?.includes(base.list_seq)) return { ...known, unavailable: true };
-  let first = 1n;
-  for (const writing of log.writes) if (now - writing.at >= RETAIN_MS) first = writing.through + 1n;
-  if (base.list_seq < first) return isInForce ? lost : known;
+  if (base.list_seq <= endedThrough(log, now)) return isInForce ? lost : known;
+  const at = `${log.id}/${base.list_seq}`;
+  const look = { at, isEmpty: settings.holesInLog?.includes(base.list_seq) === true };
+  if (look.isEmpty)
+    return now - (state.emptyLooks.get(at) ?? now) < EMPTY_MS
+      ? { ...known, unavailable: true, look }
+      : { ...lost, look };
   const retained = log.entries.find(
     (entry) =>
       (entry.kind === "list" ? entry.entry.log_seq : entry.message.log_seq) === base.list_seq
   );
   if (retained?.kind === "list" && retained.session === session) {
-    if (retained.entry.list.came_by !== state.cameBy.get(session)) return none;
+    if (retained.entry.list.came_by !== state.cameBy.get(session)) return { ...none, look };
     if (retained.entry.list.write === base.write)
-      return { ...none, base: { ...base, log_id: log.id }, ...(isHigher ? named : {}) };
+      return { ...none, look, base: { ...base, log_id: log.id }, ...(isHigher ? named : {}) };
   }
-  return lost;
+  return { ...lost, look };
 }

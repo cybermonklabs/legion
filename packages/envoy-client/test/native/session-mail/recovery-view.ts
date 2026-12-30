@@ -100,6 +100,16 @@ function cut(record: SessionRecord, state: ServiceState, entries: readonly Entry
   record.told = record.told.filter((seq) => seq <= through);
 }
 
+/** @internal The newest entry below `seq` that stands and that a later standing one names. The last entry before a loss proves
+ * nothing by itself: it can stand beside the chain, and only the lost one could have told. */
+function newestNamed(entries: readonly Entry[], seq: bigint, now: number): Entry | undefined {
+  const standing = entries.filter((entry) => !gone(entry, now));
+  const named = new Set(
+    standing.map((entry) => (entry.type === "copy" ? entry.copy.before : entry.before))
+  );
+  return standing.filter((entry) => entry.seq < seq && named.has(entry.seq)).at(-1);
+}
+
 function entriesLost(
   entries: readonly Entry[],
   untold: readonly Entry[],
@@ -119,11 +129,11 @@ function entriesLost(
   const first = copies[0];
   const last = copies.at(-1);
   if (first === undefined || last === undefined) return gaps;
-  const before = entries[entries.indexOf(first) - 1];
-  const isKnown =
-    before !== undefined && !gone(before, now) && !copies.some((entry) => expired(entry, now));
+  const before = copies.some((entry) => expired(entry, now))
+    ? undefined
+    : newestNamed(entries, first.seq, now);
   const since = before?.type === "gap" ? before.first_at : before?.storedAt;
-  const loss = isKnown && since !== undefined ? { since } : unknownLoss(now);
+  const loss = since === undefined ? unknownLoss(now) : { since };
   return [...gaps, { ...loss, last_lost: last.seq }];
 }
 

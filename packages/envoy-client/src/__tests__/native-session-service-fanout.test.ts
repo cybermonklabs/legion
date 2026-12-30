@@ -6,6 +6,7 @@ import {
   C,
   HOUR,
   lost,
+  noList,
   openLost,
   Program,
   SESSION,
@@ -71,7 +72,7 @@ test("a list that was written again is still the one that was first written", as
   const { last } = service.moment().log;
   expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: true });
   expect(service.moment().log.last).toBe(last);
-  expect(await program.list({ base: second })).toEqual({ status: "no_list" });
+  expect(await program.list({ base: second })).toEqual(noList(1));
   expect(await program.stored({ start: false, base: first, add: [C] })).toMatchObject({
     list: { topics: [A, C] },
   });
@@ -86,7 +87,7 @@ test("a message at a number that fan-out has read already is not copied", async 
 test("a whole list in the first minute takes the place of the older one, which is not written again", async () => {
   const { service, program, pass, second } = await lostSecond();
   service.growLog(2n);
-  expect(await program.list({ base: second })).toEqual({ status: "no_list" });
+  expect(await program.list({ base: second })).toEqual(noList(1));
   await program.stored({ whole: true, base: second, add: [A, B] });
   await pass(120_000);
   expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true });
@@ -122,19 +123,20 @@ test("in a log of a new identity fan-out goes on with the messages that it had n
   expect(copies.map(({ log_seq }) => log_seq)).toEqual([2n, 3n, 4n]);
 });
 
-test("a list under a new identity of the log proves no loss of the one that fan-out read before", async () => {
-  const { service, program, store } = bench();
-  const { log, records } = service.moment();
-  const base = await program.signIn();
-  service.restore({ log, records }, { log: "log-2", records: "records-2" });
-  await program.known();
-  await program.receipt({ gaps: service.gaps(SESSION) });
-  await program.stored({ whole: true, base, add: [A] });
-  const told = service.gaps(SESSION);
-  store(1);
-  expect((await program.page()).copies).toHaveLength(1);
-  expect(service.gaps(SESSION)).toEqual(told);
-});
+for (const records_id of ["records-1", "records-2"])
+  test(`a list under a new identity of the log proves no loss of the one that fan-out read before, with ${records_id}`, async () => {
+    const { service, program, store } = bench();
+    const { log, records } = service.moment();
+    const base = await program.signIn();
+    service.restore({ log, records }, { log: "log-2", records: records_id });
+    await program.known();
+    await program.receipt({ gaps: service.gaps(SESSION) });
+    await program.stored({ whole: true, base, add: [A] });
+    const told = service.gaps(SESSION);
+    store(1);
+    expect((await program.page()).copies).toHaveLength(1);
+    expect(service.gaps(SESSION)).toEqual(told);
+  });
 
 test("in a log of a new identity that ends below fan-out's place each new message has its copy", async () => {
   const { service, program, store } = bench();
@@ -202,7 +204,7 @@ test("a lost list that only a base names is waited for a minute too, then the ol
   service.restore({ log, records });
   service.holdFanout(false);
   expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: true, gaps: false });
-  expect(await program.list({ base })).toEqual({ status: "no_list" });
+  expect(await program.list({ base })).toEqual(noList(1));
   service.growLog(2n);
   await pass(59_999);
   expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: true });
@@ -229,14 +231,14 @@ test("a base above the name of a renewed list is a loss of its own, also at the 
   const { list: second } = await program.stored({ start: false, base: first, add: [B] });
   const { list: third } = await program.stored({ start: false, base: second, add: [C] });
   service.restore({ log, records });
-  expect(await program.list({ base: second })).toEqual({ status: "no_list" });
+  expect(await program.list({ base: second })).toEqual(noList(1));
   service.growLog(2n);
   await pass(60_000);
   expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: true });
   expect(service.moment().log.last).toBe(3n);
   await program.receipt({ gaps: service.gaps(SESSION) });
   const other = new Program(service, clock, "program-2");
-  expect(await other.list({ base: third })).toEqual({ status: "no_list" });
+  expect(await other.list({ base: third })).toEqual(noList(1));
   expect(service.gaps(SESSION)).toEqual([openLost(60_000)]);
 });
 

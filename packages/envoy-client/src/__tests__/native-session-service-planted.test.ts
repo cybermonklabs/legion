@@ -64,7 +64,8 @@ const FAULTS: PlantedFault[] = [
         const { fanout, log } = this.ledger.state;
         const [row, newest] = [fanout.rows.get(session), log.lists.get(session)];
         if (row === undefined || newest === undefined) return copy.call(this, session, mail);
-        fanout.rows.set(session, { ...newest, since: 0, isGapDue: row.isGapDue });
+        const { isGapDue, takenUnder } = row;
+        fanout.rows.set(session, { ...newest, since: 0, isGapDue, takenUnder });
         const entry = copy.call(this, session, mail);
         fanout.rows.set(session, row);
         return entry;
