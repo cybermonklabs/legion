@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -22,7 +23,7 @@ const bootRepairRetryMaxMultiplier = 64
 const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
-	api.Deps
+	core.Deps
 	people               *peoplestore.PgPeopleStore
 	canRevoke            bool
 	issueLeases          duty.Leases

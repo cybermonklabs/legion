@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 )
@@ -15,15 +16,15 @@ import (
 func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query treeQuery) {
 	answer, err := issuePlanPage(r, source, key, query)
 	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
-		refusal := errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
-		refusal.RetryAfter = blockIndexOwedRetryAfter
+		refusal := core.Errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
+		refusal.RetryAfter = core.BlockIndexOwedRetryAfter
 		err = refusal
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query treeQuery) (displaymodel.IssueTreeRead, error) {
@@ -40,7 +41,7 @@ func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, q
 	start := 0
 	if c := query.cursor; c != nil {
 		if c.Issue != key || c.Branch != "" || c.Snapshot != snapshot || c.Offset <= 0 || c.Offset >= len(plan.Nodes) {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "the Plan cursor no longer matches this view: read its first page again")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the Plan cursor no longer matches this view: read its first page again")
 		}
 		start = c.Offset
 	}
@@ -78,7 +79,7 @@ func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, q
 	next := start + len(answer.Nodes)
 	if next < len(plan.Nodes) {
 		if next == start {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
 		}
 		remaining := len(plan.Nodes) - next
 		answer.Remaining = &remaining

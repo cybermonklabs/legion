@@ -1,0 +1,64 @@
+//go:build testhooks
+
+package core
+
+import (
+	"context"
+
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+)
+
+// What the tests of going alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AgentListenerClaimOneForTest = (*AgentListener).claimOne
+
+type AgentResponseForTest = AgentResponse
+
+var CheckGoingArgumentsForTest = CheckGoingArguments
+
+type DeciderFieldsForTest struct {
+	Model   agentloop.Model
+	Timeout time.Duration
+}
+
+func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
+
+type GoingAnswerItemsFieldsForTest struct {
+	Ctx    context.Context
+	Q      Queryer
+	Reader any
+	Sees   []byte
+}
+
+var GoingBarCallerForTest = GoingBarCaller
+
+const GoingCallTimeForTest = GoingCallTime
+
+type GoingDocumentBaseForTest = goingDocumentBase
+
+type GoingGrantEndedForTest = GoingGrantEnded
+
+const GoingGrantSessionEndedForTest = goingGrantSessionEnded
+
+const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
+
+var GoingKeepLinkWordsForTest = goingKeepLinkWords
+
+const GoingReplyFrameForTest = goingReplyFrame
+
+type GoingRosterForTest = goingRoster
+
+var GoingVisibilityActorForTest = goingVisibilityActor
+
+func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
+	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
+}
+
+func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+var PlanBackendAskForTest = (*PlanBackend).ask

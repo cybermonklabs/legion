@@ -4,18 +4,19 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/asks/{id}/followers",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "List the sessions an ask's answer and replies reach.",
-	Handler:     askRoute((*askroutes.Routes).ListFollowers),
-	Successor:   deletedFor(http.MethodGet, "/asks/{id}?include=thread"),
-	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: askroutes.AskFollowersRead{}},
+	Handler:     core.AskRoute((*askroutes.Routes).ListFollowers),
+	Successor:   core.DeletedFor(http.MethodGet, "/asks/{id}?include=thread"),
+	ID:          &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+	Read:        core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:       core.RouteShape{Status: http.StatusOK, Response: askroutes.AskFollowersRead{}},
 })

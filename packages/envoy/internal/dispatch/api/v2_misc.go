@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -36,7 +37,7 @@ var (
 )
 
 type agentsV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
@@ -44,11 +45,11 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, v2Query[agentsV2Query](r).pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, core.V2Query[agentsV2Query](r).PageQuery))
 }
 
 type sessionAnswersV2Query struct {
-	pageQuery
+	core.PageQuery  `dispatch:"private"`
 	From            *time.Time `query:"from"`
 	To              *time.Time `query:"to"`
 	MaxChars        *int       `query:"max_chars" min:"1" max:"100000"`
@@ -56,126 +57,126 @@ type sessionAnswersV2Query struct {
 }
 
 type sessionAnswersV2 struct {
-	SessionID string     `json:"session_id"`
-	From      time.Time  `json:"from"`
-	To        *time.Time `json:"to"`
-	page[displaymodel.SessionAnswerWithTrees]
+	SessionID                                      string     `json:"session_id"`
+	From                                           time.Time  `json:"from"`
+	To                                             *time.Time `json:"to"`
+	core.Page[displaymodel.SessionAnswerWithTrees] `dispatch:"private"`
 }
 
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	session, err := requestSessionID(r)
+	session, err := core.RequestSessionID(r)
 	if err == nil {
 		err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	query := v2Query[sessionAnswersV2Query](r)
+	query := core.V2Query[sessionAnswersV2Query](r)
 	now := time.Now().UTC()
 	from := now.Add(-sessionAnswersWindow)
 	if query.From != nil {
 		if from, err = sessionAnswersStart("from", *query.From, now); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
 	if query.To != nil && !query.To.After(from) {
-		writeError(w, r, apicode.InvalidQuery, "to must be after from")
+		core.WriteError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	viewer, err := s.viewerAt(r.Context(), caller)
+	viewer, err := s.ViewerAt(r.Context(), caller)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
+	items, err := sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
 	}
-	paged := pageOf(items, query.pageQuery)
+	paged := core.PageOf(items, query.PageQuery)
 	if query.MaxChars != nil {
 		paged.Items = sessionAnswersWithin(paged.Items, *query.MaxChars)
 	}
-	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: page[displaymodel.SessionAnswerWithTrees]{
+	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, Page: core.Page[displaymodel.SessionAnswerWithTrees]{
 		Items: displaymodel.SessionAnswersWithTrees(paged.Items), Total: paged.Total, Limit: paged.Limit, Offset: paged.Offset,
 	}}
-	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Items)
 	reader.Resolve()
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 type blockLinksV2Query struct {
-	pageQuery
-	From string `query:"from"`
-	To   string `query:"to"`
+	core.PageQuery `dispatch:"private"`
+	From           string `query:"from"`
+	To             string `query:"to"`
 }
 
 type blockLinksV2 struct {
-	From model.GraphNode `json:"from"`
-	To   model.GraphNode `json:"to"`
-	page[model.BlockLink]
+	From                       model.GraphNode `json:"from"`
+	To                         model.GraphNode `json:"to"`
+	core.Page[model.BlockLink] `dispatch:"private"`
 }
 
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	caller, err := s.graphReader(r.Context(), caller)
+	caller, err := s.GraphReader(r.Context(), caller)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	query := v2Query[blockLinksV2Query](r)
+	query := core.V2Query[blockLinksV2Query](r)
 	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
+	links, err := refs.BlockLinks(r.Context(), s.Deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], page: pageOf(links, query.pageQuery)})
+	core.WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], Page: core.PageOf(links, query.PageQuery)})
 }
 
 type referenceTargetsV2Query struct {
-	pageQuery
-	Ref []string `query:"ref"`
+	core.PageQuery `dispatch:"private"`
+	Ref            []string `query:"ref"`
 }
 
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[referenceTargetsV2Query](r)
-	trees := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
-	targets, err := s.referenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
+	query := core.V2Query[referenceTargetsV2Query](r)
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	targets, err := s.ReferenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	trees.Resolve()
-	answer := pageOf(targets, query.pageQuery)
-	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {
+	answer := core.PageOf(targets, query.PageQuery)
+	if core.AnswerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
+func referenceTargetsV2ETag(answer core.Page[displaymodel.ReferenceTarget]) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ntotal=%d\nlimit=%d\noffset=%d\n", answer.Total, answer.Limit, answer.Offset)
 	hashReferenceTargets(hash, answer.Items)
@@ -225,20 +226,20 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, core.SearchOwnWindowBudgetDescription(), searchMaxLimit,
+	core.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
-	pageQuery
-	Q             string     `query:"q"`
-	Project       []string   `query:"project"`
-	NumberProject string     `query:"number_project"`
-	Status        *string    `query:"status"`
-	Author        *string    `query:"author"`
-	From          *time.Time `query:"from"`
-	To            *time.Time `query:"to"`
-	KeywordsOnly  bool       `query:"keywords_only"`
-	Kind          []string   `query:"kind" enum:"issue,document,comment,ask,message"`
+	core.PageQuery `dispatch:"private"`
+	Q              string     `query:"q"`
+	Project        []string   `query:"project"`
+	NumberProject  string     `query:"number_project"`
+	Status         *string    `query:"status"`
+	Author         *string    `query:"author"`
+	From           *time.Time `query:"from"`
+	To             *time.Time `query:"to"`
+	KeywordsOnly   bool       `query:"keywords_only"`
+	Kind           []string   `query:"kind" enum:"issue,document,comment,ask,message"`
 }
 
 type searchFiltersV2 struct {
@@ -250,134 +251,134 @@ type searchFiltersV2 struct {
 }
 
 type searchResultsV2 struct {
-	page[displaymodel.SearchResult]
-	Reachable   int                      `json:"reachable"`
-	TotalCapped bool                     `json:"total_capped,omitempty"`
-	TookMS      int64                    `json:"took_ms"`
-	Degraded    string                   `json:"degraded,omitempty"`
-	Query       model.SearchQueryReading `json:"query"`
-	Filters     searchFiltersV2          `json:"filters"`
-	SearchID    string                   `json:"search_id,omitempty"`
+	core.Page[displaymodel.SearchResult] `dispatch:"private"`
+	Reachable                            int                      `json:"reachable"`
+	TotalCapped                          bool                     `json:"total_capped,omitempty"`
+	TookMS                               int64                    `json:"took_ms"`
+	Degraded                             string                   `json:"degraded,omitempty"`
+	Query                                model.SearchQueryReading `json:"query"`
+	Filters                              searchFiltersV2          `json:"filters"`
+	SearchID                             string                   `json:"search_id,omitempty"`
 }
 
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
-	who, viewer, ok := s.actingViewer(w, r)
+	who, viewer, ok := s.ActingViewer(w, r)
 	if !ok {
 		return
 	}
 	origin := searchorigin.FromRoute(r, searchorigin.V2SearchResults)
-	query := v2Query[searchResultsV2Query](r)
+	query := core.V2Query[searchResultsV2Query](r)
 	parameters, problem := searchParametersV2(r, query)
 	if problem != nil {
-		s.writeHandlerError(w, r, problem)
+		s.WriteHandlerError(w, r, problem)
 		return
 	}
-	parameters.who, parameters.viewer = who, viewer
-	parameters.logKey = s.searchRequestKey(parameters)
+	parameters.Who, parameters.Viewer = who, viewer
+	parameters.LogKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	filters := searchFiltersV2{Project: parameters.projects, Status: parameters.status, Author: parameters.author}
+	filters := searchFiltersV2{Project: parameters.Projects, Status: parameters.Status, Author: parameters.Author}
 	switch {
-	case parameters.project != "":
-		filters.Project = []string{parameters.project}
+	case parameters.Project != "":
+		filters.Project = []string{parameters.Project}
 	case filters.Project == nil:
 		filters.Project = []string{}
 	}
-	if parameters.since != nil {
-		filters.From = parameters.since.Format(time.RFC3339Nano)
+	if parameters.Since != nil {
+		filters.From = parameters.Since.Format(time.RFC3339Nano)
 	}
-	if parameters.until != nil {
-		filters.To = parameters.until.Format(time.RFC3339Nano)
+	if parameters.Until != nil {
+		filters.To = parameters.Until.Format(time.RFC3339Nano)
 	}
-	WriteJSON(w, http.StatusOK, searchResultsV2{
-		page:      newPage(response.Results, response.Total, query.pageQuery),
+	core.WriteJSON(w, http.StatusOK, searchResultsV2{
+		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
 		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 
-func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apicode.Refused) {
+func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.SearchParameters, *apicode.Refused) {
 	text := strings.TrimSpace(query.Q)
 	if problem := searchTextProblem(text); problem != nil {
-		return searchParameters{}, problem
+		return core.SearchParameters{}, problem
 	}
 	var projects []string
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
-		if !projectKeyPattern.MatchString(project) {
-			return searchParameters{}, errorf(apicode.InvalidProject, "%s", projectKeyProblem("project", project))
+		if !core.ProjectKeyPattern.MatchString(project) {
+			return core.SearchParameters{}, core.Errorf(apicode.InvalidProject, "%s", core.ProjectKeyProblem("project", project))
 		}
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
 		}
 	}
 	numberProject := strings.TrimSpace(query.NumberProject)
-	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
-		return searchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
+	if numberProject != "" && !core.ProjectKeyPattern.MatchString(numberProject) {
+		return core.SearchParameters{}, core.Errorf(apicode.InvalidNumberProject, "%s", core.ProjectKeyProblem("number_project", numberProject))
 	}
 	kinds, _ := parseSearchKinds(query.Kind)
-	parameters := searchParameters{text: text, numberProject: numberProject, since: query.From, until: query.To,
-		kinds: kinds, limit: query.Limit, offset: query.Offset, keywordsOnly: query.KeywordsOnly, trees: texttrees.Wanted(r)}
+	parameters := core.SearchParameters{Text: text, NumberProject: numberProject, Since: query.From, Until: query.To,
+		Kinds: kinds, Limit: query.Limit, Offset: query.Offset, KeywordsOnly: query.KeywordsOnly, Trees: texttrees.Wanted(r)}
 	if query.Status != nil {
-		if parameters.status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.status) {
-			return searchParameters{}, searchStatusRefusal()
+		if parameters.Status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.Status) {
+			return core.SearchParameters{}, searchStatusRefusal()
 		}
 	}
 	if query.Author != nil {
-		if parameters.author = strings.TrimSpace(*query.Author); !searchAuthorTaken(parameters.author) {
-			return searchParameters{}, searchAuthorRefusal()
+		if parameters.Author = strings.TrimSpace(*query.Author); !searchAuthorTaken(parameters.Author) {
+			return core.SearchParameters{}, searchAuthorRefusal()
 		}
 	}
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		return searchParameters{}, errorf(apicode.InvalidQuery, "from must be before to")
+		return core.SearchParameters{}, core.Errorf(apicode.InvalidQuery, "from must be before to")
 	}
 	if len(projects) == 1 {
-		parameters.project = projects[0]
+		parameters.Project = projects[0]
 	} else {
-		parameters.projects = projects
+		parameters.Projects = projects
 	}
-	reading := readSearchQuery(text)
-	parameters.reading = &reading
+	reading := core.ReadSearchQuery(text)
+	parameters.Reading = &reading
 	return parameters, nil
 }
 
 type goingActionsV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, http.StatusOK, pageOf(s.goingV2.actionsV2, v2Query[goingActionsV2Query](r).pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(s.GoingV2.ActionsV2, core.V2Query[goingActionsV2Query](r).PageQuery))
 }
 
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	s.createGoingRequestFrom(w, r, caller, v2Body[createGoingRequestInput](r))
+	s.createGoingRequestFrom(w, r, caller, core.V2Body[createGoingRequestInput](r))
 }
 
 type usersV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
 	users, err := s.signedInUsers(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(users, v2Query[usersV2Query](r).pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(users, core.V2Query[usersV2Query](r).PageQuery))
 }
 
 type dashboardBuildsV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type dashboardBuildV2 struct {
@@ -388,44 +389,44 @@ type dashboardBuildV2 struct {
 func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 	entries, err := s.liveDashboardEntries(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	builds := make([]dashboardBuildV2, len(entries))
 	for index, entry := range entries {
-		builds[index] = dashboardBuildV2{Entry: entry, Serving: entry == s.deps.DashboardEntry}
+		builds[index] = dashboardBuildV2{Entry: entry, Serving: entry == s.Deps.DashboardEntry}
 	}
-	WriteJSON(w, http.StatusOK, pageOf(builds, v2Query[dashboardBuildsV2Query](r).pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(builds, core.V2Query[dashboardBuildsV2Query](r).PageQuery))
 }
 
 func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	s.answerMarkdownRoundTrip(w, r, v2Body[markdownRoundTripInput](r))
+	s.AnswerMarkdownRoundTrip(w, r, core.V2Body[core.MarkdownRoundTripInput](r))
 }
 
 func (s *server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	s.answerFileRoundTrip(w, r, v2Body[fileRoundTripInput](r))
+	s.AnswerFileRoundTrip(w, r, core.V2Body[core.FileRoundTripInput](r))
 }
 
 type ciReconcilePassesV2Query struct {
-	pageQuery
-	From *time.Time `query:"from"`
-	To   *time.Time `query:"to"`
+	core.PageQuery `dispatch:"private"`
+	From           *time.Time `query:"from"`
+	To             *time.Time `query:"to"`
 }
 
 func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[ciReconcilePassesV2Query](r)
+	query := core.V2Query[ciReconcilePassesV2Query](r)
 	from := query.From
 	if from == nil && query.To != nil {
-		from = new(query.To.Add(-ciPassWindow))
+		from = new(query.To.Add(-core.CiPassWindow))
 	}
 	if from != nil && query.To != nil && !from.Before(*query.To) {
-		writeError(w, r, apicode.InvalidQuery, "from must be before to")
+		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	passes, err := ciPassesWithin(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
+	passes, err := ciPassesWithin(r.Context(), s.Deps.Store.Pool, s.CiPassLiveWindow(), from, query.To)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(passes, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(passes, query.PageQuery))
 }

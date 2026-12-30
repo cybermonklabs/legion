@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -15,7 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,26 +25,18 @@ import (
 )
 
 var (
-	commentMissingRefusal   = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
-	messageMissingRefusal   = apicode.Refusal{Condition: apicode.MessageMissing, Code: apicode.MessageNotFound}
+	commentMissingRefusal = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
+
 	deliveryMissingRefusal  = apicode.Refusal{Condition: apicode.DeliveryMissing, Code: apicode.DeliveryNotFound}
 	broadcastMissingRefusal = apicode.Refusal{Condition: apicode.BroadcastMissing, Code: apicode.BroadcastNotFound}
 	handoffMissingRefusal   = apicode.Refusal{Condition: apicode.HandoffMissing, Code: apicode.HandoffNotFound}
 )
 
-var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
-
 var (
-	recoveryUnreadableRefusal = apicode.Refusal{Condition: apicode.RecoveryOfALaterBuild, Code: apicode.RecoveryUnreadable}
-	laterPostRefusal          = apicode.Refusal{Condition: apicode.PostOfALaterBuild, Code: apicode.RecoveryUnreadable}
+	laterPostRefusal = apicode.Refusal{Condition: apicode.PostOfALaterBuild, Code: apicode.RecoveryUnreadable}
 )
 
 var (
-	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
-	bodyDecisionBlockRefusal  = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
-	messageInvalidRefusal     = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
-	messageInputRefusal       = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
-	mentionInvalidRefusal     = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
 	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
 	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
 	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
@@ -56,27 +48,7 @@ var (
 	handoffInputRefusal          = apicode.Refusal{Condition: apicode.HandoffInputInvalid, Code: apicode.HandoffInput}
 )
 
-func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(anchorRefusals([]apicode.Refusal{
-		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
-		anchorInvalidRefusal, artifactNotDocumentRefusal, postDeletedRefusal,
-		mentionInvalidRefusal,
-		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
-		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
-		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
-		{Condition: apicode.VisibilityNotAdmittedForKind, Code: apicode.VisibilityNotAdmitted},
-		{Condition: apicode.AuthorProvedByNobody, Code: apicode.AuthorNamesNobody},
-	}...), more...)
-}
-
-func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append([]apicode.Refusal{
-		undeclaredKeyRefusal, messageInvalidRefusal, messageInputRefusal, valuePastBoundRefusal,
-		bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
-	}, more...)
-}
-
-var correctionPosition = positionField{Field: "edited_at,id", Type: PositionTimeAndID}
+var correctionPosition = core.PositionFieldForAPI{Field: "edited_at,id", Type: core.PositionTimeAndID}
 
 var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"each bound <RFC3339 time>,<id>, the edited_at and id of an item a page answered, the id breaking a tie "+
@@ -87,14 +59,15 @@ var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id.",
 	contracts.PostHistoryPageLimit, contracts.PostHistoryPageLimit)
 
-const messageThreadText = "Each thread is one row: its root message's own fields at top level, with the root's delivery " +
-	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
+func v2CommentIDs() *core.IdRoute {
+	return &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound}
+}
 
-func v2CommentIDs() *idRoute { return &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound} }
+func v2MessageIDs() *core.IdRoute {
+	return &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound}
+}
 
-func v2MessageIDs() *idRoute { return &idRoute{Kind: "message", NotFound: apicode.MessageNotFound} }
-
-var v2HandoffList = listBounds{}
+var v2HandoffList = core.ListBoundsForAPI{}
 
 type commentReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
@@ -117,8 +90,8 @@ type resolveCommentStateInput struct {
 }
 
 type issueCommentsV2Query struct {
-	pageQuery
-	Artifact string `query:"artifact"`
+	core.PageQuery `dispatch:"private"`
+	Artifact       string `query:"artifact"`
 }
 
 type messageReadV2Query struct {
@@ -126,12 +99,12 @@ type messageReadV2Query struct {
 }
 
 type messageThreadV2 struct {
-	shapedMessage
-	Replies []shapedMessage `json:"replies"`
+	core.ShapedMessage `dispatch:"private"`
+	Replies            []core.ShapedMessage `json:"replies"`
 }
 
 func messageThreadOf(read messageRead) messageThreadV2 {
-	return messageThreadV2{shapedMessage: read.Message, Replies: read.Replies}
+	return messageThreadV2{ShapedMessage: read.Message, Replies: read.Replies}
 }
 
 type messageReadV2 struct {
@@ -140,9 +113,9 @@ type messageReadV2 struct {
 }
 
 type postCorrectionsV2Query struct {
-	pageQuery
-	After  *string `query:"after"`
-	Before *string `query:"before"`
+	core.PageQuery `dispatch:"private"`
+	After          *string `query:"after"`
+	Before         *string `query:"before"`
 }
 
 type postCorrectionV2 struct {
@@ -151,9 +124,9 @@ type postCorrectionV2 struct {
 }
 
 type postCorrectionsV2 struct {
-	DeletedAt *time.Time   `json:"deleted_at"`
-	DeletedBy *model.Actor `json:"deleted_by"`
-	page[postCorrectionV2]
+	DeletedAt                   *time.Time   `json:"deleted_at"`
+	DeletedBy                   *model.Actor `json:"deleted_by"`
+	core.Page[postCorrectionV2] `dispatch:"private"`
 }
 
 type acceptDeliveryStateInput struct {
@@ -167,12 +140,12 @@ type messageRepliesV2Query struct {
 }
 
 type issueMessagesV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type agentMessagesV2Query struct {
-	pageQuery
-	Unread bool `query:"unread"`
+	core.PageQuery `dispatch:"private"`
+	Unread         bool `query:"unread"`
 }
 
 type agentMessageV2 struct {
@@ -182,7 +155,7 @@ type agentMessageV2 struct {
 }
 
 type broadcastsV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type createBroadcastV2Input struct {
@@ -192,10 +165,10 @@ type createBroadcastV2Input struct {
 }
 
 type issueHandoffsV2Query struct {
-	pageQuery
-	Phase   string    `query:"phase"`
-	Include []string  `query:"include,comma" enum:"body" renders:"body"`
-	Sort    QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
+	core.PageQuery `dispatch:"private"`
+	Phase          string         `query:"phase"`
+	Include        []string       `query:"include,comma" enum:"body" renders:"body"`
+	Sort           core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
 }
 
 type handoffV2 struct {
@@ -211,90 +184,58 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
-func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := s.heldV2(r, id, what, exists, more...)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if !held {
-		s.writeHandlerError(w, r, missing)
-	}
-	return held
-}
-
-func (s *server) heldV2(r *http.Request, id, what, exists string, more ...any) (held bool, err error) {
-	if _, err := uuid.Parse(id); err != nil || access.HidesID(r.Context(), id) {
-		return false, nil
-	}
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
-	}
-	return held, nil
-}
-
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`, missingCommentV2(id))
+	return s.RequireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`, missingCommentV2(id))
 }
 
 func missingCommentV2(id string) error {
-	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+	return core.Errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 }
 
 func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireReadV2(w, r, id, missingCommentV2(id), projectPathComment)
-}
-
-const messageHeldSQL = `select exists (select 1 from messages where id = $1)`
-
-func missingMessageV2(id string) error {
-	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
-}
-
-func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", messageHeldSQL, missingMessageV2(id))
+	return s.RequireReadV2(w, r, id, missingCommentV2(id), core.ProjectPathCommentForAPI)
 }
 
 func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
-	held, err := s.heldV2(r, id, "message", messageHeldSQL)
+	held, err := s.HeldV2(r, id, "message", core.MessageHeldSQL)
 	switch {
 	case err != nil:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 	case !held && s.actsAsSession(r, supplied):
-		s.refuseMissingMessage(w, r, s.deps.Store.Pool, missingMessageV2(id))
+		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.MissingMessageV2(id))
 	case !held:
-		s.writeHandlerError(w, r, missingMessageV2(id))
+		s.WriteHandlerError(w, r, core.MissingMessageV2(id))
 	}
 	return held
 }
 
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireReadV2(w, r, id, missingMessageV2(id), projectPathMessage)
+	return s.RequireReadV2(w, r, id, core.MissingMessageV2(id), core.ProjectPathMessageForAPI)
 }
 
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, err := uuid.Parse(id); err != nil {
-		s.writeHandlerError(w, r, commentNotFoundV2(id))
+		s.WriteHandlerError(w, r, commentNotFoundV2(id))
 		return
 	}
-	includeBlocks := slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks")
-	read, blocks, err := s.readCommentThread(r.Context(), s.requestReader(r), id, commentThreadOptions{
+	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
+	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
 		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, commentReadV2{ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
+	core.WriteJSON(w, http.StatusOK, commentReadV2{ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	input := v2Body[editCommentInput](r)
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	input := core.V2Body[editCommentInput](r)
+	actor, ok := s.CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -305,7 +246,7 @@ func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
+	actor, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
@@ -320,25 +261,25 @@ func (s *server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
-	query := v2Query[postCorrectionsV2Query](r)
+	query := core.V2Query[postCorrectionsV2Query](r)
 	window := postHistoryWindow{limit: query.Limit, offset: query.Offset, counted: true}
 	var err error
 	if window.after, err = readCorrectionPosition("after", query.After); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if window.before, err = readCorrectionPosition("before", query.Before); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	window.oldestFirst = window.after != nil
 	read, tally, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !tally.reached {
-		s.writeHandlerError(w, r, errorf(apicode.PositionInvalid,
+		s.WriteHandlerError(w, r, core.Errorf(apicode.PositionInvalid,
 			"after is %q, above this log's last %s: no correction of this %s was written at or after it",
 			*query.After, correctionPosition.Field, kind))
 		return
@@ -347,13 +288,13 @@ func (s *server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request,
 	for index, entry := range read.Entries {
 		items[index] = postCorrectionV2{ID: entry.id, postHistoryEntry: entry}
 	}
-	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range items {
 		reader.Body(&items[index].BodyTree, items[index].Body)
 	}
 	reader.Resolve()
-	WriteJSON(w, http.StatusOK, postCorrectionsV2{
-		DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy, page: newPage(items, tally.total, query.pageQuery),
+	core.WriteJSON(w, http.StatusOK, postCorrectionsV2{
+		DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy, Page: core.NewPage(items, tally.total, query.PageQuery),
 	})
 }
 
@@ -361,7 +302,7 @@ func readCorrectionPosition(name string, raw *string) (*postHistoryPosition, err
 	if raw == nil {
 		return nil, nil
 	}
-	refusal := errorf(apicode.PositionInvalid,
+	refusal := core.Errorf(apicode.PositionInvalid,
 		"%s reads a post's corrections' %s, an RFC3339 time and a correction's id joined by a comma; %q is none",
 		name, correctionPosition.Field, *raw)
 	at, id, found := strings.Cut(*raw, ",")
@@ -380,18 +321,18 @@ func readCorrectionPosition(name string, raw *string) (*postHistoryPosition, err
 }
 
 func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	input := v2Body[createCommentDeliveryInput](r)
+	input := core.V2Body[createCommentDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
-			s.writeHandlerError(w, r, err)
+		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
@@ -402,7 +343,7 @@ func (s *server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	s.answerCommentDelivery(w, r, v2Body[commentReplyInput](r))
+	s.answerCommentDelivery(w, r, core.V2Body[commentReplyInput](r))
 }
 
 func commentStateOf(comment model.Comment) string {
@@ -436,10 +377,10 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	var ok bool
 	var unchanged func(current string, setter apiform.Setter) bool
 	var state string
-	switch body := v2BodyArm(r).(type) {
+	switch body := core.V2BodyArm(r).(type) {
 	case resolveCommentStateInput:
 		state = body.State
-		actor, ok = s.requireActor(w, r, body.Actor)
+		actor, ok = s.RequireActor(w, r, body.Actor)
 		unchanged = func(current string, setter apiform.Setter) bool {
 			present := body
 			present.State = current
@@ -447,22 +388,22 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 	case commentStateInput:
 		state = body.State
-		actor, ok = s.correctionActor(w, r, body.Actor)
+		actor, ok = s.CorrectionActor(w, r, body.Actor)
 		unchanged = func(current string, setter apiform.Setter) bool {
 			present := body
 			present.State = current
 			return apiform.ChangesNothing(body, present, setter, apiform.IdentityOf(actor))
 		}
 	default:
-		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
+		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
 		return
 	}
 	if !ok {
 		return
 	}
-	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, id)
+	comment, err := s.LoadComment(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	current := commentStateOf(comment)
@@ -470,18 +411,18 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	if state == "resolved" && decided {
 		current = "resolved"
 	}
-	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
-		comment.Body = shownCommentBody(r.Context(), comment.Author, comment.Body)
+	if core.GoingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
+		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 		if state == "accepted" {
-			WriteJSON(w, http.StatusOK, acceptedComment{ShapedComment: shaped})
+			core.WriteJSON(w, http.StatusOK, core.AcceptedComment{ShapedComment: shaped})
 			return
 		}
-		WriteJSON(w, http.StatusOK, shaped)
+		core.WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
 	if state == "resolved" && decided {
-		writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
+		core.WriteError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
 		return
 	}
 	switch state {
@@ -494,112 +435,100 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "rejected":
 		s.commentActionAs(w, r, actor, "reject")
 	default:
-		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
+		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
 	}
 }
 
-func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
+func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
-	writeReader(hash, who)
-	if basis.sight != "" {
-		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
+		key, basis.CreatedAt.UnixMicro(), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
+	core.WriteReader(hash, who)
+	if basis.Sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
 	}
-	return s.listETag(hash, trees)
+	return s.ListETag(hash, trees)
 }
 
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	query := v2Query[issueCommentsV2Query](r)
+	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
-	owner := issueOwner(key)
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	owner := core.IssueOwner(key)
+	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !basis.ownerHeld {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+	if !basis.OwnerHeld {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.pageQuery, trees)
-	if answerNotModified(w, r, etag) {
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.PageQuery, trees)
+	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	kept := listAnswerKeyFor(r, commentListV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
+	kept := core.ListAnswerKeyFor(r, commentListV2Route, key, etag)
+	if s.ListAnswers.Answer(w, kept) {
 		return
 	}
-	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, artifact, query.pageQuery)
+	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), trees)
+	reader := s.ReadDisplayTrees(r.Context(), trees)
 	reads := texttrees.ShapedComments(listed.Items, reader)
 	reader.Resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
+	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query.PageQuery))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.keeps())
-}
-
-func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
-	comments, err := readOwnerComments(ctx, s.deps.Store.Pool, owner, artifactFilter)
-	if err != nil {
-		return page[model.Comment]{}, err
-	}
-	listed := pageOf(comments, query)
-	if listed.Items, err = s.hydrateCommentReads(ctx, s.deps.Store.Pool, who, scopeFor, listed.Items); err != nil {
-		return page[model.Comment]{}, err
-	}
-	return listed, nil
+	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
 }
 
 func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	s.validateAndWriteComment(w, r, issueOwner(key), v2Body[commentInput](r))
+	s.ValidateAndWriteComment(w, r, core.IssueOwner(key), core.V2Body[core.CommentInput](r))
 }
 
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireMessageV2(w, r, id) {
+	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	read, ok := s.readableThreadAs(w, r, id, requestSession(r))
+	read, ok := s.readableThreadAs(w, r, id, core.RequestSession(r))
 	if !ok {
 		return
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
-	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, s.requestReader(r), refs.ItemMessage, id)
+	if slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks") {
+		blocks, err := s.itemBlocks(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), refs.ItemMessage, id)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		s.withItemBlockTrees(r, &blocks)
 		answer.Blocks = &blocks
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
-	input := v2Body[editMessageInput](r)
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	input := core.V2Body[editMessageInput](r)
+	actor, ok := s.CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -610,7 +539,7 @@ func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
+	actor, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
@@ -619,28 +548,28 @@ func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireMessageV2(w, r, id) {
+	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	if _, ok := s.readableThreadAs(w, r, id, requestSession(r)); !ok {
+	if _, ok := s.readableThreadAs(w, r, id, core.RequestSession(r)); !ok {
 		return
 	}
 	s.answerPostCorrectionsV2(w, r, refs.ItemMessage)
 }
 
 func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.RequireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
-	input := v2Body[createDeliveryInput](r)
+	input := core.V2Body[createDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
-			s.writeHandlerError(w, r, err)
+		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
@@ -649,7 +578,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	body := v2Body[acceptDeliveryStateInput](r)
+	body := core.V2Body[acceptDeliveryStateInput](r)
 	if !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
@@ -657,14 +586,14 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	actor, ok := s.requireActor(w, r, body.Actor)
+	actor, ok := s.RequireActor(w, r, body.Actor)
 	if !ok {
 		return
 	}
-	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn {
-		message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
+	if attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == acceptedAsUserTurn {
+		message, err := s.LoadMessage(r.Context(), s.Deps.Store.Pool, "", id)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		present := body
@@ -674,7 +603,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			accepter = apiform.SetBy(apiform.IdentityOf(actor))
 		}
 		if apiform.ChangesNothing(body, present, accepter, apiform.IdentityOf(actor)) {
-			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
+			core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body})
 			return
 		}
 	}
@@ -682,81 +611,81 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {
-	missing := errorf(apicode.DeliveryNotFound, "message %s has no delivery attempt %s", messageID, number)
+	missing := core.Errorf(apicode.DeliveryNotFound, "message %s has no delivery attempt %s", messageID, number)
 	attempt, err := strconv.Atoi(number)
-	if err != nil || attempt < 1 || !fitsIntegerColumn(attempt) {
-		s.writeHandlerError(w, r, missing)
+	if err != nil || attempt < 1 || !core.FitsIntegerColumn(attempt) {
+		s.WriteHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := loadMessageDeliveryAttempt(r.Context(), s.deps.Store.Pool, messageID, attempt)
+	read, err := core.LoadMessageDeliveryAttempt(r.Context(), s.Deps.Store.Pool, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.writeHandlerError(w, r, missing)
+		s.WriteHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the delivery attempt: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("read the delivery attempt: %w", err))
 		return model.MessageDelivery{}, false
 	}
 	return read, true
 }
 
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
-	body := v2Body[messageReplyInput](r)
+	body := core.V2Body[messageReplyInput](r)
 	if !s.requireAnsweredMessageV2(w, r, r.PathValue("id"), body.Actor) {
 		return
 	}
-	s.answerMessageDelivery(w, r, body, v2Query[messageRepliesV2Query](r).FollowUp, nil)
+	s.answerMessageDelivery(w, r, body, core.V2Query[messageRepliesV2Query](r).FollowUp, nil)
 }
 
 func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	query := v2Query[issueMessagesV2Query](r).pageQuery
+	query := core.V2Query[issueMessagesV2Query](r).PageQuery
 	roots, err := s.issueRootMessages(r.Context(), key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	listed := pageOf(roots, query)
-	reads, err := s.hydrateMessageThreads(r.Context(), s.requestReader(r), listed.Items, texttrees.Wanted(r))
+	listed := core.PageOf(roots, query)
+	reads, err := s.hydrateMessageThreads(r.Context(), s.RequestReader(r), listed.Items, texttrees.Wanted(r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	items := make([]messageThreadV2, len(reads))
 	for index, read := range reads {
 		items[index] = messageThreadOf(read)
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, listed.Total, query))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(items, listed.Total, query))
 }
 
 func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r))
+	s.postIssueMessage(w, r, actor, human, core.V2Body[core.CreateMessageInput](r))
 }
 
 func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	sessionID := strings.TrimSpace(r.PathValue("session_id"))
 	if sessionID == "" {
-		writeError(w, r, apicode.MessageInput, "session id is required")
+		core.WriteError(w, r, apicode.MessageInput, "session id is required")
 		return
 	}
-	query := v2Query[agentMessagesV2Query](r)
+	query := core.V2Query[agentMessagesV2Query](r)
 	reads, total, err := s.agentConversations(r.Context(), actor, sessionID, &query, texttrees.Wanted(r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	items := make([]agentMessageV2, len(reads))
@@ -768,41 +697,41 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 			Unread:                   read.Unread,
 		}
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query.PageQuery))
 }
 
 func (s *server) createAgentMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r))
+	s.sendAgentMessage(w, r, actor, core.V2Body[createAgentMessageInput](r))
 }
 
 func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
-	query := v2Query[broadcastsV2Query](r).pageQuery
+	query := core.V2Query[broadcastsV2Query](r).PageQuery
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from broadcasts`).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from broadcasts`).Scan(&total); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}
 	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), query.Limit, query.Offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(summaries, total, query))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(summaries, total, query))
 }
 
 func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	input := v2Body[createBroadcastV2Input](r)
+	input := core.V2Body[createBroadcastV2Input](r)
 	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
 }
 
@@ -810,13 +739,13 @@ func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	missing := "handoff " + id + " not found"
 	if _, err := uuid.Parse(id); err != nil {
-		writeError(w, r, apicode.HandoffNotFound, missing)
+		core.WriteError(w, r, apicode.HandoffNotFound, missing)
 		return
 	}
-	s.writeHandoff(w, r, missing, handoffByIDQuery, id)
+	s.WriteHandoff(w, r, missing, handoffByIDQuery, id)
 }
 
-func handoffListOrder(sort QuerySort) string {
+func handoffListOrder(sort core.QuerySort) string {
 	switch {
 	case sort.Field == "version" && sort.Descending:
 		return "version desc, created_at desc, phase"
@@ -829,9 +758,9 @@ func handoffListOrder(sort QuerySort) string {
 }
 
 func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[issueHandoffsV2Query](r)
+	query := core.V2Query[issueHandoffsV2Query](r)
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
 	if query.Phase != "" && !handoffPhasePattern.MatchString(query.Phase) {
@@ -839,18 +768,18 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `
 		select count(*) from handoffs where issue_key = $1 and ($2 = '' or phase = $2)
 	`, key, query.Phase).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the issue's handoffs: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("count the issue's handoffs: %w", err))
 		return
 	}
 	withBody := slices.Contains(query.Include, "body")
-	columns := handoffColumns
+	columns := core.HandoffColumns
 	if withBody {
 		columns += ", body"
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		select `+columns+`
 		from handoffs
 		where issue_key = $1 and ($2 = '' or phase = $2)
@@ -858,41 +787,41 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		limit $3 offset $4
 	`, key, query.Phase, query.Limit, query.Offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	handoffs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (handoffV2, error) {
 		if !withBody {
-			summary, err := scanHandoff(row)
+			summary, err := core.ScanHandoff(row)
 			return handoffV2{HandoffSummary: summary}, err
 		}
 		var body string
-		summary, err := scanHandoff(row, &body)
+		summary, err := core.ScanHandoff(row, &body)
 		return handoffV2{HandoffSummary: summary, Body: &body}, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if withBody && texttrees.Wanted(r) {
 		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index := range handoffs {
-				shapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
+				core.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}
 		})
 	}
-	WriteJSON(w, http.StatusOK, newPage(handoffs, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(handoffs, total, query.PageQuery))
 }
 
 func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	input := v2Body[createHandoffV2Input](r)
+	input := core.V2Body[createHandoffV2Input](r)
 	if !handoffPhasePattern.MatchString(input.Phase) {
 		writeHandoffPhaseError(w, r, input.Phase)
 		return

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
@@ -216,7 +217,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 }
 
 func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
@@ -359,41 +360,41 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
 		entry := &entries[index]
-		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
+		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
 		texttrees.RegisterAskTexts(reader, entry.askContent(), entry.treeField)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
-		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
+		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
 	}
 	return entries, decisions, nil
 }
 
-func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *texttrees.Reader) map[decisionEntryNode]blockTreeSource {
+func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *texttrees.Reader) map[decisionEntryNode]core.BlockTreeSource {
 	if reader == nil {
 		return nil
 	}
 	var keys []decisionEntryNode
-	var texts map[decisionEntryNode]drawnText
+	var texts map[decisionEntryNode]core.DrawnText
 	for _, entry := range entries {
 		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
 			continue
 		}
 		if texts == nil {
-			texts = map[decisionEntryNode]drawnText{}
+			texts = map[decisionEntryNode]core.DrawnText{}
 		}
 		keys = append(keys, entry.Node)
-		texts[entry.Node] = drawnText{
-			block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
-			text:  entry.Text,
+		texts[entry.Node] = core.DrawnText{
+			Block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
+			Text:  entry.Text,
 		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
-	var budget footnoteDocuments
-	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &budget)
-	budget.warnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
+	var budget core.FootnoteDocuments
+	called, _ := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
+	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
 	return called
 }
 

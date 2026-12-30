@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,8 +57,8 @@ type deploysQuery struct {
 }
 
 type deploysV2Query struct {
-	pageQuery
-	Repo string `query:"repo"`
+	core.PageQuery `dispatch:"private"`
+	Repo           string `query:"repo"`
 }
 
 func deployWriterOf(actor model.Actor) model.Actor {
@@ -73,21 +74,14 @@ func deployWriterOf(actor model.Actor) model.Actor {
 func deployRepository(value string) (string, error) {
 	owner, repo, err := refs.ParseGitHubRepo(value)
 	if err != nil {
-		return "", errorf(apicode.DeployInput, "repo must be owner/repo")
+		return "", core.Errorf(apicode.DeployInput, "repo must be owner/repo")
 	}
 	return strings.ToLower(owner + "/" + repo), nil
 }
 
-type deployRecorderRow struct{ repo, program string }
-type deployRecorderOwner struct{ service, session string }
-
-// DeployRecorderRows names the one verified workflow and session allowed to write each row.
-// Its zero value grants nothing.
-type DeployRecorderRows map[deployRecorderRow]deployRecorderOwner
-
 // ParseDeployRecorderRows parses whitespace-separated SERVICE=SESSION=REPO=PROGRAM entries.
-func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
-	rows := make(DeployRecorderRows)
+func ParseDeployRecorderRows(value string) (core.DeployRecorderRows, error) {
+	rows := make(core.DeployRecorderRows)
 	for i, entry := range strings.Fields(value) {
 		fields := strings.Split(entry, "=")
 		if len(fields) != 4 || fields[0] == "" || fields[1] == "" {
@@ -97,49 +91,44 @@ func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 		if err != nil || !deployProgram.MatchString(fields[3]) {
 			return nil, fmt.Errorf("entry %d must name a valid repository and program", i+1)
 		}
-		row := deployRecorderRow{repo, fields[3]}
+		row := core.DeployRecorderRow{Repo: repo, Program: fields[3]}
 		if _, exists := rows[row]; exists {
 			return nil, fmt.Errorf("entry %d repeats a deploy row", i+1)
 		}
-		rows[row] = deployRecorderOwner{fields[0], fields[1]}
+		rows[row] = core.DeployRecorderOwner{Service: fields[0], Session: fields[1]}
 	}
 	return rows, nil
 }
 
-func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) bool {
-	owner, ok := rows[deployRecorderRow{repo, program}]
-	return ok && actor.Proven && actor.Service != nil && *actor.Service == owner.service && actor.ID == owner.session
-}
-
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	var input deployInput
-	if err := decodeJSON(r, &input); err != nil {
-		writeError(w, r, apicode.DeployInput, err.Error())
+	if err := core.DecodeJSON(r, &input); err != nil {
+		core.WriteError(w, r, apicode.DeployInput, err.Error())
 		return
 	}
 	deploy, created, err := s.recordDeploy(r, actor, input)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
+	core.WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
 }
 
 func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	deploy, created, err := s.recordDeploy(r, actor, v2Body[deployInput](r))
+	deploy, created, err := s.recordDeploy(r, actor, core.V2Body[deployInput](r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, deployStatus(created), deploy)
+	core.WriteJSON(w, deployStatus(created), deploy)
 }
 
 func deployStatus(created bool) int {
@@ -156,33 +145,33 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 		return displaymodel.Deploy{}, false, err
 	}
 	if !deployProgram.MatchString(input.Program) || !commitid.Valid(input.Commit) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
+		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
 	}
-	if actor.Credential != nil && actor.Credential.DeploysOnly && !s.deps.DeployRecorderRows.allows(actor, repo, input.Program) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
+	if actor.Credential != nil && actor.Credential.DeploysOnly && !s.Deps.DeployRecorderRows.Allows(actor, repo, input.Program) {
+		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
 	}
 	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
+		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
 	}
 	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
 	}
 	apiform.WarnLoneCR(r.Context(), "url", input.URL)
 	if input.ConfigFingerprint != nil {
 		apiform.WarnLoneCR(r.Context(), "config_fingerprint", *input.ConfigFingerprint)
 	}
 	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
+		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
 	}
-	now := s.clock().Now().UTC()
+	now := s.Clock().Now().UTC()
 	deployedAt := now
 	if input.DeployedAt != nil {
 		deployedAt = input.DeployedAt.UTC()
 	}
 	if deployedAt.After(now.Add(5 * time.Minute)) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
+		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
@@ -198,20 +187,20 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if repeated {
 		return stored, false, nil
 	}
-	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
+	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.Deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
+		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
 	}
 	// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
+	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.Deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
+		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
 	if created {
-		partialWriteRecipients(ctx)
+		core.PartialWriteRecipients(ctx)
 	}
 	return deploy, created, err
 }
@@ -219,20 +208,20 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 	repo, deploys, err := s.currentDeploysIn(r.Context(), r.URL.Query().Get("repo"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deploysResponse{Repo: repo, Deploys: deploys})
+	core.WriteJSON(w, http.StatusOK, deploysResponse{Repo: repo, Deploys: deploys})
 }
 
 func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[deploysV2Query](r)
+	query := core.V2Query[deploysV2Query](r)
 	_, deploys, err := s.currentDeploysIn(r.Context(), query.Repo)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(deploys, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(deploys, query.PageQuery))
 }
 
 func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []displaymodel.Deploy, error) {
@@ -240,91 +229,9 @@ func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []
 	if err != nil {
 		return "", nil, err
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return "", nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return "", nil, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	deploys, err := delivery.CurrentDeploys(ctx, s.deps.Store.Pool, repo)
+	deploys, err := delivery.CurrentDeploys(ctx, s.Deps.Store.Pool, repo)
 	return repo, deploys, err
-}
-
-type currentDeploysAnswer struct {
-	deploys []displaymodel.Deploy
-	err     error
-}
-
-func programOf(check displaymodel.CheckBlock, deploys []displaymodel.Deploy) (string, string) {
-	if check.Program != "" {
-		return check.Program, ""
-	}
-	switch len(deploys) {
-	case 0:
-		return "", "no_deploy"
-	case 1:
-		return deploys[0].Program, ""
-	default:
-		return "", "program_not_named"
-	}
-}
-
-func readsTheLiveDeploy(check displaymodel.CheckBlock) bool {
-	return (check.Subject == "production" || check.Subject == "graph") &&
-		(check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch)
-}
-
-func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymodel.CheckBlock, compared comparison) comparison {
-	if !readsTheLiveDeploy(check) {
-		return compared
-	}
-	compared.live = true
-	repo, answered := c.repositoryOf(ctx, check.IssueKey)
-	if !answered || repo == nil {
-		compared.deployReason = "read_failed"
-		return compared
-	}
-	var commitRepo *string
-	if scope := ciRepoScope(check); scope != "" {
-		repo, commitRepo = &scope, &scope
-	}
-	if c.deploys == nil {
-		c.deploys = map[string]currentDeploysAnswer{}
-	}
-	answer, held := c.deploys[*repo]
-	if !held {
-		answer.deploys, answer.err = delivery.CurrentDeploys(ctx, c.server.deps.Store.Pool, *repo)
-		c.deploys[*repo] = answer
-	}
-	if answer.err != nil {
-		compared.deployReason = "read_failed"
-		return compared
-	}
-	compared.program, compared.deployReason = programOf(check, answer.deploys)
-	if compared.deployReason != "" {
-		return compared
-	}
-	for _, deploy := range answer.deploys {
-		if deploy.Program == compared.program {
-			compared.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
-			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{
-				CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey, CommitRepo: commitRepo,
-			})
-			return compared
-		}
-	}
-	compared.deployReason = "no_deploy"
-	return compared
-}
-
-func markNotCounted(check *displaymodel.CheckBlock, compared comparison) {
-	if !compared.live || compared.deploy == nil {
-		return
-	}
-	for index := range check.Results {
-		result := &check.Results[index]
-		switch {
-		case result.CommitSHA != compared.deploy.Commit:
-			result.NotCounted = "it names a commit that the current deploy of the program this check reads does not run"
-		case result.CreatedAt.Before(compared.deploy.DeployedAt):
-			result.NotCounted = "it was recorded before the current deploy of the program this check reads"
-		}
-	}
 }

@@ -4,16 +4,17 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/me/answers",
-	Caller:  callerRule{Kind: callerPerson},
-	Sight:   sightUntilPrivate,
+	Caller:  core.CallerRule{Kind: core.CallerPersonForAPI},
+	Sight:   core.SightUntilPrivateForAPI,
 	Description: fmt.Sprintf("The caller's own answers and replies on asks across issues and project documents, newest first: each row is an answer (the ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link; pages with limit (1-%d, default %d) and offset; {rows, total, limit, offset}.",
 		ownhistory.MaxLimit, ownhistory.DefaultLimit) +
 		" A row is an answer with current, or a reply. Each row gives the ask's question, kind, state, owner, " +
@@ -29,8 +30,8 @@ var _ = declareRoute(routeDecl{
 		"combine before the total and the page are read. Issue rows also carry optional project and root keys, " +
 		"root being the root of the issue's whole tree even when the filter starts at an intermediate issue. " +
 		"GET /api/v2/me/answers keeps its unfiltered row shape and takes only limit and offset.",
-	Handler:   askRoute((*askroutes.Routes).ListMyAnswers),
-	Successor: successorIs(http.MethodGet, "/me/answers"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: myHistoryQuery{}},
+	Handler:   core.AskRoute((*askroutes.Routes).ListMyAnswers),
+	Successor: core.SuccessorIs(http.MethodGet, "/me/answers"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: myHistoryQuery{}},
 })

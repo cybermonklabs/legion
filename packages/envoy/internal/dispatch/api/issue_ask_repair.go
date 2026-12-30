@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -27,40 +28,9 @@ const issueAskRepairTimeout = 5 * time.Minute
 
 const IssueAskRepairLease = "issue-ask-repair"
 
-type IssueAskRepair struct {
-	Withdrawn int
-	Restored  int
-	// kept for one release: roll-window-attributes
-	Swept        int
-	LeftResolved int
-}
-
-func (r IssueAskRepair) Changed() bool {
-	// kept for one release: roll-window-attributes
-	if r.Swept > 0 {
-		return true
-	}
-	return r.Withdrawn > 0 || r.Restored > 0 || r.LeftResolved > 0
-}
-
-func (r IssueAskRepair) LogArgs() []any {
-	args := []any{"withdrawn", r.Withdrawn, "restored", r.Restored}
-	// kept for one release: roll-window-attributes
-	args = append(args, "swept", r.Swept)
-	return append(args, "left_resolved", r.LeftResolved)
-}
-
-func (r *IssueAskRepair) add(other IssueAskRepair) {
-	r.Withdrawn += other.Withdrawn
-	r.Restored += other.Restored
-	// kept for one release: roll-window-attributes
-	r.Swept += other.Swept
-	r.LeftResolved += other.LeftResolved
-}
-
-func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry, interval time.Duration) {
+func RunIssueAskRepair(ctx context.Context, deps core.Deps, leases duty.Leases, retry, interval time.Duration) {
 	interval = cmp.Or(interval, IssueAskRepairInterval)
-	s := &server{deps: deps}
+	s := &server{Server: &core.Server{Deps: deps}}
 	var markedSince *time.Time
 	var unrepaired []string
 	pass := func(ctx context.Context) {
@@ -78,7 +48,7 @@ func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry
 }
 
 func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Time, retry []string) (*time.Time, []string) {
-	passCtx, cancel := s.clock().WithTimeout(ctx, issueAskRepairTimeout)
+	passCtx, cancel := s.Clock().WithTimeout(ctx, issueAskRepairTimeout)
 	defer cancel()
 	repair, began, unrepaired, err := s.repairIssueAsks(passCtx, markedSince, retry)
 	if repair.Changed() || (markedSince == nil && err == nil) {
@@ -135,15 +105,15 @@ func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, 
 	return closedWithOpen, openWithWithdrawn, nil
 }
 
-func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (IssueAskRepair, time.Time, []string, error) {
-	var total IssueAskRepair
+func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (core.IssueAskRepair, time.Time, []string, error) {
+	var total core.IssueAskRepair
 	var began time.Time
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return total, began, nil, errors.New("repair issue asks: database unavailable")
 	}
 	ctx = poolguard.WithTransactionTracking(ctx)
 	var issues []string
-	if err := s.deps.Store.Pool.QueryRow(ctx, issueAskRepairCandidates, markedSince, retry).Scan(&began, &issues); err != nil {
+	if err := s.Deps.Store.Pool.QueryRow(ctx, issueAskRepairCandidates, markedSince, retry).Scan(&began, &issues); err != nil {
 		return total, time.Time{}, nil, fmt.Errorf("list the issues whose asks need repair: %w", err)
 	}
 	var failures []error
@@ -161,7 +131,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			unrepaired = append(unrepaired, issueKey)
 			continue
 		}
-		total.add(repair)
+		total.Add(repair)
 	}
 	if len(failures) > 0 {
 		return total, began, unrepaired, fmt.Errorf("repair the asks of %d of %d issues: %w", len(failures), len(issues), errors.Join(failures...))
@@ -169,14 +139,14 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 	return total, began, nil, nil
 }
 
-func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
-	var repair IssueAskRepair
-	tx, err := s.begin(ctx)
+func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (core.IssueAskRepair, error) {
+	var repair core.IssueAskRepair
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return repair, err
 	}
 	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	var closed, owesSettlement bool
 	var open, withdrawn int
@@ -210,15 +180,15 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 			return repair, fmt.Errorf("read the issue's closer: %w", err)
 		}
 		if !found {
-			s.log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
+			s.Log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
 				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
 			return repair, nil
 		}
-		ended, err := s.askReads().In(tx).EndedUnchecked(documentCtx, issueKey, nil)
+		ended, err := s.AskReads().In(tx).EndedUnchecked(documentCtx, issueKey, nil)
 		if err != nil {
 			return repair, err
 		}
-		withdrawal, unindexed, err := s.askUses().PrepareLateWithdrawal(documentCtx, ledger, lock, issueKey, closer, ended)
+		withdrawal, unindexed, err := s.AskUses().PrepareLateWithdrawal(documentCtx, ledger, lock, issueKey, closer, ended)
 		if err != nil {
 			return repair, err
 		}
@@ -239,11 +209,11 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 			return repair, fmt.Errorf("read the issue's reopener: %w", err)
 		}
 		if !found {
-			s.log().Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
+			s.Log().Warn("dispatch: leave the withdrawn asks of an open issue with no event reopening it as they are",
 				"issue", issueKey, "withdrawn_asks", withdrawn)
 			return repair, nil
 		}
-		restoration, err := s.askUses().RestoreOfIssue(documentCtx, tx, ledger, lock, issueKey, reopener)
+		restoration, err := s.AskUses().RestoreOfIssue(documentCtx, tx, ledger, lock, issueKey, reopener)
 		if err != nil {
 			return repair, err
 		}
@@ -253,14 +223,14 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		return repair, nil
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		return IssueAskRepair{}, err
+		return core.IssueAskRepair{}, err
 	}
-	s.publish(ctx, appendedEvents(events...)...)
+	s.Publish(ctx, core.AppendedEvents(events...)...)
 	if opened != nil {
 		*opened = restored
 	}
 	if repair.Changed() {
-		s.log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
+		s.Log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}
 	return repair, nil
 }
@@ -271,19 +241,19 @@ type askRepairHookAnswer struct {
 
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if err := s.refuseMissingIssueOnPool(r.Context(), key); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := s.RefuseMissingIssueOnPool(r.Context(), key); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var opened []string
 	if _, err := s.repairIssueAsksOf(r.Context(), key, &opened); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if opened == nil {
 		opened = []string{}
 	}
-	WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
+	core.WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
 }
 
 func latestIssueEventActor(ctx context.Context, tx pgx.Tx, query, issueKey string) (model.Actor, bool, error) {

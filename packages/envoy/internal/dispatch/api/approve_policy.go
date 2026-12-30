@@ -12,103 +12,20 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-type approveRoute struct {
-	v1            string
-	state         string
-	approvalsOnly bool
-}
-
-// (refuseLimitedToken), so a route added later stays closed to it until its file states
-func approveList(declared []registeredDecl) []approveRoute {
-	var list []approveRoute
-	for _, declaration := range declared {
-		if route := declaration.decl; route.ApproveOnly {
-			list = append(list, approveRoute{v1: route.Method + " " + route.Pattern, state: route.ApproveState, approvalsOnly: route.ApproveApprovalAsks})
-		}
-	}
-	return list
-}
-
-func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
-	position := make(map[string]int, len(table))
-	for at, route := range table {
-		position[route.Method+" "+route.Pattern] = at
-	}
-	type admission struct {
-		states []string
-		asks   bool
-	}
-	var faults []string
-	listed := map[string]bool{}
-	admitted := map[int]*admission{}
-	for _, entry := range list {
-		at, mounted := position[entry.v1]
-		switch {
-		case listed[entry.v1]:
-			faults = append(faults, entry.v1+" is listed twice")
-			continue
-		case !mounted || table[at].Version != apiV1:
-			faults = append(faults, entry.v1+" is no /api/v1 route the table mounts")
-			continue
-		}
-		listed[entry.v1] = true
-		next := table[at].Successor
-		target := next.Method + " " + versionPrefix(apiV2) + next.Pattern
-		row, served := position[target]
-		if next.Method == "" || next.Deleted || !served {
-			faults = append(faults, entry.v1+" has no /api/v2 route of its own for the token to call ("+target+")")
-			continue
-		}
-		body := table[row].Body
-		switch {
-		case entry.state == "" && body.Kind == bodyStateUnion:
-			faults = append(faults, entry.v1+" names no state, and its successor "+target+" takes several operations by state, which the list would all admit")
-			continue
-		case entry.state != "" && body.Kind != bodyStateUnion:
-			faults = append(faults, fmt.Sprintf("%s names the state %s, and its successor %s takes no state", entry.v1, entry.state, target))
-			continue
-		case entry.state != "" && !table[row].decoded():
-			faults = append(faults, fmt.Sprintf("%s names the state %s, and the decoder does not read its successor %s, so no state check would hold the token to that state", entry.v1, entry.state, target))
-			continue
-		case entry.state != "" && body.Arms[entry.state] == nil:
-			faults = append(faults, fmt.Sprintf("%s names the state %s, which its successor %s does not declare", entry.v1, entry.state, target))
-			continue
-		}
-		for _, stamped := range [...]int{at, row} {
-			if admitted[stamped] == nil {
-				admitted[stamped] = &admission{}
-			}
-			admitted[stamped].asks = admitted[stamped].asks || entry.approvalsOnly
-		}
-		if entry.state != "" {
-			admitted[row].states = append(admitted[row].states, entry.state)
-		}
-	}
-	if len(faults) > 0 {
-		slices.Sort(faults)
-		return slices.Compact(faults)
-	}
-	for row, granted := range admitted {
-		slices.Sort(granted.states)
-		table[row].ApproveOnly, table[row].ApproveApprovalAsks = true, granted.asks
-		table[row].ApproveStates = slices.Compact(granted.states)
-	}
-	return nil
-}
-
-func approveOnlyRefusalFor(routes []apiRoute) string {
+func approveOnlyRefusalFor(routes []core.ApiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
 		if !route.ApproveOnly {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		if route.Version == apiV1 {
+		if route.Version == core.ApiV1 {
 			v1 = append(v1, name)
 			continue
 		}
@@ -123,24 +40,24 @@ func approveOnlyRefusalFor(routes []apiRoute) string {
 		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
-func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) gateApproveOnlyStates(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.ApproveStates) == 0 {
 		return next
 	}
 	method, pattern, states := route.Method, route.Pattern, route.ApproveStates
 	return func(w http.ResponseWriter, r *http.Request) {
-		decoded, ok := decodedV2(r)
+		decoded, ok := core.DecodedV2(r)
 		if !ok {
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
+			s.WriteHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
 			return
 		}
-		credential, ok := s.admittedCredential(w, r)
+		credential, ok := s.AdmittedCredential(w, r)
 		if !ok {
 			return
 		}
 		if credential.ApproveOnly {
-			if state, outside := decoded.stateOutside(states); outside {
-				writeError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
+			if state, outside := decoded.StateOutside(states); outside {
+				core.WriteError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
 					"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
 					method, pattern, strings.Join(states, " or "), state))
 				return
@@ -150,24 +67,24 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 	}
 }
 
-func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) gateCredentialCreationStates(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.CreatesCredentialStates) == 0 {
 		return next
 	}
 	method, pattern, states := route.Method, route.Pattern, route.CreatesCredentialStates
 	return func(w http.ResponseWriter, r *http.Request) {
-		credential, ok := s.admittedCredential(w, r)
+		credential, ok := s.AdmittedCredential(w, r)
 		if !ok {
 			return
 		}
 		if credential.SignInApprove {
-			decoded, ok := decodedV2(r)
-			if !ok || !decoded.bodyRead {
-				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
+			decoded, ok := core.DecodedV2(r)
+			if !ok || !decoded.BodyRead {
+				s.WriteHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
 				return
 			}
 			if slices.ContainsFunc(states, func(state string) bool {
-				return holdsFor(authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}, decoded)
+				return holdsFor(core.AuthorityRuleForAPI{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: state}, decoded)
 			}) {
 				writeCredentialNeedsBrowser(w, r)
 				return
@@ -177,30 +94,16 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 	}
 }
 
-func (d *v2Request) stateOutside(allowed []string) (string, bool) {
-	found := false
-	for name, raw := range d.members {
-		if !strings.EqualFold(name, "state") {
-			continue
-		}
-		found = true
-		if state := memberValue(raw); !slices.Contains(allowed, state) {
-			return state, true
-		}
-	}
-	return "", !found
-}
-
-func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.ApproveApprovalAsks {
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, keyed, _ := requestKeyHeader(r); !keyed {
+		if _, keyed, _ := core.RequestKeyHeader(r); !keyed {
 			next(w, r)
 			return
 		}
-		credential, ok := s.admittedCredential(w, r)
+		credential, ok := s.AdmittedCredential(w, r)
 		if !ok {
 			return
 		}
@@ -209,21 +112,21 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 			return
 		}
 		id := r.PathValue("id")
-		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+		if route.Version != core.ApiV2 && !core.RequireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 			return
 		}
-		if !s.requireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
+		if !s.RequireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
 			return
 		}
 		facts, err := s.askFacts(r.Context(), id)
 		switch {
-		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
+		case errors.Is(err, pgx.ErrNoRows) && route.Version == core.ApiV2:
 			err = askroutes.NoAsk(id)
 		case err == nil:
 			err = asking.RefuseApproveOnly(facts.Kind)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		next(w, r)
@@ -234,14 +137,9 @@ func (s *server) askFacts(ctx context.Context, id string) (asks.Facts, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return asks.Facts{}, pgx.ErrNoRows
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return asks.Facts{}, err
 	}
 	return asks.FactsUnchecked(ctx, pool, id)
-}
-
-func approveOnlyRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
-	return credential != nil && credential.ApproveOnly
 }
