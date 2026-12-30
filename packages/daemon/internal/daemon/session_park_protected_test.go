@@ -492,8 +492,8 @@ func (p *protectedParkRig) withheldControllerPark(t *testing.T, tree, other admi
 	early := readIssue(t, p.pool, tree.root).LastDispatchSeq >= park.Seq
 	held := p.heldSince(t, since)
 	p.transform(t, nil)
-	p.deliver(t, held)
-	t.Logf("held %d Dispatch issue events after stream message %d while the controller changed, then delivered them in their stream order; the daemon had taken the park from its own read of Dispatch before the delivery: %t",
+	p.republish(t, held)
+	t.Logf("held %d Dispatch issue events after stream message %d while the controller changed, then delivered them in their stream order without waiting for their settlement; the daemon had taken the park from its own read of Dispatch before the delivery: %t",
 		len(held), since, early)
 	p.taken(t, tree.root, park.Seq)
 	current, polls := watch()
@@ -695,7 +695,14 @@ func (p *protectedParkRig) deliverEditOnly(t *testing.T, key string, edit, park 
 		}
 		return strings.Join(named, ", ")
 	}
-	for _, stored := range edits {
+	p.republish(t, edits)
+	t.Logf("route: held Dispatch's issue events after stream message %d; delivered only the %d copies of %s's edit at sequence %d (%s), and withheld the %d copies of its park at sequence %d (%s) and %d other events: no delivered event applies the park",
+		since, len(edits), key, edit, subjects(edits), len(parks), park, subjects(parks), others)
+}
+
+func (p *protectedParkRig) republish(t *testing.T, held []*jetstream.RawStreamMsg) {
+	t.Helper()
+	for _, stored := range held {
 		msg := &nats.Msg{Subject: protectedParkNotices + strings.TrimPrefix(stored.Subject, admittedParkHeldPrefix), Data: stored.Data, Header: nats.Header{}}
 		for name, values := range stored.Header {
 			if !strings.EqualFold(name, "Nats-Msg-Id") {
@@ -706,8 +713,6 @@ func (p *protectedParkRig) deliverEditOnly(t *testing.T, key string, edit, park 
 			t.Fatalf("deliver held stream message %d on %s: %v", stored.Sequence, msg.Subject, err)
 		}
 	}
-	t.Logf("route: held Dispatch's issue events after stream message %d; delivered only the %d copies of %s's edit at sequence %d (%s), and withheld the %d copies of its park at sequence %d (%s) and %d other events: no delivered event applies the park",
-		since, len(edits), key, edit, subjects(edits), len(parks), park, subjects(parks), others)
 }
 
 const (
