@@ -12,10 +12,12 @@ This file owns the interface between those two plugins and the rules both follow
 - The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
+  A regular completion with the current task's report identity goes directly to Dispatch with the host's session credential.
+  The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
+  A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
+  A completion without a task report identity goes to the daemon, as do production checks.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
-
-- The session reducers through which both plugins read a session's history: bounded state a compaction's resume record stores, in place of a walk of the whole transcript.
 
 - The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 
@@ -23,11 +25,16 @@ This file owns the interface between those two plugins and the rules both follow
 
 - Each plugin bundles its own copy of `src/interface.ts`, so nothing in it is shared by import:
   the one object lives on `globalThis` under a `Symbol.for` key both copies compute.
+  Call `envoyPluginInterface()` at each use so the plugin reads the current process-wide object from its key.
 
 - pi-envoy publishes into it from its factory; pi-legion reads it at `session_start` and refuses to run when it is absent or at another version.
 
 - `ENVOY_PLUGIN_INTERFACE_VERSION` says which shape a copy expects.
   The two plugins install and release separately, so the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
+  Change the version when the shape of `EnvoyPluginInterface` or what either side reads from it changes.
+
+- The daemon's load probe (`packages/daemon/internal/daemon/probe.mjs`) uses the `Symbol.for` strings of `ENVOY_PLUGIN_INTERFACE_KEY`, `LEGION_PLUGIN_LOADED_KEY` and `LEGACY_LEGION_LOADED_KEY`.
+  Renaming any of those keys requires the probe to change with the plugins.
 
 - Store only process-wide state on the interface, never a function bound to one extension instance:
   Oh My Pi re-binds every extension factory for each in-process `task` subagent, so a stored callback would be a subagent's.
@@ -44,6 +51,7 @@ This file owns the interface between those two plugins and the rules both follow
 
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
+  An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
@@ -56,14 +64,17 @@ This file owns the interface between those two plugins and the rules both follow
 
 - A reader that walks a session's entries on every model request or history page walks only the entries the session gained since it last walked that array (`src/grown-fold.ts`): in a tree of entries, an array that holds the entry a walk ended at, at the place it ended, holds every entry before it.
   A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.
-  A session reducer read on a host without session reducers (upstream Oh My Pi, older builds, the test stand-ins) keeps the same bound: `readReducer` keeps one fold per reducer over the entry arrays it last folded, steps only the entries they gained, and folds from `init()` again on any change it cannot show is an append (`src/session-reducers.ts`).
-  That fold is the one reducer state pi-shared keeps rather than the host, since such a host keeps none; `readReducersAhead` advances it in slices of the event loop, so a reader that runs it before its reads does not fold a long session in one block.
 
 - While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
 
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
+
+- The agent stream's publisher asks its host from which sessions the transcript comes at each state frame, replay and history answer it sends, never once for all: a branch or a late read changes the answer under a live publisher.
+  The host is required to give one, so a new host cannot leave it out; one that cannot tell gives `UNKNOWN_TRANSCRIPT_SOURCES`.
+  Where the answer changes while a viewer watches, the host has the state sent again.
+  A source-only announcement for a transcript switch does not resend the lists of the transcript that was left; a full state announcement still sends work before its replay-needed notice.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 
@@ -80,10 +91,6 @@ This file owns the interface between those two plugins and the rules both follow
   An empty answer does not end the asking: a timer that finds a worker owes nothing, or an architect's that finds no task, asks again at the reminder's interval and reports no wake, so the daemon's silence rule reads the claim's quiet as before.
   The daemon keeps the record of each step and its task and sends no task because an agent is silent.
   No task is read while a declared wait stands.
-
-- A session reducer answers only from what its bounded state holds: a read that needs more, a key the fixed-size omitted-key filter (`src/dropped-keys.ts`) may hold or a position inside a dropped timestamp span included, throws the host's history fence, and the caller loads the older entries and reads again.
-  A false positive of the filter costs a full read, never an answer from a shorter history.
-  A reducer's fence says the bound left the history out by design (`pastBound`), unless the state or the entries the caller holds do not match.
 
 - Shared real-host test caches publish under locks bounded by the test or proof's deadline.
   Which of the two forms a plugin's tests take follows from how its targets are cut:

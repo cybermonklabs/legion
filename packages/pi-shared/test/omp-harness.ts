@@ -1,15 +1,6 @@
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeSync,
-} from "node:fs";
-import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -24,12 +15,7 @@ import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-f
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
-import {
-  keepParseCache,
-  keptParseCache,
-  seedParseCache,
-  switchParseCache,
-} from "./omp-parse-cache";
+import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import {
   parseSendOrder,
   SEND_ORDER_HEADER,
@@ -52,12 +38,6 @@ export type Reply = readonly Block[] | ((request: Request) => readonly Block[]);
 
 export type Cleanup = (() => Promise<void>)[];
 
-function paneEvidence(home: string): string | undefined {
-  const { OMP_TEST_EVIDENCE_DIR: kept } = process.env;
-  if (kept === undefined || kept === "") return undefined;
-  return path.join(kept, path.basename(path.dirname(home)));
-}
-
 export async function ompRoot(
   binary: string,
   prefix: string,
@@ -73,16 +53,6 @@ export async function ompRoot(
   const home = path.join(root, "home");
   const workspace = path.join(root, "workspace");
   const sessions = path.join(root, "sessions");
-  const evidence = paneEvidence(home);
-  if (evidence !== undefined) {
-    cleanup.push(async () => {
-      try {
-        await cp(path.join(home, ".omp", "logs"), path.join(evidence, "logs"), { recursive: true });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-    });
-  }
   for (const directory of [path.join(home, ".omp", "agent"), workspace, sessions]) {
     await mkdir(directory, { recursive: true });
   }
@@ -100,17 +70,13 @@ export function serveStandin(
     body: Record<string, unknown>,
     request: globalThis.Request
   ) => Response | Promise<Response>,
-  options?: {
-    readonly idleTimeout?: number;
-    readonly responseHeaders?: () => Readonly<Record<string, string>>;
-  }
+  options?: { idleTimeout?: number }
 ): { readonly requests: Request[]; readonly base: string } {
   const requests: Request[] = [];
-  const { responseHeaders, ...serveOptions } = options ?? {};
   const server = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
-    ...serveOptions,
+    ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
       const sent = request.headers.get(SEND_ORDER_HEADER);
@@ -127,11 +93,7 @@ export function serveStandin(
         body,
         ...(sendOrder === undefined ? {} : { sendOrder }),
       });
-      if (responseHeaders === undefined) return answer(url, body, request);
-      const response = await answer(url, body, request);
-      for (const [name, value] of Object.entries(responseHeaders()))
-        response.headers.set(name, value);
-      return response;
+      return answer(url, body, request);
     }),
   });
   cleanup.push(async () => {
@@ -217,7 +179,13 @@ function relayTakes(word: string): word is RelayTake {
 }
 
 function isRequestTimeout(error: unknown): boolean {
-  return (error as { readonly code?: unknown } | undefined)?.code === "TIMEOUT";
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
+function isNoResponders(error: unknown): boolean {
+  return (
+    error instanceof Error && error.cause instanceof Error && error.cause.name === "NoResponders"
+  );
 }
 
 function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
@@ -368,7 +336,7 @@ async function relayCapturingStreams(connection: RelayConnection): Promise<strin
         new TextEncoder().encode(JSON.stringify({ subject, offset: names.length }))
       );
     } catch (error) {
-      if (names.length === 0 && error instanceof Error && "code" in error && error.code === "503") {
+      if (names.length === 0 && isNoResponders(error)) {
         return names;
       }
       throw new Error(`list the NATS server's streams on ${subject}: ${String(error)}`);
@@ -478,6 +446,8 @@ export async function writeStandinProfile(
       ...providers.map(({ provider }) => `  - ${provider}/*`),
       ...registered.map((provider) => `  - ${provider}/*`),
       "disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]",
+      "composer:",
+      "  predictions: false",
       "modelRoles:",
       ...STANDIN_MODEL_ROLES.map((name) => `  ${name}: ${role}`),
       ...config,
@@ -486,33 +456,12 @@ export async function writeStandinProfile(
   );
 }
 
-type RpcReply = {
-  readonly promise: Promise<Record<string, unknown>>;
-  resolve(value: Record<string, unknown>): void;
-  reject(error: unknown): void;
-};
-
 export interface Rpc {
   send(command: Record<string, unknown>): void;
-  command(command: Record<string, unknown>): Promise<Record<string, unknown>>;
-  prompt(message: string): Promise<Record<string, unknown>>;
   end(): Promise<void>;
   readonly closed: Promise<never>;
   readonly exited: Promise<number>;
   readonly pid: number;
-}
-
-export function rpcSessionState(data: unknown): { sessionFile?: string; sessionId?: string } {
-  const state: { sessionFile?: string; sessionId?: string } = {};
-  if (typeof data !== "object" || data === null) return state;
-  if ("sessionFile" in data && typeof data.sessionFile === "string")
-    state.sessionFile = data.sessionFile;
-  if ("sessionId" in data && typeof data.sessionId === "string") state.sessionId = data.sessionId;
-  return state;
-}
-
-export interface RpcFrameDecoder {
-  push(value: unknown): object | undefined;
 }
 
 export function spawnRpc(
@@ -527,13 +476,9 @@ export function spawnRpc(
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
     readonly onFrame: (frame: object) => void;
-    readonly decoder?: RpcFrameDecoder;
   },
   cleanup: Cleanup
 ): Rpc {
-  let nextCommand = 0;
-  const pending = new Map<string, RpcReply>();
-  const results = new Map<string, RpcReply>();
   const child = Bun.spawn(
     [binary, "--mode", "rpc", ...ompFlags(options), ...(options.args ?? [])],
     {
@@ -549,113 +494,27 @@ export function spawnRpc(
     await child.exited;
   });
 
-  const evidence = paneEvidence(options.home);
-  let kept: number | undefined;
-  if (evidence !== undefined) {
-    mkdirSync(evidence, { recursive: true });
-    kept = openSync(path.join(evidence, `omp-${child.pid}.stderr`), "a");
-  }
-  const stderr = (async (): Promise<string> => {
-    const chunks: Uint8Array[] = [];
-    try {
-      for await (const chunk of child.stderr) {
-        chunks.push(chunk);
-        if (kept !== undefined) writeSync(kept, chunk);
-      }
-    } finally {
-      if (kept !== undefined) closeSync(kept);
-    }
-    return new TextDecoder().decode(Buffer.concat(chunks));
-  })();
+  const stderr = new Response(child.stderr).text();
   const closed = (async (): Promise<never> => {
-    const pieces: string[] = [];
+    let buffered = "";
     for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
-      let start = 0;
-      for (
-        let newline = chunk.indexOf("\n");
-        newline !== -1;
-        newline = chunk.indexOf("\n", start)
-      ) {
-        pieces.push(chunk.slice(start, newline));
-        const line: unknown = JSON.parse(pieces.join(""));
-        pieces.length = 0;
-        start = newline + 1;
-        const frame = options.decoder === undefined ? line : options.decoder.push(line);
-        if (typeof frame === "object" && frame !== null) {
-          if ("type" in frame && frame.type === "response" && "id" in frame) {
-            const reply = pending.get(String(frame.id));
-            if (reply !== undefined) {
-              pending.delete(String(frame.id));
-              if ("success" in frame && frame.success === false) {
-                reply.reject(new Error(`omp refused RPC command: ${JSON.stringify(frame)}`));
-              } else {
-                reply.resolve(frame as Record<string, unknown>);
-              }
-            }
-          }
-          if ("type" in frame && frame.type === "prompt_result" && "id" in frame) {
-            const result = results.get(String(frame.id));
-            if (result !== undefined) {
-              results.delete(String(frame.id));
-              result.resolve(frame as Record<string, unknown>);
-            }
-          }
-          options.onFrame(frame);
-        }
+      buffered += chunk;
+      let newline = buffered.indexOf("\n");
+      while (newline !== -1) {
+        const frame: unknown = JSON.parse(buffered.slice(0, newline));
+        buffered = buffered.slice(newline + 1);
+        newline = buffered.indexOf("\n");
+        if (typeof frame === "object" && frame !== null) options.onFrame(frame);
       }
-      if (start < chunk.length) pieces.push(chunk.slice(start));
     }
     throw new Error(`omp closed its RPC stream before the step settled:\n${await stderr}`);
   })();
   closed.catch(() => undefined);
 
-  const answer = async (
-    command: Record<string, unknown>,
-    id: string
-  ): Promise<Record<string, unknown>> => {
-    const { type } = command;
-    const reply = Promise.withResolvers<Record<string, unknown>>();
-    pending.set(id, reply);
-    child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
-    child.stdin.flush();
-    try {
-      return await settled(
-        `omp to answer ${String(type)} (${id})`,
-        Promise.race([reply.promise, closed])
-      );
-    } finally {
-      pending.delete(id);
-    }
-  };
-
   return {
     send(command) {
       child.stdin.write(`${JSON.stringify(command)}\n`);
       child.stdin.flush();
-    },
-    command: (command) => answer(command, `harness-${++nextCommand}`),
-    async prompt(message) {
-      const id = `harness-${++nextCommand}`;
-      const result = Promise.withResolvers<Record<string, unknown>>();
-      results.set(id, result);
-      try {
-        const admitted = await answer({ type: "prompt", message }, id);
-        const { data } = admitted;
-        if (
-          typeof data === "object" &&
-          data !== null &&
-          "agentInvoked" in data &&
-          data.agentInvoked === false
-        ) {
-          return admitted;
-        }
-        return await settled(
-          `omp to report the result of its prompt (${id})`,
-          Promise.race([result.promise, closed])
-        );
-      } finally {
-        results.delete(id);
-      }
     },
     async end() {
       child.stdin.end();
@@ -990,6 +849,18 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
+/** Calls a plugin's tool in the form its request offers: the tool itself, a write to `xd://`, or a command of `bash`. */
+export function pluginCall(request: Request, name: string, input: Record<string, unknown>): Block {
+  const { tools } = request.body;
+  if (Array.isArray(tools) && tools.some((tool) => tool?.name === name)) {
+    return { type: "tool_use", name, input };
+  }
+  const json = JSON.stringify(input);
+  return systemText(request).includes("xd://")
+    ? call("write", { path: `xd://${name}`, content: json })
+    : call("bash", { command: `${name} --json '${json.replaceAll("'", "'\\''")}'` });
+}
+
 export function systemText(request: Request): string {
   const { system } = request.body;
   if (typeof system === "string") return system;
@@ -1074,22 +945,6 @@ export function ompNatsGuard(): OmpNatsGuard {
 
 export type PaneStep = (requests: readonly Request[]) => Promise<void>;
 
-export interface PaneTranscriptStorage {
-  readonly config: readonly string[];
-  list(sessions: string): Promise<readonly string[]>;
-  read(file: string): Promise<string>;
-  write(file: string, text: string): Promise<void>;
-}
-
-export interface LegionPaneLife {
-  readonly env?: Readonly<Record<string, string>>;
-  readonly beforePrompts?: (rpc: Rpc) => Promise<void>;
-  readonly whileUp?: (rpc: Rpc) => Promise<void>;
-  readonly binary?: string;
-  readonly killAfterCallback?: boolean;
-  readonly protocolV2?: { readonly decoder: () => RpcFrameDecoder };
-}
-
 export interface LegionPaneOptions {
   readonly name: string;
   readonly nats: string;
@@ -1098,27 +953,18 @@ export interface LegionPaneOptions {
   readonly issue: string;
   readonly prompt: string | readonly (string | PaneStep)[];
   readonly legion?: boolean;
-  readonly controller?: boolean;
   readonly dispatch?: boolean;
   readonly env?: Readonly<Record<string, string>>;
   readonly args?: readonly string[];
   readonly extensions?: readonly string[];
-  readonly extensionsAfter?: readonly string[];
-  readonly entries?: { readonly envoy: string; readonly legion: string };
-  readonly storage?: PaneTranscriptStorage;
-  readonly beforePrompts?: (rpc: Rpc) => Promise<void>;
   readonly config?: readonly string[];
   readonly providers?: readonly StandinProvider[];
   readonly answer?: (
     url: URL,
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
-  readonly responseHeaders?: () => Readonly<Record<string, string>>;
   readonly standinIdleTimeout?: number;
   readonly prepare?: (paths: {
-    readonly root: string;
-    readonly home: string;
-    readonly sessions: string;
     readonly workspace: string;
     readonly bin: string;
     readonly state: string;
@@ -1178,15 +1024,9 @@ export interface LegionPane {
   readonly transcriptRecords: (customType: string) => Promise<TranscriptRecord[]>;
   readonly resume: (
     replies: readonly Reply[],
-    prompt: string | readonly (string | PaneStep)[],
-    life?: LegionPaneLife
+    prompt: string | readonly (string | PaneStep)[]
   ) => Promise<void>;
   readonly workspace: string;
-  readonly root: string;
-  readonly home: string;
-  readonly sessions: string;
-  readonly storage: PaneTranscriptStorage;
-  readonly session: () => Promise<{ readonly file: string; readonly id: string }>;
 }
 
 export async function runLegionPane(
@@ -1211,25 +1051,7 @@ export async function runLegionPane(
   const bin = path.join(root, "bin");
   await mkdir(bin, { recursive: true });
   await mkdir(state, { recursive: true, mode: 0o700 });
-  await options.prepare?.({ root, home, workspace, sessions, bin, state });
-  const storage: PaneTranscriptStorage = options.storage ?? {
-    config: [],
-    list: transcripts,
-    read: (file) => readFile(file, "utf8"),
-    write: (file, text) => writeFile(file, text),
-  };
-  let nativesOf = binary;
-  cleanup.push(async () => {
-    if (nativesOf === binary) return;
-    await switchParseCache(await keptParseCache(nativesOf), await keptParseCache(binary), home);
-  });
-  let sessionFile: string | undefined;
-  let sessionID: string | undefined;
-  const session = async (): Promise<{ file: string; id: string }> => {
-    if (sessionFile === undefined) throw new Error("the real host supplied no sessionFile");
-    if (sessionID === undefined) throw new Error("the real host supplied no sessionId");
-    return { file: sessionFile, id: sessionID };
-  };
+  await options.prepare?.({ workspace, bin, state });
 
   const scripted: Reply[] = [...replies];
   let answered = 0;
@@ -1299,12 +1121,13 @@ export async function runLegionPane(
       ...deliveryFor(url.pathname, body, sessionID),
     });
   };
-  const { requests, base } = serveStandin(cleanup, answerStandin, {
-    ...(options.standinIdleTimeout === undefined
-      ? {}
-      : { idleTimeout: options.standinIdleTimeout }),
-    ...(options.responseHeaders === undefined ? {} : { responseHeaders: options.responseHeaders }),
-  });
+  const { requests, base } = serveStandin(
+    cleanup,
+    answerStandin,
+    options.standinIdleTimeout === undefined
+      ? undefined
+      : { idleTimeout: options.standinIdleTimeout }
+  );
   const turnRequests = (): Request[] =>
     requests.filter(
       (request) => request.path === "/anthropic/v1/messages" && !isSelfCheck(request)
@@ -1319,7 +1142,7 @@ export async function runLegionPane(
   await writeStandinProfile(
     home,
     base,
-    [...(options.config ?? []), ...storage.config],
+    options.config ?? [],
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
@@ -1327,33 +1150,20 @@ export async function runLegionPane(
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
-    life: LegionPaneLife = {}
+    whileUp?: (rpc: Rpc) => Promise<void>
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     let endedAtTurns = -1;
     const launch = launches;
     launches += 1;
-    const lifeBinary = life.binary ?? binary;
-    if (lifeBinary !== nativesOf) {
-      await rm(path.join(home, ".omp", "natives"), { recursive: true, force: true });
-      await linkOmpNatives(lifeBinary, home);
-      await switchParseCache(
-        await keptParseCache(nativesOf),
-        await keptParseCache(lifeBinary),
-        home
-      );
-      nativesOf = lifeBinary;
-    }
     const rpc = spawnRpc(
-      lifeBinary,
+      binary,
       {
         extensions: [
           path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
-          options.entries?.envoy ??
-            path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          options.entries?.legion ?? path.resolve(import.meta.dir, "../../pi-legion"),
-          ...(options.extensionsAfter ?? []),
+          path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+          path.resolve(import.meta.dir, "../../pi-legion"),
         ],
         home,
         workspace,
@@ -1368,21 +1178,16 @@ export async function runLegionPane(
           ...((options.legion ?? true)
             ? {
                 LEGION_DAEMON_URL: base,
-                ...(options.controller
-                  ? { LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" }
-                  : {
-                      LEGION_ROLE: role,
-                      LEGION_TREE: tree,
-                      LEGION_ISSUE: issue,
-                      LEGION_GENERATION: "1",
-                    }),
+                LEGION_ROLE: role,
+                LEGION_TREE: tree,
+                LEGION_ISSUE: issue,
+                LEGION_GENERATION: "1",
                 LEGION_BOOT_TOKEN: bootToken,
                 LEGION_STATE_DIR: state,
                 LEGION_WORKSPACE: workspace,
               }
             : {}),
           ...options.env,
-          ...life.env,
           [SEND_ORDER_LAUNCH_ENV]: String(launch),
         },
         onFrame: (frame) => {
@@ -1396,28 +1201,9 @@ export async function runLegionPane(
             runEnded.resolve();
           }
         },
-        ...(life.protocolV2 === undefined ? {} : { decoder: life.protocolV2.decoder() }),
       },
       cleanup
     );
-    const adoptState = (data: unknown) => {
-      const state = rpcSessionState(data);
-      if (state.sessionFile !== undefined) sessionFile = state.sessionFile;
-      if (state.sessionId !== undefined) sessionID = state.sessionId;
-    };
-    if (life.protocolV2 !== undefined) {
-      const negotiated = await rpc.command({ type: "negotiate_protocol", protocolVersion: 2 });
-      const { data: negotiatedState } = negotiated;
-      const version = z.object({ protocolVersion: z.literal(2) }).safeParse(negotiatedState);
-      if (!version.success) {
-        throw new Error(`omp did not take RPC protocol v2: ${JSON.stringify(negotiated)}`);
-      }
-    }
-    const { data: openedState } = await rpc.command({ type: "get_state" });
-    adoptState(openedState);
-    if (life.beforePrompts !== undefined) {
-      await Promise.race([life.beforePrompts(rpc), rpc.closed]);
-    }
     for (const prompt of prompts) {
       runEnded = Promise.withResolvers<void>();
       endedAtTurns = -1;
@@ -1440,27 +1226,16 @@ export async function runLegionPane(
         );
       }
     }
-    if (life.whileUp !== undefined) await Promise.race([life.whileUp(rpc), rpc.closed]);
-    const { data: closingState } = await rpc.command({ type: "get_state" });
-    adoptState(closingState);
-    if (life.killAfterCallback) {
-      process.kill(rpc.pid, "SIGKILL");
-      const code = await rpc.exited;
-      if (code === 0) throw new Error("the killed pane unexpectedly exited successfully");
-    } else {
-      await rpc.end();
-    }
+    if (whileUp !== undefined) await Promise.race([whileUp(rpc), rpc.closed]);
+    await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, options.args ?? [], {
-    ...(options.beforePrompts === undefined ? {} : { beforePrompts: options.beforePrompts }),
-    ...(options.whileUp === undefined ? {} : { whileUp: options.whileUp }),
-  });
+  await live(prompts, options.args ?? [], options.whileUp);
 
   const transcript = async (): Promise<unknown[]> => {
     const entries: unknown[] = [];
-    for (const file of await storage.list(sessions)) {
-      for (const line of (await storage.read(file)).split("\n").filter(Boolean)) {
+    for (const file of await transcripts(sessions)) {
+      for (const line of (await readFile(file, "utf8")).split("\n").filter(Boolean)) {
         entries.push(JSON.parse(line));
       }
     }
@@ -1486,19 +1261,13 @@ export async function runLegionPane(
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map(({ data }) => data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    resume: async (more, prompt, life) => {
+    resume: async (more, prompt) => {
       scripted.push(...more);
-      await live(
-        typeof prompt === "string" ? [prompt] : prompt,
-        ["--resume", (await session()).id],
-        life
-      );
+      await live(typeof prompt === "string" ? [prompt] : prompt, [
+        "--resume",
+        await resumeId(sessions),
+      ]);
     },
     workspace,
-    root,
-    home,
-    sessions,
-    storage,
-    session,
   };
 }

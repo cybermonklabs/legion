@@ -58,12 +58,6 @@ export const LedgerSnapshotSchema = /* @__PURE__ */ lazySchema("LedgerSnapshotSc
 
 export type LedgerSnapshot = z.infer<typeof LedgerSnapshotSchema>;
 
-export interface LedgerOmissions {
-  mayHold(identity: LedgerIdentity, now: number): boolean;
-  live(now: number): number;
-  load(): Promise<LedgerSnapshot>;
-}
-
 export type FailureNoticeOutcome = "shown" | "queued";
 
 export type FailureNoticeEnvelope = Pick<
@@ -117,18 +111,17 @@ export interface DeliveryLedger {
   followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<void>;
   released(topics: readonly string[], shortKeys?: readonly string[]): Promise<void>;
   state(): LedgerState;
-  delivered(frame: DedupeIdentity): boolean | Promise<boolean>;
+  delivered(frame: DedupeIdentity): boolean;
   recordDelivered(frame: DedupeIdentity): Promise<void>;
   recordDeliveredFor(sessionID: string, frame: DedupeIdentity): Promise<boolean>;
   liveFailed(sessionID: string, envelope: FailureNoticeEnvelope, error: unknown): Promise<boolean>;
-  restore(snapshot: LedgerSnapshot, omitted?: LedgerOmissions): void;
+  restore(snapshot: LedgerSnapshot): void;
 }
 
 interface Ledger {
-  has(identity: LedgerIdentity): boolean | LedgerOmissions;
+  has(identity: LedgerIdentity): boolean;
   record(identity: LedgerIdentity): LedgerEntry | undefined;
-  restore(entries: readonly LedgerEntry[], omitted: LedgerOmissions | undefined): void;
-  complete(entries: readonly LedgerEntry[]): void;
+  restore(entries: readonly LedgerEntry[]): void;
   list(): LedgerEntry[];
 }
 
@@ -148,28 +141,6 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   let writtenState: string | undefined;
   let writes: Promise<void> = Promise.resolve();
   let epoch = 0;
-  let loading: { readonly epoch: number; readonly loaded: Promise<void> } | undefined;
-
-  const loadWhole = (omitted: LedgerOmissions): Promise<void> => {
-    if (loading?.epoch === epoch) return loading.loaded;
-    const bound = epoch;
-    const loaded = omitted
-      .load()
-      .then((snapshot) => {
-        if (bound === epoch) ledger.complete(snapshot.ledger);
-      })
-      .finally(() => {
-        if (loading?.loaded === loaded) loading = undefined;
-      });
-    loading = { epoch: bound, loaded };
-    return loaded;
-  };
-
-  const delivered = (frame: DedupeIdentity): boolean | Promise<boolean> => {
-    const held = ledger.has(ledgerIdentity(frame));
-    if (typeof held === "boolean") return held;
-    return loadWhole(held).then(() => delivered(frame));
-  };
 
   const safely = (what: string, call: () => void) => {
     try {
@@ -298,7 +269,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       await flush(alive);
     },
     state: currentState,
-    delivered,
+    delivered: (frame) => ledger.has(ledgerIdentity(frame)),
     async recordDelivered(frame) {
       const alive = bind()?.alive;
       if (alive === undefined) return;
@@ -330,9 +301,9 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
         return false;
       }
     },
-    restore(snapshot, omitted) {
+    restore(snapshot) {
       epoch += 1;
-      ledger.restore(snapshot.ledger, omitted);
+      ledger.restore(snapshot.ledger);
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
@@ -403,17 +374,10 @@ export function ledgerIdentity(frame: DedupeIdentity): LedgerIdentity {
   };
 }
 
-function entryKey(entry: LedgerEntry): string {
-  return JSON.stringify([entry.at, entry.event_id ?? null, entry.dedupe_key ?? null]);
-}
-
 function createLedger(now: () => number): Ledger {
   let entries = new Set<LedgerEntry>();
   const byEvent = new Map<string, LedgerEntry>();
   const byKey = new Map<string, LedgerEntry>();
-  let omitted: LedgerOmissions | undefined;
-  let overflowed = false;
-  let recorded = new WeakSet<LedgerEntry>();
 
   const drop = (entry: LedgerEntry) => {
     entries.delete(entry);
@@ -427,28 +391,11 @@ function createLedger(now: () => number): Ledger {
   const add = (entry: LedgerEntry) => {
     if (entries.size >= DELIVERY_LEDGER_LIMIT) {
       const oldest = entries.values().next();
-      if (oldest.done !== true) {
-        drop(oldest.value);
-        if (omitted !== undefined) overflowed = true;
-      }
+      if (oldest.done !== true) drop(oldest.value);
     }
     entries.add(entry);
     if (entry.event_id !== undefined) byEvent.set(entry.event_id, entry);
     if (entry.dedupe_key !== undefined) byKey.set(entry.dedupe_key, entry);
-  };
-  const fill = (restored: readonly LedgerEntry[]) => {
-    entries = new Set();
-    byEvent.clear();
-    byKey.clear();
-    const at = now();
-    const kept = restored
-      .filter(
-        (entry) =>
-          at - entry.at < DELIVERY_LEDGER_TTL_MS &&
-          (entry.event_id !== undefined || entry.dedupe_key !== undefined)
-      )
-      .sort((a, b) => a.at - b.at);
-    for (const entry of kept) add({ ...entry });
   };
   const expire = () => {
     const at = now();
@@ -457,41 +404,36 @@ function createLedger(now: () => number): Ledger {
       drop(entry);
     }
   };
-  const has = (identity: LedgerIdentity): boolean | LedgerOmissions => {
+  const has = (identity: LedgerIdentity) => {
     expire();
-    const found =
+    return (
       (identity.event_id !== undefined && byEvent.has(identity.event_id)) ||
-      (identity.dedupe_key !== undefined && byKey.has(identity.dedupe_key));
-    if (omitted === undefined) return found;
-    const at = now();
-    if (overflowed) return omitted;
-    if (found) return entries.size + omitted.live(at) < DELIVERY_LEDGER_LIMIT ? true : omitted;
-    return omitted.mayHold(identity, at) ? omitted : false;
+      (identity.dedupe_key !== undefined && byKey.has(identity.dedupe_key))
+    );
   };
 
   return {
     has,
     record(identity) {
       if (identity.event_id === undefined && identity.dedupe_key === undefined) return undefined;
-      if (has(identity) === true) return undefined;
+      if (has(identity)) return undefined;
       const entry = { ...identity, at: now() };
       add(entry);
-      recorded.add(entry);
       return entry;
     },
-    restore(restored, left) {
-      omitted = left;
-      overflowed = false;
-      recorded = new WeakSet();
-      fill(restored);
-    },
-    complete(whole) {
-      const since = [...entries].filter((entry) => recorded.has(entry));
-      const stored = new Set(whole.map(entryKey));
-      omitted = undefined;
-      overflowed = false;
-      fill(whole);
-      for (const entry of since) if (!stored.has(entryKey(entry))) add(entry);
+    restore(restored) {
+      entries = new Set();
+      byEvent.clear();
+      byKey.clear();
+      const at = now();
+      const kept = restored
+        .filter(
+          (entry) =>
+            at - entry.at < DELIVERY_LEDGER_TTL_MS &&
+            (entry.event_id !== undefined || entry.dedupe_key !== undefined)
+        )
+        .sort((a, b) => a.at - b.at);
+      for (const entry of kept) add({ ...entry });
     },
     list() {
       expire();

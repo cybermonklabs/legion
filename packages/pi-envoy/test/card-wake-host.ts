@@ -6,7 +6,6 @@ import {
   CardWake,
   type CardWakeContext,
   type CardWakeStep,
-  unreadCards,
 } from "../src/card-wake";
 
 type HostMessage = { readonly role: string } & Record<string, unknown>;
@@ -38,7 +37,6 @@ export function cardWakeHarness(
   options: {
     readonly reportsIdle?: boolean;
     readonly mode?: NonNullable<SessionContext["mode"]> | null;
-    readonly partial?: boolean;
     readonly record?: boolean;
     readonly startupTurnCapMs?: number;
   } = {}
@@ -48,17 +46,7 @@ export function cardWakeHarness(
   const sent: Sent[] = [];
   const records: CardWakeStep[] = [];
   let mark: EnvoyPluginInterface["startupTurn"];
-  const load = Promise.withResolvers<void>();
-  let historyLoaded = options.partial !== true;
-  const loadHistory = (): void => {
-    historyLoaded = true;
-    load.resolve();
-  };
   const wake = new CardWake({
-    unreadCards: (host, cards, owed) => {
-      const read = () => unreadCards(host.sessionManager.getBranch?.() ?? [], cards, owed);
-      return historyLoaded ? read() : load.promise.then(read);
-    },
     now: () => clock,
     sendMessage: (message, sendOptions) => {
       sent.push({ message, options: sendOptions });
@@ -79,11 +67,7 @@ export function cardWakeHarness(
       timers.push(callback);
       delays.push(delayMs);
     },
-    sessionManager: {
-      getBranch: () => branch,
-      getEntries: () => branch,
-      getSessionId: () => OWN_SESSION,
-    },
+    sessionManager: { getBranch: () => branch },
   };
   let step = 0;
   const card = (label: string, targeted = false): SentCard => {
@@ -136,7 +120,6 @@ export function cardWakeHarness(
     records,
     sent,
     wake,
-    loadHistory,
     setIdle: (value: boolean) => {
       idle = value;
     },

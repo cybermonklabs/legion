@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
-import { connect } from "nats";
+import { connect } from "@nats-io/transport-node";
 import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
   awaitDeliveryIntake,
@@ -66,6 +66,7 @@ import {
   project,
   pullsOf,
   repos,
+  repositoryId,
   resultsOf,
   verificationOf,
 } from "./results-many-heads-fixture";
@@ -482,6 +483,7 @@ async function seed(stack: Stack): Promise<void> {
         {
           actions: "read",
           contents: "read",
+          database_id: repositoryId(repo),
           default_branch: "main",
           installation_id: installations[repo],
           pull_requests: "read",

@@ -8,15 +8,9 @@ declare module "@oh-my-pi/pi-coding-agent" {
     get(agentId: string): ExtensionAgent | undefined;
     ensureLive(
       agentId: string,
-      options: { readonly parentSessionFile: string }
+      options?: { readonly parentSessionFile?: string }
     ): Promise<ExtensionAgent>;
     prompt(agentId: string, content: string): Promise<void>;
-  }
-}
-
-declare module "@oh-my-pi/pi-coding-agent/session/session-history-error" {
-  export class SessionHistoryNotLoadedError extends Error {
-    constructor(operation: string, pastBound?: boolean);
   }
 }
 
@@ -32,25 +26,26 @@ declare module "@oh-my-pi/pi-coding-agent/registry/agent-registry" {
       readonly sessionManager: {
         getSessionId(): string;
         getBranch?(): readonly unknown[];
-        isHistoryLoaded?(): boolean;
-        loadHistory?(reason?: string): Promise<void>;
-      } & (
-        | { readonly readReducer?: undefined }
-        | {
-            getEntries(): readonly unknown[];
-            readonly readReducer: <State, Answer, Query>(
-              reducer: import("./pi-types").SessionReducer<State, Answer, Query>,
-              query: Query,
-              now?: number
-            ) => Answer;
-          }
-      );
+      };
       readonly slashCommands?: readonly { readonly name: string; readonly description: string }[];
       readonly promptTemplates?: readonly { readonly name: string; readonly description: string }[];
       readonly model?: { readonly provider: string; readonly id: string };
       configuredThinkingLevel?(): string | undefined;
       getAvailableModels?(): readonly { readonly provider: string; readonly id: string }[];
       getAvailableEffortSelectors?(): readonly string[];
+      hasBuiltInTool?(name: string): boolean;
+      getToolForEvalBridge?(name: string):
+        | {
+            execute(
+              id: string,
+              input: Record<string, unknown>,
+              signal: AbortSignal
+            ): Promise<{
+              readonly content: readonly { readonly type: string; readonly text?: string }[];
+              readonly isError?: boolean;
+            }>;
+          }
+        | undefined;
     } | null;
     readonly sessionFile: string | null;
     readonly status?: string;

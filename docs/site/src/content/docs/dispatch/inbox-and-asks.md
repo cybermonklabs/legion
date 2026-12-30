@@ -103,9 +103,9 @@ of its rows holds its own card, a question with its controls, a thread with its 
 
 ## How the list is ordered and grouped
 
-The Inbox opens newest first, grouped by priority: one band per priority, P0 at the top, rows
-whose issue has no priority last, and everything you snoozed in a folded **Snoozed** band at the
-end.
+Until you save a view of your own, the Inbox opens newest first, grouped by priority: one band per
+priority, P0 at the top, rows whose issue has no priority last, and everything you snoozed in a
+folded **Snoozed** band at the end.
 
 A band draws 50 rows. Where it holds more, **Show more** under it draws the next 50.
 
@@ -155,7 +155,8 @@ asks, and choosing either of those takes **Blocked on you** off.
 **Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
 Project and Assignee. Each opens a list you can search, and every value in it carries how many
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
-reads 3 has three rows behind it, and picking it never empties the list.
+reads 3 has three rows behind it unless the search text hides them, and one that reads 0 has none:
+picked alone in its field, it leaves the list empty.
 
 Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
 ask type after the answer. **Threads** includes comment threads, messages on issues and direct
@@ -164,24 +165,30 @@ conversations with agents.
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
 It leaves the search text, sort, grouping, view and switch as they are.
-Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
+Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** moves into **More** (in **Inbox options** on a phone).
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
-The filters are in the address as well, so you can link to the narrowed list.
+Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
+Opening the plain Inbox address restores that view, and the drawer uses the same choices.
+Opening a shared Inbox address shows the view in the link and saves nothing.
+A field filter, sort or grouping that you change there is saved as it then stands, and your other saved choices stay.
+**Clear filters** clears your saved field filters too, and keeps your saved sort and grouping.
+When your filters leave nothing to show, the list says `Nothing matches these filters`, with its own **Clear filters** button under that line at every width.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
-A **Secret request** links to its page on the Secrets Broker, where you approve or deny it, signed
-in to the broker ([approve a request](/legion/broker/guides/approve-a-request/)); Dispatch itself
-decides no secret request. A **Machine login** links to Dispatch's machine-login page, where you
+A **Secret request** opens its page on the Secrets Broker in a new tab, where you approve or deny
+it, signed in to the broker ([approve a request](/legion/broker/guides/approve-a-request/));
+Dispatch itself decides no secret request. A **Machine login** links to Dispatch's machine-login page, where you
 type the code the machine shows and approve or deny it
 ([log a machine in](/legion/broker/guides/log-a-machine-in/)). They count toward the sidebar's
 **Inbox** number and **Blocked on you** like an ask that waits on you. A request whose deadline
 passed before anybody decided it stays in the list, marked **Expired** with its deadline, with no
 link, until you click **Dismiss**; nobody can decide it, so it counts toward neither number. The
 Inbox says `Nothing needs you` only when your own list holds no ask and no credential request still
-waiting on a decision; with the filter on someone else it says `Nothing matches this filter`, and
-with the filter cleared, `Nothing needs anyone`. An open Inbox picks up a new request, or one that
-is no longer pending, within moments on its own - no reload needed.
+waiting on a decision; with a field filter on, or the assignee filter on someone else, it says
+`Nothing matches these filters`, and with the assignee filter cleared, `Nothing needs anyone`. An
+open Inbox picks up a new request, or one that is no longer pending, within moments on its own -
+no reload needed.
 
 The list does not move under a moving pointer. If the Inbox refreshes while your pointer travels
 across it, the rows stay put until the pointer rests, leaves the list, or you click.
@@ -195,8 +202,7 @@ somebody. The **Assignee** field inside
 the list it opens offers **Unassigned** and everyone who has signed in to Dispatch. Pick as many
 people as you like; the button then names the one you picked, or how many.
 
-- The Inbox opens on your own asks every visit: the asks waiting on you. Dispatch
-  remembers nothing between visits.
+- If you have no saved view, the Inbox opens on your own asks.
 - **Unassigned** holds the asks Dispatch names no person for, and there are none of those while
   every project names a default assignee, so it shows an empty list.
 - Clear the filter to see every open ask.
@@ -217,7 +223,7 @@ Once the question waits on somebody else, the line under it reads, for example, 
 
 The filter is part of the page's address: one `?assignee=` value per person, each a login or the
 word `unassigned`, so a link carries the list you are looking at. `?assignee=everyone` is the
-cleared filter, and an address with no `assignee` is your own asks.
+cleared filter, and a shared address with no `assignee` is your own asks.
 
 The header line between **Inbox** and **Done** holds the **Search asks** box. Type into
 it and the list keeps the asks that hold every word you typed, wherever each word sits: in the
@@ -462,9 +468,9 @@ trying** for a broadcast or for a comment to several recipients, the dialog says
 not confirmed it and that it may have been delivered (a broadcast) or posted (a comment), never
 that it was not sent. **Send** with the same text then tries it again under its key, as **Retry**
 does elsewhere. Once the server answers, the dialog shows where the message went, for each
-recipient: sent, stored for later, failed with its error, or left out with its reason. It updates
-as each delivery settles. **Done** closes the dialog and puts the focus back where you were: the
-**New message** control, or the row you were on.
+recipient: sent, stored for later, failed with its reason and when Dispatch tried it, or left out
+with its reason. It updates as each delivery settles. **Done** closes the dialog and puts the focus
+back where you were: the **New message** control, or the row you were on.
 
 When you close the dialog without discarding, any stopped or refused one-recipient issue comments
 appear in **Pending changes**. After a reload, it also shows stopped or refused broadcasts.
@@ -682,8 +688,15 @@ It also holds **Reaches N**: every agent session that receives this ask's answer
   someone added. Each follower receives the answer, edits, resolution, and every reply directly.
   **Unfollow** removes one, after you confirm.
 - **Via issue subscription** (or **via document subscription**). Sessions subscribed to everything
-  on the issue or document. **Unsubscribe** stops delivery to one, after you confirm. A session
-  subscribed through a wider topic shows that topic and has no control.
+  on the issue or document. **Unsubscribe** asks the agent's program to end the subscription, after
+  you confirm. The session moves to the front of this group and reads **Unsubscribe requested** in
+  place of the button until its program reports that it ended the subscription, or until Envoy no
+  longer knows the session. Until the report the answer and replies can still reach it. A session
+  that also follows a wider topic, such as every issue of the project, still gets them after the
+  report. A session that also follows the ask is listed under **Followers** alone, without this
+  mark. [The issue's header](/legion/dispatch/issues-and-projects/#the-header) says what to do when
+  a request stays. A session subscribed only through a wider topic shows that topic and has no
+  control.
 
 Each row shows the session as Dispatch shows every agent: its name, which opens its live view, and
 its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). A session that reads
@@ -707,14 +720,14 @@ Inbox page. The actions are the same: answer, ask back, snooze, read a thread or
 without losing your place. The page underneath keeps its state, a half-typed message included,
 so a reply you were drafting is still there when you close the drawer.
 
-The drawer carries the same bar, with choices of its own. Its header holds the title, the search
-box, **Done** and **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**,
-**More** with **View** and **Mark all read**, and **New message** as its ✎ alone. It opens on
-your own work, and what you pick there changes the drawer alone: the address of the page
-underneath never moves. The **Search asks** box is the drawer's own in the same way: the drawer
-keeps what you type there, and it narrows the drawer alone. The two settings that are yours
-rather than the list's — the thread order and the bands you folded — are shared with the page,
-since they belong to your browser.
+The drawer carries the same bar. Its header holds the title, the search box, **Done** and
+**Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**, **More** with
+**View**, **Mark all read** and, while a filter is on, **Clear filters**, and **New message** as
+its ✎ alone. It opens on your saved view,
+and the filters, sort and grouping you pick there are saved for the Inbox page too. The address of
+the page underneath never moves. The **Search asks** box is the drawer's own: the drawer keeps what
+you type there, and it narrows the drawer alone. The thread order and the bands you folded are
+shared with the page as well, since they belong to your browser.
 
 `Escape` closes the drawer before it closes anything else behind it, and returns focus to the
 button that opened it. Clicking outside the drawer closes it too. The button isn't offered on the
@@ -724,8 +737,9 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 Below 1024 px the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
 the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
-**Inbox options**, which opens **Done**, the **All** / **Blocked on you** switch,
-**Filter**, **Mark all read** and **View** in a panel over the list, and **New message** last
+**Inbox options**, which opens **Done**, the **All** / **Blocked on you** switch, **Filter**,
+**Mark all read**, **View** and, while a filter is on, **More** holding **Clear filters**, in a
+panel over the list, and **New message** last
 as its filled icon. The options panel does not move the list. `Escape` or a tap outside closes
 it. **Inbox options** shows the number of narrowings on its icon, and the chips are inside
 **Filter**. The first row starts right under the bar, and the first band has no heading over it,

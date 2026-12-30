@@ -110,7 +110,7 @@ _PLUGIN_TESTS = glob(
 _PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//packages/contracts:reads_pi_legion",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:test_support",
     "//packages/pi-envoy:tree",
     "//packages/pi-shared:test_support",
@@ -161,7 +161,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/daemon/internal/prompts:roles/controller.md",
     "//packages/daemon/internal/workflow:all_files",
     "//packages/dispatch:all_files",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -265,10 +265,13 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO
     "scripts/skill-scenarios/served-checkout.ts",
     "scripts/skill-scenarios/served-parsers.ts",
     "scripts/skill-scenarios/test-limit.ts",
+    "//:go_work",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:target-go-main.go.txt",
+    "//scripts/e2e/lib:target-go.go.txt",
 ]
 
 served_parsers(
@@ -319,6 +322,7 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
+        "scripts/forward-count/forward-count.ts",
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
     ],
@@ -355,7 +359,7 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data,
+    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data + ["//bazel/tools:bun-checkout.sh"],
     deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
@@ -374,7 +378,11 @@ bun_test(
         "go-case-cap",
         "x86_64",
     ],
-    tools = _GO_TOOLS + ["loopback_libpq"],
+    tools = _GO_TOOLS + [
+        "go_stdlib",
+        "loopback_libpq",
+        "tar",
+    ],
 )
 
 [

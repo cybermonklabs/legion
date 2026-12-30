@@ -84,7 +84,7 @@ test("the project List's View menu offers every grouping it had, and each one ba
   await page.goto("/projects/CORE/issues");
   await expect(table.locator(`[data-issue-row="${issue.key}"]`)).toBeVisible();
   const groupings = (await openDisplayMenu(page))
-    .getByRole("group", { exact: true, name: "Group by" })
+    .getByRole("radiogroup", { exact: true, name: "Group by" })
     .locator('input[type="radio"]');
   await expect(groupings).toHaveCount(9);
   expect(
@@ -765,6 +765,39 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
   }
 });
 
+test("by touch the checkboxes of the table's header and rows keep a 16 px box, and a tap ticks one row", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues");
+    const every = page.getByRole("checkbox", {
+      exact: true,
+      name: "Select every row on this page",
+    });
+    const row = page.getByRole("checkbox", { exact: true, name: `Select ${issue.key}` });
+    await expect(row).toBeVisible();
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+    for (const box of [every, row]) {
+      expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    }
+    await row.tap();
+    await expect(row).toBeChecked();
+    await expect(every).toBeChecked();
+    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
+      "1 selected"
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
   browser,
@@ -801,6 +834,43 @@ test("with the update banner shown, every control of the selection bar takes a p
       await expectFootClear(page, `issues-table ${size.width}x${size.height} banner+bar`);
       for (const control of controls) await control.click({ trial: true, timeout: 5_000 });
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("a tap just under a button of the wrapped selection bar presses that button, not the one below it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({
+    project: "CORE",
+    title: "Move every page of the web app to one set of controls",
+  });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 800, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues");
+    await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
+    const bar = page.getByRole("toolbar", { name: "Selected issues" });
+    await pickFromList(listTrigger(bar, "Move to epic"), epic.title);
+    const upper = await bar.getByRole("button", { name: "Select all 2 matching" }).boundingBox();
+    const lower = await bar.getByRole("button", { name: "New epic from these" }).boundingBox();
+    if (upper === null || lower === null) throw new Error("A button of the bar is not drawn");
+    const foot = upper.y + upper.height;
+    const left = Math.max(upper.x, lower.x);
+    expect(lower.y, "the bar wraps").toBeGreaterThan(foot);
+    expect(left, "the two buttons share a column").toBeLessThan(
+      Math.min(upper.x + upper.width, lower.x + lower.width)
+    );
+    await page.touchscreen.tap(left + 4, foot + 7);
+    await expect(bar).toContainText("2 selected");
   } finally {
     await context.close();
   }
@@ -1078,10 +1148,9 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await page.reload();
     const box = page.getByTestId("issues-table-scroll");
     await page.getByRole("button", { name: "Columns", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "Columns" })
-      .getByRole("checkbox", { name: "Updated", exact: true })
-      .check();
+    const columns = page.getByRole("dialog", { name: "Columns" });
+    await columns.getByText("Updated", { exact: true }).click();
+    await expect(columns.getByRole("checkbox", { name: "Updated", exact: true })).toBeChecked();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("searchbox", { name: "Search issues" })).toBeVisible();
     const search = await page.getByRole("searchbox", { name: "Search issues" }).boundingBox();
@@ -1647,7 +1716,11 @@ test("reload mid Start next finishes the recorded order without repeating its co
         held = true;
         return;
       }
-      await route.fulfill({ status: 403, json: { error: "Rank refused during reload" } });
+      await route.fulfill({
+        headers: { "Idempotency-Key": route.request().headers()["idempotency-key"] ?? "" },
+        json: { code: "FORBIDDEN", error: "Rank refused during reload" },
+        status: 403,
+      });
     });
     await page.goto("/projects/CORE/issues");
     for (const issue of [first, middle, last])
@@ -1714,7 +1787,11 @@ test("reload mid merge moves current open descendants then records one reason an
     await page.route(`**/api/v1/issues/${pendingChild.key}`, async (route) => {
       if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
       if (mode === "hold") return;
-      await route.fulfill({ status: 403, json: { error: "Move refused during reload" } });
+      await route.fulfill({
+        headers: { "Idempotency-Key": route.request().headers()["idempotency-key"] ?? "" },
+        json: { code: "FORBIDDEN", error: "Move refused during reload" },
+        status: 403,
+      });
     });
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", {

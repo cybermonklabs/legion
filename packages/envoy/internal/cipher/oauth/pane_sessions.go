@@ -133,13 +133,14 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // machine BROKER_PANE_REGISTRARS does not list is refused ErrPaneRegistrarNotListed; the actor
 // pilot, and one whose exchange entry names no person or gives a job list, whose panes paneDecision
 // would refuse every trade, ErrMachineRefused; and a session that is another caller's own, a Legion
-// daemon's, a person's pod's or the one the machine's entry fixes, exchange.ErrSessionInvalid, in
-// the words the pod-session registration refuses such a name in. A name whose live session
-// binding an identity acting for another person than the machine's holds is refused
-// heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The name is bound to the person the
-// machine's entry names, and a name that belongs to another person is the store's
-// *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name bound before
-// names were bound to a person belongs to the person its machine's entry names now (panePerson).
+// daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another machine's
+// or the actor pilot's), exchange.ErrSessionInvalid. Only a name none of those refuses is read for
+// who holds it: one whose live session binding an identity acting for another person than the
+// machine's holds is refused heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store
+// then binds the name to the person the machine's entry names, and a name that belongs to another
+// person is its *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name
+// bound before names were bound to a person belongs to the person its machine's entry names now
+// (panePerson).
 func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
@@ -156,8 +157,8 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, machine, exchange.DaemonSessionRule)
 	case exchange.PersonPodNamed(session):
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, machine, exchange.PersonPodSessionRule)
-	case session == listing.Session:
-		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names the session its own entry fixes, which no pane trades under", exchange.ErrSessionInvalid, machine)
+	case p.fixedSession(session):
+		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names %s, a session an exchange entry fixes, which only that entry's own exchange is granted", exchange.ErrSessionInvalid, machine, session)
 	}
 	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
 		return oauthstore.PaneSessionRegistration{}, err
@@ -166,10 +167,10 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 }
 
 // heldForAnotherPerson answers a *oauthstore.PaneSessionHeldError (Bound) when the live binding of
-// session (oauthstore.Store.LiveSessionHolder), a name the configuration fixes among them, is held
-// by an identity acting for a person other than person (holdingPerson). A holder acting for no
-// person refuses nothing here: no pane's trade takes the name from it (samePersonHolder). The read
-// takes no lock, since the registration grants no name: the trade's claim decides who holds it.
+// session (oauthstore.Store.LiveSessionHolder) is held by an identity acting for a person other
+// than person (holdingPerson). A holder acting for no person refuses nothing here: no pane's trade
+// takes the name from it (samePersonHolder). The read takes no lock, since the registration grants
+// no name: the trade's claim decides who holds it.
 func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person string) error {
 	held, err := p.store.LiveSessionHolder(ctx, session)
 	if err != nil || held.Holder == "" {
@@ -231,22 +232,23 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 // proof, which the library has already checked, the key K the pane holds, whose thumbprint is
 // presented. It is admitted only when M's live, unreleased pane registration of S is bound to K
 // (oauthstore.Store.PaneSessionRegistered), which only M's daemon, presenting M's own machine
-// token, can have written (POST /v1/oauth/exchange/pane-sessions), and only while an exchange
-// entry lists M, names a person, gives no job list and fixes a session other than S, and that
-// person is the one S belongs to: a registration M wrote while its entry named another person
-// admits nothing once the entry is changed. Its claims are
-// a sandbox session's, built from that entry as the entry's own decision grants it
+// token, can have written (POST /v1/oauth/exchange/pane-sessions), only while an exchange entry
+// lists M, names a person and gives no job list, only when no exchange entry fixes S, and only
+// while that person is the one S belongs to: a registration M wrote while its entry named another
+// person admits nothing once the entry is changed. Its claims are a sandbox session's, built from
+// that entry as the entry's own decision grants it
 // (exchange.Claims.Grant): the session S, held under M's principal, the entry's person, the named
-// scope and the entry's project, and never LegionStatus or IssueCreate, which only M's own
-// session carries, nor an Instance or a launcher credential. So a pane holds neither M's machine
-// token nor any way to mint M's own session's token. A trade that asks for read narrows as every
-// other trade does (decide), and an actor token beside it is handled as beside a pod's token,
-// since the pane-session type names no actor.
+// scope and the entry's project, and never LegionStatus or IssueCreate, which only M's own session
+// carries, nor an Instance or a launcher credential. So a pane holds neither M's machine token nor
+// any way to mint M's own session's token. A trade that asks for read narrows as every other trade
+// does (decide), and an actor token beside it is handled as beside a pod's token, since the
+// pane-session type names no actor.
 //
-// Every refusal but one is 400 invalid_grant, in one sentence that names S and nothing else, so a
-// caller cannot tell an unregistered session, a released one, a registration bound to another key,
-// an entry that no longer qualifies or names another person than the session's, the entry's own
-// fixed session, a legion-daemon: name and the actor pilot's machine apart.
+// Every refusal but one is 400 invalid_grant with the same error description for each, which
+// names no session, so a caller cannot tell an unregistered session, a released one, a
+// registration bound to another key, an entry that no longer qualifies or names another person
+// than the session's, a session an exchange entry fixes, a legion-daemon: name and the actor
+// pilot's machine apart.
 // A trade proved with a key other than the registration's also logs a WARN line naming M, S and
 // both thumbprints, since that refusal is the one the key exists to make. The one other refusal is
 // of a request for projects the entry does not give, refused as the entry's own trade refuses it.
@@ -255,7 +257,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 	form := request.GetRequestForm()
 	machine, session := form.Get("subject_token"), form.Get(oauthwire.FormSession)
 	refused := oauth2.ErrInvalidGrant.WithHint("No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.")
-	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) {
+	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) || p.fixedSession(session) {
 		return exchange.Claims{}, refused
 	}
 	bound, person, err := p.store.PaneSessionRegistered(ctx, machine, session)
@@ -270,7 +272,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 		return exchange.Claims{}, refused
 	}
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
-	if !paneEntry(listing, listed) || listing.Session == session || (person != "" && fold.Login(person) != fold.Login(listing.Person)) {
+	if !paneEntry(listing, listed) || (person != "" && fold.Login(person) != fold.Login(listing.Person)) {
 		return exchange.Claims{}, refused
 	}
 	claims := exchange.Claims{Session: session, Principal: machine}
@@ -278,6 +280,14 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 		return exchange.Claims{}, oauth2.ErrInvalidRequest.WithHintf("The pane's trade was refused: %s.", err).WithWrap(err).WithDebugError(err)
 	}
 	return claims, nil
+}
+
+// fixedSession reports whether an exchange entry fixes session (exchange.Set.Reservations), the
+// list the exchange reserves for each entry's own trade. A pane, which trades under its machine's
+// principal, is never granted such a name, also once its entry's hold on it has lapsed.
+func (p *Provider) fixedSession(session string) bool {
+	_, fixed := p.reservations[session]
+	return fixed
 }
 
 // paneEntry reports whether listing, the exchange entry of a pane registrar's machine, is one whose
@@ -295,8 +305,8 @@ func paneEntry(listing exchange.Listing, listed bool) bool {
 // (oauthstore.ExchangeClaim.SamePerson and Pane), which the store checks under the binding's row
 // lock, so a name the same principal holds through its pod's trade stays with it. It answers ""
 // for every other trade and holder: the name stays bound to a holder acting for another person or
-// for none, and to one the configuration fixes it for. A lapsed binding needs no take, since the
-// claim takes it whoever holds it.
+// for none. A pane's trade of a name an exchange entry fixes never reaches it: paneDecision refuses
+// that trade first. A lapsed binding needs no take, since the claim takes it whoever holds it.
 func (p *Provider) samePersonHolder(ctx context.Context, subjectTokenType, principal string, decided oauthwire.Claims) (string, error) {
 	if subjectTokenType != oauthwire.SubjectTokenTypePaneSession || decided.Person == "" {
 		return "", nil

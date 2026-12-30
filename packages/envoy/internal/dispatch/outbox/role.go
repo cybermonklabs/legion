@@ -1,6 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7180
 package outbox
 
 import (
@@ -9,18 +9,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
+
+func writeRoleSend(event model.Event, role string) {
+	eventline.NewOutboxRoleSend(role, strconv.FormatInt(event.ID, 10), event.Actor.ID).Write()
+}
 
 // roleForwardAckTimeout bounds the wait for the stream's acknowledgement of a role forward's
 // stored copy, which is what counts the forward as reached: no holder answers a forward. A
@@ -35,8 +41,10 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // roleForward is how a role route of one event reaches the role's holder: Dispatch resolves the
 // holder itself (roles.ResolveHolder, the one resolution the listener's role routes and its role
 // lane use) and forwards to the holder's agent subject, so nothing of Dispatch's crosses
-// notifications.role.*. Exactly one of four holds:
+// notifications.role.*. Exactly one of five holds:
 //
+//   - service is the copy's send through Envoy's role service, set wherever Deps.RoleSender is and
+//     none of skip and err holds;
 //   - keptFor names a role no claim holds, whose copy is kept on that role's kept lane for the
 //     holder that claims it next (keptOrSkipped, send), and is empty for every other forward;
 //   - skip names why the destination counts as reached with nothing sent: the holder is the
@@ -55,7 +63,7 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // holder is the claim's holder whenever it is known, so the destination's key is the holder's agent
 // subject (destination.key) even while it stays pending; a keep carries none, since it reaches no
 // session. settledKeys is the comment's settled mentions by session, a delivered mention's
-// included (decideKeptIntentCopy), which a keep stores on the copy it keeps so that whoever
+// included (decideRoleIntentCopy), which a keep stores on the copy it keeps so that whoever
 // forwards it to the role's next holder keys it by that holder's own mention (keep,
 // contracts.Envelope.MentionDedupeKeys). A keep of a comment's copy carries it, and so does the
 // keep the expiry pass makes again of such a copy (keepExpiredCopiesAgain); it is empty for every
@@ -76,6 +84,7 @@ type roleForward struct {
 	// batch's own keep, and the attempt after the one whose copy expired for a keep the expiry pass
 	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
+	service     *serviceSend
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -105,14 +114,19 @@ type roleResolution struct {
 	at         time.Time
 }
 
+func (r roleResolution) live() bool { return r.resolution.State == roles.Live }
+
 var errControllerVacant = errors.New("no live session holds the controller role")
 
-func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
+func eventRoleForward(deps Deps, event model.Event, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
-	if eventType == model.ControllerFeedEventType && forward.keptFor != "" {
+	if event.Type == model.ControllerFeedEventType && forward.keptFor != "" {
 		forward.keptFor = ""
 		forward.heldState = heldControllerVacant
 		forward.err = errControllerVacant
+	}
+	if deps.RoleSender != nil {
+		return throughRoleService(event, role, forward)
 	}
 	return forward
 }
@@ -120,14 +134,19 @@ func eventRoleForward(eventType, role string, item contracts.Envelope, result ro
 // resolveRole resolves role's holder as the outbox reads it, within ctx: the role and session
 // buckets directly (Deps.RoleClaims, Deps.Sessions), and the holder judged by the state its own
 // last registration puts it in, with a holder that is not answering logged and its claim left
-// exactly as it is. It is the one resolution a batch's open (resolveRoleHolders) and the handover
-// behind a keep (handOverKept) share, so the liveness rule and that line are written once.
+// exactly as it is. A resolution a store missing beside ENVOY_STREAMS_OPERATOR_MADE=1 stops is
+// logged too, since its error names the store and the step that makes it. It is the one resolution
+// a batch's open (resolveRoleHolders) and the handover behind a keep (handOverKept) share, so the
+// liveness rule and those lines are written once.
 func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
 	if deps.RoleClaims == nil || deps.Sessions == nil {
 		return roles.Resolution{}, errNoRoleReaders
 	}
 	resolution, err := roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
-	if err == nil && resolution.State == roles.Lapsed {
+	switch {
+	case errors.Is(err, bus.ErrStreamNotMade), errors.Is(err, bus.ErrBucketMissing):
+		slog.Error("dispatch outbox: a role's holder cannot be read while a store it needs is missing", "role", role, "error", err)
+	case err == nil && resolution.State == roles.Lapsed:
 		slog.Info("dispatch outbox: a role's holder is not answering", "role", role,
 			"holder", resolution.Holder, "holder_state", resolution.HolderState,
 			"last_seen", resolution.LastSeen, "claim_released", false)
@@ -179,7 +198,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 				continue
 			}
 			if result, ok := resolved[dest.role]; ok {
-				dest.forward = eventRoleForward(event.event.Type, dest.role, event.item, result)
+				dest.forward = eventRoleForward(deps, event.event, dest.role, event.item, result)
 			}
 		}
 	}
@@ -305,6 +324,9 @@ func keptOrSkipped(role, skipped string, resolvedAt time.Time) *roleForward {
 }
 
 func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
+	if f.service != nil {
+		return f.sendThroughRoleService(ctx, deps, item)
+	}
 	if f.keptFor != "" {
 		return f.keep(ctx, deps, sender, item, handed)
 	}
@@ -370,7 +392,11 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
-		if now := deps.now(); err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
+		now := deps.now()
+		if err == nil {
+			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
+		}
+		if err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
 				f.holder, roles.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
 		}
@@ -398,7 +424,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 // outbox's own retry, which the MsgId makes idempotent at the stream.
 //
 // The map names the mentions of the comment that had settled when the keep was decided
-// (decideKeptIntentCopy), which may be a part of them or none at all.
+// (decideRoleIntentCopy), which may be a part of them or none at all.
 //
 // Acknowledged, the copy is handed to a holder that claimed the role while the keep was in
 // flight, before that answer is given (handOverKept), so the route's own answer stays the keep's
@@ -406,10 +432,11 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 // copy's own age and what its forward carries (contracts.Envelope.KeptAt). The answer is the
 // stream's acknowledgement, or the error of a handover that failed on a connection that no
 // longer answers a probe (handOverKept), which wraps errHandoverProbeFailed and
-// bus.ErrUnavailable. The publish is made on the batch's own goroutine, which issues every send of
-// a window without waiting for any of them (sendChains), so the wait for the acknowledgement and
-// the handover behind it run on a goroutine of their own, and the record of what those handovers
-// delivered is shared between them (handed, keptHandovers).
+// bus.ErrUnavailable, or of one that was cut short, by ctx's end among others (handOverKept). The
+// publish is made on the batch's own goroutine, which issues every send of a window without waiting
+// for any of them (sendChains), so the wait for the acknowledgement and the handover behind it run
+// on a goroutine of their own, and the record of what those handovers delivered is shared between
+// them (handed, keptHandovers).
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
@@ -421,6 +448,7 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 	go func() {
 		err := <-stored
 		if err == nil {
+			deps.observeSend(sendRoleKept, eventCreatedAt(item), deps.now())
 			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
 		}
 		answer <- err
@@ -456,7 +484,7 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // dedupe key, so the holder takes exactly one, in order, without waiting for the sweep. It needs
 // no NATS grant the outbox does not hold, no change to the lane's cursor and no second publisher.
 //
-// The reads are deps.KeptLanes, the bus client cmd/dispatch passes: a Deps with none makes no
+// The reads are deps.KeptLanes, on the outbox's reply path in cmd/dispatch: a Deps with none makes no
 // handover at all, and its kept copy waits for the listener's next handover of the lane - the
 // role's next claim, a keep, the registration that makes a session holding the role live again
 // or the claim route's refresh that does (subscribeHandler, roleSetHandler, cmd/listener/api.go),
@@ -523,13 +551,18 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // keep of the expiry pass answered so is a send that found NATS unavailable (judgeSend): its row
 // is released after retry.BaseDelay and kept again under the same id.
 //
-// A probe that answers, or a failure once the batch's ctx has ended that is not that end's own,
-// is logged at Warn, and nothing follows it: the route was reached when the stream acknowledged
-// the keep, so the event is published and nothing retries the handover, and it is not counted
-// among the destinations a publish did not reach (countPublishFailure), which are the ones the
-// outbox then sends again. What it costs is this issue's order at that holder: the copy reaches
-// it only at the listener's next handover of the lane - the role's next claim, a keep, the
-// registration that makes the holder live again or the claim route's refresh that does, or the
+// A handover that ctx's end cut, at a read, at its forward or while its probe ran, answers that end,
+// and one whose forward the window refused, past the hold's deadline or behind a shut reply path,
+// answers that refusal (bus.ErrWindowDeadline, bus.ErrReplyPathShut). The batch settles such a keep
+// lost and releases its event, which the next scan sends again before the owner's next one, as it
+// does after a probe that failed. The error never wraps bus.ErrUnsent: the keep itself was stored.
+//
+// A probe that answers is logged at Warn, and nothing follows it: the route was reached when the
+// stream acknowledged the keep, so the event is published and nothing retries the handover, and it
+// is not counted among the destinations a publish did not reach (countPublishFailure), which are
+// the ones the outbox then sends again. What it costs is this issue's order at that holder: the
+// copy reaches it only at the listener's next handover of the lane - the role's next claim, a keep,
+// the registration that makes the holder live again or the claim route's refresh that does, or the
 // sweep, up to its interval later - behind every event the holder takes meanwhile.
 //
 // The forward carries the time of the keep itself (contracts.Envelope.KeptAt), as the drain's
@@ -542,15 +575,24 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // first publish stored.
 func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
 	err := handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed)
-	if err == nil || lostToContextEnd(ctx, err) {
+	if err == nil {
 		return nil
+	}
+	const cut = "hand role %s's kept copy of %s over, cut short: %w (%v)"
+	for _, refusal := range []error{bus.ErrWindowDeadline, bus.ErrReplyPathShut} {
+		if errors.Is(err, refusal) {
+			return fmt.Errorf(cut, role, item.EventID, refusal, err)
+		}
 	}
 	if ctx.Err() == nil {
 		if probeErr := sender.Probe(probeTimeout); probeErr != nil {
-			slog.Error("dispatch outbox: the copy kept for a role was not handed to the holder that claimed it, and the handover's NATS connection does not answer",
+			slog.Error("dispatch outbox: the copy kept for a role was not handed to the holder that claimed it, and the outbox's NATS connection does not answer",
 				"role", role, "event_id", item.EventID, "error", err, "probe_error", probeErr)
 			return fmt.Errorf("hand role %s's kept copy of %s over: %w: %w", role, item.EventID, errHandoverProbeFailed, probeErr)
 		}
+	}
+	if ended := ctx.Err(); ended != nil {
+		return fmt.Errorf(cut, role, item.EventID, ended, err)
 	}
 	slog.Warn("dispatch outbox: the copy kept for a role was not handed to the holder that claimed it",
 		"role", role, "event_id", item.EventID, "error", err)

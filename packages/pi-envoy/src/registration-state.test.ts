@@ -71,6 +71,7 @@ const registrationFor = (sessionID: string): RegistrationInput => ({
   driving: false,
   selfSubscribed: true,
   plugin: { name: "@sjawhar/pi-envoy", version: "13.9.0" },
+  transcriptSources: { kind: "none" },
   delivery: { consumer: true, epoch: "epoch-1" },
 });
 
@@ -632,39 +633,6 @@ describe("the serial queues", () => {
     expect(await running).toBeUndefined();
     expect(handBacks).toEqual([]);
   });
-
-  test.each(["readInterest", "readRoleHolder"] as const)(
-    "a %s whose session the host leaves while the listener answers is refused, so its pass reads nothing after it",
-    async (read) => {
-      const { state, control } = createHarness();
-      control.open = "ses_a";
-      const asked = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      control.getInterest = async (sessionID) => {
-        asked.resolve();
-        await release.promise;
-        return interestFor(sessionID);
-      };
-      control.getRole = async (role) => {
-        asked.resolve();
-        await release.promise;
-        return { role, holder: "ses_a", last_seen: 1, state: "live" };
-      };
-      let readOn = false;
-      const running = state.passes.run(async (handle) => {
-        handle.actFor("ses_a");
-        if (read === "readInterest") await handle.readInterest("ses_a");
-        else await handle.readRoleHolder("release-captain");
-        readOn = true;
-        return true;
-      });
-      await asked.promise;
-      control.open = "ses_b";
-      release.resolve();
-      expect(await running).toBeUndefined();
-      expect(readOn).toBe(false);
-    }
-  );
 
   test("the handle unregisters a session's topics, and a failure warns in its caller's own words rather than failing the task", async () => {
     const { state, control, handBacks, warnings } = createHarness();

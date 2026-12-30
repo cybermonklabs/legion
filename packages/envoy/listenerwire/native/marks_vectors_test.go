@@ -3,11 +3,8 @@
 package native_test
 
 import (
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,518 +12,209 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-type markRow struct {
-	Name      string      `json:"name"`
-	Encoded   *string     `json:"encoded"`
-	Hex       *string     `json:"hex"`
-	Subject   *string     `json:"subject"`
-	Largest   bool        `json:"largest"`
-	Splice    *byteSplice `json:"splice"`
-	Reason    string      `json:"reason"`
-	Field     string      `json:"field"`
-	Error     string      `json:"error"`
-	WakeField string      `json:"wake_field"`
-}
-
 type markVectors struct {
 	Types map[string]struct {
-		Valid   []markRow `json:"valid"`
-		Refused []markRow `json:"refused"`
-	} `json:"types"`
-	LaneMsgIDs []struct {
-		Name         string   `json:"name"`
-		Key          string   `json:"key"`
-		Kind         string   `json:"kind"`
-		Inputs       []string `json:"inputs"`
-		ID           string   `json:"id"`
-		DistinctFrom string   `json:"distinct_from"`
-	} `json:"lane_msg_ids"`
-	LaneMsgIDRefused []struct {
-		Name string `json:"name"`
-		ID   string `json:"id"`
-	} `json:"lane_msg_id_refused"`
-	MarkSubjects struct {
 		Valid []struct {
-			Subject string `json:"subject"`
-			Owner   string `json:"owner"`
-			Sid     string `json:"sid"`
+			Name    string          `json:"name"`
+			Encoded string          `json:"encoded"`
+			Decoded json.RawMessage `json:"decoded"`
+			Bytes   *int            `json:"bytes"`
 		} `json:"valid"`
 		Refused []struct {
 			Name    string `json:"name"`
-			Subject string `json:"subject"`
+			Encoded string `json:"encoded"`
+			Names   string `json:"names"`
 		} `json:"refused"`
-	} `json:"mark_subjects"`
-	EndKeys struct {
+	} `json:"types"`
+	Keys struct {
 		Valid []struct {
-			Key      string `json:"key"`
-			Owner    string `json:"owner"`
-			Sid      string `json:"sid"`
-			Operator bool   `json:"operator"`
+			Key     string `json:"key"`
+			Kind    string `json:"kind"`
+			Owner   string `json:"owner"`
+			Session string `json:"session"`
 		} `json:"valid"`
-		Refused []struct {
-			Name string `json:"name"`
-			Key  string `json:"key"`
-		} `json:"refused"`
-	} `json:"end_keys"`
-}
-
-func readMarkVectors(t *testing.T) markVectors {
-	t.Helper()
-	var raw json.RawMessage
-	readVectors(t, "marks", &raw)
-	var v markVectors
-	if err := json.Unmarshal([]byte(expandMarkFills(string(raw))), &v); err != nil {
-		t.Fatalf("decode the expanded marks vectors: %v", err)
-	}
-	return v
-}
-
-func (r markRow) body(t *testing.T) []byte {
-	t.Helper()
-	if r.Hex != nil {
-		b, err := hex.DecodeString(*r.Hex)
-		if err != nil {
-			t.Fatalf("%s: hex %q: %v", r.Name, *r.Hex, err)
-		}
-		return b
-	}
-	if r.Encoded == nil {
-		t.Fatalf("%s holds neither encoded nor hex", r.Name)
-	}
-	return spliced(*r.Encoded, r.Splice)
-}
-
-func (r markRow) text() string {
-	if r.Hex != nil {
-		return *r.Hex
-	}
-	return *r.Encoded
-}
-
-func (r markRow) size() int {
-	if r.Hex != nil {
-		return len(*r.Hex) / 2
-	}
-	return len(*r.Encoded)
+		Refused []string `json:"refused"`
+	} `json:"keys"`
 }
 
 type markCodec struct {
-	maxBytes  int
-	roundTrip func(r markRow, body []byte) ([]byte, error)
+	max    int
+	decode func([]byte) (any, error)
+	encode func(any) ([]byte, error)
+	value  func(t *testing.T, decoded json.RawMessage) any
 }
 
-func markRoundTrip[T any](decode func([]byte) (T, error), encode func(T) ([]byte, error)) func(markRow, []byte) ([]byte, error) {
-	return func(_ markRow, body []byte) ([]byte, error) {
-		value, err := decode(body)
-		if err != nil {
-			return nil, err
-		}
-		return encode(value)
+func markTime(t *testing.T, text string) time.Time {
+	t.Helper()
+	if text == "" {
+		return time.Time{}
 	}
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		t.Fatalf("the vector's time %q: %v", text, err)
+	}
+	return at.UTC()
 }
 
-func subjectOf(r markRow) string {
-	if r.Subject == nil {
-		return ""
+func markValue[W any](t *testing.T, decoded json.RawMessage) W {
+	t.Helper()
+	var wire W
+	decoder := json.NewDecoder(strings.NewReader(string(decoded)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		t.Fatalf("the vector's decoded value %s: %v", decoded, err)
 	}
-	return *r.Subject
+	return wire
+}
+
+func codecOf[V any](max int, decode func([]byte) (V, error), encode func(V) ([]byte, error), value func(*testing.T, json.RawMessage) V) markCodec {
+	return markCodec{
+		max:    max,
+		decode: func(raw []byte) (any, error) { return decode(raw) },
+		encode: func(v any) ([]byte, error) { return encode(v.(V)) },
+		value:  func(t *testing.T, decoded json.RawMessage) any { return value(t, decoded) },
+	}
 }
 
 var markCodecs = map[string]markCodec{
-	"MarkSource": {native.MarkSourceMaxBytes, func(r markRow, body []byte) ([]byte, error) {
-		m, err := native.DecodeMarkSource(subjectOf(r), body)
-		if err != nil {
-			return nil, err
+	"Mark": codecOf(native.MarkMaxBytes, native.DecodeMark, native.EncodeMark, func(t *testing.T, decoded json.RawMessage) native.Mark {
+		w := markValue[struct {
+			State, ID, At, Host, Title, Reason string
+		}](t, decoded)
+		return native.Mark{State: w.State, ID: w.ID, At: markTime(t, w.At), Host: w.Host, Title: w.Title, Reason: w.Reason}
+	}),
+	"Complete": codecOf(native.CompleteMaxBytes, native.DecodeComplete, native.EncodeComplete, func(t *testing.T, decoded json.RawMessage) native.Complete {
+		return native.Complete{Store: markValue[struct{ Store string }](t, decoded).Store}
+	}),
+	"Answer": codecOf(native.AnswerMaxBytes, native.DecodeAnswer, native.EncodeAnswer, func(t *testing.T, decoded json.RawMessage) native.Answer {
+		w := markValue[struct {
+			ID, State, Since, Reason string
+			UpTo                     *struct {
+				Copy   uint64
+				Stores string
+			} `json:"up_to"`
+		}](t, decoded)
+		a := native.Answer{ID: w.ID, State: w.State, Since: markTime(t, w.Since), Reason: w.Reason}
+		if w.UpTo != nil {
+			a.UpTo = &native.MailCopy{Copy: w.UpTo.Copy, Stores: w.UpTo.Stores}
 		}
-		return native.EncodeMarkSource(m)
-	}},
-	"MarkRecord":           {native.MarkRecordMaxBytes, markRoundTrip(native.DecodeMarkRecord, native.EncodeMarkRecord)},
-	"MarkCopy":             {native.MarkCopyMaxBytes, markRoundTrip(native.DecodeMarkCopy, native.EncodeMarkCopy)},
-	"MarkEnd":              {native.MarkEndMaxBytes, markRoundTrip(native.DecodeMarkEnd, native.EncodeMarkEnd)},
-	"EndAnswered":          {native.EndAnsweredMaxBytes, markRoundTrip(native.DecodeEndAnswered, native.EncodeEndAnswered)},
-	"LaneMessage":          {native.LaneMessageMaxBytes, markRoundTrip(native.DecodeLaneMessage, native.EncodeLaneMessage)},
-	"MarkHeld":             {native.MarkHeldMaxBytes, markRoundTrip(native.DecodeMarkHeld, native.EncodeMarkHeld)},
-	"Held":                 {native.HeldMaxBytes, markRoundTrip(native.DecodeHeld, native.EncodeHeld)},
-	"IdentityRecord":       {native.IdentityRecordMaxBytes, markRoundTrip(native.DecodeIdentityRecord, native.EncodeIdentityRecord)},
-	"FanoutIdentityRecord": {native.FanoutIdentityRecordMaxBytes, markRoundTrip(native.DecodeFanoutIdentityRecord, native.EncodeFanoutIdentityRecord)},
-	"MarksReconciled":      {native.MarksReconciledMaxBytes, markRoundTrip(native.DecodeMarksReconciled, native.EncodeMarksReconciled)},
-	"ReconcileGen":         {native.ReconcileGenMaxBytes, markRoundTrip(native.DecodeReconcileGen, native.EncodeReconcileGen)},
-	"FanoutFence":          {native.FanoutFenceMaxBytes, markRoundTrip(native.DecodeFanoutFence, native.EncodeFanoutFence)},
-	"WakeKeyValue":         {native.WakeKeyValueMaxBytes, markRoundTrip(native.DecodeWakeKeyValue, native.EncodeWakeKeyValue)},
-	"MarksRepairPartition": {native.MarksRepairPartitionMaxBytes, markRoundTrip(native.DecodeMarksRepairPartition, native.EncodeMarksRepairPartition)},
-	"MarksRepair":          {native.MarksRepairMaxBytes, markRoundTrip(native.DecodeMarksRepair, native.EncodeMarksRepair)},
-	"MoveBackRequest":      {native.MoveBackRequestMaxBytes, markRoundTrip(native.DecodeMoveBackRequest, native.EncodeMoveBackRequest)},
-	"MoveBackReply":        {native.MoveBackReplyMaxBytes, markRoundTrip(native.DecodeMoveBackReply, native.EncodeMoveBackReply)},
+		return a
+	}),
+	"Projects": codecOf(native.ProjectsMaxBytes, native.DecodeProjects, native.EncodeProjects, func(t *testing.T, decoded json.RawMessage) native.Projects {
+		w := markValue[struct {
+			ID       string
+			Projects []string
+		}](t, decoded)
+		return native.Projects{ID: w.ID, Projects: w.Projects}
+	}),
 }
 
-func encodedOf(r markRow, encoded []byte) string {
-	if r.Hex != nil {
-		return hex.EncodeToString(encoded)
+func TestTheMarkVectorsDecodeAndEncodeAsTheContractsDo(t *testing.T) {
+	var vectors markVectors
+	readVectors(t, "marks", &vectors)
+	if len(vectors.Types) != len(markCodecs) {
+		t.Fatalf("the shared vectors hold %d types, want the %d of the codec", len(vectors.Types), len(markCodecs))
 	}
-	return string(encoded)
-}
-
-func minValidRows(name string) int {
-	if name == "Held" {
-		return 1
-	}
-	return 2
-}
-
-func textOf(s string) *string {
-	return &s
-}
-
-func largestRecord(t *testing.T, v markVectors) native.MarkRecord {
-	t.Helper()
-	for _, row := range v.Types["MarkRecord"].Valid {
-		if row.Largest {
-			record, err := native.DecodeMarkRecord(row.body(t))
-			if err != nil {
-				t.Fatalf("the largest record: %v", err)
-			}
-			return record
-		}
-	}
-	t.Fatal("no largest record vector")
-	return native.MarkRecord{}
-}
-
-func TestEveryMarkVectorRoundTrips(t *testing.T) {
-	t.Parallel()
-	v := readMarkVectors(t)
-	tables := make([]string, 0, len(v.Types))
-	for name := range v.Types {
-		tables = append(tables, name)
-	}
-	slices.Sort(tables)
-	want := slices.Clone(native.MarkWireTypes)
-	slices.Sort(want)
-	if !slices.Equal(tables, want) {
-		t.Fatalf("the vectors hold tables %v, want one for each of MarkWireTypes %v", tables, want)
-	}
-	for _, name := range native.MarkWireTypes {
-		codec, ok := markCodecs[name]
+	for name, codec := range markCodecs {
+		rows, ok := vectors.Types[name]
 		if !ok {
-			t.Fatalf("no codec for %s", name)
+			t.Fatalf("the shared vectors hold no %s", name)
 		}
-		table := v.Types[name]
-		atLeast(t, name+" valid rows", len(table.Valid), minValidRows(name))
-		atLeast(t, name+" refused rows", len(table.Refused), 3)
-		t.Run(name, func(t *testing.T) {
-			for _, row := range table.Valid {
-				t.Run("valid "+row.Name, func(t *testing.T) {
-					encoded, err := codec.roundTrip(row, row.body(t))
-					if err != nil {
-						t.Fatalf("round trip: %v", err)
-					}
-					if got := encodedOf(row, encoded); got != row.text() {
-						t.Fatalf("encoded\n%s\nwant\n%s", got, row.text())
-					}
-				})
-			}
-			for _, row := range table.Refused {
-				t.Run("refused "+row.Name, func(t *testing.T) {
-					var err error
-					switch name {
-					case "MarkRecord":
-						_, err = native.DecodeMarkRecord(row.body(t))
-					case "MarkCopy":
-						_, err = native.DecodeMarkCopy(row.body(t))
-					default:
-						_, err = codec.roundTrip(row, row.body(t))
-					}
-					if err == nil {
-						t.Fatalf("taken, want refused: %s", row.Reason)
-					}
-					requireMarkRefusal(t, row, err)
-				})
-				refuseAtEncode(t, name, table.Valid, row)
-			}
-		})
-	}
-
-	t.Run("a current ended state holds the record's N", func(t *testing.T) {
-		row := markRowNamed(t, v.Types["MarkRecord"].Valid, "an ended mark with its snapshot")
-		record, err := native.DecodeMarkRecord(row.body(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if record.Ended == nil {
-			t.Fatal("the valid row holds no ended state")
-		}
-		for _, endCase := range []string{native.MarkEndCaseA, native.MarkEndCaseB, native.MarkEndCaseC, native.MarkEndCaseM} {
-			for _, mismatch := range []struct {
-				name string
-				n    uint64
-				wire string
-			}{
-				{"below", 2, `"n":2`},
-				{"above", 4, `"n":4`},
-			} {
-				t.Run("case "+endCase+" ended N "+mismatch.name, func(t *testing.T) {
-					ended := *record.Ended
-					ended.Case, ended.N = endCase, mismatch.n
-					mismatched := record
-					mismatched.Ended = &ended
-					copy := native.MarkCopy{Record: &mismatched}
-					raw := strings.Replace(row.text(), `"case":"a","n":3`, `"case":"`+endCase+`",`+mismatch.wire, 1)
-					refusal := markRow{Field: "state.ended.n", Reason: "state.ended.n is not the record's n"}
-
-					t.Run("refused at record decode", func(t *testing.T) {
-						if _, err := native.DecodeMarkRecord([]byte(raw)); err == nil {
-							t.Fatal("taken, want refused")
-						} else {
-							requireMarkRefusal(t, refusal, err)
-						}
-					})
-					t.Run("refused at record encode", func(t *testing.T) {
-						if encoded, err := native.EncodeMarkRecord(mismatched); err == nil {
-							t.Fatalf("written as %s, want refused", encoded)
-						} else {
-							requireMarkRefusal(t, refusal, err)
-						}
-					})
-					t.Run("refused at copy decode", func(t *testing.T) {
-						if _, err := native.DecodeMarkCopy([]byte(`{"record":` + raw + `}`)); err == nil {
-							t.Fatal("taken, want refused")
-						} else {
-							requireMarkRefusal(t, refusal, err)
-						}
-					})
-					t.Run("refused at copy encode", func(t *testing.T) {
-						if encoded, err := native.EncodeMarkCopy(copy); err == nil {
-							t.Fatalf("written as %s, want refused", encoded)
-						} else {
-							requireMarkRefusal(t, refusal, err)
-						}
-					})
-				})
+		atLeast(t, name+" values", len(rows.Valid), 2)
+		atLeast(t, name+" refusals", len(rows.Refused), 4)
+		var largest []int
+		for _, row := range rows.Valid {
+			t.Run(name+"/"+row.Name, func(t *testing.T) {
+				want := codec.value(t, row.Decoded)
+				got, err := codec.decode([]byte(row.Encoded))
+				if err != nil {
+					t.Fatalf("decode %s: %v", row.Encoded, err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("decoded %+v, want %+v", got, want)
+				}
+				encoded, err := codec.encode(want)
+				if err != nil || string(encoded) != row.Encoded {
+					t.Errorf("encoded %s (%v), want %s", encoded, err, row.Encoded)
+				}
+				if len(row.Encoded) > codec.max {
+					t.Errorf("the value has %d bytes, past the type's %d", len(row.Encoded), codec.max)
+				}
+			})
+			if row.Bytes != nil {
+				largest = append(largest, *row.Bytes, len(row.Encoded))
 			}
 		}
-	})
-
-	t.Run("a bad publication_id keeps the subject's owner and session and the body's other fields", func(t *testing.T) {
-		rows := 0
-		for _, row := range v.Types["MarkSource"].Refused {
-			if row.Error != "bad_publication_id" {
-				continue
-			}
-			rows++
-			_, err := native.DecodeMarkSource(subjectOf(row), row.body(t))
-			var bad *native.ErrBadPublicationID
-			if !errors.As(err, &bad) {
-				t.Fatalf("%s: refused with %v", row.Name, err)
-			}
-			var sent struct {
-				Actor             string  `json:"actor"`
-				N                 uint64  `json:"n"`
-				BindingGeneration uint64  `json:"binding_generation"`
-				Host              *string `json:"host"`
-			}
-			if err := json.Unmarshal(row.body(t), &sent); err != nil {
-				t.Fatalf("%s: %v", row.Name, err)
-			}
-			want := native.MarkSource{Owner: "legion", Session: "ses_mark_a", Actor: sent.Actor, N: sent.N, BindingGeneration: sent.BindingGeneration, Host: sent.Host}
-			if bad.Owner != "legion" || bad.Session != "ses_mark_a" || !reflect.DeepEqual(bad.Mark, want) {
-				t.Fatalf("%s: kept %+v, want owner legion, session ses_mark_a and %+v", row.Name, bad, want)
-			}
+		if want := []int{codec.max, codec.max}; !reflect.DeepEqual(largest, want) {
+			t.Errorf("%s: its largest rows give bytes %v, want one row of the type's %d", name, largest, codec.max)
 		}
-		atLeast(t, "bad publication_id rows", rows, 4)
-	})
-
-	t.Run("each encode builder and wire-only entry names a refused row", func(t *testing.T) {
-		requireEachRefusalEntryNamesARow(t, v)
-	})
-
-	t.Run("an encoder refuses an earlier end with no time and a term with no identity", func(t *testing.T) {
-		largest := largestRecord(t, v)
-		for name, change := range map[string]func(*native.MarkRecord){
-			"an earlier end with no time": func(r *native.MarkRecord) {
-				r.PriorEnds = slices.Clone(r.PriorEnds)
-				r.PriorEnds[0].At = time.Time{}
-			},
-			"a term with no identity": func(r *native.MarkRecord) { r.Term.StreamID = "" },
-		} {
-			record := largest
-			change(&record)
-			if encoded, err := native.EncodeMarkRecord(record); err == nil {
-				t.Errorf("%s: written as %d bytes, want refused", name, len(encoded))
-			}
-		}
-	})
-
-	t.Run("each LaneMsgID form gives its vector's id at its inputs, which ParseLaneMsgID reads back", func(t *testing.T) {
-		atLeast(t, "lane_msg_ids", len(v.LaneMsgIDs), 11)
-		ids := map[string]string{}
-		for _, row := range v.LaneMsgIDs {
-			key, err := hex.DecodeString(row.Key)
-			if err != nil {
-				t.Fatalf("%s: key: %v", row.Name, err)
-			}
-			id := native.LaneMsgID(key, row.Kind, row.Inputs...)
-			if id != row.ID {
-				t.Errorf("%s: id %s, want %s", row.Name, id, row.ID)
-			}
-			kind, part, err := native.ParseLaneMsgID(id)
-			if err != nil || kind != row.Kind || native.FanoutMsgIDPrefix+kind+":"+part != id {
-				t.Errorf("%s: ParseLaneMsgID = %q, %q, %v", row.Name, kind, part, err)
-			}
-			ids[row.Name] = id
-		}
-		pairs := 0
-		for _, row := range v.LaneMsgIDs {
-			if row.DistinctFrom == "" {
-				continue
-			}
-			pairs++
-			if other, ok := ids[row.DistinctFrom]; !ok || other == ids[row.Name] {
-				t.Errorf("%s: id %s, the same as %q's (%v)", row.Name, ids[row.Name], row.DistinctFrom, ok)
-			}
-		}
-		atLeast(t, "lane_msg_ids pairs", pairs, 2)
-		for _, row := range v.LaneMsgIDRefused {
-			if kind, part, err := native.ParseLaneMsgID(row.ID); err == nil {
-				t.Errorf("%s: taken as %q, %q", row.Name, kind, part)
-			}
-		}
-	})
-
-	t.Run("ParseMarkSubject takes the owner form alone", func(t *testing.T) {
-		for _, row := range v.MarkSubjects.Valid {
-			owner, sid, err := native.ParseMarkSubject(row.Subject)
-			if err != nil || owner != row.Owner || sid != row.Sid {
-				t.Errorf("ParseMarkSubject(%.60s) = %q, %.20q, %v", row.Subject, owner, sid, err)
-			}
-			if subject, err := native.MarkSubject(row.Owner, row.Sid); err != nil || subject != row.Subject {
-				t.Errorf("MarkSubject(%q, %.20q) = %.60s, %v", row.Owner, row.Sid, subject, err)
-			}
-		}
-		for _, row := range v.MarkSubjects.Refused {
-			if owner, sid, err := native.ParseMarkSubject(row.Subject); err == nil {
-				t.Errorf("%s: taken as %q, %.20q", row.Name, owner, sid)
-			}
-		}
-	})
-
-	t.Run("ParseEndKey takes an owner's end key and an operator's", func(t *testing.T) {
-		for _, row := range v.EndKeys.Valid {
-			key, err := native.ParseEndKey(row.Key)
-			if want := (native.EndKey{Owner: row.Owner, Session: row.Sid, Operator: row.Operator}); err != nil || key != want {
-				t.Errorf("ParseEndKey(%.60s) = %+v, %v", row.Key, key, err)
-			}
-			if built, err := native.MarkEndKey(row.Owner, row.Sid, row.Operator); err != nil || built != row.Key {
-				t.Errorf("MarkEndKey(%q, %.20q, %v) = %.60s, %v", row.Owner, row.Sid, row.Operator, built, err)
-			}
-		}
-		for _, row := range v.EndKeys.Refused {
-			if key, err := native.ParseEndKey(row.Key); err == nil {
-				t.Errorf("%s: taken as %+v", row.Name, key)
-			}
-		}
-	})
-}
-
-func requireMarkRefusal(t *testing.T, row markRow, err error) {
-	t.Helper()
-	if !strings.Contains(err.Error(), row.Reason) || !strings.Contains(err.Error(), row.Field) {
-		t.Fatalf("refused with %q, want its field %q and its reason %q", err, row.Field, row.Reason)
-	}
-	var bad *native.ErrBadPublicationID
-	if errors.As(err, &bad) != (row.Error == "bad_publication_id") {
-		t.Fatalf("refused with %T (%v), want ErrBadPublicationID only for error %q", err, err, row.Error)
-	}
-}
-
-func TestMarkRecordMaxBytesIsTheLargestVector(t *testing.T) {
-	t.Parallel()
-	v := readMarkVectors(t)
-	for _, name := range native.MarkWireTypes {
-		codec := markCodecs[name]
-		var largest []markRow
-		for _, row := range v.Types[name].Valid {
-			if row.Largest {
-				largest = append(largest, row)
-			}
-			if row.size() > codec.maxBytes {
-				t.Errorf("%s: %s is %d bytes, past its MaxBytes %d", name, row.Name, row.size(), codec.maxBytes)
-			}
-		}
-		if len(largest) != 1 {
-			t.Fatalf("%s: %d rows marked largest, want 1", name, len(largest))
-		}
-		if got := largest[0].size(); got != codec.maxBytes {
-			t.Errorf("%s: the largest vector is %d bytes, its MaxBytes %d", name, got, codec.maxBytes)
+		for _, row := range rows.Refused {
+			t.Run(name+"/refuses "+row.Name, func(t *testing.T) {
+				got, err := codec.decode([]byte(row.Encoded))
+				if err == nil {
+					t.Fatalf("decoded %+v, want a refusal that names %q", got, row.Names)
+				}
+				if !strings.Contains(err.Error(), row.Names) {
+					t.Errorf("refused with %q, want a refusal that names %q", err, row.Names)
+				}
+			})
 		}
 	}
 }
 
-func TestAnOwnerFormWakeNamesOnlyTheSessionAndTime(t *testing.T) {
-	t.Parallel()
-	v := readMarkVectors(t)
-	var fields []string
-	for _, row := range v.Types["LaneMessage"].Refused {
-		if row.WakeField == "" {
-			continue
+func TestTheMarkKeysParseAndBuildAsTheContractsDo(t *testing.T) {
+	var vectors markVectors
+	readVectors(t, "marks", &vectors)
+	atLeast(t, "mark keys", len(vectors.Keys.Valid), 5)
+	atLeast(t, "texts that are no mark key", len(vectors.Keys.Refused), 10)
+	build := map[string]func(owner, session string) (string, error){
+		native.MarkKindMark:     native.MarkKey,
+		native.MarkKindMail:     native.MailKey,
+		native.MarkKindProjects: native.ProjectsKey,
+		native.MarkKindRoles:    native.RolesKey,
+		native.MarkKindComplete: func(owner, _ string) (string, error) { return native.CompleteKey(owner) },
+	}
+	for _, row := range vectors.Keys.Valid {
+		want := native.MarkKeyName{Kind: row.Kind, Owner: row.Owner, Session: row.Session}
+		if got, ok := native.ParseMarkKey(row.Key); !ok || got != want {
+			t.Errorf("ParseMarkKey(%q) = %+v, %t; want %+v", row.Key, got, ok, want)
 		}
-		fields = append(fields, row.WakeField)
-		message, err := native.DecodeLaneMessage(row.body(t))
-		if err == nil || !strings.Contains(err.Error(), row.WakeField) {
-			t.Errorf("%s: decoded %+v (%v), want refused for its field %s", row.Name, message, err, row.WakeField)
+		if got, err := build[row.Kind](row.Owner, row.Session); err != nil || got != row.Key {
+			t.Errorf("the %s key of %s and %q is %q (%v), want %q", row.Kind, row.Owner, row.Session, got, err, row.Key)
 		}
 	}
-	slices.Sort(fields)
-	if want := []string{"contexts", "position", "project", "role"}; !slices.Equal(fields, want) {
-		t.Fatalf("the wake refusals name %v, want %v", fields, want)
+	for _, key := range vectors.Keys.Refused {
+		if got, ok := native.ParseMarkKey(key); ok || got != (native.MarkKeyName{}) {
+			t.Errorf("ParseMarkKey(%q) = %+v, %t; want no key", key, got, ok)
+		}
 	}
-	for _, row := range v.Types["LaneMessage"].Valid {
-		if !strings.Contains(*row.Encoded, `"marked_mail"`) {
-			continue
-		}
-		message, err := native.DecodeLaneMessage(row.body(t))
-		if err != nil {
-			t.Fatalf("%s: %v", row.Name, err)
-		}
-		mail := message.MarkedMail
-		if mail == nil || message.MarkAnswer != nil || message.EndAnswer != nil || message.MarksRestored != nil {
-			t.Fatalf("%s: decoded %+v, want a wake alone", row.Name, message)
-		}
-		if mail.Session != "ses_mark_a" || mail.OldestWaitingAt.Format("2006-01-02T15:04:05.999999999Z07:00") != "2026-12-24T10:00:00.123456789Z" {
-			t.Fatalf("%s: decoded %+v", row.Name, mail)
+	for _, refused := range []struct{ kind, owner, session string }{
+		{native.MarkKindMark, "a.b", "ses_a"},
+		{native.MarkKindMail, "owner", "ses_a.ses_b"},
+		{native.MarkKindComplete, "owner.ses_a", ""},
+	} {
+		if got, err := build[refused.kind](refused.owner, refused.session); err == nil {
+			t.Errorf("the %s key of %q and %q is %q, want a refusal", refused.kind, refused.owner, refused.session, got)
 		}
 	}
 }
 
-func TestARecordWithNoVisibilityReadsUnknown(t *testing.T) {
-	t.Parallel()
-	v := readMarkVectors(t)
-	var none, empty *markRow
-	for i, row := range v.Types["MarkRecord"].Valid {
-		switch {
-		case none == nil && !strings.Contains(*row.Encoded, `"visibility"`):
-			none = &v.Types["MarkRecord"].Valid[i]
-		case empty == nil && strings.Contains(*row.Encoded, `"visibility":{"projects":[]}`):
-			empty = &v.Types["MarkRecord"].Valid[i]
+func TestAnEncoderRefusesAFieldItsStateDoesNotHave(t *testing.T) {
+	id, at := strings.Repeat("0123456789abcdef", 2), time.Date(2026, 12, 27, 22, 0, 0, 0, time.UTC)
+	if out, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: id, At: at, Reason: native.MarkEndResumed}); err == nil {
+		t.Errorf("a standing mark with a reason encodes to %s, want a refusal", out)
+	}
+	for name, answer := range map[string]native.Answer{
+		"waits with a copy":    {ID: id, State: native.AnswerStateWaits, Since: at, UpTo: &native.MailCopy{Copy: 1, Stores: id}},
+		"none with a time":     {ID: id, State: native.AnswerStateNone, Since: at},
+		"none with a reason":   {ID: id, State: native.AnswerStateNone, Reason: native.AnswerRefusalNotOwner},
+		"refused with a time":  {ID: id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner, Since: at},
+		"waits with no time":   {ID: id, State: native.AnswerStateWaits},
+		"refused, no reason":   {ID: id, State: native.AnswerStateRefused},
+		"an answer of no mark": {State: native.AnswerStateNone},
+	} {
+		if out, err := native.EncodeAnswer(answer); err == nil {
+			t.Errorf("%s encodes to %s, want a refusal", name, out)
 		}
-	}
-	if none == nil || empty == nil {
-		t.Fatal("the vectors hold no record without visibility or none with an empty project list")
-	}
-	record, err := native.DecodeMarkRecord(none.body(t))
-	if err != nil {
-		t.Fatalf("%s: %v", none.Name, err)
-	}
-	if record.StoredVisibility != nil || record.Visibility().Known {
-		t.Fatalf("%s: visibility %+v, Visibility() %+v, want none read as unknown", none.Name, record.StoredVisibility, record.Visibility())
-	}
-	if encoded, err := native.EncodeMarkRecord(record); err != nil || string(encoded) != *none.Encoded {
-		t.Fatalf("%s: encoded %s (%v), want %s", none.Name, encoded, err, *none.Encoded)
-	}
-	record, err = native.DecodeMarkRecord(empty.body(t))
-	if err != nil {
-		t.Fatalf("%s: %v", empty.Name, err)
-	}
-	if got := record.Visibility(); !got.Known || len(got.Projects) != 0 {
-		t.Fatalf("%s: Visibility() %+v, want an empty project list", empty.Name, got)
 	}
 }

@@ -9,8 +9,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { jetstream } from "@nats-io/jetstream";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Server, Subprocess } from "bun";
-import { connect, type NatsConnection } from "nats";
 import { type DpopKey, newDpopKey } from "../../../packages/cipher-client/src/dpop.ts";
 
 const projectKey = /^[A-Z][A-Z0-9]{1,9}$/;
@@ -767,7 +769,7 @@ async function main(): Promise<number> {
 
     if (options.publish.length > 0) {
       nats = await connect({ servers: options.nats, name: "scope.ts" });
-      const js = nats.jetstream();
+      const js = jetstream(nats);
       const base = Date.now() % 1_000_000_000;
       for (const [index, subject] of options.publish.entries()) {
         const envelope = envelopeFor(subject, base + index);

@@ -65,7 +65,6 @@ import {
 import type {
   AsyncJobSnapshot,
   CommandContext,
-  HostEntry,
   HostModel,
   PiApi,
   RegisteredTool,
@@ -75,21 +74,9 @@ import type {
 } from "@legion/pi-shared/pi-types";
 import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
-import { foldReducer } from "@legion/pi-shared/session-reducers";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
-import {
-  STALL_EXIT_CODE,
-  type StallCall,
-  type StallProcessTree,
-  type StallWatchdogProcesses,
-} from "@legion/pi-shared/stall-watchdog";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
-import {
-  hostAgentRegistryMock,
-  hostSessionHistoryErrorMock,
-  TestSessionHistoryNotLoadedError,
-  testAgentRoster,
-} from "@legion/pi-shared/test/host-registry";
+import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
 import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
@@ -111,13 +98,12 @@ import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, until } from "@legion/test-fixtures/wait";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
-import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
-import { TrialPromptLineage, trialLineageFor } from "../src/arm-prompt-exposure";
-import { type TrialStatus, createVendorBaseTrial } from "../src/vendor-base-trial";
+import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -131,14 +117,11 @@ import {
   CAPABILITY_TICK_MS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
-import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
 import {
-  STALL_WATCH_ENTRY,
-  type StallEvidenceRecord,
-  type StallStepTranscript,
-  type StallWatchRecord,
-} from "../src/stall-evidence";
-import { stallExitsFile } from "../src/stall-exits";
+  createVendorBaseTrial,
+  type TrialExposure,
+  type TrialStatus,
+} from "../src/vendor-base-trial";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
@@ -146,7 +129,6 @@ import type {
   setLegionCapabilityBudgetsForTests as SetLegionCapabilityBudgetsForTests,
   setLegionCapabilityHostForTests as SetLegionCapabilityHostForTests,
   setLegionCapabilitySendTimeoutForTests as SetLegionCapabilitySendTimeoutForTests,
-  setLegionStallProcessesForTests as SetLegionStallProcessesForTests,
 } from "./legion";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
@@ -213,10 +195,6 @@ const natsStandInConnect = async (options: ConnectionOptions = {}): Promise<Nats
 };
 
 mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
-mock.module(
-  "@oh-my-pi/pi-coding-agent/session/session-history-error",
-  () => hostSessionHistoryErrorMock
-);
 
 const CYBER_POLICY_REFUSAL = "cyber_policy: flagged for possible cybersecurity risk";
 const isTestCyberPolicyRefusal = (message: unknown): boolean =>
@@ -231,6 +209,7 @@ mock.module("@oh-my-pi/pi-ai/error", () => ({
 const environmentKeys = [
   "ENVOY_NATS_URL",
   "ENVOY_URL",
+  "NATS_AUTH",
   "LEGION_CONTROLLER",
   "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",
@@ -249,9 +228,6 @@ const environmentKeys = [
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
   "LEGION_STALL_ARCHITECT_AFTER",
-  "LEGION_STALL_CALL_GRACE_MS",
-  "LEGION_STALL_CALL_BOUND_MS",
-  "LEGION_STALL_STEP_MS",
   "LEGION_SESSION_ACTIVITY_PERIOD_MS",
   "HOME",
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
@@ -283,7 +259,6 @@ let setLegionBootstrapExitForTests: typeof SetLegionBootstrapExitForTests;
 let setLegionCapabilityBudgetsForTests: typeof SetLegionCapabilityBudgetsForTests;
 let setLegionCapabilityHostForTests: typeof SetLegionCapabilityHostForTests;
 let setLegionCapabilitySendTimeoutForTests: typeof SetLegionCapabilitySendTimeoutForTests;
-let setLegionStallProcessesForTests: typeof SetLegionStallProcessesForTests;
 
 const COLD_LOAD_GUARD_MS = 60_000;
 
@@ -302,7 +277,6 @@ beforeAll(async () => {
   setLegionCapabilityBudgetsForTests = legionEntry.setLegionCapabilityBudgetsForTests;
   setLegionCapabilityHostForTests = legionEntry.setLegionCapabilityHostForTests;
   setLegionCapabilitySendTimeoutForTests = legionEntry.setLegionCapabilitySendTimeoutForTests;
-  setLegionStallProcessesForTests = legionEntry.setLegionStallProcessesForTests;
   for (const key of environmentKeys) {
     if (key !== "HOME") delete process.env[key];
   }
@@ -410,7 +384,6 @@ afterEach(async () => {
   setLegionBootstrapExitForTests();
   setLegionCapabilityBudgetsForTests(undefined);
   setLegionCapabilitySendTimeoutForTests(undefined);
-  setLegionStallProcessesForTests(undefined);
   delete (globalThis as Record<symbol, unknown>)[LEGACY_LEGION_LOADED_KEY];
   testAgentRoster().splice(0);
   await Promise.all(
@@ -455,7 +428,6 @@ async function createPi(
     readonly agentsExposed?: boolean;
     readonly envoyEntry?: typeof envoyExtension;
     readonly sendUserMessage?: () => Promise<void>;
-    readonly setSessionName?: () => Promise<void>;
   } = {}
 ): Promise<{
   readonly commands: RegisteredCommand[];
@@ -530,7 +502,6 @@ async function createPi(
       title.set.push(name);
       title.name = name;
       title.source = "user";
-      await options.setSessionName?.();
     },
     setModel: async (model) => {
       models.set.push(model);
@@ -806,7 +777,6 @@ async function claimPane(options: {
   readonly envoyEntry?: typeof envoyExtension;
   readonly order?: "envoy.ts" | "legion.ts";
   readonly asyncJobs?: () => AsyncJobSnapshot | null;
-  readonly setSessionName?: () => Promise<void>;
 }): Promise<ClaimPane> {
   resetEnvoyPluginInterfaceForTests();
   const tree = options.tree ?? "REPO-42";
@@ -896,7 +866,6 @@ async function claimPane(options: {
     bindEnvoy: options.order === "legion.ts" ? false : options.bindEnvoy,
     agentsExposed: options.agentsExposed,
     envoyEntry: options.envoyEntry,
-    setSessionName: options.setSessionName,
   });
   if (options.title !== undefined) {
     fixture.title.name = options.title.name;
@@ -1427,391 +1396,6 @@ describe("live arm launch", () => {
     }
   );
 
-  test.each([
-    ["verified", true],
-    ["unverified", false],
-  ] as const)(
-    "a Task child with %s ancestry whose host moves to another session while its trial lineage resolves prepares, reads and journals nothing",
-    async (_case, verified) => {
-      const { worker, child, childContext } = await taskChildTrial({
-        arm: "rewrite",
-        passage: "Read the rewritten passage.",
-        verified,
-      });
-      let moved = false;
-      const resolveChild = TrialPromptLineage.prototype.resolveChild;
-      const resolving = spyOn(TrialPromptLineage.prototype, "resolveChild").mockImplementation(
-        async function (this: TrialPromptLineage, ...args) {
-          const answer = await resolveChild.apply(this, args);
-          moved = true;
-          return answer;
-        }
-      );
-      onTestFinished(() => {
-        resolving.mockRestore();
-      });
-      const readOnMoved: string[] = [];
-      const read =
-        (member: string): (() => unknown[]) =>
-        () => {
-          if (moved) readOnMoved.push(member);
-          return [];
-        };
-      const childID = childContext.sessionManager.getSessionId();
-      const context: SessionContext = {
-        ...childContext,
-        sessionManager: {
-          ...childContext.sessionManager,
-          getSessionId: () => (moved ? "ses_task_trial_moved_to" : childID),
-          getEntries: read("getEntries"),
-          getBranch: read("getBranch"),
-        },
-      };
-
-      const prepared = await hook(child.handlers, "before_agent_start")(
-        { prompt: "Read the repository.", systemPrompt: ["Task child instructions."] },
-        context
-      );
-      expect(prepared).toBeUndefined();
-      expect(readOnMoved).toEqual([]);
-      await hook(child.handlers, "before_provider_request")({}, childContext);
-      expect(experimentEntries(child)).toEqual([]);
-      expect(experimentEntries(worker)).toEqual([]);
-    }
-  );
-
-  const journaled = (data: unknown): AppendedEntry => ({
-    type: "custom",
-    customType: "experiments",
-    data,
-  });
-  const rootIntent = {
-    v: 1,
-    live: {
-      experiment: "trial",
-      issueKey: "REPO-43",
-      arm: "new",
-      intendedText: passage,
-      surface: "system_prompt",
-    },
-  };
-
-  function resumedFromCut(
-    manager: SessionContext["sessionManager"],
-    history: readonly HostEntry[],
-    appended: () => readonly HostEntry[]
-  ): { readonly sessionManager: SessionContext["sessionManager"]; readonly loads: () => number } {
-    let loads = 0;
-    const whole = () => [...history, ...appended()];
-    const behindCut = () => {
-      if (loads === 0) {
-        throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
-      }
-      return whole();
-    };
-    return {
-      loads: () => loads,
-      sessionManager: {
-        ...manager,
-        getBranch: behindCut,
-        getEntries: behindCut,
-        isHistoryLoaded: () => loads > 0,
-        loadHistory: async () => {
-          loads += 1;
-        },
-        readReducer: (reducer, query) => {
-          if (loads > 0) {
-            return reducer.read(foldReducer(reducer, whole(), whole()), Date.now(), query);
-          }
-          const folded = foldReducer(reducer, history, history);
-          const state: unknown = JSON.parse(
-            JSON.stringify(reducer.bound?.(folded, Date.now()) ?? folded)
-          );
-          if (!reducer.validate(state)) throw new Error(`${reducer.id} refused its record`);
-          for (const entry of appended()) reducer.step(state, entry, { onPath: true });
-          return reducer.read(state, Date.now(), query);
-        },
-      },
-    };
-  }
-
-  test.each(["main", "sub"] as const)(
-    "a %s session resumed from its newest compaction finds a trial policy prepared before the cut, as a full read does",
-    async (kind) => {
-      const fixture = await createPi({ bindEnvoy: false });
-      legionExtension(fixture.pi);
-      const beforeAgentStart = hook(fixture.handlers, "before_agent_start");
-      const base = ["Ordinary system policy."];
-      const unverified = journaled({ v: 1, live: { issueKey: null, ancestry: "unverified" } });
-      for (const [history, expected] of [
-        [
-          [journaled(rootIntent), unverified],
-          { systemPrompt: base, replaceSystemPromptPrefix: true },
-        ],
-        [[unverified], undefined],
-      ] as const) {
-        const reopened = sessionContext(`ses_compacted_${kind}`);
-        const full: SessionContext = {
-          ...reopened,
-          agent: { kind },
-          sessionManager: { ...reopened.sessionManager, getBranch: () => [...history] },
-        };
-        const partial: SessionContext = {
-          ...reopened,
-          agent: { kind },
-          sessionManager: resumedFromCut(reopened.sessionManager, history, () => fixture.entries)
-            .sessionManager,
-        };
-        await expect(beforeAgentStart(preparation(base), full)).resolves.toEqual(expected);
-        await expect(beforeAgentStart(preparation(base), partial)).resolves.toEqual(expected);
-      }
-      expect(experimentEntries(fixture)).toEqual([]);
-    }
-  );
-
-  test("an authenticated root resumed from its newest compaction journals its intent as a full read does, loading the older entries for an intent the window displaced", async () => {
-    const pane = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: "ses_trial_compacted",
-    });
-    const file = promptPath(pane);
-    await writeArmManifest(pane, file);
-    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
-    await pane.start();
-    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
-    const prepared = {
-      systemPrompt: [prompt, passage, activeClaim],
-      replaceSystemPromptPrefix: true,
-    };
-    const children = Array.from({ length: 16 }, (_, index) =>
-      journaled({
-        v: 1,
-        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
-      })
-    );
-    const reorderedIntent = {
-      live: {
-        surface: "system_prompt",
-        intendedText: passage,
-        arm: "new",
-        issueKey: "REPO-43",
-        experiment: "trial",
-      },
-      v: 1,
-    };
-    for (const { history, appends, loads } of [
-      { history: [journaled(reorderedIntent)], appends: 0, loads: 0 },
-      { history: [journaled(rootIntent), ...children], appends: 0, loads: 1 },
-      { history: children, appends: 1, loads: 0 },
-    ]) {
-      for (const read of ["full", "partial"] as const) {
-        const mark = pane.entries.length;
-        const appended = () => pane.entries.slice(mark);
-        const resumed = resumedFromCut(pane.context.sessionManager, history, appended);
-        const context: SessionContext = {
-          ...pane.context,
-          sessionManager:
-            read === "full"
-              ? {
-                  ...pane.context.sessionManager,
-                  getBranch: () => [...history, ...appended()],
-                }
-              : resumed.sessionManager,
-        };
-        await expect(beforeAgentStart(preparation(), context)).resolves.toEqual(prepared);
-        await expect(beforeAgentStart(preparation(), context)).resolves.toEqual(prepared);
-        expect(appended()).toEqual(Array.from({ length: appends }, () => journaled(rootIntent)));
-        if (read === "partial") expect(resumed.loads()).toBe(loads);
-      }
-    }
-  });
-
-  test("an authenticated root whose host moves to another session while its intent's older entries load prepares no prompt and journals nothing into the session it moved to", async () => {
-    const pane = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: "ses_trial_compacted_moved",
-    });
-    const file = promptPath(pane);
-    await writeArmManifest(pane, file);
-    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
-    await pane.start();
-    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
-    const children = Array.from({ length: 16 }, (_, index) =>
-      journaled({
-        v: 1,
-        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
-      })
-    );
-    const mark = pane.entries.length;
-    const appended = () => pane.entries.slice(mark);
-    const resumed = resumedFromCut(
-      pane.context.sessionManager,
-      [journaled(rootIntent), ...children],
-      appended
-    );
-    let moved = false;
-    const asked = resumed.sessionManager;
-    const readAsked = asked.readReducer;
-    if (readAsked === undefined) throw new Error("the resumed stand-in reads no reducer");
-    const context: SessionContext = {
-      ...pane.context,
-      sessionManager: {
-        ...asked,
-        getSessionId: () => (moved ? "ses_trial_moved_to" : asked.getSessionId()),
-        loadHistory: async (reason) => {
-          await asked.loadHistory?.(reason);
-          moved = true;
-        },
-        readReducer: (reducer, query) =>
-          moved
-            ? reducer.read(foldReducer(reducer, [], []), Date.now(), query)
-            : readAsked(reducer, query),
-      },
-    };
-    await expect(beforeAgentStart(preparation(), context)).resolves.toBeUndefined();
-    expect(resumed.loads()).toBe(1);
-    expect(appended()).toEqual([]);
-  });
-
-  test("an authenticated root whose host moves to another session after its intent's older entries load, before its journal resumes, prepares no prompt and journals nothing into the session it moved to", async () => {
-    const pane = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: "ses_trial_compacted_left",
-    });
-    const file = promptPath(pane);
-    await writeArmManifest(pane, file);
-    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
-    await pane.start();
-    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
-    const children = Array.from({ length: 16 }, (_, index) =>
-      journaled({
-        v: 1,
-        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
-      })
-    );
-    const mark = pane.entries.length;
-    const appended = () => pane.entries.slice(mark);
-    const resumed = resumedFromCut(
-      pane.context.sessionManager,
-      [journaled(rootIntent), ...children],
-      appended
-    );
-    let moved = false;
-    const asked = resumed.sessionManager;
-    const readAsked = asked.readReducer;
-    if (readAsked === undefined) throw new Error("the resumed stand-in reads no reducer");
-    const context: SessionContext = {
-      ...pane.context,
-      sessionManager: {
-        ...asked,
-        getSessionId: () => (moved ? "ses_trial_left_for" : asked.getSessionId()),
-        readReducer: (reducer, query) => {
-          if (resumed.loads() === 0) return readAsked(reducer, query);
-          if (reducer.id === "pi-legion.trial-journal") {
-            queueMicrotask(() => {
-              moved = true;
-            });
-          }
-          return reducer.read(foldReducer(reducer, [], []), Date.now(), query);
-        },
-      },
-    };
-    await expect(beforeAgentStart(preparation(), context)).resolves.toBeUndefined();
-    expect(resumed.loads()).toBe(1);
-    expect(appended()).toEqual([]);
-  });
-
-  test("a Task child resumed from its newest compaction journals its trial record as a full read does", async () => {
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
-    onTestFinished(() => {
-      globalRegistry.mockRestore();
-    });
-    const rootSessionId = "ses_compacted_trial_worker";
-    const worker = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: rootSessionId,
-    });
-    const child = await createPi({ bindEnvoy: false });
-    legionExtension(child.pi);
-    const childContext: SessionContext = {
-      ...sessionContext("ses_compacted_trial_child", path.join(worker.stateDir, "child.jsonl")),
-      agent: { kind: "sub", id: "task-child" },
-      taskDepth: 1,
-    };
-    roster.push(
-      {
-        id: "worker",
-        kind: "main",
-        session: worker.context,
-        sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
-      },
-      {
-        id: "task-child",
-        kind: "sub",
-        parentId: "worker",
-        session: childContext,
-        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
-      }
-    );
-    const file = promptPath(worker);
-    await writeArmManifest(worker, file);
-    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
-    await worker.start();
-    await hook(child.handlers, "session_start")({}, childContext);
-
-    const record = { v: 1, live: { ...rootIntent.live, rootSessionId, ancestry: "verified" } };
-    const childPrompt = ["Task child instructions."];
-    const prepared = {
-      systemPrompt: [...childPrompt, passage, activeClaim],
-      replaceSystemPromptPrefix: true,
-    };
-    for (const { history, appends } of [
-      {
-        history: [
-          journaled({ live: { ancestry: "verified", rootSessionId, ...rootIntent.live }, v: 1 }),
-        ],
-        appends: 0,
-      },
-      { history: [journaled(rootIntent)], appends: 1 },
-    ]) {
-      for (const read of ["full", "partial"] as const) {
-        const mark = child.entries.length;
-        const appended = () => child.entries.slice(mark);
-        const context: SessionContext = {
-          ...childContext,
-          sessionManager:
-            read === "full"
-              ? { ...childContext.sessionManager, getBranch: () => [...history, ...appended()] }
-              : resumedFromCut(childContext.sessionManager, history, appended).sessionManager,
-        };
-        await expect(
-          hook(child.handlers, "before_agent_start")(
-            { prompt: "Read the repository.", systemPrompt: childPrompt },
-            context
-          )
-        ).resolves.toEqual(prepared);
-        const providerRequest = hook(child.handlers, "before_provider_request");
-        await expect(
-          providerRequest(
-            { payload: { instructions: prepared.systemPrompt.join("\n\n") } },
-            context
-          )
-        ).resolves.toBeUndefined();
-        await expect(providerRequest({}, context)).resolves.toBeUndefined();
-        expect(appended()).toEqual(Array.from({ length: appends }, () => journaled(record)));
-      }
-    }
-    expect(experimentEntries(worker)).toEqual([]);
-  });
-
   test("a Task child's model requests read each journal entry's data once, also after the branch moves, and walk only what the branch gained", async () => {
     const reads = new Map<string, number>();
     const walks = new Map<string, number>();
@@ -2065,7 +1649,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const foreignInterface = (version: number, from: string): EnvoyPluginInterface => ({
       version,
       publishers: [from],
-      sessionReducers: new Map(),
       roleClaim: {
         instances: [],
         managedSessions: new Set(),
@@ -2112,28 +1695,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(lines[0]).toContain(`found version ${other}`);
       expect(lines[0]).toContain("file:///plugins/pi-envoy-next/dist/envoy.js");
       expect(daemonRequests(pane.requests)).toEqual([]);
-    });
-
-    test("a worker refuses deployed v10 without a reducer map before claiming or exposing its tool", async () => {
-      const pane = await claimPane({ role: "implementer", bindEnvoy: false });
-      const from = "file:///plugins/pi-envoy-v10/dist/envoy.js";
-      const foreign = { ...foreignInterface(10, from) };
-      Reflect.deleteProperty(foreign, "sessionReducers");
-      store[ENVOY_PLUGIN_INTERFACE_KEY] = foreign;
-
-      const lines = await errorsLogged(() =>
-        expect(pane.start()).rejects.toThrow("process would exit")
-      );
-
-      expect(pane.exits).toEqual([1]);
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain(`interface version ${ENVOY_PLUGIN_INTERFACE_VERSION}`);
-      expect(lines[0]).toContain("found version 10");
-      expect(lines[0]).toContain(from);
-      expect(daemonRequests(pane.requests)).toEqual([]);
-      expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
-      expect(store[ENVOY_PLUGIN_INTERFACE_KEY]).toBe(foreign);
-      expect(Object.hasOwn(foreign, "sessionReducers")).toBe(false);
     });
 
     test("a worker beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits", async () => {
@@ -3876,53 +3437,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(recorded(resumed)).toEqual([]);
     });
 
-    test("a start whose host moves to another session while it titles the session restores none of the stall state it read", async () => {
-      const asked = "ses_stall_asked";
-      let current = asked;
-      const stalled = branchAt({
-        state: "active",
-        count: 7,
-        reported: false,
-        lastMessage: "Still pushing the asked session's change.",
-        waitId: "wait-asked",
-      });
-      const titling = Promise.withResolvers<void>();
-      const titled = Promise.withResolvers<void>();
-      const pane = await claimPane({
-        role: "implementer",
-        sessionId: asked,
-        roleHolder: () => current,
-        setSessionName: async () => {
-          titling.resolve();
-          await titled.promise;
-        },
-        extraRoutes: (url) => {
-          if (url.pathname === "/legion/v1/claims/owed") return owesWork();
-          if (url.pathname === "/legion/v1/claims/task") return Response.json({ task: "" });
-          return undefined;
-        },
-      });
-      const context: SessionContext = {
-        ...pane.context,
-        sessionManager: {
-          ...pane.context.sessionManager,
-          getSessionId: () => current,
-          getSessionFile: () => `/tmp/${current}.jsonl`,
-          getBranch: () => (current === asked ? stalled : []),
-        },
-      };
-
-      const started = hook(pane.handlers, "session_start")({}, context);
-      await settled("the start's title", titling.promise);
-      current = "ses_stall_moved_to";
-      await hook(pane.handlers, "session_switch")({ reason: "new" }, context);
-      titled.resolve();
-      await started;
-      await fires(pane);
-
-      expect(recorded(pane)).toEqual([{ state: "active", count: 1, reported: false }]);
-    });
-
     for (const deployed of ["quiet", "text-call"]) {
       test(`a resume on the ${deployed} state an earlier build wrote stands active with nothing counted`, async () => {
         const branch = branchAt({ state: deployed });
@@ -4622,17 +4136,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const worker = await bootStalling({});
       await expect(
         worker.legionTool.execute(
-          "call-release",
-          { op: "release_children", issues: ["REPO-44"] },
+          "call-sign-off",
+          { op: "sign_off", issue: "REPO-44" },
           undefined,
           undefined,
           worker.context
         )
       ).resolves.toMatchObject({
         isError: true,
-        content: [
-          { type: "text", text: "release_children is not available to a phase-worker session" },
-        ],
+        content: [{ type: "text", text: "sign_off is not available to a phase-worker session" }],
       });
     });
 
@@ -5138,6 +4650,91 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(readyBodies[1]).toEqual(readyBodies[0]);
     expect(readyBodies[0]?.body).not.toHaveProperty("capabilities");
     expect(readyBodies[1]?.body).not.toHaveProperty("capabilities");
+  });
+
+  test("an Oh My Pi pane replays its bound report when the session registers again", async () => {
+    const sessionId = "ses_report_regain";
+    const issue = "REPO-43";
+    const run = "00000000-0000-4000-8000-000000000131";
+    const binding = "00000000-0000-4000-8000-000000000132";
+    const commit = "a".repeat(40);
+    const report = JSON.stringify({ head: commit });
+    const summary = "Tested the current task.";
+    const route = `/api/v2/issues/${issue}/runs/${run}/reports`;
+    const token = fixtureSecret("dsp");
+    const replayed = Promise.withResolvers<void>();
+    const sent: Array<{ body: unknown; credential: string | null; key: string | null }> = [];
+    let holder = sessionId;
+    let offline = true;
+    const pane = await claimPane({
+      role: "tester",
+      issue,
+      sessionId,
+      roleHolder: () => holder,
+      extraRoutes: (url, body, init) => {
+        if (url.host !== "dispatch.report.test" || url.pathname !== route) return undefined;
+        const headers = new Headers(init?.headers);
+        sent.push({
+          body,
+          credential: headers.get("authorization"),
+          key: headers.get("idempotency-key"),
+        });
+        if (offline) throw new TypeError("Dispatch did not answer");
+        replayed.resolve();
+        return Response.json({
+          id: "00000000-0000-4000-8000-000000000133",
+          issue,
+          run,
+          launch: 2,
+          session: sessionId,
+          summary,
+          body: report,
+          status: "accepted",
+        });
+      },
+    });
+    process.env.DISPATCH_URL = "http://dispatch.report.test";
+    process.env.DISPATCH_TOKEN = token;
+    await pane.start();
+    await firstTurn(pane);
+    const tool = pane.tools.find(({ name }) => name === "legion");
+    if (tool === undefined) throw new Error("the pane has no Legion tool");
+    const result = await tool.execute(
+      "complete",
+      {
+        op: "handoff_complete",
+        summary,
+        verdict: "pass",
+        report,
+        task_report: {
+          run,
+          launch: 2,
+          binding_id: binding,
+          phase: "testing",
+          report_write_route: "reports",
+        },
+      },
+      undefined,
+      undefined,
+      pane.context
+    );
+    expect(result).toHaveProperty("isError", true);
+    const key = sent[0]?.key;
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    const expected = {
+      credential: `Bearer ${token}`,
+      key,
+      body: { launch: 2, binding_id: binding, summary, verdict: "pass", commit, body: report },
+    };
+    expect(sent).toEqual([expected]);
+
+    offline = false;
+    holder = "";
+    pane.intervals[0]?.();
+    await settled("the re-registered pane to replay its report", replayed.promise);
+    expect(sent).toEqual([expected, expected]);
+    expect(pane.requests.filter(({ path }) => path === "/legion/v1/claims/ready")).toHaveLength(2);
+    expect(pane.requests.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete");
   });
 
   describe("the capability report a session measures on its interval", () => {
@@ -5809,6 +5406,12 @@ interface LaunchedControllerOptions {
   readonly daemonContract?: number;
 }
 
+const CONTROLLER_POD_UPDATE = {
+  round: "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
+  reasons: "the project's controller asked for the replacement of this pod",
+  opened: true,
+};
+
 async function launchedController(options: LaunchedControllerOptions): Promise<LaunchedController> {
   const project = options.project ?? "omp";
   const token = `legion-${project}-controller`;
@@ -5880,7 +5483,9 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
           : { headers: { "Legion-Daemon-Contract": String(options.daemonContract) } }
       );
     }
-    if (url.pathname === "/legion/v1/issues/status") return Response.json({});
+    if (url.pathname === "/legion/v1/issues/pod-update") {
+      return Response.json(CONTROLLER_POD_UPDATE);
+    }
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
@@ -6044,7 +5649,7 @@ const claimRefusedAfterSend = (error: string): CommandNotice => ({
 });
 
 const REGISTRATION_REVOKED_WARNING =
-  "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the `legion` tool's set_status and its other operations that call the daemon have no controller grant to mint and fail.";
+  "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the `legion` tool's operations that call the daemon have no controller grant to mint and fail.";
 
 async function loggedErrors<T>(
   run: () => Promise<T>
@@ -6517,13 +6122,16 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
     await expect(
       legion.execute(
-        "start-turn-status",
-        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
+        "start-turn-replace-pod",
+        { op: "replace_pod", issue: "REPO-42" },
         undefined,
         undefined,
         context
       )
-    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    ).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],
+      details: CONTROLLER_POD_UPDATE,
+    });
     expect(daemonRequests(controller.requests.slice(requestsBeforeTool))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -6531,13 +6139,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         body: { sessionId: "ses_controller_role_refused", secret: controller.registration.secret },
       },
       {
-        path: "/legion/v1/issues/status",
-        body: {
-          grantId: "controller-grant-1",
-          issue: "REPO-42",
-          status: "todo",
-          expectedSequence: 17,
-        },
+        path: "/legion/v1/issues/pod-update",
+        body: { grantId: "controller-grant-1", issue: "REPO-42" },
       },
     ]);
 
@@ -6668,7 +6271,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       {
         key: "legion-controller-claim",
         lines: [
-          "legion: re-claiming the controller for this session failed (role claims are closed). The session keeps its controller registration, so the `legion` tool's set_status still works, but until a re-claim succeeds controller wakes and merges will not reach this session.",
+          "legion: re-claiming the controller for this session failed (role claims are closed). The session keeps its controller registration, but until a re-claim succeeds controller wakes and merges will not reach this session.",
         ],
       },
     ]);
@@ -7815,7 +7418,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   // If this test fails because it is brittle, delete it.
-  test("set_status fails naming the daemon's refusal when it refuses the controller grant", async () => {
+  test("replace_pod reports the daemon's refusal to mint a controller grant", async () => {
     const controller = await launchedController({
       sessionId: "ses_controller_refused",
       grant: () => Response.json({ error: "Invalid controller capability" }, { status: 403 }),
@@ -7827,7 +7430,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion?.execute(
         "controller-refused",
-        { op: "set_status", issue: "REPO-42", status: "icebox", sequence: 17 },
+        { op: "replace_pod", issue: "REPO-42" },
         undefined,
         undefined,
         context
@@ -7842,7 +7445,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ],
     });
     expect(controller.requests.map((request) => request.path)).not.toContain(
-      "/legion/v1/issues/status"
+      "/legion/v1/issues/pod-update"
     );
   });
 
@@ -7916,7 +7519,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(subagentTicks).toHaveLength(0);
 
       controller.listener.lost = true;
-      expect(paneTicks).toHaveLength(2);
       const reasserted = controller.nextSoftClaim();
       for (const tick of paneTicks) tick();
       await settled("the listener to grant the pane's next soft claim", reasserted);
@@ -7943,7 +7545,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   }
 
-  test("the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret", async () => {
+  test("the controller reads state without a grant and requests pod replacement with a grant minted from its registration secret", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_tool" });
     const context = controller.context("ses_controller_tool");
     expect(controller.tools.map((tool) => tool.name)).not.toContain("legion");
@@ -7972,34 +7574,33 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       ],
     });
-    const requestsBeforeStatus = controller.requests.length;
-    for (const parameters of [
-      { op: "set_status", issue: "REPO-42", status: "todo" },
-      { op: "set_status", issue: "REPO-42", status: "todo", sequence: 0 },
-    ]) {
-      await expect(
-        legion.execute("controller-status-unfenced", parameters, undefined, undefined, context)
-      ).resolves.toEqual({
-        content: [
-          {
-            type: "text",
-            text: "set_status requires sequence, the last_seq of your newest reading of the issue",
-          },
-        ],
-        details: {},
-        isError: true,
-      });
-    }
-    expect(daemonRequests(controller.requests.slice(requestsBeforeStatus))).toEqual([]);
+    const requestsBeforeReplacement = controller.requests.length;
     await expect(
       legion.execute(
-        "controller-status",
-        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
+        "controller-replace-no-issue",
+        { op: "replace_pod" },
         undefined,
         undefined,
         context
       )
-    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    ).resolves.toEqual({
+      content: [{ type: "text", text: "replace_pod requires issue" }],
+      details: {},
+      isError: true,
+    });
+    expect(daemonRequests(controller.requests.slice(requestsBeforeReplacement))).toEqual([]);
+    await expect(
+      legion.execute(
+        "controller-replace-pod",
+        { op: "replace_pod", issue: "REPO-42" },
+        undefined,
+        undefined,
+        context
+      )
+    ).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],
+      details: CONTROLLER_POD_UPDATE,
+    });
     expect(daemonRequests(controller.requests.slice(requestsAfterClaim))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -8007,13 +7608,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         body: { sessionId: "ses_controller_tool", secret: controller.registration.secret },
       },
       {
-        path: "/legion/v1/issues/status",
-        body: {
-          grantId: "controller-grant-1",
-          issue: "REPO-42",
-          status: "todo",
-          expectedSequence: 17,
-        },
+        path: "/legion/v1/issues/pod-update",
+        body: { grantId: "controller-grant-1", issue: "REPO-42" },
       },
     ]);
     await expect(
@@ -8789,13 +8385,17 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
     expect(await requestOf({ messages: [copy(id), task, copy(id)] }, context)).toBeUndefined();
     branch = branch.slice(0, 1);
-    expect(await beforeAgentStart({ prompt: "task" }, context)).toEqual({
+    const restored = await beforeAgentStart({ prompt: "task" }, context);
+    expect(restored).toEqual({
       message: {
         customType: "legion-workspace-recreated",
-        content: expect.stringContaining("from what was pushed to legion/REPO-43"),
+        content: expect.stringContaining("`legion/REPO-43`"),
         display: true,
         details: { id },
       },
+    });
+    expect(restored).toMatchObject({
+      message: { content: expect.stringContaining("dispatch handoff-read --issue REPO-43") },
     });
     await pane.handlers.get("agent_start")?.({}, context);
     expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
@@ -8853,38 +8453,6 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(
       await requestOf({ messages: [copy(earlier), copy(id), task, copy(id)] }, context)
     ).toEqual({ messages: [copy(earlier), copy(id), task] });
-  });
-
-  test("a prompt whose host moves to another session after the notice check's older entries load, before the check resumes, carries no notice", async () => {
-    const { pane, beforeAgentStart } = await recoveryPane(() => []);
-    const asked = pane.context.sessionManager.getSessionId();
-    let moved = false;
-    let loaded = false;
-    const context: SessionContext = {
-      ...pane.context,
-      sessionManager: {
-        ...pane.context.sessionManager,
-        getSessionId: () => (moved ? "ses_notice_left_for" : asked),
-        isHistoryLoaded: () => loaded,
-        loadHistory: async () => {
-          loaded = true;
-        },
-        readReducer: (reducer, query) => {
-          if (reducer.id === "pi-legion.workspace-notices") {
-            if (!loaded) {
-              throw new TestSessionHistoryNotLoadedError("read the notices before the cut");
-            }
-            queueMicrotask(() => {
-              moved = true;
-            });
-          }
-          return reducer.read(foldReducer(reducer, [], []), Date.now(), query);
-        },
-      },
-    };
-
-    expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
-    expect(loaded).toBe(true);
   });
 });
 
@@ -9044,659 +8612,6 @@ describe("the model fallback", () => {
   });
 });
 
-describe("the stall watch the plugin's entry arms", () => {
-  const CODE = "while True:\n    pass\n";
-  const stuckCall = {
-    toolName: "eval",
-    toolCallId: "toolu_stuck",
-    input: { code: CODE },
-  };
-
-  const shortLimits = (): void => {
-    process.env.LEGION_STALL_CALL_BOUND_MS = "1";
-    process.env.LEGION_STALL_CALL_GRACE_MS = "0";
-    process.env.LEGION_STALL_STEP_MS = "0";
-  };
-
-  const tree: StallProcessTree = {
-    read: true,
-    processes: [
-      { pid: 11, command: "omp --mode rpc", startedAt: 1, state: "S", cpuMs: 10 },
-      {
-        pid: 12,
-        command: "/usr/bin/python3 -u /tmp/omp-python-runner-1.py",
-        startedAt: 2,
-        state: "R",
-        cpuMs: 20,
-        toolCallId: stuckCall.toolCallId,
-      },
-    ],
-  };
-
-  const fakeProcesses = (ended: StallCall[]): StallWatchdogProcesses => ({
-    tree: () => tree,
-    endCall: (call) => {
-      ended.push(call);
-      return 1;
-    },
-  });
-
-  const records = (entries: readonly AppendedEntry[]): StallWatchRecord[] =>
-    entries
-      .filter((entry) => entry.customType === STALL_WATCH_ENTRY)
-      .map((entry) => entry.data as StallWatchRecord);
-
-  const sweeps = async (
-    intervals: readonly (() => void)[],
-    entries: readonly AppendedEntry[],
-    wanted: number
-  ): Promise<StallWatchRecord[]> => {
-    if (intervals.length === 0) throw new Error("this session armed no interval to sweep on");
-    for (const tick of intervals) tick();
-    return until(`the stall watch to have written ${wanted} records`, () => {
-      const written = records(entries);
-      return written.length >= wanted && written;
-    }).catch((error: unknown) => {
-      throw new Error(`${(error as Error).message}: it wrote ${JSON.stringify(records(entries))}`, {
-        cause: error,
-      });
-    });
-  };
-
-  const anHourPasses = (): void => {
-    setSystemTime(new Date(Date.now() + 3_600_000));
-  };
-  afterEach(() => {
-    setSystemTime();
-  });
-
-  const callStarts = async (pane: ClaimPane, context = pane.context): Promise<void> => {
-    await hook(pane.handlers, "tool_call")(stuckCall, context);
-    await hook(pane.handlers, "tool_execution_start")(stuckCall, context);
-    anHourPasses();
-  };
-
-  // If this test fails because it is brittle, delete it.
-  test("the tool_call handler records the call's arguments and returns at once: it awaits nothing, blocks nothing and revises nothing", async () => {
-    shortLimits();
-    setLegionStallProcessesForTests(() => fakeProcesses([]));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_tool_call",
-    });
-
-    const toolCall = pane.handlersFor("tool_call").at(-1);
-    if (toolCall === undefined) throw new Error("the entry registered no tool_call handler");
-    const answer = toolCall(stuckCall, pane.context);
-    await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "eval", toolCallId: stuckCall.toolCallId, args: {} },
-      pane.context
-    );
-    expect(await answer).toBeUndefined();
-    anHourPasses();
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 1));
-    const evidence = written[0] as StallEvidenceRecord;
-    expect(evidence.kind).toBe("evidence");
-    expect(evidence.tool).toBe("eval");
-    expect(evidence.arguments).toContain('code="while True:');
-  });
-
-  test("a worker's session carries a stuck call up the whole ladder: the evidence, its own processes, the turn, then this process", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    let aborts = 0;
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_ladder",
-      abort: () => {
-        aborts += 1;
-      },
-    });
-    await callStarts(pane);
-
-    const { value: ladder } = await loggedWarnings(async () => {
-      const first = await sweeps(pane.intervals, pane.entries, 2);
-      expect(first.map((record) => record.kind)).toEqual(["evidence", "step"]);
-      expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-      await sweeps(pane.intervals, pane.entries, 3);
-      expect(aborts).toBe(1);
-      return sweeps(pane.intervals, pane.entries, 4);
-    });
-
-    expect(ladder.slice(1).map((record) => (record as StallStepTranscript).step)).toEqual([
-      "end-processes",
-      "abort-turn",
-      "exit-process",
-    ]);
-    const restart = pane.sentMessages.filter(
-      (message) => "customType" in message && message.customType === STALL_RESTART_MESSAGE
-    );
-    expect(restart).toHaveLength(1);
-    expect(restart[0]).toMatchObject({ content: expect.stringContaining(stuckCall.toolCallId) });
-    expect(pane.exits).toEqual([STALL_EXIT_CODE]);
-    const session = classifySession(process.env);
-    if (session.kind !== "phase-worker") throw new Error("expected a phase worker");
-    expect(
-      JSON.parse(await readFile(stallExitsFile(pane.stateDir, session), "utf8"))
-    ).toMatchObject({ exits: 1, who: "repo-43-implementer" });
-  });
-
-  test("a root architect's session sweeps on the same interval", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "architect",
-      issue: "REPO-42",
-      sessionId: "ses_stall_architect",
-    });
-    await callStarts(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
-    expect((written[0] as StallEvidenceRecord).session).toBe("root-architect");
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-  });
-
-  test.each(["loads its stall state's older entries", "titles the session"] as const)(
-    "a start whose host moves to another session while it %s still registers the legion tool and arms the stall watch",
-    async (moving) => {
-      shortLimits();
-      const ended: StallCall[] = [];
-      setLegionStallProcessesForTests(() => fakeProcesses(ended));
-      let current = "ses_stall_start_asked";
-      const moves = () => {
-        current = "ses_stall_start_moved_to";
-      };
-      let loaded = moving === "titles the session";
-      const pane = await claimPane({
-        role: "implementer",
-        sessionId: current,
-        order: "legion.ts",
-        roleHolder: () => current,
-        setSessionName: async () => {
-          if (moving === "titles the session") moves();
-        },
-      });
-      const context: SessionContext = {
-        ...pane.context,
-        sessionManager: {
-          ...pane.context.sessionManager,
-          getSessionId: () => current,
-          getSessionFile: () => `/tmp/${current}.jsonl`,
-          getBranch: () => {
-            if (!loaded) {
-              throw new TestSessionHistoryNotLoadedError("read the stall state before the cut");
-            }
-            return [];
-          },
-          isHistoryLoaded: () => loaded,
-          loadHistory: async () => {
-            loaded = true;
-            moves();
-          },
-        },
-      };
-
-      await hook(pane.handlers, "session_start")({}, context);
-
-      expect(current).toBe("ses_stall_start_moved_to");
-      expect(pane.tools.map((tool) => tool.name)).toContain("legion");
-      expect(pane.activeTools).toContain("legion");
-      await callStarts(pane, context);
-      const { value: written } = await loggedWarnings(() =>
-        sweeps(pane.intervals, pane.entries, 2)
-      );
-      expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
-      expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-    }
-  );
-
-  test("the controller stops escalating at abort even if the host has not ended the call", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const controller = await launchedController({ sessionId: "ses_stall_controller" });
-    const intervals: (() => void)[] = [];
-    let aborts = 0;
-    const context: SessionContext = {
-      ...controller.context("ses_stall_controller"),
-      abort: () => {
-        aborts += 1;
-      },
-      setInterval: (callback) => {
-        intervals.push(callback);
-      },
-    };
-    await hook(controller.handlers, "session_start")({}, context);
-
-    await hook(controller.handlers, "tool_call")(stuckCall, context);
-    await hook(controller.handlers, "tool_execution_start")(stuckCall, context);
-    anHourPasses();
-    const { value: written } = await loggedWarnings(() => sweeps(intervals, controller.entries, 2));
-
-    expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
-    expect((written[0] as StallEvidenceRecord).session).toBe("controller");
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-
-    await sweeps(intervals, controller.entries, 3);
-    expect(aborts).toBe(1);
-    const restartIndex = controller.sentMessages.findIndex(
-      (message) => "customType" in message && message.customType === STALL_RESTART_MESSAGE
-    );
-    expect(restartIndex).toBeGreaterThanOrEqual(0);
-    expect(controller.sentMessageOptions[restartIndex]).toMatchObject({ triggerTurn: true });
-
-    const otherCall = { ...stuckCall, toolCallId: "toolu_other" };
-    await hook(controller.handlers, "tool_execution_start")(otherCall, context);
-    anHourPasses();
-    for (const tick of intervals) tick();
-    await until("the sweep to reach the next call", () =>
-      records(controller.entries).find((record) => record.toolCallId === otherCall.toolCallId)
-    );
-    expect(controller.exits).toEqual([]);
-    expect(
-      records(controller.entries)
-        .filter((record) => record.kind === "step" && record.toolCallId === stuckCall.toolCallId)
-        .map((record) => (record as StallStepTranscript).step)
-    ).toEqual(["end-processes", "abort-turn"]);
-  });
-
-  test("a `task` subagent's session arms no sweep and records nothing: its last step would end the worker with it", async () => {
-    shortLimits();
-    setLegionStallProcessesForTests(() => fakeProcesses([]));
-    const { childFile } = await createSubagentTranscriptPaths();
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_subagent",
-      sessionFile: childFile,
-    });
-
-    await callStarts(pane);
-
-    expect(pane.intervals).toEqual([]);
-    expect(records(pane.entries)).toEqual([]);
-  });
-
-  test("a subagent's own call never reaches the worker's watch, whichever instance the host hands it to", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_parent" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-
-    await callStarts(pane, subagent);
-    for (const tick of pane.intervals) tick();
-    expect(records(pane.entries)).toEqual([]);
-
-    await hook(pane.handlers, "tool_call")(
-      { toolName: "task", toolCallId: "toolu_task", input: { prompt: "do the work" } },
-      pane.context
-    );
-    await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "task", toolCallId: "toolu_task", args: {} },
-      pane.context
-    );
-    await hook(pane.handlers, "turn_end")(
-      { message: { role: "assistant", stopReason: "stop" } },
-      subagent
-    );
-    anHourPasses();
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
-    expect((written[0] as StallEvidenceRecord).tool).toBe("task");
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_task"]);
-  });
-
-  test("a subagent's run settling closes none of the worker's calls, so its stuck one is still judged", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_sub_agent_end" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    await callStarts(pane);
-
-    await hook(pane.handlers, "agent_end")(
-      { messages: [{ role: "assistant", stopReason: "stop" }] },
-      subagent
-    );
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", stuckCall.toolCallId],
-      ["step", stuckCall.toolCallId],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-  });
-
-  test("a subagent's run cancelled on its own closes none of the worker's calls, so its stuck one is still judged", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_sub_message_end" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    await callStarts(pane);
-
-    await hook(pane.handlers, "message_end")(
-      { message: { role: "assistant", stopReason: "aborted" } },
-      subagent
-    );
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", stuckCall.toolCallId],
-      ["step", stuckCall.toolCallId],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-  });
-
-  test("a subagent's `tool_call` is kept out of the worker's open calls, which the first rung counts", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    let openCalls: () => readonly StallCall[] = () => {
-      throw new Error("the entry armed no watch, so it built no process host");
-    };
-    setLegionStallProcessesForTests((deps) => {
-      openCalls = deps.openCalls;
-      return fakeProcesses(ended);
-    });
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_open_calls" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    const openIds = (): string[] => openCalls().map((call) => call.toolCallId);
-
-    await callStarts(pane);
-    expect(openIds()).toEqual([stuckCall.toolCallId]);
-
-    const subagentCall = { toolName: "eval", toolCallId: "toolu_sub", input: { code: "1 + 1" } };
-    await hook(pane.handlers, "tool_call")(subagentCall, subagent);
-    expect(openIds()).toEqual([stuckCall.toolCallId]);
-
-    await hook(pane.handlers, "tool_execution_start")(subagentCall, subagent);
-    await hook(pane.handlers, "tool_execution_end")({ toolCallId: "toolu_sub" }, subagent);
-    await hook(pane.handlers, "tool_result")(
-      { toolName: "eval", toolCallId: "toolu_sub", input: {}, details: {}, isError: false },
-      subagent
-    );
-    expect(openIds()).toEqual([stuckCall.toolCallId]);
-  });
-
-  test("a subagent's call ending closes none of the worker's, though a provider can give the two the same id", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({ role: "implementer", sessionId: "ses_stall_sub_close" });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    await callStarts(pane);
-
-    await hook(pane.handlers, "tool_execution_end")({ toolCallId: stuckCall.toolCallId }, subagent);
-    await hook(pane.handlers, "tool_result")(
-      { ...stuckCall, input: {}, details: {}, isError: false },
-      subagent
-    );
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", stuckCall.toolCallId],
-      ["step", stuckCall.toolCallId],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("no step runs while the host reports the session idle, and a call that ended before the sweep is left alone", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const idle = { answer: true };
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_quiet",
-      idle: () => idle.answer,
-    });
-    await callStarts(pane);
-
-    for (const tick of pane.intervals) tick();
-    expect(records(pane.entries)).toEqual([]);
-
-    idle.answer = false;
-    await hook(pane.handlers, "tool_execution_end")(
-      { toolCallId: stuckCall.toolCallId },
-      pane.context
-    );
-    for (const tick of pane.intervals) tick();
-    expect(records(pane.entries)).toEqual([]);
-    expect(ended).toEqual([]);
-  });
-
-  test("the turn's end closes every call it held open, so a later sweep judges none of them", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_turn_end",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "turn_end")(
-      { message: { role: "assistant", stopReason: "aborted" } },
-      pane.context
-    );
-    for (const tick of pane.intervals) tick();
-
-    expect(records(pane.entries)).toEqual([]);
-    expect(ended).toEqual([]);
-  });
-
-  const openCallWaitingToBeSwept = async (pane: ClaimPane): Promise<void> => {
-    const open = { toolName: "eval", toolCallId: "toolu_open", input: { code: CODE } };
-    await hook(pane.handlers, "tool_call")(open, pane.context);
-    await hook(pane.handlers, "tool_execution_start")(open, pane.context);
-    anHourPasses();
-  };
-
-  test("a turn that merely ended closes the calls it held open, so the next sweep judges none of them", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_turn_stop",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "turn_end")(
-      { message: { role: "assistant", stopReason: "stop" } },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a run that settled with no turn end of its own closes them at `agent_end`", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_agent_end",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "agent_end")(
-      { messages: [{ role: "assistant", stopReason: "stop" }] },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a run that ends with the host going on closes them too, so no step is taken against the turn after it", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_run_continues",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "agent_end")(
-      { willContinue: true, messages: [{ role: "assistant", stopReason: "stop" }] },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a call that ends while its turn goes on leaves the book at its execution's end, so the sweep that follows judges it not at all", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_execution_end",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "tool_execution_end")(
-      { toolCallId: stuckCall.toolCallId },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a call whose result is delivered without an execution end leaves the book at that result", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_tool_result",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "tool_result")(
-      { ...stuckCall, input: {}, details: {}, isError: false },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("an assistant message that ended aborted closes the calls of the turn it ended", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_aborted_message",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "message_end")(
-      { message: { role: "assistant", stopReason: "aborted" } },
-      pane.context
-    );
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("the session's shutdown closes the calls it had open, so nothing of it is judged after it", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_shutdown",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "session_shutdown")({}, pane.context);
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-
-  test("a session switch closes the calls the session it left had open", async () => {
-    shortLimits();
-    const ended: StallCall[] = [];
-    setLegionStallProcessesForTests(() => fakeProcesses(ended));
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_stall_switch",
-    });
-    await callStarts(pane);
-
-    await hook(pane.handlers, "session_switch")({}, pane.context);
-    await openCallWaitingToBeSwept(pane);
-
-    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
-
-    expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
-      ["evidence", "toolu_open"],
-      ["step", "toolu_open"],
-    ]);
-    expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
-  });
-});
-
 describe("the Legion plugin's inventory", () => {
   temporaryTmpdir("legion-inventory");
 
@@ -9743,7 +8658,7 @@ describe("the Legion plugin's inventory", () => {
     commands: ["legion-claim-controller", "legion-controller-start"],
     renderers: [],
     events: {
-      agent_end: 5,
+      agent_end: 4,
       agent_start: 1,
       assistant_message: 1,
       before_agent_start: 3,
@@ -9771,6 +8686,8 @@ describe("the Legion plugin's inventory", () => {
       "legion-plan-review",
       "legion-retro",
       "legion-stalled-work",
+      "thermonuclear-code-quality",
+      "thermonuclear-deep-review",
     ],
   };
 
@@ -9877,7 +8794,6 @@ describe("the lazy schemas a Legion pane's start uses", () => {
       await hook(pane.handlers, "message_start")({ message: reply }, pane.context);
       await hook(pane.handlers, "assistant_message")({ message: reply }, pane.context);
       await hook(pane.handlers, "message_end")({ message: reply }, pane.context);
-      await hook(pane.handlers, "turn_end")({ message: reply, toolResults: [] }, pane.context);
       await hook(pane.handlers, "session_stop")(
         {
           messages: [prompt, reply],
@@ -10324,7 +9240,7 @@ describe("the vendor base trial", () => {
       });
       const before = statSync(trialConfigPath);
       chmodSync(trialConfigPath, 0);
-      let unavailable;
+      let unavailable: { blocks?: string[]; exposure: TrialExposure };
       try {
         unavailable = await instance.blocks({ blocks: ["base"], subagent: false, issueKey });
       } finally {

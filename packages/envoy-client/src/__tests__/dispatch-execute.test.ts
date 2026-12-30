@@ -1,10 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
   type Artifact,
   type BlockPath,
+  DELETED_POST_DELIVERY_ERROR,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
@@ -4798,26 +4799,26 @@ describe("executeDispatchTool", () => {
         href: "/issues/LEGION-12",
       },
     ];
-    const fetchImpl = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-      new Response(
-        JSON.stringify({
-          error: "possible duplicate of LEGION-12: Global search across issues and documents",
-          code: "POSSIBLE_DUPLICATE",
-          candidates,
-        }),
-        { status: 409, headers: { "Content-Type": "application/json" } }
-      );
+    const refusedWith = (error: string, named: readonly unknown[]) =>
+      executeDispatchTool({
+        tool: "dispatch_issue",
+        args: { project: "LEGION", title: "Global search across issues and documents" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async () =>
+          Response.json(
+            { error, code: "POSSIBLE_DUPLICATE", candidates: named },
+            { status: 409 }
+          )) as unknown as typeof fetch,
+      });
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_issue",
-      args: { project: "LEGION", title: "Global search across issues and documents" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+    const result = await refusedWith(
+      "possible duplicate of LEGION-12: Global search across issues and documents",
+      candidates
+    );
 
     expect(result).toEqual({
       text: [
@@ -4827,6 +4828,14 @@ describe("executeDispatchTool", () => {
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
+      refused: true,
+    });
+
+    const unreadable =
+      "possible duplicate of an issue the caller may no longer read: this request wrote nothing, so it may be sent again under a new Idempotency-Key";
+    expect(await refusedWith(unreadable, [])).toEqual({
+      text: unreadable,
+      details: { duplicates: [] },
       refused: true,
     });
   });
@@ -6436,7 +6445,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. Dispatch posts it as a message before closing/
+        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold records it on the event/
       );
     }
   });
@@ -6488,6 +6497,7 @@ describe("executeDispatchTool", () => {
           title: "x",
           status: closedAt === null ? "retro" : "done",
           closed_at: closedAt,
+          last_seq: 31,
           labels: [],
           route: null,
           external_links: [],
@@ -6506,10 +6516,20 @@ describe("executeDispatchTool", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-  const closeCall = (fetchImpl: typeof fetch) =>
+  const closeCall = (
+    fetchImpl: typeof fetch,
+    fold?: { readonly target: string; readonly sequence: number }
+  ) =>
     executeDispatchTool({
       tool: "dispatch_issue_update",
-      args: { issue: "ACME-175", status: "done", reason: "Shipped in owner/repo#7." },
+      args: {
+        issue: "ACME-175",
+        status: "done",
+        reason: "Shipped in owner/repo#7.",
+        ...(fold === undefined
+          ? {}
+          : { folded_into: fold.target, expected_sequence: fold.sequence }),
+      },
       cwd: "/workspace",
       host: "omp",
       sessionId: "session-42",
@@ -6519,6 +6539,43 @@ describe("executeDispatchTool", () => {
       fetchImpl,
       writeRetry,
     });
+
+  test("a fold retry sends the original sequence with the target and reason in one PATCH", async () => {
+    const server = closingServer(
+      {
+        message: () => {
+          throw new Error("a fold posted a separate reason message");
+        },
+        patch: () =>
+          response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
+      },
+      "2026-12-26T00:00:00Z"
+    );
+    const result = await closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 });
+    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
+    expect(server.requests[1]?.body).toMatchObject({
+      status: "done",
+      folded_into: "ACME-176",
+      fold_reason: "Shipped in owner/repo#7.",
+      expected_sequence: 17,
+    });
+    expect(result.text).toContain("folded into dispatch://ACME-176");
+  });
+
+  test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
+    const server = closingServer({
+      message: () => {
+        throw new Error("a fold posted a separate reason message");
+      },
+      patch: () => {
+        throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+      },
+    });
+
+    await expect(closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 })).rejects.toThrow(
+      "repeat the same fold with --expected-sequence 17"
+    );
+  });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
     const server = closingServer({
@@ -8803,6 +8860,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
         return response({ markdown: "Version three" });
       }
+      if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -8822,6 +8880,8 @@ describe("executeDispatchTool", () => {
       text: [
         "Version three",
         "",
+        "Approval: v3 was not approved",
+        "",
         "Open anchored threads:",
         "",
         "ask ask-1 · session session-1 · 2026-10-20T09:00:00Z",
@@ -8835,6 +8895,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/versions/3",
       "/api/v1/issues/DSP-42/comments",
+      "/api/v1/artifacts/artifact-42/reviews",
     ]);
   });
 
@@ -9292,6 +9353,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/plan-9/versions/2") {
         return response({ markdown: "# Plan\n\nVersion two." });
       }
+      if (target.pathname === "/api/v1/artifacts/plan-9/reviews") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -9312,7 +9374,7 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(await read(2)).toEqual({
-      text: "# Plan\n\nVersion two.",
+      text: "# Plan\n\nVersion two.\n\nApproval: v2 was not approved",
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
@@ -9321,6 +9383,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/2",
       "/api/v1/issues/DSP-42/comments",
+      "/api/v1/artifacts/plan-9/reviews",
     ]);
   });
 
@@ -9665,6 +9728,7 @@ describe("executeDispatchTool", () => {
               ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-11-18T12:00:00Z" selected="[]" answer="Yes."}\nDrive?\n:::',
           });
         }
+        if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") return response([]);
         if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
         throw new Error(`unexpected request: ${target.pathname}`);
       };
@@ -12414,6 +12478,19 @@ describe("executeDispatchTool", () => {
           if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
             return response({ markdown: "# Spec", number: 3, sha256: hash });
           }
+          if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") {
+            return response([
+              {
+                version: 3,
+                carries_version: null,
+                state: state === "stale" ? "approved" : state,
+                actor: { kind: "user", id: "alice" },
+                created_at: "2026-11-01T12:00:00Z",
+                content_sha256: source === undefined ? null : hash,
+                content_sha256_source: source ?? null,
+              },
+            ]);
+          }
           if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
           throw new Error(`unexpected request: ${target.pathname}`);
         };
@@ -12431,7 +12508,9 @@ describe("executeDispatchTool", () => {
         const line = result.text.split("\n").find((row) => row.startsWith("Approval:"));
         if (source === undefined) {
           expect(line).not.toContain("content sha256:");
-          if (state === "approved") expect(line).toBe("Approval: approved v3 by alice");
+          if (state === "approved") {
+            expect(line).toBe("Approval: approved v3 by alice at 2026-11-01T12:00:00Z");
+          }
         } else {
           expect(line).toEndWith(
             `, content sha256:${hash}${source === "backfill" ? " (hashed after approval)" : ""}`
@@ -12499,15 +12578,15 @@ describe("executeDispatchTool", () => {
             ],
           });
         }
-        if (target.pathname === `/api/v1/artifacts/artifact-43/versions/${approval.version}`) {
-          return response({ markdown: "# Plan", number: approval.version, sha256: hash });
+        if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+          return response({ markdown: "# Plan", version: approval.latest_version });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
         throw new Error(`unexpected request: ${target.pathname}`);
       };
       const result = await executeDispatchTool({
         tool: "dispatch_doc_read",
-        args: { issue: "DSP-42", artifact: "plan.md", version: approval.version },
+        args: { issue: "DSP-42", artifact: "plan.md" },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -12554,8 +12633,8 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-43/versions/4") {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+      if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v1/references") return response(emptyGraph("artifact"));
@@ -12575,7 +12654,7 @@ describe("executeDispatchTool", () => {
 
     for (const result of [
       await run("dispatch_read", { issue: "DSP-42", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
     ]) {
       const line = result.text.split("\n").find((row) => row.startsWith("Approval:")) ?? "";
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12645,10 +12724,10 @@ describe("executeDispatchTool", () => {
         return response(projectPlan);
       }
       if (
-        target.pathname === "/api/v1/artifacts/artifact-43/versions/4" ||
-        target.pathname === "/api/v1/artifacts/artifact-91/versions/4"
+        target.pathname === "/api/v1/artifacts/artifact-43/text" ||
+        target.pathname === "/api/v1/artifacts/artifact-91/text"
       ) {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v1/artifacts/artifact-91/comments") return response([]);
@@ -12672,7 +12751,7 @@ describe("executeDispatchTool", () => {
 
     for (const result of [
       await run("dispatch_read", { issue: "DSP-42", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
     ]) {
       const line = approvalOf(result.text);
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12681,7 +12760,7 @@ describe("executeDispatchTool", () => {
     }
     for (const result of [
       await run("dispatch_read", { project: "DSP", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { project: "DSP", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { project: "DSP", artifact: "plan.md" }),
     ]) {
       const line = approvalOf(result.text);
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12752,8 +12831,8 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-43/versions/4") {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+      if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
@@ -12791,7 +12870,7 @@ describe("executeDispatchTool", () => {
         `Approval: approved v3 by plan review (${session}), changed since (now v4)`,
       ],
       [
-        await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+        await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
         `Approval: approved v3 by plan review (${session}), changed since (now v4)`,
       ],
       [
@@ -12905,6 +12984,309 @@ describe("executeDispatchTool", () => {
       );
     }
   });
+
+  test("doc-read reports approval for the selected version while the live document awaits review", async () => {
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const { pathname } = new URL(String(url));
+      if (pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          primary_artifact_id: "artifact-42",
+          open_asks: [],
+          artifacts: [
+            {
+              id: "artifact-42",
+              slug: "spec",
+              name: "spec.md",
+              primary: true,
+              kind: "doc",
+              versions: [{ number: 10 }, { number: 11 }, { number: 12 }, { number: 13 }],
+              approval: {
+                state: "awaiting",
+                latest_version: 13,
+                version: 12,
+                by: { kind: "user", id: "alice" },
+                at: "2026-10-03T09:00:00Z",
+                ask_id: "ask-9",
+                requested_by: { kind: "session", id: "session-1" },
+                waiting_on: "human",
+              },
+            },
+          ],
+        });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/text") {
+        return response({ markdown: "# Current text", version: 13 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/10") {
+        return response({ markdown: "# Approved text", number: 10 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/11") {
+        return response({ markdown: "# Unreviewed text", number: 11 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/12") {
+        return response({ markdown: "# Approval carried forward", number: 12 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/reviews") {
+        return response([
+          {
+            artifact_id: "artifact-42",
+            version: 12,
+            state: "approved",
+            kind: "person",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-10-03T09:00:00Z",
+            carries_version: 10,
+          },
+          {
+            artifact_id: "artifact-42",
+            version: 10,
+            state: "approved",
+            kind: "person",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-10-01T12:30:00Z",
+            carries_version: null,
+          },
+        ]);
+      }
+      if (pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      throw new Error(`unexpected request: ${pathname}`);
+    };
+    const read = (version?: number) =>
+      executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args: { issue: "DSP-42", ...(version === undefined ? {} : { version }) },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      }).then((result) => result.text);
+
+    expect(await read()).toBe(
+      "# Current text\n\nApproval: awaiting, waiting on human (requested by session-1, ask ask-9)"
+    );
+    expect(await read(10)).toBe(
+      "# Approved text\n\nApproval: approved v10 by alice at 2026-10-01T12:30:00Z"
+    );
+    expect(await read(11)).toBe("# Unreviewed text\n\nApproval: v11 was not approved");
+    expect(await read(12)).toBe(
+      "# Approval carried forward\n\nApproval: approved v12 by alice, carried from v10 at 2026-10-03T09:00:00Z"
+    );
+  });
+
+  const historicalCarryReason =
+    "Carried forward from the approval of version 3: the answer to a decision block was the whole change since it.";
+  const priorApproval = {
+    seq: 101,
+    type: "artifact.approved",
+    actor: { kind: "user", id: "alice" },
+    created_at: "2026-10-01T12:00:00Z",
+    payload: { artifact_id: "artifact-42", version: 3, kind: "person", carries_version: null },
+  };
+  const carryReviewedAt = "2026-10-03T09:00:00.123456Z";
+  const sourceChangesRequested = {
+    ...priorApproval,
+    type: "artifact.changes_requested",
+    created_at: carryReviewedAt,
+  };
+
+  const carryFixtures = [
+    {
+      name: "an earlier approval corroborates the recorded reason",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 5, seq: 103, carries_version: 2 },
+      otherEvents: [priorApproval],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "a recorded legacy reason has no earlier approval",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 5, seq: 103, carries_version: 2 },
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "free text names an approval that never existed",
+      payload: {
+        reason: "Carried forward from the approval of version 2: I reviewed version 4 directly.",
+      },
+      approval: undefined,
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "a reason uses carry wording for prose about a direct approval",
+      payload: {
+        reason: "Carried forward from the approval of version 3: I reviewed version 4 directly.",
+      },
+      approval: undefined,
+      otherEvents: [priorApproval],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "the history has a different actor, a different artifact, or a request for changes",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 98, actor: { kind: "user", id: "bob" } },
+        { ...priorApproval, seq: 99, actor: { kind: "session", id: "alice" } },
+        {
+          ...priorApproval,
+          seq: 100,
+          payload: { ...priorApproval.payload, artifact_id: "artifact-43" },
+        },
+        { ...priorApproval, type: "artifact.changes_requested" },
+      ],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "a request for changes supersedes the source approval before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 100, created_at: carryReviewedAt },
+        sourceChangesRequested,
+      ],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "a request for changes supersedes the source approval after the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, created_at: carryReviewedAt },
+        { ...sourceChangesRequested, seq: 103 },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "the source is approved again before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...sourceChangesRequested, seq: 100 },
+        { ...priorApproval, created_at: carryReviewedAt },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "another actor requests changes on the source before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 100, created_at: carryReviewedAt },
+        { ...sourceChangesRequested, actor: { kind: "user", id: "bob" } },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "the matching approval was recorded after this review",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [{ ...priorApproval, seq: 103, created_at: "2026-10-03T09:00:00.123456Z" }],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "the cutoff snapshot names the same review’s carry",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 4, seq: 102, carries_version: 2 },
+      reviewCarry: 2,
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carried from v2 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "a snapshot for a different review does not settle the origin",
+      payload: { reason: "Reviewed." },
+      approval: { version: 4, seq: 101, carries_version: 2 },
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "an explicit direct approval overrides the reason",
+      payload: { carries_version: null, reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [priorApproval],
+      line: "Approval: approved v4 by alice at 2026-10-03T09:00:00.123456Z",
+    },
+  ];
+
+  test.each(
+    carryFixtures.flatMap((fixture) =>
+      (["current", "historical"] as const).map((mode) => ({ ...fixture, mode }))
+    )
+  )(
+    "doc-read preserves historical approval provenance on $mode reads when $name",
+    async ({ payload, approval, reviewCarry, otherEvents, line, mode }) => {
+      const cut = carryReviewedAt;
+      const answer = (body: unknown) =>
+        Response.json(body, { headers: { [DISPATCH_AS_OF_HEADER]: cut } });
+      const selectedEvent = {
+        seq: 102,
+        type: "artifact.approved",
+        actor: { kind: "user", id: "alice" },
+        created_at: cut,
+        payload: { artifact_id: "artifact-42", version: 4, kind: "person", ...payload },
+      };
+      const events = [...otherEvents, selectedEvent].sort((left, right) => left.seq - right.seq);
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const { pathname } = new URL(String(url));
+        if (pathname === "/api/v1/issues/DSP-42") {
+          return answer({
+            key: "DSP-42",
+            primary_artifact_id: "artifact-42",
+            open_asks: [],
+            artifacts: [
+              {
+                id: "artifact-42",
+                slug: "spec",
+                name: "spec.md",
+                primary: true,
+                kind: "doc",
+                versions: [{ number: 4 }],
+                approval,
+              },
+            ],
+          });
+        }
+        if (pathname === "/api/v1/artifacts/artifact-42/versions/4") {
+          return answer({ markdown: "# Spec", number: 4 });
+        }
+        if (pathname === "/api/v1/issues/DSP-42/events") return answer(events);
+        if (pathname === "/api/v1/artifacts/artifact-42/reviews") {
+          return answer(
+            [...events].reverse().map((event) => ({
+              ...event.payload,
+              actor: event.actor,
+              created_at: event.created_at,
+              seq: event.seq,
+              state: event.type === "artifact.approved" ? "approved" : "changes_requested",
+              ...(event === selectedEvent && reviewCarry !== undefined
+                ? { carries_version: reviewCarry }
+                : {}),
+            }))
+          );
+        }
+        if (pathname === "/api/v1/issues/DSP-42/comments") return answer([]);
+        throw new Error(`unexpected request: ${pathname}`);
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args:
+          mode === "historical"
+            ? { issue: "DSP-42", version: 4, as_of: cut }
+            : { issue: "DSP-42", version: 4 },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      expect(result.text.split("\n").find((row) => row.startsWith("Approval:"))).toBe(line);
+    }
+  );
 
   test("resolves a project artifact by its filename when the slug route 404s", async () => {
     const paths: string[] = [];
@@ -18202,6 +18584,143 @@ describe("executeDispatchTool", () => {
       "Referenced by:",
       "- none",
     ]);
+  });
+
+  test("a read of a comment and of a message prints each failed attempt with its reason and its times", async () => {
+    const id = "22222222-2222-4222-8222-222222222222";
+    const failed = (fields: Record<string, unknown>) => ({
+      attempt: 1,
+      delivery: "steer",
+      session_id: "s1",
+      envelope_id: null,
+      state: "failed",
+      reply_id: null,
+      created_at: "2026-12-27T10:01:00Z",
+      ...fields,
+    });
+    const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+    const post = (fields: Record<string, unknown>) => ({
+      issue_key: "DSP-1",
+      author: { kind: "user", id: "sami" },
+      body: "Look at this.",
+      created_at: "2026-12-27T10:01:00Z",
+      ...fields,
+    });
+    const answers: Record<string, unknown> = {
+      [`/api/v1/comments/${id}`]: {
+        comment: post({
+          id,
+          deliveries: [
+            failed({ target: "session:s1", error: "no live session s1", ...times }),
+            failed({ target: "session:s1", attempt: 2, state: "sent", error: null }),
+            failed({ target: "session:s2", error: "not sent", stopped_at: times.stopped_at }),
+            failed({ target: "session:s3", error: "side turn failed" }),
+            failed({ target: "session:s4", error: DELETED_POST_DELIVERY_ERROR, ...times }),
+          ],
+        }),
+        replies: [
+          post({
+            id: "comment-3",
+            deliveries: [
+              failed({
+                target: "role:reviewer",
+                error: "refused.",
+                first_tried_at: times.first_tried_at,
+                stopped_at: "2026-12-27T10:02:42Z",
+              }),
+            ],
+          }),
+        ],
+      },
+      [`/api/v1/issues/DSP-1/messages/${id}`]: {
+        message: post({
+          id,
+          target: "session:s1",
+          deliveries: [
+            failed({ error: "no live session s1", ...times }),
+            failed({ attempt: 2, state: "queued", error: null }),
+          ],
+        }),
+        replies: [],
+      },
+      [`/api/v1/messages/${id}`]: {
+        message: post({
+          id,
+          issue_key: null,
+          target: "role:reviewer",
+          deliveries: [
+            failed({ error: "no live session s1", ...times }),
+            failed({
+              attempt: 2,
+              session_id: "",
+              error: "no session holds it",
+              first_tried_at: "2026-01-01T01:59:30+02:00",
+              stopped_at: "2026-01-02T10:02:42Z",
+            }),
+          ],
+        }),
+        replies: [],
+      },
+      "/api/v1/references": emptyGraph("comment"),
+    };
+    const read = (
+      kind: string,
+      args: Record<string, string> = { ref: `dispatch://DSP-1/${kind}/${id}` }
+    ) =>
+      executeDispatchTool({
+        tool: "dispatch_read",
+        args,
+        sessionId: "s1",
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async (url: RequestInfo | URL): Promise<Response> => {
+          const answer = answers[new URL(String(url)).pathname];
+          if (answer === undefined) throw new Error(`unexpected request: ${url}`);
+          return response(answer);
+        }) as typeof fetch,
+      });
+
+    setSystemTime(new Date("2026-12-29T00:00:00Z"));
+    try {
+      expect((await read("comment")).text.split("\n").slice(0, 13)).toEqual([
+        "Comment:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to session:s1: sent",
+        "Attempt 1 to session:s2 failed: not sent. Dispatch never tried to send it, and gave up at 10:02 UTC on 28 December.",
+        "Attempt 1 to session:s3 failed: side turn failed",
+        `Attempt 1 to session:s4 failed: ${DELETED_POST_DELIVERY_ERROR}`,
+        "Reply chain:",
+        "comment-3 · user sami",
+        "Body: Look at this.",
+        "Attempt 1 to role:reviewer failed: refused. Dispatch tried at 10:02 UTC on 27 December and gave up within a minute.",
+        "Referenced by:",
+      ]);
+      expect((await read("message")).text.split("\n").slice(0, 7)).toEqual([
+        "Message:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to session:s1: queued",
+        "Reply chain:",
+        "- none",
+      ]);
+      expect((await read("message", { message: id })).text.split("\n").slice(0, 7)).toEqual([
+        "Message:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to role:reviewer failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to role:reviewer failed: no session holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
+        "Reply chain:",
+        "- none",
+      ]);
+    } finally {
+      setSystemTime();
+    }
   });
 
   // If this test fails because it is brittle, delete it.

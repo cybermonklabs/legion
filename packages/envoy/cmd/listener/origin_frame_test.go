@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -189,6 +190,38 @@ func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing
 			if notice.FrameSize <= int64(maxPayload) || notice.FrameSize-int64(scopeLine) > int64(maxPayload) {
 				t.Fatalf("UNKNOWN: the frame took %d bytes with a scope line of %d against %d: the message is not in the gap", notice.FrameSize, scopeLine, maxPayload)
 			}
+		})
+	}
+}
+
+func TestTheNoticeOfARoleFrameWithAProjectsOriginReachesTheEdgeWithItsHolderEpoch(t *testing.T) {
+	t.Parallel()
+	const project = relaySocketProject + ".scope-epoch"
+	for _, row := range []struct{ name, session, role, scope string }{
+		{"the role names the project too", "ses_scope_epoch_role", project, ""},
+		{"the origin alone names the project", "ses_scope_epoch_origin", relaySocketOtherProject + ".scope-epoch", contracts.RoleTopicPrefix + project},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayScopeRig(t)
+			registry := rig.owner.harness.registry
+			claimRoleFor(t, registry, rig.owner.harness.sessions, row.session, row.role, nil)
+			both := []string{relaySocketOtherProject, relaySocketProject}
+			client, tap := rig.open(t, row.session, both, both)
+			claim := epochLeaderClaim(t, registry, row.role)
+			requireClaimEpoch(t, claim, row.session)
+			storeSizedFrom(t, rig.owner, contracts.LegacyAgentSubject(row.session), contracts.RoleTopicPrefix+project, int(rig.owner.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) {
+				item.Topic, item.Role, item.HolderEpoch = contracts.RoleTopicPrefix+row.role, row.role, envelopeHolderEpoch(claim.HolderEpoch())
+			})
+			sent := tapNext(t, tap)
+			if scope, delivered := sent.msg.Header.Get(scopeSubjectHeader), sent.msg.Header.Get(bus.RelayHeaderDelivered); sent.item.Source != "envoy" || scope != row.scope || delivered != "1" {
+				t.Fatalf("UNKNOWN: the relay's first frame is %s's, names scope %q and is delivery %s, want its notice with scope %q at delivery 1, so the row tests nothing", sent.item.Source, scope, delivered, row.scope)
+			}
+			frame := requireHosted(t, client, sent.item.EventID)
+			if delivered := frame.Headers[bus.RelayHeaderDelivered]; !slices.Equal(delivered, []string{"1"}) {
+				t.Errorf("the host got the notice at delivery %q, want the first: the edge refused it before", delivered)
+			}
+			requireFrameEpoch(t, "the notice that the host got", frame.data(t), claim.HolderEpoch())
 		})
 	}
 }

@@ -45,32 +45,46 @@ var sweepBatch = 1000
 
 var sweepMaxBatches = 10
 
-// selects its batch by primary key through 0016's, 0018's, 0021's, 0042's or 0070's *_expires
-// index, 0046's approve_grants_expires or 0052's result_grants_expires, on the predicate it sweeps
-// by, oldest first, so a table of mostly live rows is never read whole.
+// sweepStatements lists the per-table expiry deletes that Sweep runs before its separate
+// refresh-token pass. Each selects its batch by primary key through 0016's, 0018's, 0021's, 0042's
+// or 0070's *_expires index, 0046's approve_grants_expires or 0052's result_grants_expires, on the
+// predicate it sweeps by, oldest first, so a table of mostly live rows is never read whole. The
+// outer delete repeats the expiry predicate so PostgreSQL tests the updated row's expiry if another
+// transaction renews it while the delete waits for the row lock.
 var sweepStatements = []struct{ what, sql string }{
 	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
-		where expires_at < now() - interval '1 hour' order by expires_at limit $1)`},
+		where expires_at < now() - interval '1 hour' order by expires_at limit $1)
+		and expires_at < now() - interval '1 hour'`},
 	{"DPoP proofs", `delete from oauth_dpop_proofs where (jti, htu) in (select jti, htu from oauth_dpop_proofs
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"DPoP nonces", `delete from oauth_dpop_nonces where nonce in (select nonce from oauth_dpop_nonces
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"access tokens", `delete from oauth_access_tokens where signature in (select signature from oauth_access_tokens
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"narrowed access tokens", `delete from oauth_narrowed_access_tokens where signature in (select signature from oauth_narrowed_access_tokens
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"session bindings", `delete from oauth_session_bindings where session in (select session from oauth_session_bindings
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"exchanged JWT ids", `delete from oauth_exchange_jtis where jti in (select jti from oauth_exchange_jtis
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"pod session registrations", `delete from oauth_pod_sessions where (pod_uid, session) in (select pod_uid, session from oauth_pod_sessions
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"pane session registrations", `delete from oauth_pane_sessions where (machine, session) in (select machine, session from oauth_pane_sessions
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"result grants", `delete from result_grants where id in (select id from result_grants
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 }
 
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
@@ -290,6 +304,9 @@ func flatten(request oauth2.Requester) (storedRequest, error) {
 	}, nil
 }
 
+// ErrStoredRequestMalformed is a stored request that the database answered and that does not read as one.
+var ErrStoredRequestMalformed = errors.New("oauthstore: a stored OAuth request is malformed")
+
 func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session, stored *storedRequest) error {
 	switch typed := session.(type) {
 	case nil:
@@ -304,11 +321,14 @@ func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session,
 	}
 	stored.Session = session
 	if err := json.Unmarshal(raw, stored); err != nil {
-		return fmt.Errorf("decode stored OAuth request: %w", err)
+		return fmt.Errorf("%w: decode stored OAuth request: %w", ErrStoredRequestMalformed, err)
+	}
+	if stored.Session == nil {
+		return fmt.Errorf("%w: its session is null", ErrStoredRequestMalformed)
 	}
 	client, err := s.GetClient(ctx, stored.ClientID)
 	if err != nil {
-		return fmt.Errorf("stored OAuth request names client %q, which the provider does not register (%v)", stored.ClientID, err)
+		return fmt.Errorf("%w: it names client %q, which the provider does not register (%v)", ErrStoredRequestMalformed, stored.ClientID, err)
 	}
 	stored.Client = client
 	return nil
@@ -535,6 +555,32 @@ func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, 
 		}
 		return s.insertAccessToken(ctx, signature, request, signer)
 	})
+}
+
+// SetAccessTokenClaims writes the claims of request's session in place of the ones that the stored
+// token of signature holds, and changes nothing else of its row.
+func (s *Store) SetAccessTokenClaims(ctx context.Context, signature string, request oauth2.Requester) error {
+	session, err := sessionOf(request)
+	if err != nil {
+		return err
+	}
+	claims, err := json.Marshal(session.Extra)
+	if err != nil {
+		return fmt.Errorf("encode the token's claims: %w", err)
+	}
+	var tag pgconn.CommandTag
+	if NarrowedRequest(request) {
+		tag, err = s.db(ctx).Exec(ctx, `update oauth_narrowed_access_tokens set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
+	} else {
+		tag, err = s.db(ctx).Exec(ctx, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
+	}
+	if err != nil {
+		return fmt.Errorf("store the token's claims: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("store the token's claims: no row holds the token")
+	}
+	return nil
 }
 
 func NarrowedRequest(request oauth2.Requester) bool {

@@ -9,15 +9,17 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -152,7 +154,10 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	const merged = "2024-01-01T02:00:00Z"
+	// A merged envelope and GitHub's merged answer each name the merge commit, as GitHub's do;
+	// without it a merged head row keeps no GitHub ids and stays due for a refresh that reads the
+	// pull request again (upsertHeadNewIdentity).
+	const merged, mergeCommit = "2024-01-01T02:00:00Z", "4242424242424242424242424242424242424242"
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, map[string]http.HandlerFunc{
 		"POST /graphql":      refuseDeliveryRead(t, "merged pull request search"),
@@ -165,6 +170,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 				"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
 				"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 				"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": merged, "merged_at": merged,
+				"merge_commit_sha": mergeCommit,
 			})
 		}
 	})
@@ -185,7 +191,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 			publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 				"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 				"state": "closed", "merged": "true", "merged_at": merged, "updated_at": merged,
-				"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
+				"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": mergeCommit,
 			})
 			awaitAcknowledged(t, natsClient)
 		}, func() bool {
@@ -357,7 +363,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sweep := redeliver.Sweeper{GitHub: hookClient, Clock: c, Logger: slog.Default(),
-		Open: func(ctx context.Context) (bus.KeyValue, error) {
+		Open: func(ctx context.Context) (envoybustest.KeyValue, error) {
 			return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), 1)
 		},
 	}
@@ -838,11 +844,11 @@ func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
 	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	var reads atomic.Int64
-	intake.mergedHeadRecords = windowLegacyRead(func() (cistore.State, bool, error) {
+	intake.mergedHeadRecords = windowLegacyRead(func() (cirecord.State, bool, error) {
 		if reads.Add(1) == 1 {
-			return cistore.State{}, false, errors.New("the CI record read failed")
+			return cirecord.State{}, false, errors.New("the CI record read failed")
 		}
-		return cistore.State{}, false, nil
+		return cirecord.State{}, false, nil
 	})
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -996,13 +1002,13 @@ type windowCapMerge struct {
 	ctx     context.Context
 	pool    *store.Pool
 	fake    *fakeGitHub
-	nats    *bus.Client
+	nats    *envoybustest.Client
 	tuning  *intakeTuning
 	clock   *clocktest.Fake
 	intake  *Intake
 	held    pgx.Tx
 	records windowLegacyRead
-	record  cistore.State
+	record  cirecord.State
 	payload map[string]string
 	head    string
 	guid    string
@@ -1015,18 +1021,19 @@ func newWindowCapMerge(t *testing.T) *windowCapMerge {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedWindowRepository(t, ctx, pool)
-	m := &windowCapMerge{ctx: ctx, pool: pool, fake: newFakeGitHub(t), payload: deployMergePayload(42), guid: testID(t)}
+	m := &windowCapMerge{ctx: ctx, pool: pool, fake: newFakeGitHub(t), payload: withTestIDs(deployMergePayload(42), deliveryRepo, 42), guid: testID(t)}
+	m.payload["merge_commit_sha"] = sha("e")
 	m.head = m.payload["head_sha"]
 	answerGitHub(t, m.fake, nil)
 	var pulls atomic.Int32
 	answerUnlabeledMergedPull(t, m.fake, 42, &m.labeled, &pulls)
-	m.record = cistore.State{Checks: map[string]cistore.Check{
+	m.record = cirecord.State{Checks: map[string]cirecord.Check{
 		"unit": {Name: "unit", CheckRunID: 9001, Status: "completed", Conclusion: "success",
 			URL: "https://github.com/acme/widgets/runs/9001", AppID: keptAppID, ObservedAt: deployMergedAt},
 	}}
-	m.records = windowLegacyRead(func() (cistore.State, bool, error) {
+	m.records = windowLegacyRead(func() (cirecord.State, bool, error) {
 		if m.reads.Add(1) == 1 {
-			return cistore.State{}, false, errors.New("the first CI record read failed")
+			return cirecord.State{}, false, errors.New("the first CI record read failed")
 		}
 		return m.record, true, nil
 	})
@@ -1087,6 +1094,81 @@ func (m *windowCapMerge) replay(t *testing.T) {
 		t.Errorf("after replay: %d saved envelopes; want none and the merge's timeline row stored", saved)
 	}
 	wantKept(t, "after replay", keptRuns(t, m.ctx, m.pool, m.head), m.record, 42, mergedHeadSourceMerge)
+}
+
+// The intake and the replay of an owed delivery can handle one merge at the same time, and a
+// delivery stores its row once. A handler that finds the row stored during its read, or settings
+// saved since its own, cannot tell whose facts are newer. It leaves the row and fails, so that the
+// delivery is judged again: otherwise a merge would be missing for good, or one that does not count
+// would stay.
+func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		storedDuringRead bool
+		savedDeployRepo  string
+		labelAgain       string
+		left, want       bool
+	}{
+		{name: "a row stored during the read", storedDuringRead: true, labelAgain: "non-task", left: true, want: true},
+		{name: "a row stored during the read from older facts", storedDuringRead: true, labelAgain: "task", left: true},
+		{name: "a row stored under settings saved since", savedDeployRepo: "acme/gadgets", labelAgain: "task", left: true, want: true},
+		{name: "settings saved since under which the merge does not count", savedDeployRepo: "acme/widgets", labelAgain: "task", left: true},
+		{name: "a row stored before the read"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			ctx = withDeliveryID(ctx, "delivery-42")
+			handle := func(settings DeliverySettings, label string, duringRead func()) (bool, error) {
+				fake := newFakeGitHub(t)
+				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+					duringRead()
+					mustEncode(t, w, map[string]any{
+						"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+						"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label}},
+						"created_at": "2024-01-01T00:00:00Z", "merged_at": deployMergedAt,
+					})
+				})
+				fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+						"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+					}}})
+				})
+				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, fake.newTestClient(), settings, deployMergePayload(42), 42, nil)
+			}
+			saved := settings
+			if row.savedDeployRepo != "" {
+				saved.DeployRepo = row.savedDeployRepo
+				var err error
+				if saved, err = PutSettings(ctx, pool, saved, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			nothing := func() {}
+			storeRow := sync.OnceFunc(func() {
+				if stored, err := handle(saved, "non-task", nothing); err != nil || !stored {
+					t.Errorf("control: the other handler stored the row = %t, %v", stored, err)
+				}
+			})
+			if !row.storedDuringRead {
+				storeRow()
+			}
+			_, err := handle(settings, "task", storeRow)
+			if stored := mergeOf42Stored(t, ctx, pool); stored != row.left || (err != nil) != row.left {
+				t.Errorf("a handler that read #42 as a task answered %v with the row stored = %t, want the row left and an error = %t", err, stored, row.left)
+			}
+			if err != nil {
+				if _, err := handle(saved, row.labelAgain, nothing); err != nil {
+					t.Errorf("handle the delivery again: %v", err)
+				}
+			}
+			if got := mergeOf42Stored(t, ctx, pool); got != row.want {
+				t.Errorf("once the delivery is settled, the row of #42 is stored = %t, want %t", got, row.want)
+			}
+		})
+	}
 }
 
 func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T) {

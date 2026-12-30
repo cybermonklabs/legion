@@ -37,6 +37,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
@@ -546,7 +547,7 @@ interface MentionComposerProps {
   readonly mutationKey?: MutationKey;
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
-  readonly onClose: (byReader: boolean) => void;
+  readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
   readonly onSent: (answer: unknown) => unknown;
   readonly outline?: OutlineLook;
   readonly owner: ComposerOwner;
@@ -745,7 +746,7 @@ export function MentionComposer({
     composerPillsDraft(compact, outlined, body),
     draftSource(owner, replyTo, anchor)
   );
-  const pillsHold = useRef<(() => void) | undefined>(undefined);
+  const pillsHold = useRef<((press: HeldPress) => void) | undefined>(undefined);
 
   const seedKey = useMemo(
     () => [owner.kind, ...seedMentions.map((mention) => mention.target)].join("\n"),
@@ -869,8 +870,8 @@ export function MentionComposer({
   cancelReplyNow.current = cancelReply;
   const endTargetNow = useRef(endTarget);
   endTargetNow.current = endTarget;
-  const closeOrAskNow = useRef(closeOrAsk);
-  closeOrAskNow.current = closeOrAsk;
+  const closeOrAskNow = useRef(() => closeOrAsk("escape"));
+  closeOrAskNow.current = () => closeOrAsk("escape");
   const appendToField = useAppendToField(field, setBody, previousBody);
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
@@ -1152,7 +1153,13 @@ export function MentionComposer({
       offered={offered}
       onDiscardChanged={discard}
       onDropGone={dropAway}
-      onDropOffered={dropOffered}
+      onDropOffered={() => {
+        if (box === "margin-composer") {
+          setConfirmingDiscard(false);
+          field.current?.textarea()?.focus({ preventScroll: true });
+        }
+        dropOffered();
+      }}
       onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
       onTakeGone={takeAway}
       refusedKind={refusedKind}
@@ -1341,7 +1348,7 @@ export function MentionComposer({
             urgency,
           }}
           cancelReply={cancelReply}
-          closeOrAsk={closeOrAsk}
+          closeOrAsk={() => closeOrAsk()}
           compact={compact}
           controls={controls}
           docked={docked}

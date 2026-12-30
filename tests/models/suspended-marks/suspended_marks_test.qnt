@@ -1,0 +1,105 @@
+// -*- mode: Bluespec; -*-
+/// Scripted orders of events of fan-out, the role service and the read service. Each run but the first is the order that one planted fault needs: the
+/// rule refuses it here, and the patch in faults/ that manifest.json names with the run lets it
+/// through and breaks the property that the run ends on.
+module suspended_marks_test {
+  import suspended_marks.* from "./suspended_marks"
+  import suspended_marks_acts.* from "./suspended_marks_acts"
+
+  run suspendFreezesAfterBothAnswersTest = from(ready).then(marks("P")).then(hearsBoth("P"))
+    .expect(w.marks.get("a").st == "stands" and w.records.get("a").st == "suspending")
+    .then(answers("F")).then(hearsBoth("P"))
+    .expect(w.records.get("a").st == "suspended" and frozenMissedNothing)
+
+  // A message lies in the log before the mark. Fan-out has not copied it yet.
+  run answerBeforeTheLogsLastMessageTest = from(ready).then(do(publish(w, "a"))).then(freezes("P"))
+    .expect(frozenMissedNothing)
+
+  // A copy waits, and fan-out lost its own store, which knew the number of that copy.
+  run answerWithoutTheNewestNumberTest = from(ready).then(mails).then(loses("fanout"))
+    .then(do(takeOver(w, "F"))).then(do(copy(w, "F"))).then(freezes("P"))
+    .expect(frozenMissedNothing)
+
+  // F stops between the copy and its answer, and G takes the slice. G has asked for the marks before the
+
+  // start of its slice, or learns of the mark after it.
+  run sliceStartsWithoutComparisonTest = from(asleep).then(do(ask(w, "G"))).then(mails)
+    .then(do(stop(w, "F"))).then(do(takeOver(w, "G"))).then(rests)
+    .expect(frozenHearsMail)
+  run answeredMarkIsNotComparedTest = from(asleep).then(mails)
+    .then(do(stop(w, "F"))).then(do(takeOver(w, "G"))).then(rests)
+    .expect(frozenHearsMail)
+
+  // A message is copied after F judged that nothing waits, and before F writes it.
+  run answerNamesALaterCopyTest = from(ready).then(marks("P")).then(do(look(ask(w, "F"), "F", "a")))
+    .then(steps("F", 3)).then(mails).then(steps("F", 1)).then(whole(judge(compareRoles(w), "a"), "judge"))
+    .then(hearsBoth("P")).then(rests)
+    .expect(frozenHearsMail)
+
+  // The servers lose "waits since" before the owner has heard it.
+  run lostWakeNeverReadBackTest = from(asleep).then(mails).then(looks("F")).then(do(loseWake(w, "a"))).then(rests)
+    .expect(frozenHearsMail)
+
+  // The mailbox is lost and counts from 1 again. The agent's place has ended by age.
+  run answerNamesNoStoresTest = from(asleep).then(do(expirePlace(w, "a"))).then(loses("mailbox")).then(rests)
+    .expect(startsAfterLoss)
+
+  // Fan-out's store and the mailbox are lost together, and fan-out answers the mark anew before the
+
+  // owner looks.
+  run newAnswerCountsAsTheOldOneTest = from(asleep).then(do(expirePlace(w, "a"))).then(mails)
+    .then(do(lose(w, Set("fanout", "mailbox")))).then(rests)
+    .expect(startsAfterLoss)
+
+  // The agent handled one copy and slept through a loss of the mailbox. The first copy of the new
+
+  // mailbox has the number of the handled one.
+  run placeNamesNoMailboxTest = from(ready).then(mails).then(do(handle(w, "a"))).then(freezes("P"))
+    .then(loses("mailbox")).then(do(settle(w))).then(mails).then(freezes("P"))
+    .expect(frozenMissedNothing)
+
+  // A role message is on its way while the owner marks and freezes.
+  run roleMessageAfterTheMarkWasReadTest = from(ready).then(do(send(w, "a"))).then(steps("send", 1)).then(freezes("P"))
+    .then(steps("send", 4)).then(rests)
+    .expect(frozenHearsMail)
+
+  // Fan-out comes to the first agent's end. The second agent signs in and is marked before F goes on.
+  run ownEndReadBeforeTheMarkTest = from(ready).then(whole(leave(w, "a"), "leave")).then(do(look(lookAt(w, "F", Set("a")), "F", "a")))
+    .then(do(newAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(marks("P")).then(do(copy(w, "F"))).then(steps("F", 4))
+    .expect(lateEndHarmless)
+
+  // The first agent's end is sent again after the second agent has signed in and is marked.
+  run ownEndNamesNoSignInTest = from(second).then(marks("P")).then(whole(leave(w, "a"), "leave"))
+    .then(do(copy(w, "F"))).then(looks("F"))
+    .expect(lateEndHarmless)
+
+  // The log comes back from a backup in which the first agent's end is the last entry.
+  run ownEndOfALostLogTest = from(second).then(freezes("P")).then(do(restoreLog(w))).then(looks("F"))
+    .expect(lateEndHarmless)
+
+  // A slice starts on a process that knows no mark, while the store of marks has no leader.
+  run sliceStartsWithoutTheMarksTest = from({ ...asleep, isMute: true }).then(do(stop(w, "F"))).then(do(takeOver(w, "G")))
+    .then(do(publish(w, "a"))).then(do(copy(w, "G"))).then(rests)
+    .expect(frozenHearsMail)
+
+  // The read service judges a silent session while the owner is down after a loss.
+  run renewalIgnoresAnUnknownMarkTest = from(asleep).then(do(ageList(lose(w, Set("marks")), "a")))
+    .then(whole(renew(w, "a"), "renew")).then(do(expireEntry(w, "a")))
+    .expect(listStays)
+
+  // The list of a suspended agent ends by the log's age: the read service was down for so long, or it had
+  // judged the silent session before the mark was set.
+  run listEndsInAnOutageTest = from(asleep).then(do(stop(w, "D"))).then(do(expireEntry(ageList(w, "a"), "a")))
+    .expect(w.lists.get("a").st == "missing" and w.records.get("a").st == "suspended" and listStays)
+    .then(rests)
+    .expect(frozenHearsMail)
+  run listJudgedBeforeTheMarkTest = from(ready).then(do(ageList(goSilent(w, "a"), "a"))).then(whole(renew(w, "a"), "renew"))
+    .then(freezes("P")).then(do(expireEntry(w, "a")))
+    .expect(w.lists.get("a").st == "missing" and w.records.get("a").st == "suspended" and listStays)
+    .then(rests)
+    .expect(frozenHearsMail)
+
+  // The log comes back from a backup without the session's newest list. The agent has not heard of it.
+  run listOfALostLogCountsTest = from(ready).then(do(restoreLog(w))).then(do(copy(w, "F"))).then(freezes("P")).then(rests)
+    .expect(frozenHearsMail)
+}

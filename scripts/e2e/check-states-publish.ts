@@ -1,4 +1,6 @@
-import { connect, StringCodec } from "nats";
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
 import {
   commandText,
@@ -61,6 +63,7 @@ const session = "check-states-publish-e2e";
 const project = "ACME";
 const issue = "ACME-1";
 const repo = "acme/app";
+const repositoryID = 512;
 const pullRequest = 70;
 const H1 = "a1".repeat(20);
 const H2 = "a2".repeat(20);
@@ -78,7 +81,6 @@ const runDispatch = dispatchRunner({ session, token: agentToken, url: dispatchUr
 
 type Json = Record<string, unknown>;
 
-const codec = StringCodec();
 const nats = await connect({ name: "check-states-publish", servers: natsUrl });
 
 interface Seen {
@@ -98,7 +100,7 @@ const subscription = nats.subscribe(`notifications.dispatch.issue.${issue}.>`);
 void (async () => {
   for await (const message of subscription) {
     try {
-      const envelope = JSON.parse(codec.decode(message.data)) as Json;
+      const envelope = message.json<Json>();
       const event = JSON.parse(String(envelope.payload)) as Json;
       const id = Number(event.id);
       if (seenIDs.has(id)) {
@@ -269,12 +271,15 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   const subject = `notifications.github.${owner}.${name}.pr.${pullRequest}`;
   const payload = {
     base_ref: "main",
+    base_sha: mainHead,
     body: `Proves ${issue}.`,
     head_ref: `legion/${issue}`,
     head_repo: repo,
     kind: "pr",
     merged: "false",
     number: String(pullRequest),
+    pull_repository_id: String(repositoryID),
+    pull_request_id: String(pullRequestIdOf(repositoryID, pullRequest)),
     repo,
     state: "open",
     title: `${issue} the check states proof's pull request`,
@@ -284,19 +289,17 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   const eventID = `check-states-publish-pr-${pullRequest}-${fields.action}-${String(fields.head_sha).slice(0, 7)}`;
   nats.publish(
     subject,
-    codec.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
+    JSON.stringify({
+      dedupe_key: eventID,
+      event_id: eventID,
+      issued_at: Date.now(),
+      payload: JSON.stringify(payload),
+      payload_summary: subject,
+      source: "github",
+      source_event_id: eventID,
+      topic: subject,
+      trace_id: eventID,
+    })
   );
   await nats.flush();
   return subject;
@@ -648,6 +651,7 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
         branch_commits: { main: [mainHead] },
         commits: [H1, H2, mainHead],
         contents: "read",
+        database_id: repositoryID,
         default_branch: "main",
         installation_id: 512,
         pull_requests: "read",
@@ -668,7 +672,7 @@ await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }
 );
 
 {
-  const manager = await nats.jetstreamManager();
+  const manager = await jetstreamManager(nats);
   const deadline = Date.now() + intakeBindWaitMs;
   let state = "not read";
   for (;;) {

@@ -171,23 +171,51 @@ export class TrialPromptLineage {
     return root;
   }
 
-  async resolveChild(sessionID: string, timeoutMs = 1_000): Promise<ChildTrial | undefined> {
+  async resolveChild(
+    sessionID: string,
+    timeoutMs = 1_000,
+    late?: { readonly signal: AbortSignal; readonly onReply: (answer: ChildTrial) => void }
+  ): Promise<ChildTrial | undefined> {
+    if (late?.signal.aborted) return undefined;
     if (isMainThread) return this.#resolve(sessionID);
     if (!sessionID) return undefined;
     const reply = crypto.randomUUID();
     const receive = new BroadcastChannel(`${lookupChannel}:${reply}`);
-    const send = new BroadcastChannel(lookupChannel);
+    receive.unref();
     const { promise, resolve } = Promise.withResolvers<ChildTrial | undefined>();
-    const clock = setTimeout(() => resolve(undefined), timeoutMs);
-    receive.onmessage = ({ data }) => resolve(data as ChildTrial | undefined);
+    let timedOut = false;
+    let closed = false;
+    const finish = (answer: ChildTrial | undefined) => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(clock);
+      receive.close();
+      late?.signal.removeEventListener("abort", abort);
+      resolve(answer);
+    };
+    const abort = () => finish(undefined);
+    const clock = setTimeout(() => {
+      timedOut = true;
+      if (late) resolve(undefined);
+      else finish(undefined);
+    }, timeoutMs);
+    receive.onmessage = ({ data }) => {
+      if (closed) return;
+      const answer = data as ChildTrial | undefined;
+      finish(answer);
+      if (timedOut && answer) late?.onReply(answer);
+    };
+    late?.signal.addEventListener("abort", abort, { once: true });
+    const send = new BroadcastChannel(lookupChannel);
     try {
       send.postMessage({ sessionID, reply });
-      return await promise;
+    } catch (error) {
+      finish(undefined);
+      throw error;
     } finally {
-      clearTimeout(clock);
       send.close();
-      receive.close();
     }
+    return promise;
   }
 
   #resolve(sessionID: string): ChildTrial | undefined {
@@ -293,11 +321,6 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
 
 const journalData = readOnce((entry) => ({ data: Reflect.get(entry, "data") as unknown }));
 
-/** Whether `data` is a vendor base trial's exposure record, which the journal holds beside the arms' records. */
-export function isVendorBaseRecord(data: unknown): boolean {
-  return recordOf(recordOf(data)?.live)?.transform === "vendor-base";
-}
-
 const trialJournal = grownWalk((entry) => {
   const row = recordOf(entry);
   return row?.type === "custom" && row.customType === "experiments" ? journalData(row) : undefined;
@@ -317,6 +340,16 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
       !("intendedArm" in live)
     );
   });
+}
+
+export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
+  return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
+}
+
+export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
+  return trialJournal(entries).findLast(
+    (row) => recordOf(recordOf(row.data)?.live)?.transform === "vendor-base"
+  )?.data;
 }
 
 export function readLaunchTrialPrompt(

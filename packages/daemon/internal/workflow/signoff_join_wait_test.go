@@ -3,7 +3,9 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +17,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+func logLines(t *testing.T, logged *bytes.Buffer, level slog.Level, text string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode the log line %q: %v", line, err)
+		}
+		if entry["level"] == level.String() && strings.Contains(entry["msg"].(string), text) {
+			lines = append(lines, entry)
+		}
+	}
+	return lines
+}
 
 func joinWaitHeld(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id string, place record.TaskPlace, before record.PlanTask, what string) {
 	t.Helper()
@@ -116,7 +133,7 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 			var judged *intake.Refusal
 			if err := store.TransactWith(t.Context(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				judged, _, err = engine.SignOffRefusal(ctx, tx, fact)
+				judged, err = engine.SignOffRefusal(ctx, tx, fact)
 				return err
 			}); err != nil {
 				t.Fatalf("judge the sign-off before X's join read-only: %v", err)
