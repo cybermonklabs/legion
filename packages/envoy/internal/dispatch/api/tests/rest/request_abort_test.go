@@ -591,54 +591,76 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 	}
 }
 
-// The first subscription of a server starts the event relay, whose own reads run on past their
-// client, so one subscription starts it before the row's read waits.
+// Each read waits behind a lock while the client closes its socket. The first subscription of a
+// server starts the event relay, whose own reads run on past their client, so the live socket's row
+// subscribes once before its own read waits.
 //
-// Control: a socket context without its mark (accesslog.EndsWithItsClient) reads as one that the
-// server ended, and each row's connection closes.
+// Control: a live socket's context without its mark (accesslog.EndsWithItsClient in liveSocket)
+// closes the connection of the subscription's read, and a check's context without it
+// (whileCallerResolves) closes that of the project read.
 func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 	t.Parallel()
-	const check = time.Second
+	type socket struct {
+		database         *store.Store
+		table, statement string
+		read, leave      func()
+	}
 	for _, row := range []struct {
-		name, table, statement string
-		start                  func(t *testing.T, fake *clocktest.Fake, opened time.Time, client *testserver.SocketClient)
+		name string
+		open func(t *testing.T) socket
 	}{
-		{"a subscription's read", "events", "$2::bigint is null", func(t *testing.T, _ *clocktest.Fake, _ time.Time, client *testserver.SocketClient) {
-			testserver.SendEventsSubscribe(t, client, "events", nil)
+		{"a live socket's subscription", func(t *testing.T) socket {
+			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
+			client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+			rig.Sockets(t, 1)
+			testserver.SubscribeEvents(t, client, "relay", nil)
+			return socket{
+				database: rig.Database, table: "events", statement: "$2::bigint is null",
+				read: func() { testserver.SendEventsSubscribe(t, client, "events", nil) },
+				leave: func() {
+					if err := client.Conn.Close(); err != nil {
+						t.Fatalf("leave the live socket: %v", err)
+					}
+				},
+			}
 		}},
-		{"the check of its caller", "people", "insert into people", func(t *testing.T, fake *clocktest.Fake, opened time.Time, _ *testserver.SocketClient) {
-			due := opened.Add(check)
-			apitest.AwaitArmedAt(t, fake, "the socket's first check", due)
-			fake.Set(due)
+		{"a document socket's read of its project", func(t *testing.T) socket {
+			opened := time.Now()
+			fake := clocktest.New(opened)
+			rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: time.Hour})
+			(*api.ServerSocketCheckBoundForTest(rig.Served)) = time.Hour
+			server := httptest.NewServer(rig.Handler)
+			testcleanup.Add(t, server.Close)
+			peer := apitest.OpenRigRoom(t, server, rig.Public.Document, apitest.AsUser(apitest.BrokerTestPerson), apitest.BrokerTestPerson)
+			return socket{
+				database: rig.Database, table: "artifacts", statement: "from public.artifacts a cross join current_viewer",
+				read: func() {
+					due := opened.Add(api.RoomReadIntervalForTest)
+					apitest.AwaitArmedAt(t, fake, "the socket's first read of its project", due)
+					fake.Set(due)
+				},
+				leave: peer.Close,
+			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			opened := time.Now()
-			fake := clocktest.New(opened)
-			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
-				Clock: fake, CredentialCheck: check, LiveSocketClock: clocktest.Held(), IdentityCacheOff: true,
-			}, nil)
-			client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-			rig.Sockets(t, 1)
-			testserver.SubscribeEvents(t, client, "relay", nil)
-			apitest.HoldLock(t, rig.Database, "lock table "+row.table+" in access exclusive mode")
-			row.start(t, fake, opened, client)
-			waiting := testwait.Until(t, "one read of the socket to wait on "+row.table, func() ([]int64, bool) {
-				pids := backendsOf(t, rig.Database, `wait_event_type = 'Lock' and strpos(query, $1) > 0`, row.statement)
+			opened := row.open(t)
+			apitest.HoldLock(t, opened.database, "lock table "+opened.table+" in access exclusive mode")
+			opened.read()
+			waiting := testwait.Until(t, "one read of the socket to wait on "+opened.table, func() ([]int64, bool) {
+				pids := backendsOf(t, opened.database, `wait_event_type = 'Lock' and strpos(query, $1) > 0`, opened.statement)
 				return pids, len(pids) == 1
 			})
-			if err := client.Conn.Close(); err != nil {
-				t.Fatalf("leave the socket: %v", err)
-			}
+			opened.leave()
 			type outcome struct{ Kept, Closed bool }
 			ended := testwait.Until(t, "the waiting read's connection to go back to the pool or to close", func() (outcome, bool) {
 				var got outcome
-				for _, conn := range rig.Database.Pool.AcquireAllIdle(context.Background()) {
+				for _, conn := range opened.database.Pool.AcquireAllIdle(context.Background()) {
 					got.Kept = got.Kept || int64(conn.Conn().PgConn().PID()) == waiting[0]
 					conn.Release()
 				}
-				got.Closed = len(backendsOf(t, rig.Database, `pid = $1`, waiting[0])) == 0
+				got.Closed = len(backendsOf(t, opened.database, `pid = $1`, waiting[0])) == 0
 				return got, got.Kept || got.Closed
 			})
 			if !ended.Kept {
