@@ -233,14 +233,16 @@ test("at 1024 px an approval's head keeps its kind in words beside a short issue
       message: "the kind gives its word's room to the long title",
     })
     .toBeLessThanOrEqual(1);
-  const [band, title] = await Promise.all([
-    boxOf(under.band, "the head"),
-    boxOf(under.title, "the long title"),
-  ]);
-  expect(
-    title.right - title.left,
-    "the long title keeps at least half the head"
-  ).toBeGreaterThanOrEqual((band.right - band.left) / 2);
+  await expect
+    .poll(
+      () =>
+        under.band.evaluate((band) => {
+          const title = band.querySelector("[data-card-issue-title]");
+          return (title?.getBoundingClientRect().width ?? 0) / band.getBoundingClientRect().width;
+        }),
+      { message: "the long title keeps at least half the head" }
+    )
+    .toBeGreaterThanOrEqual(0.5);
 });
 
 async function questionAndFirstControl(
