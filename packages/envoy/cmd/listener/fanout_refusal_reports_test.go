@@ -125,7 +125,7 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 			harness := newListenerDeliveryHarnessOn(t, client)
 			watch := setupPublishTestClientOn(t, url, bus.WithStreamMaxBytes(16<<10))
 			cfg, clk := harness.config, &passedDeadlines{Fake: clocktest.New(time.Now())}
-			cfg.clock, cfg.reports = clk, newTestReportKeeper(t, clk)
+			cfg.reports = newTestReportKeeper(t, clk)
 			heard := subscribeExceptionFrames(t, watch, lane)
 			if row.full {
 				bustest.FillStream(t, client)
@@ -172,9 +172,6 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 			if got := lanes.State.Subjects[lane]; got != uint64(row.stored) {
 				t.Errorf("the stream stored %d copies of the exception, want %d", got, row.stored)
 			}
-			if later := exceptionFramesThroughMarker(t, watch, heard, item.Topic); len(later) != 0 {
-				t.Errorf("the exception reached its subject %d times, want %d", row.sends+len(later), row.sends)
-			}
 			if logged := linesIn(harness.logs.String(), reportKeptLine, map[string]any{"event_id": item.EventID}); len(logged) != row.kept {
 				t.Errorf("the listener logged %d kept exceptions, want %d:\n%s", len(logged), row.kept, harness.logs.String())
 			}
@@ -192,6 +189,9 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 				if got := copies.State.Subjects[lane]; got != 1 {
 					t.Errorf("the stream holds %d copies of the exception after its next try, want 1: each try carries one id", got)
 				}
+			}
+			if later := exceptionFramesThroughMarker(t, watch, heard, item.Topic); len(later) != 0 {
+				t.Errorf("the exception reached its subject %d times more than the listener sent it, want none", len(later))
 			}
 			if lost := linesIn(harness.logs.String(), exceptionPublishFailedLine, nil); len(lost) != 0 {
 				t.Errorf("the listener gave up %d exceptions, want none:\n%s", len(lost), harness.logs.String())

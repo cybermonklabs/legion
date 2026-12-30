@@ -431,18 +431,25 @@ func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	const role = "legion-" + wakeRowProject + "-" + wakeRowProject + "-1-answered"
 	item := listenerTestEnvelope("notifications.team.answer-lost", "answer-lost")
+	github := listenerTestEnvelope("notifications.github.example.answer-lost.push", "answer-lost-github")
 	for _, row := range []struct {
 		name, lane string
+		added      string
 		raise      func(rig *keptRig)
 		stored     func(t *testing.T, client *bus.Client) int
 	}{
 		{
-			"a delivery exception", bus.ExceptionTopicPrefix + item.Topic,
+			"a delivery exception", bus.ExceptionTopicPrefix + item.Topic, "",
 			func(rig *keptRig) { rig.refuseFanout(item, "ses_a") },
 			func(t *testing.T, client *bus.Client) int { return len(storedExceptions(t, client, item.Topic)) },
 		},
 		{
-			"a wake", bus.LegionWakeTopic,
+			"a delivery exception whose subject a newer build's stream takes after the listener chose core NATS", bus.ExceptionTopicPrefix + github.Topic, bus.ExceptionTopicPrefix + "notifications.github.>",
+			func(rig *keptRig) { rig.refuseFanout(github, "ses_a") },
+			func(t *testing.T, client *bus.Client) int { return len(storedExceptions(t, client, github.Topic)) },
+		},
+		{
+			"a wake", bus.LegionWakeTopic, "",
 			func(rig *keptRig) { reportRoleWake(rig.deps, rig.cfg.logger, role, false) },
 			func(t *testing.T, client *bus.Client) int {
 				return len(storedWakeCopies(t, client, wakeKindRole, role)[bus.LegionWakeTopic])
@@ -455,6 +462,12 @@ func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 			owner := setupPublishTestClientOn(t, url)
 			hold := testnats.StartReplyHold(t, url)
 			rig := newKeptRig(t, setupPublishTestClientOn(t, hold.URL()))
+			if row.added != "" {
+				addStreamSubject(t, owner.JS(), row.added)
+				if !rig.client.UsesCoreTransport(row.lane) {
+					t.Fatalf("the listener has read the subject %s already; the row needs a report that starts on core NATS", row.added)
+				}
+			}
 			held := hold.Hold(row.lane)
 			go row.raise(rig)
 			testwait.Receive(t, "the report's answer to be withheld", held.Withheld())

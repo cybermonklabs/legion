@@ -434,7 +434,7 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 			defer cancel()
 			var err error
 			if core {
-				err = client.PublishWithin(ctx, exception)
+				_, err = client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
 			} else {
 				err = storeException(ctx, clk, client, exception)
 			}

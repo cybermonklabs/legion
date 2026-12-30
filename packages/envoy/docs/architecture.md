@@ -3954,7 +3954,7 @@ no longer than that.
 
 The listener makes the first try of an exception at once: on the delivery itself for a role lane or a fan-out, since nothing redelivers a core message, and behind the answer for a refused publish.
 An exception whose first try failed is kept and tried again ("Kept reports" below), and no path NAKs a message for it.
-Each exception is an event of its own, so two exceptions of one message are two, and its `Nats-Msg-Id` is made from its own dedupe key, which no other exception has, so a repeat of one stays one.
+Each exception is an event of its own, so two exceptions of one message are two, and the `Nats-Msg-Id` of one that a stream stores is made from its own dedupe key, which no other exception has, so a repeat of one stays one.
 Role exceptions use core NATS with the role lane.
 A team topic's exception keeps JetStream, since the stream captures its lane.
 One try of it is up to three sends under that id (`exceptionTries`): a send that gets no answer, or that no stream takes, as while the stream has no leader, is made again.
