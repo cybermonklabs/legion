@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -305,6 +306,33 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	check("after Dispatch released the outside take")
 }
 
+func outsideResumeEvents(t *testing.T, r *http.Request, last int) []map[string]any {
+	t.Helper()
+	after, id := 0, 0
+	for name, value := range map[string]*int{"after": &after, "ids": &id} {
+		if raw := r.URL.Query().Get(name); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil {
+				t.Errorf("read the %s of an event request: %v", name, err)
+			}
+			*value = parsed
+		}
+	}
+	events := []map[string]any{}
+	for i, status := range []string{"in_progress", "backlog", "todo"} {
+		seq, kind := i+1, "issue.updated"
+		payload := map[string]any{"key": custodyTestIssue, "status": status, "changed": []string{"status"}}
+		if seq == 1 {
+			kind, payload = "issue.created", map[string]any{"key": custodyTestIssue, "status": status}
+		}
+		if seq <= last && seq > after && (id == 0 || id == seq) {
+			events = append(events, map[string]any{"id": seq, "seq": seq, "type": kind, "issue_key": custodyTestIssue,
+				"actor": map[string]any{"kind": "user", "id": "alice"}, "payload": payload})
+		}
+	}
+	return events
+}
+
 func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -319,9 +347,7 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 		case "GET /api/v1/issues":
 			writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
 		case "GET /api/v1/issues/" + custodyTestIssue + "/events":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
-				"actor":{"kind":"user","id":"alice"},"payload":{"key":%[2]q,"status":%[3]q,"changed":["status"]}}]`, seq, custodyTestIssue, status)
+			writeOutsideTaskTestJSON(t, w, outsideResumeEvents(t, r, seq))
 		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: int64(seq), Open: true, Status: status, Labeled: true})
 		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
@@ -459,9 +485,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		case "GET /api/v1/issues":
 			writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
 		case "GET /api/v1/issues/" + custodyTestIssue + "/events":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
-				"actor":{"kind":"user","id":"alice"},"payload":{"key":%[2]q,"status":%[3]q,"changed":["status"]}}]`, seq, custodyTestIssue, status)
+			writeOutsideTaskTestJSON(t, w, outsideResumeEvents(t, r, seq))
 		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: int64(seq), Open: true, Status: status, Labeled: true})
 		case "GET " + sourcePath:

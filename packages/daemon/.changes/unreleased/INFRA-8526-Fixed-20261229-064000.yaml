@@ -8,8 +8,9 @@ body: |-
   A session's park of a root no longer ends the run of a descendant that already took that stop and resumed.
   A managing parent's park of a linked root releases its work even when the rest of the root's history cannot be read yet.
   A move of a root to `backlog` that a session made and the daemon missed now stops the root, as a person's does.
-  A child that the daemon missed events of now ends as if each had arrived in order: the same generation and stop, with the failed check results of each closed period kept, whatever move ended the period.
+  A child that the daemon missed events of, and that Dispatch shows open, now ends as if each event up to its last stop had arrived in order: the same generation and stop, with the failed check results of each closed period kept, whatever move ended the period.
   That holds when a stop notice was already marked processed, when an older or newer stop holds the child, and when the child moved to another parent.
+  Where no stop follows it, a missed close still waits for its own event, and so does a missed move to `todo` unless the closed period before it had a failed check.
 time: 2026-12-29T06:40:00Z
 custom:
   Issue: INFRA-8526

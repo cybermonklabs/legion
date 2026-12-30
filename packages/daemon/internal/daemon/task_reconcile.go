@@ -971,8 +971,15 @@ func missedEventStops(snapshot dispatch.WorkflowSnapshot, event intake.TaskMisse
 
 func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
 	reopen, err := q.readTaskChildReopen(ctx, snapshot)
-	if err != nil || reopen == nil || reopen.Issue.Parent != snapshot.Parent.Issue {
+	if err != nil {
 		return false, err
+	}
+	return q.applyTaskChildReopen(ctx, snapshot, reopen)
+}
+
+func (q *taskIssueQueue) applyTaskChildReopen(ctx context.Context, snapshot dispatch.WorkflowSnapshot, reopen *intake.TaskChildReopen) (bool, error) {
+	if reopen == nil || reopen.Issue.Parent != snapshot.Parent.Issue {
+		return false, nil
 	}
 	if err := q.checkTaskChildBinding(ctx, snapshot); err != nil {
 		return false, err
@@ -1030,15 +1037,15 @@ func (q *taskIssueQueue) readMissedChildReopen(ctx context.Context, shown dispat
 	if err != nil || reopen == nil {
 		return nil, err
 	}
-	standing, retractions, err := q.standingFailures(ctx, reopen.Failures, shown.Revision)
+	standing, withdrawn, err := q.standingFailures(ctx, reopen.Failures, shown.Revision)
 	if err != nil {
 		return nil, err
 	}
-	reopen.Failures, reopen.Retractions = standing, append(reopen.Retractions, retractions...)
+	reopen.Failures, reopen.Retractions = standing, append(reopen.Retractions, withdrawn...)
 	return reopen, nil
 }
 
-func (q *taskIssueQueue) standingFailures(ctx context.Context, failures []intake.TaskChildClose, through int64) (standing []intake.TaskChildClose, retractions []intake.DispatchResultChanged, err error) {
+func (q *taskIssueQueue) standingFailures(ctx context.Context, failures []intake.TaskChildClose, through int64) (standing []intake.TaskChildClose, withdrawn []intake.TaskCloseObservation, err error) {
 	for _, failure := range failures {
 		retracted, err := intake.ReadTaskResultRetraction(ctx, q.work.dispatch.EventsPage, failure.Result(), through)
 		if err != nil {
@@ -1048,21 +1055,22 @@ func (q *taskIssueQueue) standingFailures(ctx context.Context, failures []intake
 			standing = append(standing, failure)
 			continue
 		}
-		retractions = append(retractions, retracted.Fact.(intake.DispatchResultChanged))
+		withdrawn = append(withdrawn, retracted)
 	}
-	return standing, retractions, nil
+	return standing, withdrawn, nil
 }
 
 func (q *taskIssueQueue) keepMissedFailures(ctx context.Context, shown dispatch.WorkflowSnapshot, local record.Issue, before int64) error {
 	if shown.Parent == nil || local.ClosedOnChecksAt == nil || !record.ClosedByItsRecord(local) {
 		return nil
 	}
-	failures, err := intake.ReadTaskChildFailures(ctx, q.work.dispatch.EventsPage, local, before)
+	failures, withdrawn, err := intake.ReadTaskChildFailures(ctx, q.work.dispatch.EventsPage, local, before)
 	if err != nil {
 		return err
 	}
-	standing, _, err := q.standingFailures(ctx, failures, shown.Revision)
-	if err != nil || len(standing) == 0 {
+	standing, since, err := q.standingFailures(ctx, failures, shown.Revision)
+	withdrawn = append(withdrawn, since...)
+	if err != nil || len(standing) == 0 && len(withdrawn) == 0 {
 		return err
 	}
 	if err := q.checkTaskChildBinding(ctx, shown); err != nil {
@@ -1073,6 +1081,11 @@ func (q *taskIssueQueue) keepMissedFailures(ctx context.Context, shown dispatch.
 			return q.work.engine.KeepClosedChildCheckFailure(ctx, tx, failure.Result(), &failure, nil)
 		})
 		if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(failure.Event()), failure.Result(), write); err != nil {
+			return err
+		}
+	}
+	for _, retraction := range withdrawn {
+		if err := q.applyTaskCloseFactFrom(ctx, "dispatch-closed-check-recovery", retraction.Event, retraction.Fact); err != nil {
 			return err
 		}
 	}
@@ -1142,7 +1155,7 @@ func (q *taskIssueQueue) missedStopNotices(ctx context.Context, local record.Iss
 		switch {
 		case !taken[intake.DispatchEventID(notice.Event)]:
 			sources[notice.Event] = "dispatch"
-		case !claim.IsTreeRoot(local.Key, local.Tree) && local.StoppedBy == "" && seen[notice.Fact.By].BySeq < notice.Fact.BySeq:
+		case !claim.IsTreeRoot(local.Key, local.Tree) && seen[notice.Fact.By].BySeq < notice.Fact.BySeq:
 			sources[notice.Event] = lostStopNoticeSource
 		}
 	}
@@ -1181,8 +1194,8 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	}
 	lastStop := local.StopSeq
 	for _, event := range missed {
-		if stops(event) {
-			_, lastStop = event.At()
+		if _, seq := event.At(); stops(event) {
+			lastStop = max(lastStop, seq)
 		}
 	}
 	for _, event := range missed {
@@ -1244,11 +1257,23 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			}
 			if current != nil && current.Behind(seq) && current.Generation == local.Generation &&
 				current.StoppedBy == local.StoppedBy && current.Status == local.Status {
+				if owed, err := q.missedEventMustSettle(ctx, event); err != nil {
+					return err
+				} else if !owed {
+					continue
+				}
 				return fmt.Errorf("the event at %d of %s has not settled, so the stop at %d after it waits", seq, snapshot.Issue, lastStop)
 			}
 		}
 	}
 	return nil
+}
+
+func (q *taskIssueQueue) missedEventMustSettle(ctx context.Context, event intake.TaskMissedEvent) (bool, error) {
+	if event.Lifecycle == nil || event.Lifecycle.Change.Resumed {
+		return true, nil
+	}
+	return q.personMayHaveAskedTodo(ctx, event.Lifecycle.Issue)
 }
 
 func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*record.Issue, error) {
@@ -1677,13 +1702,16 @@ func taskSnapshotStops(snapshot dispatch.WorkflowSnapshot) bool {
 	return snapshot.Open && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage" || !snapshot.Labeled)
 }
 
+func stopShownSince(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
+	return dispatch.Parked(snapshot.Status) || snapshot.Status == "triage" || local.HandedOver && !snapshot.Labeled
+}
+
 // recoverTaskStopFromRead takes the stop the current workflow shows for an issue whose notification
 // was lost (R53): it reads the issue as Dispatch shows it now, at the workflow's revision, and stops
 // the issue and its open descendants as the delivered event would have (recoverTaskStop).
 func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
-	if err != nil || local == nil || !local.Behind(snapshot.Revision) ||
-		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {
+	if err != nil || local == nil || !local.Behind(snapshot.Revision) || !stopShownSince(snapshot, *local) {
 		return err
 	}
 	issue, err := q.work.dispatch.IssueRow(ctx, snapshot.Issue)

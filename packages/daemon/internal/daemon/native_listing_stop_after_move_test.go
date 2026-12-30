@@ -276,7 +276,7 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 			log := []json.RawMessage{
 				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
-				listedProofMove(4, listedProofPerson, record.DoneStatus, false, "title"),
+				listedProofMove(4, listedProofPerson, record.DoneStatus, false, "resolved_priority"),
 				listedProofMove(5, listedProofPerson, "todo", false),
 				listedProofMove(6, listedProofPerson, "todo", false, "title"),
 				listedProofMove(7, listedProofPerson, "todo", false, "title"),

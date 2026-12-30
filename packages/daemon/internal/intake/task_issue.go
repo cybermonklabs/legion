@@ -275,7 +275,7 @@ type TaskChildReopen struct {
 	Issue       DispatchIssue
 	Change      TaskIssueLifecycle
 	Failures    []TaskChildClose
-	Retractions []DispatchResultChanged
+	Retractions []TaskCloseObservation
 	project     string
 	tree        string
 	generation  uint64
@@ -314,15 +314,16 @@ func (close TaskChildClose) Result() DispatchResultChanged { return close.result
 func (close TaskChildClose) Event() int64 { return close.event }
 
 // ReadTaskChildFailures reads the failed results of the verified closed period that the child's record holds,
-// also where that period ended before the revision `before`: the record has not taken the event that ended it.
-func ReadTaskChildFailures(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error), local record.Issue, before int64) ([]TaskChildClose, error) {
+// and the withdrawals among them, also where that period ended before the revision `before`: the record has
+// not taken the event that ended it.
+func ReadTaskChildFailures(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error), local record.Issue, before int64) (failures []TaskChildClose, withdrawn []TaskCloseObservation, err error) {
 	if local.Parent == nil || local.Tree == "" || claim.IsTreeRoot(local.Key, local.Tree) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	period := &TaskChildReopen{Hint: IssueHint{Issue: local.Key, Revision: before}, Issue: DispatchIssue{Key: local.Key, Parent: *local.Parent},
 		project: local.Project, tree: local.Tree, generation: local.Generation, through: before - 1, recorded: local.LastDispatchSeq}
-	err := period.readLastClosedPeriod(ctx, pages, local)
-	return period.Failures, err
+	err = period.readLastClosedPeriod(ctx, pages, local)
+	return period.Failures, period.Retractions, err
 }
 
 // ReadTaskChildReopen binds the authorized todo the snapshot names to the parent the child is recorded
@@ -444,7 +445,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 			}
 			if result.Retracted {
 				if slices.ContainsFunc(reopen.Failures, func(failure TaskChildClose) bool { return retractsCheckResult(result, failure.result) }) {
-					reopen.Retractions = append(reopen.Retractions, result)
+					reopen.Retractions = append(reopen.Retractions, TaskCloseObservation{Event: event.ID, Fact: result})
 					reopen.Failures = slices.DeleteFunc(reopen.Failures, func(failure TaskChildClose) bool {
 						return retractsCheckResult(result, failure.result)
 					})

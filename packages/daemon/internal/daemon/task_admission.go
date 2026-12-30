@@ -442,7 +442,7 @@ func awaitsFirstHandout(issue record.Issue) bool {
 }
 
 func (w *workflowRuntime) parkWaitsForMissedEvents(ctx context.Context, snapshot dispatch.WorkflowSnapshot, recorded record.Issue) (bool, error) {
-	if claim.IsTreeRoot(recorded.Key, recorded.Tree) || !recorded.Behind(snapshot.Revision-1) {
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) || !recorded.Behind(snapshot.Revision-1) || !stopShownSince(snapshot, recorded) {
 		return false, nil
 	}
 	if recorded.StoppedBy != "" && (snapshot.People == nil || snapshot.People.Status.Changed == nil ||
@@ -458,10 +458,6 @@ func (w *workflowRuntime) parkWaitsForMissedEvents(ctx context.Context, snapshot
 }
 
 func (w *workflowRuntime) reopenWaitsForMissedStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, recorded record.Issue) (bool, error) {
-	reopen, err := w.taskIssues.readTaskChildReopen(ctx, snapshot)
-	if err != nil || reopen == nil {
-		return false, err
-	}
 	missed, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, recorded.Key, recorded.LastDispatchSeq, snapshot.Revision)
 	if err != nil || !slices.ContainsFunc(missed, func(event intake.TaskMissedEvent) bool { return missedEventStops(snapshot, event) }) {
 		return false, err
@@ -484,10 +480,14 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, record
 	if snapshot.Parent == nil {
 		return snapshot.Revision > fact.Seq, nil
 	}
+	reopen, err := w.taskIssues.readTaskChildReopen(ctx, snapshot)
+	if err != nil || reopen == nil {
+		return false, err
+	}
 	if waits, err := w.reopenWaitsForMissedStop(ctx, snapshot, recorded); err != nil || waits {
 		return waits, err
 	}
-	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
+	return w.taskIssues.applyTaskChildReopen(ctx, snapshot, reopen)
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {

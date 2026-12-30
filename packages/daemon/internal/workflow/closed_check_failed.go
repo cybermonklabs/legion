@@ -73,8 +73,8 @@ func (e *Engine) retainTaskChildReopen(ctx context.Context, tx pgx.Tx, issue rec
 	if !reopen.Matches(issue) {
 		return nil, fmt.Errorf("the local child %s changed before applying its verified reopen", issue.Key)
 	}
-	for _, fact := range reopen.Retractions {
-		if err := e.KeepClosedCheckFailure(ctx, tx, fact); err != nil {
+	for _, retraction := range reopen.Retractions {
+		if err := e.KeepClosedCheckFailure(ctx, tx, retraction.Fact.(intake.DispatchResultChanged)); err != nil {
 			return nil, err
 		}
 	}
