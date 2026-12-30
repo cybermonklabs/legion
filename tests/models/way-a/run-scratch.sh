@@ -150,6 +150,54 @@ sim_one() { local f main init mode sess inv x t=$SECONDS out e bad; IFS=$'\t' re
 export -f sim_one
 basesims() { export corenames="$(echo $core)"; xargs -d '\n' -P 4 -I{} bash -c 'sim_one "$1"' _ {} < $d/base-sims.tsv | sort; }
 
+
+# The files of the shared part's author start from the mode "single-own"; the copies change the mode from "batch".
+sed -i 's/^  pure val MODE = "single-own"$/  pure val MODE = "batch"/' $d/base.qnt $d/working.qnt
+# The literal probes of a lost end, on three sources, and those of the case and the control.
+probes() { local x src prof bad=0
+  for x in way_a:listLoss way_a:cutCases v43:listLoss working:cutCases; do src=${x%:*}; prof=${x#*:}
+    sed "s/SOURCE/$src/; s/PROFILE/$prof/" $d/probe40.qnt > "$d/probe-$src-$prof.qnt"
+    echo "## $src $prof"; one "$d/probe-$src-$prof.qnt" lossProbes '^p[0-9]' | cut -c1-300 | head -70 || bad=1; done
+  echo "## cases"; one $d/probe40b.qnt caseProbes '^c[125]' | cut -c1-300 | head -60
+  local x; x=$(copy_of restored-mailbox-id-kept batch two) || return 1; sed "s#./way_a#${x%.qnt}#" $d/probe40b.qnt > "$work/p40b.qnt"
+  echo "## control on its fault"; one "$work/p40b.qnt" caseProbes '^c[34]' | cut -c1-300 | head -60; return $bad; }
+# One rule alone from one profile, by several seeds: how soon it breaks, and the shortest trace of each seed.
+alone_one() { local src main init inv seed out steps; IFS=: read -r src main init inv seed <<< "$1"; out="$work/alone.$src.$seed"
+  timeout -k 10 "$LIMIT" "$q" run "$d/$src.qnt" --main "$main" --init "$init" --invariants "$inv" --max-steps 40 --max-samples 10000 --seed "$seed" --witnesses presenceSeen --verbosity 1 > "$out" 2>&1; local e=$?
+  echo "ALONE $src $main $init $inv seed=$seed steps=40 exit=$e $(grep -oE 'out of [0-9]+ explored' "$out" | head -1)"
+  [ "$src" = way_a ] || return 0
+  for steps in 7 9 11 13 16 20 25; do
+    timeout -k 10 "$LIMIT" "$q" run "$d/$src.qnt" --main "$main" --init "$init" --invariants "$inv" --max-steps "$steps" --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 1 > "$out.short" 2>&1 && continue
+    echo "SHORT $src $inv seed=$seed breaks within $steps steps"; { echo "##### seed=$seed steps=$steps"; node $d/itf.cjs "$out.itf.json" 200 | grep -vE 'log\.ents\[[0-9]+\]\.(before|built|count|ended|firstWrite|fw|gen|ofSeq|ofWrite|ro|sees|since|stay|topics|write):'; } > "$out.brief"; return 0; done
+  echo "SHORT $src $inv seed=$seed no break within 25 steps"; }
+export -f alone_one
+alone() { local s src; for src in way_a v43; do for s in 0xa1 0xa2 0xa3 0xa4 0xa5 0xa6; do echo "$src:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; done; done |
+  xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort; cat "$work"/alone.*.brief 2>/dev/null | head -700; }
+# The text of the failed runs of one fault's copy: FAULT FILE MODULE NAME MODE.
+fault_why() { local x; x=$(m="$2" copy_of "$1" "$5" two) || return 1; echo "## $1 $2 $4 $5"; one "$x" "$3" "^$4\$" | cut -c1-300 | head -40; }
+whys() { fault_why restored-mailbox-id-kept $d/way_a.qnt wayAReadService rsOldMailboxIdKeptFaultControl batch
+  local src; for src in way_a base working; do
+    fault_why handover-only $d/$src.qnt wayAOpenBothRuns handoverOnlyTest single-own
+    fault_why link-before-dead $d/$src.qnt wayAOpenBothRuns linkBeforeDeadTest single-own
+    fault_why list-not-kept $d/$src.qnt wayARuns listNotKeptTest single-own; done; return 0; }
+# The searches with no fault, on ours, on the snapshot that ours is made from, and on the newest file of its author.
+conj_of() { m="$1" conjuncts "$2"; }
+form_one() { local src main init mode sess inv seed x out e bad names; IFS=$'\t' read -r src main init mode sess inv seed <<< "$1"
+  mkdir -p "$work/form/$src"; x=$(work="$work/form/$src.$main.$mode.$seed"; mkdir -p "$work"; m="$d/$src.qnt" copy_of none "$mode" "$sess") || { echo "BAD $1"; return; }
+  case $inv in core) names=$(conj_of "$d/$src.qnt" wayAChecks | tr '\n' ' ');; marks) names="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; esac
+  out="$work/form/$src.$main.$mode.$seed.out"
+  timeout -k 10 "$LIMIT" "$q" run "$x" --main "$main" --init "$init" --invariants $names --max-samples 20000 --max-steps 60 --seed "$seed" --mbt --out-itf "$out.json" --verbosity 2 > "$out" 2>&1; e=$?
+  bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$names" | grep .)" | tr '\n' ' '); [ $e = 0 ] && bad=""
+  echo "FORM $src $main $init $mode $sess seed=$seed exit=$e broken=[$bad] states=$(grep -c '^\[State' "$out")"
+  [ $e -gt 1 ] && tail -4 "$out" | cut -c1-300
+  [ $e = 1 ] && { echo "##### $src $main $mode seed=$seed [$bad]"; node $d/itf.cjs "$out.json" 180 | tail -${TAIL:-60}; } > "$out.brief"; return 0; }
+export -f form_one conj_of conjuncts
+forms() { local src s; for src in way_a base working; do for s in 0x51a7 0xb1 0xb2; do
+    printf '%s\twayAMarksSim\tinitLongStop\tsingle-own\ttwo\tmarks\t%s\n' $src $s
+    printf '%s\twayATinyLossTlc\tinit\tsingle-own\tone\tcore\t%s\n' $src $s
+    printf '%s\twayATinyTlc\tinit\tbatch\tone\tcore\t%s\n' $src $s; done; done | xargs -d '\n' -P "${P:-6}" -I{} bash -c 'form_one "$1"' _ {} | sort
+  cat "$work"/form/*.brief 2>/dev/null | head -1200; }
+
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
 new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|RowAndPlaceLostNextCopy|RowLostBelowList|BucketEmptiedNoGap|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
 for want in "$@"; do
@@ -170,6 +218,10 @@ for want in "$@"; do
     second:*) SEED=0x92 step second peels ${want#second:} || rc=1 ;;
     split) step split splitform || rc=1 ;;
     three) step three three || rc=1 ;;
+    probes) step probes probes || rc=1 ;;
+    alone) step alone alone || rc=1 ;;
+    whys) step whys whys || rc=1 ;;
+    forms) step forms forms || rc=1 ;;
     help) step help "$q" test --help ;;
     *) step extra-"${want%%=*}" bash -c "${want#*=}" || rc=1 ;;
   esac
