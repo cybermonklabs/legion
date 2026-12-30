@@ -240,11 +240,18 @@ var laterObjects = []struct {
 	},
 }
 
-// withLaterObjects runs fill on a database that holds what the block index and the writer of windows
-// use and an older schema has not. It makes each such object from its migration's own file and
-// drops it after fill, whatever fill answers: the migration would refuse a database that holds it
-// already.
 func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	turn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("take a connection for the seed's own objects: %w", err)
+	}
+	defer turn.Release()
+	if err := store.ExecSessionLockWait(ctx, turn, `select pg_advisory_lock(hashtext($1))`, "dispatch-seed-later-objects"); err != nil {
+		return fmt.Errorf("wait for another seed's own objects: %w", err)
+	}
+	defer func() {
+		_, _ = turn.Exec(context.WithoutCancel(ctx), `select pg_advisory_unlock(hashtext($1))`, "dispatch-seed-later-objects")
+	}()
 	for _, later := range laterObjects {
 		var held bool
 		if err := database.Pool.QueryRow(ctx, later.held).Scan(&held); err != nil {

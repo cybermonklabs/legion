@@ -611,10 +611,11 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	}
 	requireBeforeTheVersionForm(t, database, "after the seed")
 	assertNoOwedWork(t, database, staleExcerptCounts)
+	storeQuestionsAtOnce(t, database, 8)
 	var left int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from pg_proc
-		where proname in ('embedding_queue_windows', 'embedding_queue_drop_windows')`).Scan(&left); err != nil || left != 0 {
-		t.Errorf("the seed left %d of the functions that it made for itself, which the next migration would refuse: %v", left, err)
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from pg_proc where proname in ('embedding_queue_windows', 'embedding_queue_drop_windows'))
+		+ (select count(*) from pg_views where viewname in ('document_block_history', 'document_block_text_store'))`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the seed left %d of the objects that it made for itself, which the next migration would refuse: %v", left, err)
 	}
 
 	report := stdout.String()
@@ -646,6 +647,47 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 }
 
 var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
+
+func storeQuestionsAtOnce(t *testing.T, database *store.Store, count int) {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select id::text, question || ' Written before the cap.' from asks a
+		where question !~ '[#@]|[A-Z]-[0-9]|://' and exists (select from events e where e.type = 'ask.opened' and e.payload->>'id' = a.id::text)
+		  and not exists (select from events e where e.type = 'ask.edited' and e.payload->>'id' = a.id::text)
+		order by id limit $1`, count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedQuestion])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != count {
+		t.Fatalf("the seed holds %d asks whose question can be stored again, want %d", len(lines), count)
+	}
+	var group errgroup.Group
+	for _, line := range lines {
+		group.Go(func() error {
+			encoded, err := json.Marshal(line)
+			if err != nil {
+				return err
+			}
+			stored, err := StoreQuestions(t.Context(), databaseURLOf(t, database), bytes.NewReader(encoded))
+			if err != nil || stored != 1 {
+				return fmt.Errorf("store the question of ask %s = %d: %w", line.ID, stored, err)
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range lines {
+		var question string
+		if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, line.ID).Scan(&question); err != nil || question != line.Question {
+			t.Errorf("ask %s holds %q (%v), want the stored question %q", line.ID, question, err, line.Question)
+		}
+	}
+}
 
 func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
 	t.Helper()

@@ -32,16 +32,23 @@ type storedQuestion struct {
 // written as a first index, which deletes no block mention the cut text left and gives a new one no
 // source event, so only a question that writes none keeps the ask's edges what they would be. It
 // refuses an edited ask, whose ask.edited events hold the wording each edit replaced.
-func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (int, error) {
+func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (stored int, err error) {
 	database, err := openSeedStore(ctx, databaseURL)
 	if err != nil {
 		return 0, fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
-	decoder := json.NewDecoder(r)
+	err = withLaterObjects(ctx, database, func() error {
+		stored, err = storeQuestions(ctx, database, json.NewDecoder(r))
+		return err
+	})
+	return stored, err
+}
+
+func storeQuestions(ctx context.Context, database *store.Store, lines *json.Decoder) (int, error) {
 	for stored := 0; ; stored++ {
 		var line storedQuestion
-		if err := decoder.Decode(&line); errors.Is(err, io.EOF) {
+		if err := lines.Decode(&line); errors.Is(err, io.EOF) {
 			return stored, nil
 		} else if err != nil {
 			return stored, fmt.Errorf("read stored question %d: %w", stored+1, err)
