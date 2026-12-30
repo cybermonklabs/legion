@@ -909,8 +909,9 @@ def env_of(attributes: dict) -> dict:
     return {entry.get("key"): entry.get("value", "") for entry in attributes.get("env", {}).get("stringDictValue", [])}
 
 
-def check_model_inner(label, package, data, held, inners, raw):
-    """Precompiled model tests take their selection from the CI model manifest."""
+def check_model_inner(label, package, data, held, inners, rules, raw):
+    """Precompiled model tests take their selection from the CI model manifest, and the gotags of the declared
+    binary hold the tags that the declaration gives it."""
     try:
         declaration = json.loads(raw)
         binary = LABEL_VARIABLE.fullmatch(declaration["binary"])
@@ -925,6 +926,10 @@ def check_model_inner(label, package, data, held, inners, raw):
             and any(key == model and path == model_package and in_ci
                     for key, _, path, _, in_ci, _ in model_go_tests())
         ):
+            missing = sorted(set(declaration.get("tags") or ()) - set(build_of(attributes_of(rules[held[0]]))[0]))
+            if missing:
+                problems.append(f"{label}: MODELS_GO_TEST_BINARY gives {held[0]} the tags {', '.join(missing)}, "
+                                "which its gotags do not hold")
             return
     except (KeyError, TypeError, ValueError):
         pass
@@ -1201,7 +1206,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             check_fault_binaries(label, package, args, held, rules)
             continue
         if model_binary is not None:
-            check_model_inner(label, package, data, held, inners, model_binary)
+            check_model_inner(label, package, data, held, inners, rules, model_binary)
             continue
         if not held:
             continue
