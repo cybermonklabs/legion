@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -37,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -182,17 +185,18 @@ func (r *openCallsRig) end(t *testing.T, rt *openRuntime) {
 	if err != nil {
 		t.Fatalf("the enrollment service: %v", err)
 	}
-	var credential string
-	if err := r.st.Pool.QueryRow(t.Context(), `select launcher_credential_id from enrollments where id=$1`, rt.enrollmentID).Scan(&credential); err != nil {
-		t.Fatalf("read the machine login of %s: %v", rt.name, err)
+	var pod string
+	if err := r.st.Pool.QueryRow(t.Context(), `update enrollments set kind='pod' where id=$1 returning runtime_id`, rt.enrollmentID).Scan(&pod); err != nil {
+		t.Fatalf("read the pod of %s: %v", rt.name, err)
 	}
-	tx, err := r.st.Pool.Begin(t.Context())
+	tx, err := r.st.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	if err := service.RevokeReusedCredential(t.Context(), tx, credential); err != nil {
-		t.Fatalf("end the machine login of %s: %v", rt.name, err)
+	end := serviceends.End{Kind: serviceends.KindPod, Record: pod, Reason: "its token leaked", By: "operator@example.com"}
+	if met, err := service.EndService(t.Context(), tx, end); err != nil || met.Enrollments != 1 {
+		t.Fatalf("end the pod of %s: %d enrollments, %v; want 1", rt.name, met.Enrollments, err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the end of %s: %v", rt.name, err)
@@ -565,7 +569,7 @@ func TestOpenCallsOfAnEndedRuntime(t *testing.T) {
 
 // TestTheTimesOfAnOpenCallAddUp: the watch's interval, the bound of one read and the close make ten
 // seconds at most, the lost-contact limit and the close ten minutes at most, and a read ends no later
-// than the next one is due.
+// than the next one is due. A close here has as long as that of an open answer of the API.
 func TestTheTimesOfAnOpenCallAddUp(t *testing.T) {
 	t.Parallel()
 	s := New(Options{Grants: newFakeGrants(), Log: slog.New(slog.DiscardHandler)})
@@ -574,6 +578,9 @@ func TestTheTimesOfAnOpenCallAddUp(t *testing.T) {
 	}
 	if sum := s.contactLimit + watchCloseBound; sum > openCallsLoseIn {
 		t.Errorf("the lost-contact limit of %s and %s for the close make %s; want %s at most", s.contactLimit, watchCloseBound, sum, openCallsLoseIn)
+	}
+	if watchCloseBound != openanswer.CloseLimit {
+		t.Errorf("a close has %s here and %s at the API; want the same", watchCloseBound, openanswer.CloseLimit)
 	}
 	if s.watchBound > s.watch {
 		t.Errorf("one read may take %s, longer than the %s to the next; want each read over when the next is due", s.watchBound, s.watch)

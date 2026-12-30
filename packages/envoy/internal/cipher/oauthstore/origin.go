@@ -79,11 +79,12 @@ func (s *Store) Admit(ctx context.Context, origins ...serviceends.Origin) error 
 	return serviceends.Admit(ctx, state.tx, origins...)
 }
 
-// RefuseEnded answers serviceends.ErrEnded for an origin that the operator has ended.
+// RefuseEnded answers serviceends.ErrEnded for an origin that the operator has ended, and
+// serviceends.ErrUnjudged where that cannot be read.
 func (s *Store) RefuseEnded(ctx context.Context, origin serviceends.Origin) error {
 	ended, err := serviceends.Store{Pool: s.pool}.Ended(ctx, origin)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", serviceends.ErrUnjudged, err)
 	}
 	if ended[0] {
 		return serviceends.ErrEnded
