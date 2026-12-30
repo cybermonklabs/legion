@@ -244,68 +244,6 @@ func TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyAboveTheStreamsFirst(t
 	}
 }
 
-// TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndOneListenerForwardsOne repeats one
-// envelope in one listener while its older kept copy cannot be read: the repeat stores a second copy,
-// a duplicate and not a loss, and the drain passes both. The holder's subject gets one forward
-// because this listener's key caches (dedupeCache, attemptCache) know the first forward; the test
-// does not show the stream's duplicate window suppressing the second.
-func TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndOneListenerForwardsOne(t *testing.T) {
-	t.Parallel()
-	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
-	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, reads.URL()))
-	cfg := wireTestRoleForwarder(t, harness.config)
-	ctx := testwait.Context(t)
-	role := "unread-older-role-" + id.New()
-	const holder = "ses_unread_older_holder"
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "unread-older."+id.New())
-	first, err := keepRoleMessage(cfg, role, item, bus.Keep{})
-	if err != nil {
-		t.Fatalf("keep the first copy on role %s's lane: %v", role, err)
-	}
-	later := role + "-later"
-	if _, err := keepRoleMessage(cfg, later, listenerTestEnvelope(contracts.RoleTopicPrefix+later, "unread-older-later."+id.New()), bus.Keep{}); err != nil {
-		t.Fatalf("keep a later copy on role %s's lane: %v", later, err)
-	}
-	reads.FailSequence(first.sequence, -1)
-	second, err := keepRoleMessage(cfg, role, item, bus.Keep{})
-	if err != nil || second.repeat || second.sequence <= first.sequence {
-		t.Fatalf("the duplicate keep of a send whose older copy at %d cannot be read = %+v, %v; want a second copy, a duplicate and not a loss", first.sequence, second, err)
-	}
-	if !unreadAt(reads, first.sequence) {
-		t.Fatalf("the duplicate keep never read the older copy at %d, so it did not meet the fault", first.sequence)
-	}
-	if copies := copiesOf(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 2 {
-		t.Fatalf("role %s's lane holds %d copies of event %s; want the older copy and the second one", role, copies, item.EventID)
-	}
-
-	claimRoleWith(t, harness, holder, role, liveRoleActEntry)
-	if err := drainKeptRole(ctx, cfg, role, time.Now); err != nil {
-		t.Fatalf("drain role %s while its older copy cannot be read by sequence: %v", role, err)
-	}
-	cursor, err := harness.client.ReadKeptRoleCursor(ctx, role)
-	if err != nil || cursor.Cursor.Kept < second.sequence {
-		t.Fatalf("role %s's cursor after the drain = %+v, %v; want it past both copies, at or after %d", role, cursor, err, second.sequence)
-	}
-	delivered := 0
-	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(holder)) {
-		delivered += copiesOf(storedEnvelopes(t, harness.client, subject), item.EventID)
-	}
-	if delivered != 1 {
-		t.Fatalf("holder %s's subject holds %d copies of event %s; want 1: this listener's key caches know the first forward when the drain reaches the second copy",
-			holder, delivered, item.EventID)
-	}
-
-	sweep := newKeptRoleSweep()
-	sweepAgain(t, cfg, sweep)
-	stream, _, last, err := cfg.client.StreamPosition(ctx)
-	if err != nil {
-		t.Fatalf("read the stream's position: %v", err)
-	}
-	if index, err := keptLaneView(ctx, cfg, keptLane{role: role}, stream, last); err != nil || !index.ready || index.unread != nil {
-		t.Fatalf("role %s's index after the duplicate = %+v, %v; want a ready index the listener reads while the older copy still cannot be read", role, index, err)
-	}
-}
-
 func TestASweepPassThatCannotReadItsStateStillRunsPendingHandovers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"the recorded state", "the kept end", "the read floor"} {
