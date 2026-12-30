@@ -69,12 +69,12 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 				return issueCreate{}, err
 			}
 		}
-		if callerProject != "" {
+		if callerProject.Tied() {
 			private, found, err := ProjectVisibility(ctx, q, input.Project)
 			if err != nil {
 				return issueCreate{}, err
 			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
+			credential := callerProject.Credential(viewer.Restricted)
 			if !found || !access.CredentialCovers(credential, input.Project, private) {
 				return issueCreate{}, pgx.ErrNoRows
 			}
@@ -83,7 +83,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 			return issueCreate{}, pgx.ErrNoRows
 		}
 	}
-	if (callerProject != "" || ViewerHidesRows(ctx)) && (create.parentKey != "" || len(create.waits.targets) > 0) {
+	if (callerProject.Tied() || ViewerHidesRows(ctx)) && (create.parentKey != "" || len(create.waits.targets) > 0) {
 		if _, err := foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
