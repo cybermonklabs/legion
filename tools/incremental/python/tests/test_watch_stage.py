@@ -97,6 +97,11 @@ def used(record: watch.Record) -> dict[str, object]:
     return found
 
 
+def _tried(look: Callable[[str], object], path: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        look(path)
+
+
 def answer(*names: str, **kinds: str) -> str:
     """The engine's, for a directory with these files."""
     return _places.answer_of_names({**dict.fromkeys(names, "file"), **kinds})
@@ -1924,6 +1929,40 @@ def test_what_a_list_gave_is_known_whatever_comes_and_goes_after_it(
     record = stage(work)
     assert record["dirs"] == ["data"]
     assert record["found_in"] == {"data": answer("given")}
+
+
+@pytest.mark.parametrize("way", ["listdir", "scandir", "walk", "glob of all"])
+def test_a_list_of_a_directory_that_is_not_there_gave_nothing(
+    way: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """The engine's answer for it is another one than that for an empty directory."""
+    ways: dict[str, Callable[[], object]] = {
+        "listdir": lambda: _tried(os.listdir, "data"),
+        "scandir": lambda: _tried(os.scandir, "data"),
+        "walk": lambda: [*os.walk("data")],
+        "glob of all": lambda: [*pathlib.Path("data").glob("*/")],
+    }
+    record = stage(ways[way])
+    assert (record["dirs"], record["found_in"]) == (["data"], {"data": None})
+
+    def work() -> None:
+        ways[way]()
+        subprocess.run(["mkdir", "data"], check=True)
+
+    record = stage(work)
+    assert (record["dirs"], record["found_in"]) == (["data"], {"data": None})
+
+
+def test_a_directory_that_was_empty_and_is_gone_was_empty(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+
+    def work() -> None:
+        os.listdir("data")
+        subprocess.run(["rmdir", "data"], check=True)
+
+    assert stage(work)["found_in"] == {"data": answer()}
 
 
 @pytest.mark.parametrize("take", ["before", "none"])
