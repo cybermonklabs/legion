@@ -619,10 +619,15 @@ _DISPATCH_TEST_PARTS = [
             "TestMergeBotResultsReadsRuntime",
             "TestMergeBotStagingRuntime",
         ],
-        rule = dict(
+        rule = _MERGE_BOT_RUNTIME | dict(
             name = "dispatch_merge_bot_runtime_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-        ) | _MERGE_BOT_RUNTIME,
+            tags = [
+                "cpu:16",
+                "exclusive-if-local",
+                "resources:memory:2900",
+            ],
+        ),
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
