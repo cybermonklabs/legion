@@ -7,8 +7,8 @@
  		return answer
  	}
  	stored, differs := p.storedPath(ctx, answer)
--	answer.StoredPath = stored.Path
-+	answer.StoredPath = answer.Path.Path
+-	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
++	answer.StoredPath, answer.StoredPathPlace = answer.Path.Path, stored.Place
  	if _, err := ciphertoken.SessionCaller(answer); err != nil {
  		return answer
  	}
