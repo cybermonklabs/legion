@@ -804,13 +804,13 @@ test("the issue log reads a queued delivery receipt as queued, a queued repeat i
     "Message queued: Aside",
   ]);
   expect(eventDescription(receipt("message.delivery", "sent", true))).toEqual([
-    "Message already delivered: Aside",
+    "Message already sent: Aside",
   ]);
   expect(eventDescription(receipt("comment.delivery", "queued", true))).toEqual([
     "Comment queued: Aside",
   ]);
   expect(eventDescription(receipt("comment.delivery", "sent", true))).toEqual([
-    "Comment already delivered: Aside",
+    "Comment already sent: Aside",
   ]);
 });
 
