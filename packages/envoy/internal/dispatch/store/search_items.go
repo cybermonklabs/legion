@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -155,6 +156,10 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 var (
 	searchItemSources     = newSearchItemSources(versions.HeadForm)
 	baseSearchItemSources = newSearchItemSources(versions.BaseForm)
+
+	commentSearchItemSource = searchItemSources[slices.IndexFunc(searchItemSources, func(source searchItemSource) bool {
+		return source.kind == "comment"
+	})]
 )
 
 func searchItemSourcesOf(form versions.Form) []searchItemSource {

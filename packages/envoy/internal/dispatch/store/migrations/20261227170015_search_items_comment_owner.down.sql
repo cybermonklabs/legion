@@ -1,4 +1,4 @@
--- The rollback an operator runs by hand: the drain and the fill then write the row of a comment
--- with no issue and no document again.
+-- The rollback an operator runs by hand: the drain then writes the row of a comment with no issue and
+-- no document again, where a row of the queue names it.
 drop trigger search_items_comment_owner on search_items;
 drop function search_items_comment_owner();

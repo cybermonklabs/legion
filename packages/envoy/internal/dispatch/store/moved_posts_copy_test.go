@@ -475,7 +475,8 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 // the base's worker does. Before the copy it takes an edited and a deleted message, whose comments
 // the bridge has made, and neither keeps a row, so no old word is found; a message the copy has not
 // reached keeps its row. After the copy it writes no row, the copy is not done while one stands, and
-// the pass's delete takes the rest over several batches, with their words out of the project's counts.
+// the pass gives the rest to their comments over several batches, so the project's counts hold the
+// words of each post once.
 func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -530,28 +531,27 @@ func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err == nil {
 		t.Error("the copy is marked done while rows of messages stand in search_items")
 	}
-	if gone, err := database.DeleteMessageSearchItems(ctx); err != nil || gone != 6 {
-		t.Fatalf("the delete answers %d rows, %v; want 6", gone, err)
+	if filed, err := database.FileMovedPosts(ctx); err != nil || filed != 6 {
+		t.Fatalf("the pass gives %d rows to their comments, %v; want 6", filed, err)
 	}
 	worker("the base's rows again", "petrel", 1, held)
-	counted("after the delete", "0 rows, 0 counted")
+	counted("after the pass", "0 rows, 6 counted fathom=6")
 	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err != nil {
-		t.Errorf("mark the copy done after the delete: %v", err)
+		t.Errorf("mark the copy done after the pass: %v", err)
 	}
 }
 
-// TestASearchItemThatRunsOutOfTimeFailsTheReleasePassOnlyWhereAMovedPostWaits holds a queue whose one
-// slow row, which a trigger only the test installs ends as the statement_timeout does, is an issue's
-// or a moved post's. The pass files every other post in both.
-func TestASearchItemThatRunsOutOfTimeFailsTheReleasePassOnlyWhereAMovedPostWaits(t *testing.T) {
+// TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass runs the pass where one row, which a trigger
+// only the test installs ends as the statement_timeout does, is an issue's that waits first in the
+// queue, or the third of five moved posts'. In both a search finds every post by one row afterwards.
+func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, title, body, waits string
-		filed                    int
-		fails                    bool
+		name, title, body, rows string
+		fails                   bool
 	}{
-		{"an issue", "A slow survey", "The third reading.", "issue", 5, false},
-		{"a moved post", "A survey", "The slow reading.", "comment", 4, true},
+		{"an issue", "A slow survey", "The third reading.", "comment 5", false},
+		{"a moved post", "A survey", "The slow reading.", "comment 2, message 3", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -565,8 +565,14 @@ func TestASearchItemThatRunsOutOfTimeFailsTheReleasePassOnlyWhereAMovedPostWaits
 			exec(`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
 			exec(`insert into issues (key, project_key, number, title, created_by, rank)
 				values ('MOVED-1', 'MOVED', 1, $1, '{"kind":"user","id":"alice"}', 'U0001')`, row.title)
-			exec(`insert into messages (issue_key, author, body) select 'MOVED-1', '{"kind":"user","id":"alice"}', body
-				from unnest(array['One.', 'Two.', $1, 'Four.', 'Five.']) body`, row.body)
+			exec(`insert into messages (id, issue_key, author, body)
+				select ('00000000-0000-4000-8000-00000000000' || n)::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', body
+				from unnest(array['One.', 'Two.', $1, 'Four.', 'Five.']) with ordinality posts(body, n)`, row.body)
+			exec(`insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+				select 'message', id::text, 'MOVED', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
+			if first := queryOne[string](t, ctx, database, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
+				t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
+			}
 			if err := database.Migrate(ctx); err != nil {
 				t.Fatalf("apply this release's migrations: %v", err)
 			}
@@ -584,14 +590,12 @@ func TestASearchItemThatRunsOutOfTimeFailsTheReleasePassOnlyWhereAMovedPostWaits
 				t.Fatalf("copy the moved posts: %v", err)
 			}
 
-			if err := database.FileMovedPosts(ctx); (err != nil) != row.fails {
+			if _, err := database.FileMovedPosts(ctx); (err != nil) != row.fails {
 				t.Errorf("the pass answers %v, want an error: %t", err, row.fails)
 			}
-			if filed := queryOne[int](t, ctx, database, "the posts filed", `select count(*) from search_items where kind = 'comment'`); filed != row.filed {
-				t.Errorf("%d moved posts have their row, want %d", filed, row.filed)
-			}
-			if waits := queryOne[string](t, ctx, database, "the queue", `select string_agg(kind, ',') from search_items_queue`); waits != row.waits {
-				t.Errorf("the queue holds %q, want %q alone", waits, row.waits)
+			if rows := queryOne[string](t, ctx, database, "the rows of search_items", `
+				select string_agg(kind || ' ' || n, ', ' order by kind) from (select kind, count(*) n from search_items group by kind) k`); rows != row.rows {
+				t.Errorf("after the pass the rows are %q, want %q", rows, row.rows)
 			}
 		})
 	}
