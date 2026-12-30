@@ -535,6 +535,26 @@ test("a change drawn together with the kept lists before it is said, and the kep
   expect(heard()).toEqual(["Subagent Other: done."]);
 });
 
+test("lists that a session read back from its record after the replay say nothing, and a later change is said", async () => {
+  await liveView();
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)], { seq: 4 });
+    live({ entries: [], kind: "plan", seq: 2, v: 1 });
+    live(subagents(3, {}));
+    await tick(ANNOUNCE_GAP_MS);
+    live({ ...plan(5, "Write the parser"), kept: true });
+    live({ ...subagents(6, { Child: "completed", Other: "running" }), kept: true });
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
+    live(plan(7, "Write the importer"));
+    await tick(ANNOUNCE_GAP_MS);
+    live(subagents(8, { Child: "completed", Other: "failed" }));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Other: failed."]);
+});
+
 test("an older plugin's replay has no counter, so the first list after it says nothing and the next change is said", async () => {
   renderViews();
   const heard = listen();

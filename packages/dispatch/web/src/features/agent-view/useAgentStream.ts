@@ -2,6 +2,7 @@ import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamConversationFrame,
+  type AgentStreamFrame,
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts/agent-stream";
 import { useQueryClient } from "@tanstack/react-query";
@@ -129,13 +130,14 @@ const NOTHING_HEARD: Heard = {
 };
 
 function restoredBy(
-  frame: { readonly kind: string; readonly seq: number } | undefined,
+  frame: AgentStreamFrame | undefined,
   { conversation: before, replayedThrough, replays, restored }: Heard,
   now: AgentConversation
 ): RestoredActivity {
-  const kind = frame?.kind;
-  if (frame === undefined || (kind !== "plan" && kind !== "subagents")) return restored;
-  const kept = replayedThrough !== undefined && frame.seq <= replayedThrough;
+  if (frame?.kind !== "plan" && frame?.kind !== "subagents") return restored;
+  const { kind } = frame;
+  const kept =
+    frame.kept === true || (replayedThrough !== undefined && frame.seq <= replayedThrough);
   if (!kept && restored[kind]?.replay === replays) return restored;
   const { plan, subagents } = kept || replayedThrough === undefined ? now : before;
   return kind === "plan"
