@@ -211,8 +211,19 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	}
 	if err := readinessCoverageError(uncovered); err != nil {
-		_, stampErr := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
-			where repo = $1 and github_readiness_complete_at is null`, repo.full, queue.started)
+		_, stampErr := r.pool.Exec(ctx, `
+			with covered as (
+				update merge_window_repositories set github_readiness_complete_at = $2
+				where repo = $1 and github_readiness_complete_at is null
+				returning repo)
+			update pull_request_window_facts f
+			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'non_candidate')
+					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null, 'merge_checks', null),
+				github_readiness_invalidated_at = clock_timestamp()
+			from covered
+			where f.repo = covered.repo and f.number = any($3::int[]) and f.github_readiness is not null
+				and coalesce((f.github_readiness->>'read_at')::timestamptz < $2, true)`,
+			repo.full, queue.started, slices.Sorted(maps.Keys(uncovered)))
 		return errors.Join(err, stampErr)
 	}
 	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
