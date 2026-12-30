@@ -136,16 +136,21 @@ func (w speedWindow) String() string {
 }
 
 // windowCost is what the server and its agent spent over one window: their CPU time, and the
-// server's collections and their pauses, so a window's latency can be read beside them.
+// server's collections and their pauses, so a window's latency can be read beside them; and what
+// the kernel counted of the threads of the server, the agent, this test and Postgres's backends.
 type windowCost struct {
 	serverCPU, agentCPU time.Duration
 	collections         uint32
 	paused              time.Duration
+	server, agent, test sched
+	postgres            map[int]sched
+	backends            int
+	postgresRan         sched
 }
 
 func (c windowCost) String() string {
-	return fmt.Sprintf("server CPU %v, agent CPU %v, %d collections of the server pausing it %v",
-		c.serverCPU.Round(time.Millisecond), c.agentCPU.Round(time.Millisecond), c.collections, c.paused)
+	return fmt.Sprintf("server CPU %v, agent CPU %v, %d collections of the server pausing it %v; the server's threads %s, the agent's %s, this test's %s, Postgres's %d backends %s",
+		c.serverCPU.Round(time.Millisecond), c.agentCPU.Round(time.Millisecond), c.collections, c.paused, c.server, c.agent, c.test, c.backends, c.postgresRan)
 }
 
 // costNow reads the CPU time the server and its agent have spent, and the server's collections
@@ -169,12 +174,19 @@ func (s *runServer) costNow(t *testing.T) windowCost {
 		t.Fatalf("read the server's memstats: %v", err)
 	}
 	cost.collections, cost.paused = vars.Memstats.NumGC, time.Duration(vars.Memstats.PauseTotalNs)
+	cost.server, cost.agent, cost.test = threadsSched(s.command.Process.Pid), threadsSched(agent), threadsSched(os.Getpid())
+	if cost.postgres, err = s.postgresSched(t.Context()); err != nil {
+		t.Fatalf("read the schedstat of Postgres's backends: %v", err)
+	}
 	return cost
 }
 
 func (c windowCost) since(before windowCost) windowCost {
+	ran, backends := backendsSince(c.postgres, before.postgres)
 	return windowCost{serverCPU: c.serverCPU - before.serverCPU, agentCPU: c.agentCPU - before.agentCPU,
-		collections: c.collections - before.collections, paused: c.paused - before.paused}
+		collections: c.collections - before.collections, paused: c.paused - before.paused,
+		server: c.server.minus(before.server), agent: c.agent.minus(before.agent), test: c.test.minus(before.test),
+		backends: backends, postgresRan: ran}
 }
 
 // processCPU is the user and system CPU time process pid has spent, from /proc/<pid>/stat.
@@ -384,7 +396,9 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	s.model.setFirst(0)
 	s.writerInstant.Store(true)
 	allWorking()
+	before = s.costNow(t)
 	instant := s.timeWindow(t, fixed)
+	instantCost := s.costNow(t).since(before)
 	close(stop)
 	feeding.Wait()
 	if feedErr != nil {
@@ -393,7 +407,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	t.Logf("c29 loaded: %s; %s; %s; %d decisions and %d writings answered while it was timed, %d runs planned while it was timed or fed; this machine runs %d CPUs, this test %d",
 		loaded, loadedCost, loaded.servedSplit(fixed), calls, written, planned, runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	t.Logf("c29 loaded, sampled: %s", loadedActivity)
-	t.Logf("c29 loaded, the stand-in models answering at once: %s; %s", instant, instant.servedSplit(fixed))
+	t.Logf("c29 loaded, the stand-in models answering at once: %s; %s; %s", instant, instantCost, instant.servedSplit(fixed))
 	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2); with the stand-in models answering at once it is %.2f times (no bound)",
 		float64(p99(loaded.reads))/float64(p99(idle.reads)), float64(p99(instant.reads))/float64(p99(idle.reads)))
 
