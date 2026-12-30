@@ -1191,13 +1191,21 @@ fn each_call_that_was_made_is_in_the_record_once() {
 #[test]
 fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
     // The second orphan has the memory of its maker and only waits. A recorder that tells no processes apart hears no call of it.
-    for (is_accepted, is_plain) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (there, mut settings) = ready(&format!("orphan-there-{is_accepted}-{is_plain}"));
+    // Where the work starts a program, the copy of the shell that becomes this one says whose the memory is. So it starts none
+    // the last time.
+    let cases =
+        [(false, false, true), (true, false, true), (false, true, true), (true, true, true), (false, true, false)];
+    for (is_accepted, is_plain, starts) in cases {
+        let (there, mut settings) = ready(&format!("orphan-there-{is_accepted}-{is_plain}-{starts}"));
         settings.mark = settings.mark.filter(|_| !is_plain);
         // It can only read from `wait`, so it ends with the shell that holds that open, also where this test fails.
-        let line = "mkfifo wait; exec 3<>wait; read go; (/bin/sh -c 'exec sleep 3' &); (exec 4<wait 3<&-; read end <&4 & echo ok); read stop; echo >&3";
-        let mut other = Worker::start(&["/bin/sh", "-c", line], &there.at, &settings);
-        let (here, mut settings) = ready(&format!("orphan-here-{is_accepted}-{is_plain}"));
+        let wait = std::ffi::CString::new(there.at.join("wait").into_os_string().into_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(wait.as_ptr(), 0o600) }, 0);
+        let first = if starts { "(/bin/sh -c 'exec sleep 3' &); " } else { "" };
+        let line =
+            format!("exec 3<>wait; read go; {first}(exec 4<wait 3<&-; read end <&4 & echo ok); read stop; echo >&3");
+        let mut other = Worker::start(&["/bin/sh", "-c", &line], &there.at, &settings);
+        let (here, mut settings) = ready(&format!("orphan-here-{is_accepted}-{is_plain}-{starts}"));
         settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
         here.write("leave.sh", "(sleep 3 >/dev/null &)\n");
         let mut worker = start(&settings, &here.at);
@@ -1207,8 +1215,8 @@ fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
             assert_eq!(worker.ask(order), "ok", "{order}");
         }
         let [one, two] = ["one", "two"].map(|unit| worker.watched.seen(unit, &[], &[]).gaps);
-        assert_eq!(one, Vec::<String>::new(), "{is_accepted} {is_plain}");
-        assert!(two.iter().any(|gap| gap.starts_with("mark: it left the process ")), "{is_accepted}: {two:?}");
+        assert_eq!(one, Vec::<String>::new(), "{is_accepted} {is_plain} {starts}");
+        assert!(two.iter().any(|gap| gap.starts_with("mark: it left the process ")), "{is_accepted} {starts}: {two:?}");
         worker.end();
         other.end();
     }
