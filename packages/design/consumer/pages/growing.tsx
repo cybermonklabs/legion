@@ -1,5 +1,5 @@
 import { Button, GrowingTextarea, PaletteScope } from "@legion/design/ui";
-import { useState } from "react";
+import { type CSSProperties, useState } from "react";
 
 export const title = "Growing text areas";
 
@@ -28,6 +28,9 @@ export function Page() {
         <PaletteScope name="sample">
           <GrowingTextarea id="sample" placeholder="What changed" />
         </PaletteScope>
+      </div>
+      <div style={{ "--growing-limit": "96px" } as CSSProperties}>
+        <GrowingTextarea label="Notes where there is little room" />
       </div>
       <div className="h-screen rounded-md bg-surface-hover" />
       <div className="flex flex-col gap-2">

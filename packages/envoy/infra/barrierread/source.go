@@ -1,245 +1,101 @@
 package barrierread
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
-	"slices"
-	"strings"
-	"time"
+	"net/url"
 
-	"github.com/sjawhar/envoy/infra/routes"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 )
 
-// OpenKubectl is the Source the commands read a stack through: kubectl's get, as the caller's
-// kubeconfig allows it, after the one read of the context that learns what kubectl's errors must
-// not show (routes.OpenKubectlJSON). It needs get on the hub's ConfigMap, StatefulSet, its
-// ControllerRevisions and its pods, and on the auth service's Deployment, and list on that
-// Deployment's ReplicaSets and pods.
-func OpenKubectl(ctx context.Context, target routes.Target) (Source, error) {
-	reader, err := routes.OpenKubectlJSON(target)
+// OpenKubernetes is the Source the commands read a stack through: the current context of kubeconfig,
+// the text of a kubeconfig file, which is the one the census takes too, so both read one cluster as one
+// identity. It needs get on the hub's ConfigMap, StatefulSet, ControllerRevisions and pods.
+func OpenKubernetes(kubeconfig string) (Source, error) {
+	client, err := kubeclient.Open(kubeconfig)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := reader.Cluster(ctx); err != nil {
-		return nil, fmt.Errorf("which cluster kubectl reads is not known: %w", err)
-	}
-	return jsonSource{reader: reader}, nil
+	return kubeSource{client: client}, nil
 }
 
-type jsonSource struct {
-	reader routes.JSONReader
+type kubeSource struct {
+	client kubernetes.Interface
 }
 
-func (s jsonSource) get(ctx context.Context, v any, namespace string, args ...string) error {
-	body, err := s.reader.GetJSON(ctx, namespace, args...)
-	if err != nil {
-		return err
+// withoutAddress is err without the address of its request, which can hold a credential.
+func withoutAddress(err error) error {
+	var request *url.Error
+	if errors.As(err, &request) {
+		return request.Err
 	}
-	if len(bytes.TrimSpace(body)) == 0 {
+	return err
+}
+
+func orNotFound(err error) error {
+	if apierrors.IsNotFound(err) {
 		return ErrNotFound
 	}
-	if err := json.Unmarshal(body, v); err != nil {
-		return fmt.Errorf("decode kubectl's answer to get %s: %w", strings.Join(args, " "), err)
-	}
-	return nil
+	return withoutAddress(err)
 }
 
-type kubeMeta struct {
-	Name            string            `json:"name"`
-	Generation      int64             `json:"generation"`
-	Labels          map[string]string `json:"labels"`
-	Annotations     map[string]string `json:"annotations"`
-	OwnerReferences []struct {
-		Kind       string `json:"kind"`
-		Name       string `json:"name"`
-		Controller bool   `json:"controller"`
-	} `json:"ownerReferences"`
-}
-
-func (m kubeMeta) controller() Owner {
-	for _, ref := range m.OwnerReferences {
-		if ref.Controller {
-			return Owner{Kind: ref.Kind, Name: ref.Name}
-		}
+func (s kubeSource) AuthConf(ctx context.Context, namespace, configMap string) ([]byte, error) {
+	held, err := s.client.CoreV1().ConfigMaps(namespace).Get(ctx, configMap, metav1.GetOptions{})
+	if err != nil {
+		return nil, withoutAddress(err)
 	}
-	return Owner{}
-}
-
-type kubeTemplate struct {
-	Metadata kubeMeta `json:"metadata"`
-	Spec     struct {
-		TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds"`
-	} `json:"spec"`
-}
-
-const defaultGracePeriod = 30 * time.Second
-
-func (t kubeTemplate) gracePeriod() time.Duration {
-	if t.Spec.TerminationGracePeriodSeconds == nil {
-		return defaultGracePeriod
-	}
-	return time.Duration(*t.Spec.TerminationGracePeriodSeconds) * time.Second
-}
-
-const revisionAnnotation = "deployment.kubernetes.io/revision"
-
-func (s jsonSource) AuthConf(ctx context.Context, namespace, configMap string) ([]byte, error) {
-	var cm struct {
-		Data map[string]string `json:"data"`
-	}
-	if err := s.get(ctx, &cm, namespace, "configmap", configMap); err != nil {
-		return nil, err
-	}
-	text, ok := cm.Data["auth.conf"]
+	text, ok := held.Data["auth.conf"]
 	if !ok {
 		return nil, fmt.Errorf("the ConfigMap %s/%s holds no auth.conf", namespace, configMap)
 	}
 	return []byte(text), nil
 }
 
-func (s jsonSource) StatefulSet(ctx context.Context, namespace, name string) (StatefulSet, error) {
-	var sts struct {
-		Metadata kubeMeta `json:"metadata"`
-		Spec     struct {
-			Replicas *int `json:"replicas"`
+func (s kubeSource) StatefulSet(ctx context.Context, namespace, name string) (StatefulSet, error) {
+	held, err := s.client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return StatefulSet{}, orNotFound(err)
+	}
+	sts := StatefulSet{UID: string(held.UID), Generation: held.Generation, ObservedGeneration: held.Status.ObservedGeneration, Replicas: 1, UpdateRevision: held.Status.UpdateRevision}
+	if held.Spec.Replicas != nil {
+		sts.Replicas = int(*held.Spec.Replicas)
+	}
+	if held.Spec.Ordinals != nil {
+		sts.FirstOrdinal = int(held.Spec.Ordinals.Start)
+	}
+	return sts, nil
+}
+
+func (s kubeSource) ControllerRevision(ctx context.Context, namespace, name string) (ControllerRevision, error) {
+	held, err := s.client.AppsV1().ControllerRevisions(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return ControllerRevision{}, withoutAddress(err)
+	}
+	var patch struct {
+		Spec struct {
+			Template struct {
+				Metadata struct {
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
+			} `json:"template"`
 		} `json:"spec"`
-		Status struct {
-			ObservedGeneration int64  `json:"observedGeneration"`
-			UpdateRevision     string `json:"updateRevision"`
-		} `json:"status"`
 	}
-	if err := s.get(ctx, &sts, namespace, "statefulset", name, "--ignore-not-found"); err != nil {
-		return StatefulSet{}, err
+	if err := json.Unmarshal(held.Data.Raw, &patch); err != nil {
+		return ControllerRevision{}, fmt.Errorf("decode the pod template of the ControllerRevision %s/%s: %w", namespace, name, err)
 	}
-	replicas := 1
-	if sts.Spec.Replicas != nil {
-		replicas = *sts.Spec.Replicas
-	}
-	return StatefulSet{Generation: sts.Metadata.Generation, ObservedGeneration: sts.Status.ObservedGeneration, Replicas: replicas,
-		UpdateRevision: sts.Status.UpdateRevision}, nil
+	return ControllerRevision{TemplateAnnotations: patch.Spec.Template.Metadata.Annotations}, nil
 }
 
-func (s jsonSource) ControllerRevision(ctx context.Context, namespace, name string) (ControllerRevision, error) {
-	var revision struct {
-		Data struct {
-			Spec struct {
-				Template kubeTemplate `json:"template"`
-			} `json:"spec"`
-		} `json:"data"`
+func (s kubeSource) Pod(ctx context.Context, namespace, name string) (Pod, error) {
+	held, err := s.client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return Pod{}, orNotFound(err)
 	}
-	if err := s.get(ctx, &revision, namespace, "controllerrevision", name); err != nil {
-		return ControllerRevision{}, err
-	}
-	return ControllerRevision{TemplateAnnotations: revision.Data.Spec.Template.Metadata.Annotations}, nil
-}
-
-type kubePod struct {
-	Metadata kubeMeta `json:"metadata"`
-	Status   struct {
-		Phase             string     `json:"phase"`
-		StartTime         *time.Time `json:"startTime"`
-		ContainerStatuses []struct {
-			ImageID string `json:"imageID"`
-		} `json:"containerStatuses"`
-	} `json:"status"`
-}
-
-func (p kubePod) pod() Pod {
-	pod := Pod{Name: p.Metadata.Name, Labels: p.Metadata.Labels, Controller: p.Metadata.controller(), Phase: p.Status.Phase}
-	if p.Status.StartTime != nil {
-		pod.StartTime = *p.Status.StartTime
-	}
-	for _, c := range p.Status.ContainerStatuses {
-		pod.ImageIDs = append(pod.ImageIDs, c.ImageID)
-	}
-	return pod
-}
-
-func (s jsonSource) Pod(ctx context.Context, namespace, name string) (Pod, error) {
-	var p kubePod
-	if err := s.get(ctx, &p, namespace, "pod", name, "--ignore-not-found"); err != nil {
-		return Pod{}, err
-	}
-	return p.pod(), nil
-}
-
-func (s jsonSource) Deployment(ctx context.Context, namespace, name string) (Deployment, error) {
-	var d struct {
-		Metadata kubeMeta `json:"metadata"`
-		Spec     struct {
-			Selector struct {
-				MatchLabels      map[string]string `json:"matchLabels"`
-				MatchExpressions []json.RawMessage `json:"matchExpressions"`
-			} `json:"selector"`
-			Template kubeTemplate `json:"template"`
-		} `json:"spec"`
-		Status struct {
-			ObservedGeneration int64 `json:"observedGeneration"`
-			Conditions         []struct {
-				Type           string    `json:"type"`
-				Status         string    `json:"status"`
-				Reason         string    `json:"reason"`
-				LastUpdateTime time.Time `json:"lastUpdateTime"`
-			} `json:"conditions"`
-		} `json:"status"`
-	}
-	if err := s.get(ctx, &d, namespace, "deployment", name); err != nil {
-		return Deployment{}, err
-	}
-	if len(d.Spec.Selector.MatchExpressions) > 0 || len(d.Spec.Selector.MatchLabels) == 0 {
-		return Deployment{}, fmt.Errorf("the Deployment %s/%s selects its pods by more than matchLabels, which the read lists them by", namespace, name)
-	}
-	deployment := Deployment{Generation: d.Metadata.Generation, ObservedGeneration: d.Status.ObservedGeneration, Revision: d.Metadata.Annotations[revisionAnnotation],
-		Selector: d.Spec.Selector.MatchLabels, GracePeriod: d.Spec.Template.gracePeriod()}
-	for _, c := range d.Status.Conditions {
-		if c.Type == "Progressing" {
-			deployment.Progressing = Condition{Status: c.Status, Reason: c.Reason, LastUpdateTime: c.LastUpdateTime}
-		}
-	}
-	return deployment, nil
-}
-
-func selectorArg(selector map[string]string) string {
-	pairs := make([]string, 0, len(selector))
-	for _, key := range slices.Sorted(maps.Keys(selector)) {
-		pairs = append(pairs, key+"="+selector[key])
-	}
-	return strings.Join(pairs, ",")
-}
-
-func (s jsonSource) ReplicaSets(ctx context.Context, namespace string, selector map[string]string) ([]ReplicaSet, error) {
-	var list struct {
-		Items []struct {
-			Metadata kubeMeta `json:"metadata"`
-			Spec     struct {
-				Template kubeTemplate `json:"template"`
-			} `json:"spec"`
-		} `json:"items"`
-	}
-	if err := s.get(ctx, &list, namespace, "replicaset", "--selector", selectorArg(selector)); err != nil {
-		return nil, err
-	}
-	sets := make([]ReplicaSet, 0, len(list.Items))
-	for _, rs := range list.Items {
-		sets = append(sets, ReplicaSet{Name: rs.Metadata.Name, Revision: rs.Metadata.Annotations[revisionAnnotation], Controller: rs.Metadata.controller(),
-			GracePeriod: rs.Spec.Template.gracePeriod()})
-	}
-	return sets, nil
-}
-
-func (s jsonSource) Pods(ctx context.Context, namespace string, selector map[string]string) ([]Pod, error) {
-	var list struct {
-		Items []kubePod `json:"items"`
-	}
-	if err := s.get(ctx, &list, namespace, "pod", "--selector", selectorArg(selector)); err != nil {
-		return nil, err
-	}
-	pods := make([]Pod, 0, len(list.Items))
-	for _, p := range list.Items {
-		pods = append(pods, p.pod())
-	}
-	return pods, nil
+	return Pod{Labels: held.Labels, Phase: string(held.Status.Phase)}, nil
 }

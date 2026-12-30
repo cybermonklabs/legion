@@ -4,10 +4,13 @@ import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamDeliveredMessage,
+  type AgentStreamSubagentState,
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
+import { rememberBounded } from "../bounded-set"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
 import {
@@ -20,7 +23,12 @@ import { threadIdShape } from "./codex-thread-id"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
-  | { readonly kind: "turn-ended"; readonly turnId: string | undefined; readonly at: number }
+  | {
+      readonly kind: "turn-ended"
+      readonly turnId: string | undefined
+      readonly outcome: Exclude<AgentStreamSubagentState, "running">
+      readonly at: number
+    }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
       readonly kind: "settings"
@@ -78,6 +86,7 @@ export type CodexTranscriptEvent =
       readonly endedAt: number | undefined
       readonly at: number
     }
+  | { readonly kind: "tool-failed"; readonly callId: string; readonly at: number }
 
 export type CodexAgentStatus =
   | "pending_init"
@@ -163,6 +172,26 @@ function outputText(output: unknown): string {
   const asRecord = record(output)
   if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"])
   return contentText(output)
+}
+
+const SCRIPT_FAILED = /^Script failed\nWall time [^\n]+\nOutput:\n$/
+
+const FAILED_ITEM_STATUSES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["CommandExecution", ["failed", "declined"]],
+  ["McpToolCall", ["failed"]],
+])
+
+const CODE_MODE_CALLS_MAX = 512
+
+const DEFAULT_NAMESPACES: readonly unknown[] = [undefined, "", "functions"]
+
+function codeModeCall(kind: string, payload: Json): boolean {
+  const name = kind === "custom_tool_call" ? "exec" : "wait"
+  return payload["name"] === name && DEFAULT_NAMESPACES.includes(payload["namespace"])
+}
+
+function scriptFailed(output: unknown): boolean {
+  return Array.isArray(output) && SCRIPT_FAILED.test(text(record(output[0])?.["text"]) ?? "")
 }
 
 export const UNDATED_LINE_AT = 0
@@ -721,10 +750,15 @@ function millis(value: unknown): number | undefined {
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
 ): (raw: string) => CodexTranscriptEvent[] {
-  return (raw) => lineEvents(raw, deliveries)
+  const codeModeCalls = new Set<string>()
+  return (raw) => lineEvents(raw, deliveries, codeModeCalls)
 }
 
-function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEvent[] {
+function lineEvents(
+  raw: string,
+  deliveries: CodexDeliveries,
+  codeModeCalls: Set<string>,
+): CodexTranscriptEvent[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -754,16 +788,31 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
-        return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
+        const outcome =
+          kind === "turn_aborted"
+            ? "incomplete"
+            : record(payload["error"]) === undefined
+              ? "completed"
+              : "failed"
+        return [{ at, kind: "turn-ended", outcome, turnId: text(payload["turn_id"]) }]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
+        const recordedId = text(item?.["id"])
+        if (recordedId !== undefined) codeModeCalls.delete(recordedId)
         if (item?.["type"] === "CollabAgentToolCall" || item?.["type"] === "SubAgentActivity") {
           const decoded = subagentItem(item)
           if (decoded === undefined) return []
           const startedAt = millis(payload["started_at_ms"])
           const endedAt = millis(payload["completed_at_ms"])
           return [{ at, endedAt, item: decoded, kind: "subagent", startedAt }]
+        }
+        const failedStatuses = FAILED_ITEM_STATUSES.get(text(item?.["type"]) ?? "")
+        if (failedStatuses !== undefined) {
+          const status = text(item?.["status"])
+          return recordedId !== undefined && status !== undefined && failedStatuses.includes(status)
+            ? [{ at, callId: recordedId, kind: "tool-failed" }]
+            : []
         }
         if (item?.["type"] !== "UserMessage") return []
         const itemId = text(item["id"]) ?? id()
@@ -843,6 +892,7 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
       if (kind === "function_call" || kind === "custom_tool_call") {
         const callId = text(payload["call_id"])
         if (callId === undefined) return []
+        if (codeModeCall(kind, payload)) rememberBounded(codeModeCalls, callId, CODE_MODE_CALLS_MAX)
         const args = payload["arguments"] ?? payload["input"]
         return [
           {
@@ -901,7 +951,11 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
                 tools: payload["tools"],
               })
             : outputText(payload["output"])
-        return [{ at, callId, kind: "tool-result", output }]
+        const result: CodexTranscriptEvent = { at, callId, kind: "tool-result", output }
+        const codeMode = codeModeCalls.delete(callId)
+        return codeMode && scriptFailed(payload["output"])
+          ? [{ at, callId, kind: "tool-failed" }, result]
+          : [result]
       }
       return []
     }
@@ -952,6 +1006,13 @@ export function followTranscript(
   const release = (): void => {
     letGo(opened)
     opened = undefined
+  }
+  let refused: string | undefined
+  const refuse = (error: unknown): undefined => {
+    const reason = messageFor(error)
+    if (hasErrnoCode(error, "ENOENT") || reason === refused) return
+    refused = reason
+    options.warn?.(`could not open the ${options.name ?? "Codex"} transcript ${path}: ${reason}`)
   }
   const restart = (at: number): void => {
     offset = at
@@ -1012,7 +1073,8 @@ export function followTranscript(
       do {
         again = false
         const through = requested
-        const fresh = await open(path, "r").catch(() => undefined)
+        const fresh = await open(path, "r").catch(refuse)
+        if (fresh !== undefined) refused = undefined
         let file: Stats | undefined
         if (fresh !== undefined) {
           let moved: { readonly at: number; readonly file: Stats } | undefined

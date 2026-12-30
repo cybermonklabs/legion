@@ -1,18 +1,24 @@
+//go:build testhooks
+
 package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/artifacts/{id}/_test/write-pauses/{point}",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "Test hook: release the write of caller content parked at the pause and disarm it.",
-	Handler:     (*server).releaseWritePause,
-	TestHook:    true,
-	WriteClass:  scopeProject,
-	ID:          &idRoute{Reason: "a test hook's document id, naming the document a write will reach rather than one the hook reads"},
-	Shape:       routeShape{Status: http.StatusOK, Response: writePauseState{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).releaseWritePause(arg0, arg1)
+	},
+	TestHook:   true,
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Reason: "a test hook's document id, naming the document a write will reach rather than one the hook reads"},
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: writePauseState{}},
 })

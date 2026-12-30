@@ -73,12 +73,6 @@ func (g *markerGate) openFor(conn *nats.Conn, reconnects uint64) {
 	g.conn, g.reconnects = conn, reconnects
 }
 
-func (g *markerGate) shut() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.conn = nil
-}
-
 func (g *markerGate) admits(conn *nats.Conn) error {
 	g.mu.Lock()
 	open, reconnects := g.conn, g.reconnects
@@ -97,7 +91,6 @@ func (c *Client) GateOnMarker(converted func(error)) {
 	if !c.marker.CompareAndSwap(nil, gate) {
 		return
 	}
-	c.AddDisconnectHook(gate.shut)
 	c.AddReconnectHook(func(ctx context.Context, _ *nats.Conn) error {
 		err := c.ReadMarker(ctx)
 		switch {

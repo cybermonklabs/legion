@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/agents/{session_id}/answers"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
 			"(edited_at when edited; a resolved comment stays), each message at its current body (edited_at when " +
@@ -29,16 +31,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"command_outcomes=true also includes failed accepted commands with a recorded outcome or a recognized stopped receipt. " +
 			"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. to is null where the request names none. A session_id that is not a session id is 400 " +
 			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. " + sessionAnswersReadAccess,
-		Handler:        s.listSessionAnswersV2,
+		Handler:        (&server{Server: s}).listSessionAnswersV2,
 		AnswersLatency: true,
-		Resource:       "answers", Kind: kindCollection, TimeFields: []string{"at"},
+		Resource:       "answers", Kind: core.KindCollectionForAPI, TimeFields: []string{"at"},
 		Query: sessionAnswersV2Query{},
-		Shape: routeShape{
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: sessionAnswersV2{},
 			NoETag: "This read has no conditional read, since the server would run the same query for a 304, " +
 				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals: listRefusals(sessionIDMalformedRefusal, actingSessionMismatchRefusal),
+		Refusals: core.ListRefusals(sessionIDMalformedRefusal, core.ActingSessionMismatchRefusal),
 	}
 })

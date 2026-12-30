@@ -1,7 +1,9 @@
 package telemetry_test
 
 import (
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 
 const (
 	laterMigrationsStart        = startingStateVersion
+	newestMigrationsStart       = 20261227063300
 	ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
 )
 
@@ -116,16 +119,37 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 // holds no row: a second send can repair what the first did wrong to rows, so
 // TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes, which reads them, sends each file once.
 func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
+	requireMigrationsRunAgain(t, laterMigrationsStart, newestMigrationsStart)
+}
+
+// TestEachNewestMigrationRunsAgainOverWhatItMade takes the migrations from newestMigrationsStart on,
+// where TestEachLaterMigrationRunsAgainOverWhatItMade stops, so each file is in one of the two.
+func TestEachNewestMigrationRunsAgainOverWhatItMade(t *testing.T) {
+	requireMigrationsRunAgain(t, newestMigrationsStart, math.MaxInt)
+}
+
+func requireMigrationsRunAgain(t *testing.T, from, before int) {
+	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
 	migrations, err := telemetry.EmbeddedSchema()
 	if err != nil {
 		t.Fatal(err)
 	}
+	var older []string
+	repeated := 0
 	for _, migration := range migrations {
-		if migration.Version < laterMigrationsStart {
+		if migration.Version < from {
+			older = append(older, strconv.Itoa(migration.Version))
 			continue
 		}
+		if migration.Version >= before {
+			break
+		}
+		if repeated == 0 {
+			requirePreparedStoreHolds(t, store, older)
+		}
+		repeated++
 		if _, err := telemetry.MigrateBefore(t.Context(), schema, migration.Version+1); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
@@ -139,5 +163,20 @@ func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
 					"write it so that it can run again (IF NOT EXISTS, OR REPLACE): after one failed statement the runner sends the whole file again", migration.Name, index+1, len(statements), err)
 			}
 		}
+	}
+	if repeated == 0 {
+		t.Fatalf("no migration from %d on and before %d ran again", from, before)
+	}
+}
+
+func requirePreparedStoreHolds(t *testing.T, store *telemetrytest.Store, want []string) {
+	t.Helper()
+	if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == 0 {
+		return
+	}
+	applied := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
+	if !slices.Equal(applied, want) {
+		t.Fatalf("the prepared store has applied\n%v\nwant every migration before the first that this test takes, and no other:\n%v\n"+
+			"give the target a state of bazel/clickhouse/BUILD.bazel whose cutoff is that migration", applied, want)
 	}
 }

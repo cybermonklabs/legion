@@ -20,7 +20,7 @@ import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
-import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
+import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";

@@ -1,0 +1,15 @@
+{
+  "type": "result.recorded",
+  "payload": {
+    "result_id": "60000000-0000-4000-8000-000000000001",
+    "issue": "ACME-2",
+    "check_issue": "ACME-1",
+    "check_artifact_id": "70000000-0000-4000-8000-000000000001",
+    "check_block_id": "b-unit",
+    "check_version": 3,
+    "when": "before_merge",
+    "verdict": "pass",
+    "role": "tester",
+    "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

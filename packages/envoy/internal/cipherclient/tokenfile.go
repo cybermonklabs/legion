@@ -69,7 +69,9 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) 
 		Expiry      time.Time `json:"expires_at"`
 		Session     string    `json:"session"`
 		Path        string    `json:"envoy_path"`
+		PathPlace   *int64    `json:"envoy_path_place"`
 		PathProblem string    `json:"envoy_path_problem"`
+		ListDiffers string    `json:"envoy_list_differs"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil || !validFileAccessToken(file.AccessToken) || file.TokenType != "DPoP" || file.Expiry.IsZero() {
 		return nil, fmt.Errorf("token file %s does not hold a DPoP access token with an RFC 3339 expiry", f.name)
@@ -80,7 +82,10 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) 
 	if !now().Before(file.Expiry) {
 		return nil, fmt.Errorf("token file %s holds an expired token", f.name)
 	}
-	return &Token{AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry, Path: file.Path, PathProblem: file.PathProblem}, nil
+	return &Token{
+		AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry,
+		Path: file.Path, PathPlace: file.PathPlace, PathProblem: file.PathProblem, ListDiffers: file.ListDiffers,
+	}, nil
 }
 
 func validFileAccessToken(token string) bool {

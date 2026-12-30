@@ -27,6 +27,7 @@ export function AskTurnLine({
   ask,
   handOn,
   marks,
+  quiet = false,
   turnHolder,
   viewer,
 }: {
@@ -34,6 +35,9 @@ export function AskTurnLine({
   ask: Ask;
   handOn: AskHandOnWrite;
   marks?: TextMarks;
+  /** The outline frame: whose turn it is shows in the row's own by-line, so the card draws no line
+   *  that comes and goes with the turn and moves the rows below it. */
+  quiet?: boolean;
   turnHolder: "you" | Actor | null;
   viewer: string | undefined;
 }): ReactNode {
@@ -59,13 +63,13 @@ export function AskTurnLine({
   return (
     <>
       {}
-      {turnLabel === null && !handedOn ? null : (
+      {quiet || (turnLabel === null && !handedOn) ? null : (
         <p
           className={`mt-1.5 flex min-w-0 items-center gap-x-1.5 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
         >
           {turnLabel === null ? null : (
             <span
-              className={`${tooltips ? (turnHolder === "you" ? "shrink-0" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+              className={`${tooltips ? (turnHolder === "you" ? "max-w-full shrink-0 whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
               data-testid={`turn-${ask.id}`}
               {...marks?.pageChrome}
             >

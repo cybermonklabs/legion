@@ -20,7 +20,7 @@ export function controlPort(env: NodeJS.ProcessEnv = process.env): number | unde
   const { port } = harnessPort(
     env,
     controlPortVariable,
-    "The harness pool (e2e/harness-pool.ts) sets it for each stack it starts in two-process mode."
+    "The harness pool (e2e/harness-pool.ts) sets it for each stack whose servers it can stop and start."
   );
   return port === 0 ? undefined : port;
 }
@@ -37,7 +37,7 @@ function controlOrigin(env: NodeJS.ProcessEnv = process.env): string {
   if (harnessProcessCount !== 2) {
     throw new Error(
       `Cannot control Dispatch processes: ${controlPortVariable} is unset because this run is in ` +
-        "one-process mode (DISPATCH_E2E_PROCESSES is not 2)."
+        "one-process mode (DISPATCH_E2E_PROCESSES is not 2) on a server with test hooks."
     );
   }
   throw new Error(

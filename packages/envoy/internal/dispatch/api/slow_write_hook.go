@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -8,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type slowWriteInput struct {
@@ -25,13 +28,13 @@ type slowWriteArm struct {
 
 func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 	var input slowWriteInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSONTestHook(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if (input.Method != http.MethodPost && input.Method != http.MethodPatch) || !strings.HasPrefix(input.Path, "/") ||
 		input.DelayMS < 0 || input.DelayMS > contracts.IdempotencyRunLimit.Milliseconds() {
-		writeError(w, r, apicode.InvalidBody,
+		core.WriteError(w, r, apicode.InvalidBody,
 			"want {method: POST or PATCH, path: a request path, delay_ms: 0 to disarm, at most the keyed handler's limit}")
 		return
 	}
@@ -39,16 +42,16 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 		key, ownPrefix := strings.CutPrefix(input.Path, "/api/v2/issues/")
 		key, notice := strings.CutSuffix(key, "/notice-comments")
 		if input.Method != http.MethodPost || !ownPrefix || !notice || key == "" || strings.Contains(key, "/") {
-			writeError(w, r, apicode.InvalidBody, "refuse_notice takes only POST /api/v2/issues/<key>/notice-comments")
+			core.WriteError(w, r, apicode.InvalidBody, "refuse_notice takes only POST /api/v2/issues/<key>/notice-comments")
 			return
 		}
 	}
 	route := input.Method + " " + input.Path
-	s.slowWritesArming.Lock()
-	held, armed := s.slowWrites.Load(route)
+	s.Hooks.SlowWritesArming.Lock()
+	held, armed := s.Hooks.SlowWrites.Load(route)
 	if input.DelayMS == 0 && !input.RefuseNotice {
 		if armed {
-			s.slowWrites.Delete(route)
+			s.Hooks.SlowWrites.Delete(route)
 			close(held.(*slowWriteArm).released)
 		}
 	} else {
@@ -56,24 +59,31 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 		if armed {
 			released = held.(*slowWriteArm).released
 		}
-		s.slowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, refuseNotice: input.RefuseNotice, released: released})
+		s.Hooks.SlowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, refuseNotice: input.RefuseNotice, released: released})
 	}
-	s.slowWritesArming.Unlock()
-	WriteJSON(w, http.StatusOK, testHookOK{OK: true})
+	s.Hooks.SlowWritesArming.Unlock()
+	core.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
+}
+
+func (s *server) slowed(handler http.HandlerFunc) http.HandlerFunc {
+	if !s.Deps.TestHooks.Enabled {
+		return handler
+	}
+	return s.slowedByTestHook(handler)
 }
 
 func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
-		if held, armed := s.slowWrites.Load(route); armed {
+		if held, armed := s.Hooks.SlowWrites.Load(route); armed {
 			arm := held.(*slowWriteArm)
 			if !s.waitSlowWrite(r.Context(), arm) {
-				writeError(w, r, apicode.SlowWriteCutOff,
+				core.WriteError(w, r, apicode.SlowWriteCutOff,
 					"the slow-write test hook's wait was cut off before the handler ran")
 				return
 			}
 			if arm.refuseNotice {
-				writeError(w, r, apicode.ActorSessionMismatch, "the slow-write test hook refuses this notice")
+				core.WriteError(w, r, apicode.ActorSessionMismatch, "the slow-write test hook refuses this notice")
 				return
 			}
 		}
@@ -82,7 +92,7 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *server) waitSlowWrite(ctx context.Context, arm *slowWriteArm) bool {
-	timer := s.clock().NewTimer(arm.delay)
+	timer := s.Clock().NewTimer(arm.delay)
 	defer timer.Stop()
 	select {
 	case <-timer.C():

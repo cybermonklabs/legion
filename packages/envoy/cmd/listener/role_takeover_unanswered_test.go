@@ -1,10 +1,7 @@
 package main
 
 import (
-	"encoding/json"
-	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -47,18 +44,9 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	recordClock.AwaitArmedAt(t, "the takeover record's write window (takeoverRecordWindow) armed on the listener's clock", recordClock.Now().Add(takeoverRecordWindow))
 	recordClock.Advance(takeoverRecordWindow)
 	recorder := testwait.Receive(t, "the takeover claim's answer once its record's write window ended", answered)
-	var answer listenerwire.APIError
-	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
-		t.Fatalf("decode the claim's answer %s: %v", recorder.Body.String(), err)
-	}
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || answer.Code != listenerwire.CodeRoleClaimNotWritten {
-		t.Fatalf("the takeover claim whose record nothing answered: %d (Retry-After %q, code %q) %s; want 503 marking no claim written",
-			recorder.Code, recorder.Header().Get("Retry-After"), answer.Code, recorder.Body.String())
-	}
-	if want := busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error(); !strings.HasPrefix(answer.Error, want) {
-		t.Fatalf("the claim's error reads %q, want it to begin %q", answer.Error, want)
-	}
-	t.Logf("the claim's answer: %d %s", recorder.Code, answer.Error)
+	requireClaimFaultAnswered(t, recorder, rig.harness.logs.String(), listenerwire.CodeRoleClaimNotWritten,
+		busUnansweredPrefix+": "+errTakeoverUnrecorded.Error()+" (role "+role+")", role, previous, claimant, bus.TakeoverSubjectPrefix+role+"."+previous)
+	t.Logf("the claim's answer: %d %s", recorder.Code, recorder.Body.String())
 
 	if got, err := rig.harness.registry.RoleHolder(role); err != nil || got != previous {
 		t.Fatalf("role %s is held by %q (%v), want %q: the claim wrote nothing", role, got, err, previous)

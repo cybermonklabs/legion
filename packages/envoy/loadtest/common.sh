@@ -943,7 +943,7 @@ SEED_COUNTS_SQL="select json_build_object(
 export SEED_COUNTS_SQL
 
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
-SEED_CORPORA=(dispatch-seed issue-lists)
+SEED_CORPORA=(dispatch-seed issue-lists issue-list-scale)
 
 dispatch_seed_tree() {
   local tree
@@ -951,6 +951,8 @@ dispatch_seed_tree() {
   tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
   [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
   [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  compgen -G "$tree/internal/dispatch/store/migrations/20261224144057_*.up.sql" >/dev/null ||
+    die "the tree the Dispatch build was made from, $tree, holds no migration 20261224144057, whose task_run_starts the list seed writes; set up with a Dispatch commit that has it"
   printf '%s\n' "$tree"
 }
 
@@ -962,7 +964,10 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 asks_census=$3 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  local corpus=$1 polls=$2 asks_census=$3 tree issues boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" = issue-list-scale ]; then
+    issues=$(issue_list_scale_issues) || exit 1
+  fi
   if [ -n "$dump_in" ]; then
     boot=$(corpus_boot_seconds) || exit 1
     seed_step restore-corpus "$dump_in"
@@ -984,6 +989,13 @@ seed_writes() {
       seed_step dump-corpus "$dump_out" after-boot
       seed_step start-dispatch
     fi
+  fi
+  if [ "$corpus" = issue-list-scale ]; then
+    seed_step seed-issue-lists --issues "$issues"
+    seed_step seed-tokens
+    seed_step seed-finish
+    seed_step stop-dispatch
+    return
   fi
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
@@ -1048,6 +1060,22 @@ corpus_boot_seconds() {
     die "LOADTEST_CORPUS_BOOT_SECONDS must be a whole number of seconds from 1 to 86400, not '$seconds'"
   fi
   printf '%s\n' "$seconds"
+}
+
+issue_list_scale_options_check() {
+  local min_events=$1 polls=$2 asks_census=$3 option=""
+  [ -z "$min_events" ] || option=--min-events
+  [ "$polls" != true ] || option=--polls
+  [ -z "$asks_census" ] || option=--asks-census
+  [ -z "${LOADTEST_ISSUE_LIST_PROFILE:-}" ] || option=LOADTEST_ISSUE_LIST_PROFILE
+  [ -z "$option" ] ||
+    die "the corpus issue-list-scale is the issue list's alone, at LOADTEST_ISSUE_LIST_ISSUES issues: seed does not take $option with it"
+}
+
+issue_list_scale_issues() {
+  [[ ${LOADTEST_ISSUE_LIST_ISSUES:-} =~ ^[1-9][0-9]*$ ]] ||
+    die "--corpus issue-list-scale needs LOADTEST_ISSUE_LIST_ISSUES, the issues of its corpus, a positive whole number, not '${LOADTEST_ISSUE_LIST_ISSUES:-}'"
+  printf '%s\n' "$LOADTEST_ISSUE_LIST_ISSUES"
 }
 
 replay_download() {

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A session whose consumer NATS creates after the listener has given the create up gets its messages without registering again if NATS creates it within the relay's 30-second search. This happened when many sessions registered at once, and such a session was silent for up to 90 seconds.
+  The listener that relays a session no longer writes the session's record again after a slow create, which only another pod of the machine needs to see.
+time: 2026-12-29T04:08:00Z
+custom:
+  Issue: INFRA-557
