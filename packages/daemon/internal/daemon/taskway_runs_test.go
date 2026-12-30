@@ -93,16 +93,19 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	unrecorded := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
 	podless := mustClaimToken(t, "LEGION-210", claim.RoleImplementer)
+	newer := mustClaimToken(t, "LEGION-211", claim.RoleImplementer)
 	recorded := readTaskwayRuns{
 		implementer: {Claim: implementer, Generation: 7},
 		reviewer:    {Claim: reviewer, Generation: 4},
 		podless:     {Claim: podless, Generation: 2},
+		newer:       {Claim: newer, Generation: 5},
 	}
 	claims := []supervise.Claim{
 		{Token: implementer, Role: claim.RoleImplementer, Generation: 7, Locator: agentPodLocator(implementer, 7)},
 		{Token: reviewer, Role: claim.RoleReviewer, Generation: 4, Locator: agentPodLocator(reviewer, 4)},
 		{Token: unrecorded, Role: claim.RoleImplementer, Generation: 3, Locator: agentPodLocator(unrecorded, 3)},
 		{Token: podless, Role: claim.RoleImplementer, Generation: 2},
+		{Token: newer, Role: claim.RoleImplementer, Generation: 6, Locator: agentPodLocator(newer, 6)},
 	}
 	registry := taskway.NewRegistry()
 	if err := restoreAgentRuns(t.Context(), recorded, claims, registry); err != nil {
@@ -120,6 +123,7 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 			want: taskway.Run{Generation: 4, PodUID: "pod-uid-" + string(reviewer)}},
 		{name: "a claim with no record", token: unrecorded},
 		{name: "a claim whose pod is gone", token: podless},
+		{name: "a claim whose living run is newer than its record", token: newer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run, held := registry.AgentRun(tc.token)
