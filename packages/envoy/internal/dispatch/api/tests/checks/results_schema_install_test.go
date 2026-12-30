@@ -113,18 +113,28 @@ func checkViewAttributeSchema(t *testing.T, name string, value any) pmdoc.BlockS
 }
 
 type schemaInstallCIEvidence struct {
-	cievents.Reader
+	cievents.HeadsReader
 	reads int
 	after func()
 }
 
 func (r *schemaInstallCIEvidence) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
-	head, err := r.Reader.Read(ctx, repo, sha)
+	head, err := r.HeadsReader.Read(ctx, repo, sha)
+	r.observed()
+	return head, err
+}
+
+func (r *schemaInstallCIEvidence) ReadHeads(ctx context.Context, asked []cievents.HeadRef) ([]cievents.Head, error) {
+	heads, err := r.HeadsReader.ReadHeads(ctx, asked)
+	r.observed()
+	return heads, err
+}
+
+func (r *schemaInstallCIEvidence) observed() {
 	r.reads++
 	if r.after != nil {
 		r.after()
 	}
-	return head, err
 }
 
 //nolint:paralleltest // it installs the process-wide block schema during an actual CI observation.
@@ -138,7 +148,7 @@ func TestCheckViewSchemaRetryReusesItsCIObservation(t *testing.T) {
 			verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 			apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 			github.Deliver(t, "acme/widgets", ciEachHeadH1, apitest.CompletedRun(51, "go-checks", "success"))
-			evidence := &schemaInstallCIEvidence{Reader: core.DepsCiEvidenceForTest(*api.ServerDepsForTest(served))}
+			evidence := &schemaInstallCIEvidence{HeadsReader: core.DepsCiEvidenceForTest(*api.ServerDepsForTest(served))}
 			api.ServerDepsForTest(served).CIEvidence = evidence
 			evidence.after = func() {
 				if evidence.reads == 1 && moves > 0 {
