@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 94,
     "production_recordings": 249,
-    "additional_recordings": 172,
-    "total_recordings": 421
+    "additional_recordings": 173,
+    "total_recordings": 422
   },
   "copied_recordings": [
     {
@@ -2829,6 +2829,13 @@
       "source_symbol": "server.appendRankRunEvents"
     },
     {
+      "file": "issue.updated-writer-status-reason.json",
+      "event_type": "issue.updated",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/core/issue_patch.go",
+      "source_symbol": "IssueWriteTransaction.explain"
+    },
+    {
       "file": "issue.updated-writer.json",
       "event_type": "issue.updated",
       "construction": "manually_constructed_from_writer",
@@ -5121,6 +5128,7 @@
         "issue.updated-writer-cancelled-history.json",
         "issue.updated-writer-import-reference.json",
         "issue.updated-writer-rank-cause.json",
+        "issue.updated-writer-status-reason.json",
         "issue.updated-writer.json"
       ],
       "payload_members": [
@@ -5157,6 +5165,7 @@
         "project",
         "rank",
         "rank_revision",
+        "reason",
         "references_changed",
         "references_changed_truncated",
         "references_changed_truncated_kinds",
@@ -5937,7 +5946,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 160,
+    "manually_constructed_from_writer": 161,
     "retired_shape": 4,
     "manually_constructed_from_struct": 7
   }
