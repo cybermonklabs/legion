@@ -89,34 +89,70 @@ function expectRepositoryCacheNotification(
   });
 }
 
-function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; repository: boolean }[] {
+function nonCIDeliveries(
+  fullName: string
+): { delivery: SignedDelivery; ownSubject: string; repository: boolean }[] {
+  const [owner = "", name = ""] = fullName.split("/");
   const over = repositoryOverrides(fullName);
-  const rows: [GithubEvent, string, boolean, Record<string, unknown>?][] = [
-    ["pull_request", "recorded/pull_request-opened.json", true],
-    ["pull_request", "recorded/pull_request-synchronize.json", true],
-    ["pull_request", "pull_request.edited.mutated.json", true],
-    ["pull_request", "recorded/pull_request-closed.json", true],
-    ["pull_request", "pull_request.dequeued.mutated.json", true],
-    ["pull_request_review", "recorded/pull_request_review-submitted.json", true],
-    ["pull_request_review", "pull_request_review.submitted.head-moved.mutated.json", true],
-    ["pull_request_review_comment", "recorded/pull_request_review_comment-created.json", true],
-    ["issue_comment", "recorded/issue_comment-created.json", true],
-    ["issue_comment", "issue_comment.created.session-id.mutated.json", true],
-    ["issue_comment", "issue_comment.created.session-after-lt.mutated.json", true],
-    ["issue_comment", "issue_comment.created.session-past-cut.mutated.json", true],
-    ["issue_comment", "issue_comment.created.emoji.mutated.json", true],
-    ["issues", "recorded/issues-opened.json", true],
-    ["push", "recorded/push.json", true],
-    ["push", "push.commits.mutated.json", true],
-    ["push", "recorded/push.json", true, { ref: "refs/tags/body" }],
-    ["merge_group", "recorded/merge_group-checks_requested.json", true],
-    ["repository", "repository.privatized.provider-example.json", true],
-    ["installation_repositories", "installation_repositories.removed.provider-example.json", false],
-    ["installation", "installation.deleted.provider-example.json", false],
-    ["github_app_authorization", "github_app_authorization.revoked.provider-example.json", false],
+  const rows: [GithubEvent, string, string, boolean, Record<string, unknown>?][] = [
+    ["pull_request", "recorded/pull_request-opened.json", "pr.2", true],
+    ["pull_request", "recorded/pull_request-synchronize.json", "pr.2", true],
+    ["pull_request", "pull_request.edited.mutated.json", "pr.2", true],
+    ["pull_request", "recorded/pull_request-closed.json", "pr.2", true],
+    ["pull_request", "pull_request.dequeued.mutated.json", "pr.2", true],
+    ["pull_request_review", "recorded/pull_request_review-submitted.json", "pr.2.review", true],
+    [
+      "pull_request_review",
+      "pull_request_review.submitted.head-moved.mutated.json",
+      "pr.2.review",
+      true,
+    ],
+    [
+      "pull_request_review_comment",
+      "recorded/pull_request_review_comment-created.json",
+      "pr.2.comment",
+      true,
+    ],
+    ["issue_comment", "recorded/issue_comment-created.json", "issue.1.comment", true],
+    ["issue_comment", "issue_comment.created.session-id.mutated.json", "issue.1.comment", true],
+    [
+      "issue_comment",
+      "issue_comment.created.session-after-lt.mutated.json",
+      "issue.1.comment",
+      true,
+    ],
+    [
+      "issue_comment",
+      "issue_comment.created.session-past-cut.mutated.json",
+      "issue.1.comment",
+      true,
+    ],
+    ["issue_comment", "issue_comment.created.emoji.mutated.json", "issue.1.comment", true],
+    ["issues", "recorded/issues-opened.json", "issue.1", true],
+    ["push", "recorded/push.json", "push.tag.simple-tag", true],
+    ["push", "push.commits.mutated.json", "push.branch.main", true],
+    ["push", "recorded/push.json", "push.tag.body", true, { ref: "refs/tags/body" }],
+    ["merge_group", "recorded/merge_group-checks_requested.json", "merge_group", true],
+    ["repository", "repository.privatized.provider-example.json", "repository", true],
+    [
+      "installation_repositories",
+      "installation_repositories.removed.provider-example.json",
+      "installation_repositories",
+      false,
+    ],
+    ["installation", "installation.deleted.provider-example.json", "installation", false],
+    [
+      "github_app_authorization",
+      "github_app_authorization.revoked.provider-example.json",
+      "github_app_authorization",
+      false,
+    ],
   ];
-  return rows.map(([event, example, repository, more = {}]) => ({
+  return rows.map(([event, example, kind, repository, more = {}]) => ({
     delivery: githubDelivery(event, example, { ...(repository ? over : {}), ...more }),
+    ownSubject: repository
+      ? githubSubject(owner, name, kind)
+      : githubSubject("unknown", "unknown", kind),
     repository,
   }));
 }
@@ -128,7 +164,7 @@ test("EB-C1 only pull requests, reviews and pushes store a body projection when 
   const bodySubject = githubSubject(owner, name, "body");
   const nc = await stackBusConnection();
   try {
-    for (const { delivery, repository } of nonCIDeliveries(fullName)) {
+    for (const { delivery, ownSubject, repository } of nonCIDeliveries(fullName)) {
       await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
         const stored = await postAndRead(nc, delivery);
         const branch = pushedBranch(delivery);
@@ -136,9 +172,10 @@ test("EB-C1 only pull requests, reviews and pushes store a body projection when 
           githubBodiesRun &&
           ["pull_request", "pull_request_review", "push"].includes(delivery.event);
         expect(
-          stored.slice(1).map((copy) => copy.subject),
-          `the subjects after the ${delivery.event} delivery's own`
+          stored.map((copy) => copy.subject),
+          `the subjects of the ${delivery.event} delivery`
         ).toEqual([
+          ownSubject,
           ...(branch === undefined ? [] : [repositoryCacheSubject]),
           ...(carries ? [bodySubject] : []),
         ]);
