@@ -58,10 +58,11 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 	aEntered := make(chan struct{})
 	aExited := make(chan struct{})
 	aCanceled := make(chan error, 1)
-	aNext := make(chan struct{})
+	aNext := make(chan string, 1)
 	releaseA := make(chan struct{})
 	bRead := make(chan bool, 1)
 	var aContext context.Context
+	var firstPath string
 	var releaseOnce, recordNext, recordB sync.Once
 	var armed, firstRead atomic.Bool
 	release := func() { releaseOnce.Do(func() { close(releaseA) }) }
@@ -79,6 +80,7 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 		case cutoverReads(req, first) && firstRead.CompareAndSwap(false, true):
 			defer close(aExited)
 			aContext = req.Context()
+			firstPath = req.URL.RequestURI()
 			close(aEntered)
 			select {
 			case <-releaseA:
@@ -96,7 +98,7 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 			} else {
 				r.board.ServeHTTP(w, req)
 			}
-			recordNext.Do(func() { close(aNext) })
+			recordNext.Do(func() { aNext <- req.URL.RequestURI() })
 			return true
 		case cutoverReads(req, other):
 			inside := false
@@ -121,6 +123,9 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 		return false
 	})
 	r.boot()
+	testwait.Eventually(t, "the first task roster pass to finish", func() bool {
+		return len(r.lines(bootPassLine, nil)) != 0
+	})
 	defer release()
 	armed.Store(true)
 	r.publish(first)
@@ -143,8 +148,8 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 	}
 	if secondRead {
 		select {
-		case <-aNext:
-			t.Fatal("A started its next read while its first read was still held")
+		case nextPath := <-aNext:
+			t.Fatalf("A started its next read %s while its first read %s was still held", nextPath, firstPath)
 		case <-time.After(500 * time.Millisecond):
 		}
 		release()
