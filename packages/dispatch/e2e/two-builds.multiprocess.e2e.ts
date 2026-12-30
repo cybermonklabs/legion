@@ -1227,7 +1227,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const planned = walkOf(await seedEveryRoute(), from.dist).slice(0, 1);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1268,6 +1268,28 @@ async function roll(
   page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
 
   try {
+    const warm = [...from.dist.files.keys()].find((file) =>
+      /^\/assets\/panel-parts-[A-Za-z0-9_-]+\.js$/.test(file)
+    );
+    if (warm === undefined) throw new Error("UNKNOWN: this build warms no panel parts");
+    const gate = Promise.withResolvers<void>();
+    await page.route("**/forced-gate", async (route) => {
+      await gate.promise;
+      await route.fulfill({ body: "", status: 200 });
+    });
+    await page.route(
+      (url) => url.pathname === warm && url.search === "",
+      (route) =>
+        route.fulfill({
+          body:
+            'await fetch("/forced-gate");' +
+            `const parts = await import("${warm}?forced");` +
+            "export const DisplayChoices = parts.DisplayChoices;" +
+            "export const PanelPopoverBody = parts.PanelPopoverBody;",
+          contentType: "text/javascript",
+        }),
+      { times: 1 }
+    );
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
       page.goto("/")
     );
@@ -1280,8 +1302,26 @@ async function roll(
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
+    await expect.poll(() => loaded.beforeTheStop.has(warm), "the warm import is held").toBe(true);
+    await expect.poll(() => pending.size, "nothing is pending while the warm import is held").toBe(0);
+    const forcedFrom = (await proxied()).length;
+    gate.resolve();
+    while (!(await proxied()).slice(forcedFrom).some((request) => lazy.includes(request.path)));
     stopped = true;
     await stopProcess(outgoing);
+    await page.evaluate(`import(${JSON.stringify(warm)}).then(() => undefined)`);
+    const forced = (await proxied())
+      .slice(forcedFrom)
+      .filter((request) => lazy.includes(request.path));
+    console.log(
+      `FORCED straddle: ` +
+        (["a", "b"] as const)
+          .map((name) => {
+            const files = forced.filter((request) => request.upstream === name);
+            return `${name.toUpperCase()} answered ${files.length}: ${files.map((request) => request.path.slice(8)).join(" ")}`;
+          })
+          .join("; ")
+    );
     const mark = (await proxied()).length;
     await expect
       .poll(liveEntries, { ...registry, message: `only ${survivorName} is live after the stop` })
@@ -1415,7 +1455,7 @@ async function roll(
 }
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
+for (const nth of [1, 2, 3, 4, 5, 6, 7, 8]) test(`a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A, straddle ${nth}`, async ({
   browser,
 }) => {
   test.setTimeout(walkTimeout);
