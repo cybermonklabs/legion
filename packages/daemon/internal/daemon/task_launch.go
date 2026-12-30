@@ -32,6 +32,12 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if allowed, err := w.taskLaunchAllowed(ctx, snapshot.Issue); !allowed || err != nil {
 		return err
 	}
+	w.log.Info("control: the task start waits on the legacy project barrier", "issue", snapshot.Issue, "project", w.pool.Project())
+	if _, err := w.pool.Exec(ctx, "select pg_advisory_xact_lock_shared(1208004, hashtext($1))", w.pool.Project()); err != nil {
+		w.log.Info("control: the wait on the legacy project barrier ended", "issue", snapshot.Issue, "error", err)
+		return err
+	}
+	w.log.Info("control: the task start took the legacy project barrier", "issue", snapshot.Issue)
 	saved, pending, err := w.bootStore.PendingTaskTake(ctx, snapshot.Issue, slot.Key)
 	if err != nil {
 		return err
