@@ -151,6 +151,12 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = dispatchNatsAudience }},
 		{"agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://example-broker.internal.example" }},
 		{"agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "example-broker-audience" }},
+		{"githubReadBrokerProfile", func(a *gcp.DispatchArgs) { a.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ" }},
+		{"githubReadRepository", func(a *gcp.DispatchArgs) { a.GitHubReadRepository = "example/widgets" }},
+		{"githubReadBrokerService", func(a *gcp.DispatchArgs) { a.GitHubReadBrokerService = "example-dispatch-reader" }},
+		{"mergeWindowContentsBrokerProfile", func(a *gcp.DispatchArgs) {
+			a.MergeWindowContentsBrokerProfile = "EXAMPLE_GITHUB_FETCH"
+		}},
 		{"brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://example-broker.internal.example" }},
 		{"brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://example-broker.internal.example:3128" }},
 		{"brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = "example-airlock-ca-cert" }},
@@ -181,6 +187,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"existingCluster", func(a *gcp.DispatchArgs) { a.ExistingCluster = exampleExistingCluster() }},
 		{"existingDatabaseInstance", func(a *gcp.DispatchArgs) { a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName) }},
 		{"existingNetwork", func(a *gcp.DispatchArgs) { a.ExistingNetwork = pulumi.StringRef(exampleExistingNetwork) }},
+		{"adoptedNetwork", func(a *gcp.DispatchArgs) { a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{} }},
 		{"replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) }},
 		{"roles", func(a *gcp.DispatchArgs) {
 			a.Roles = []gcp.DispatchRoleArgs{{Name: a.Hostname, Roles: []string{"all"}, Replicas: pulumi.IntRef(2)}}
