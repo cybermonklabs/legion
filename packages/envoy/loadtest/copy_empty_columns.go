@@ -25,7 +25,7 @@ var (
 var copyEmptyColumns = []struct{ columns, tables []string }{
 	{[]string{"project_key"}, []string{
 		"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "check_state_serials",
-		"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions",
+		"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks",
 		"comment_thread_follows", "comment_watermarks", "comments", "design_gate_changes", "design_gate_publications", "design_gates",
 		"embedding_issue_sources", "event_write_ids", "handoffs", "issue_components", "issue_external_links", "issue_resolved",
 		"issue_role_holders", "issue_role_session_holders", "issue_sessions", "issue_task_progress_rules", "issues_never_appended",
