@@ -556,3 +556,58 @@ func TestAnUploadsVersionHoldsTheTokenOfTheDocumentItWrote(t *testing.T) {
 		})
 	}
 }
+
+func TestEachStoredVersionHoldsTheTokenOfItsDocument(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newResidentReadService(t, "The first paragraph.\n\nThe second paragraph.\n")
+	placeUploadAnchors(t, service, artifactID, []uploadAnchor{{MarkComment, "first"}, {MarkAsk, "second"}})
+	settleCurrentGeneration(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	add := func(markdown string) {
+		t.Helper()
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, alice, nil); err != nil {
+			t.Fatalf("add %q: %v", markdown, err)
+		}
+	}
+	newest := func() (number int) {
+		t.Helper()
+		if err := service.store.Pool.QueryRow(t.Context(), `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&number); err != nil {
+			t.Fatalf("read the newest version: %v", err)
+		}
+		return number
+	}
+	for _, write := range []struct {
+		name  string
+		store func(ctx context.Context) error
+	}{
+		{"a settlement", nil},
+		{"a named version", func(ctx context.Context) error {
+			_, err := service.NamedVersion(ctx, artifactID, "Named", alice)
+			return err
+		}},
+		{"an upload", func(ctx context.Context) error {
+			_, err := WriteDocumentText(ctx, service, artifactID, "The first paragraph.\n\nThe second paragraph.\n\nUploaded.\n", alice, nil, false, nil)
+			return err
+		}},
+		{"a close", func(ctx context.Context) error {
+			return service.PrepareIssueClose(ctx, "DOC-1", nil)
+		}},
+	} {
+		before := newest()
+		add("Added before " + write.name + ".")
+		if write.store == nil {
+			settleCurrentGeneration(t, service, artifactID)
+		} else if err := joinedWrite(service, write.store); err != nil {
+			t.Fatalf("%s: %v", write.name, err)
+		}
+		after := newest()
+		if after == before {
+			t.Fatalf("%s stored no version", write.name)
+		}
+		for number := before + 1; number <= after; number++ {
+			if stored, held := versionTokens(t, service, artifactID, number); stored != held {
+				t.Errorf("version %d, of %s, holds the token %q, want the one of the document at that version, %s", number, write.name, stored, held)
+			}
+		}
+	}
+}
