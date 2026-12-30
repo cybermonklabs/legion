@@ -593,11 +593,22 @@ func threadsOf(answer string) int {
 	return threads
 }
 
-// A query of legion_reader's user may set the settings that migration 20261230150000_reader_settings lists,
-// may repeat a value that the role itself holds, and is refused another. Control: ReaderPlans, a user of the
-// role without that limit, sets the refused one.
+// legion_reader holds readonly, the settings that migration 20261230150000_reader_settings lists and the two
+// of earlier migrations, and no other. A query of its user may set the listed ones, may repeat a value that
+// the role itself holds, and is refused another at its top level; in a subquery ClickHouse leaves another out
+// with no error. Control: ReaderPlans, a user of the role without that limit, sets the others in both places.
 func TestAReadersQuerySetsTheListedSettingsAlone(t *testing.T) {
 	store := migratedStore(t)
+	held := store.Query(t, telemetrytest.Admin, `SELECT concatWithSeparator(' ', setting_name, ifNull(value, '-'), ifNull(min, '-'), ifNull(max, '-'), ifNull(toString(writability), '-'))
+		FROM system.settings_profile_elements WHERE role_name = 'legion_reader' ORDER BY setting_name`)
+	if want := strings.Join([]string{
+		"log_comment - - - CHANGEABLE_IN_READONLY", "max_execution_time - - - CHANGEABLE_IN_READONLY",
+		"max_memory_usage - - - CHANGEABLE_IN_READONLY", "max_threads - - - CHANGEABLE_IN_READONLY",
+		"output_format_json_quote_64bit_integers - - - CHANGEABLE_IN_READONLY",
+		"query_plan_join_swap_table 0 - - -", "readonly 1 - - -", "use_query_condition_cache 0 - - -",
+	}, "\n"); held != want {
+		t.Errorf("legion_reader holds the settings\n%s\nwant\n%s", held, want)
+	}
 	const read = "SELECT count() FROM events.ci_runs_public SETTINGS "
 	for _, taken := range []string{
 		"log_comment = 'a read'", "max_execution_time = 30", "max_memory_usage = 1000000000", "max_threads = 1", "output_format_json_quote_64bit_integers = 1",
@@ -610,6 +621,15 @@ func TestAReadersQuerySetsTheListedSettingsAlone(t *testing.T) {
 		t.Errorf("%s = %v, want exception %d", other, err, readOnly)
 	}
 	store.Query(t, telemetrytest.ReaderPlans, other)
+	const nested = "SELECT * FROM (SELECT b.v FROM (SELECT 1 AS k) AS a LEFT JOIN (SELECT 2 AS k, 5 AS v) AS b ON a.k = b.k SETTINGS join_use_nulls = 1)"
+	for _, row := range []struct {
+		login telemetry.Login
+		want  string
+	}{{telemetrytest.Reader, "0"}, {telemetrytest.ReaderPlans, `\N`}} {
+		if got := store.Query(t, row.login, nested); got != row.want {
+			t.Errorf("%s: %s = %q, want %q", row.login.User, nested, got, row.want)
+		}
+	}
 }
 
 // ClickHouse's exception codes the limits answer with.

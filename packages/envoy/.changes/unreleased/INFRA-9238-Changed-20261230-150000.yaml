@@ -4,7 +4,9 @@ body: |-
   settings and no others: `log_comment`, `max_execution_time`, `max_memory_usage`, `max_threads` and
   `output_format_json_quote_64bit_integers`. ClickHouse refuses to change any other, with `Cannot modify
   '<setting>' setting in readonly mode` (code 164), so remove it from the query, or from the settings of the
-  client that sends it. What ClickHouse leaves to every read-only query stays free: the database, the output
+  client that sends it. In a subquery or a `WITH` it gives no error: it leaves the setting out, and the answer
+  can differ. Look for `SETTINGS` in the subqueries of your queries, such as `join_use_nulls = 1`, and write
+  them without it. What ClickHouse leaves to every read-only query stays free: the database, the output
   format, a session, a query parameter. ClickHouse's own web page `/play` changes other settings, so it does
   not work for such a user. Settings of the user itself, of its settings profile or of its other roles can
   override or change these restrictions; the store's reference says how to set up a user of the role.
