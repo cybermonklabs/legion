@@ -7,8 +7,8 @@
 --   direct_session_id    the session of a direct conversation, on each of its posts: the root, a
 --                        reply, a broadcast's copy, a side question. Null on a comment of an issue
 --                        or of a document.
---   broadcast_id         the broadcast a copy was made from, as messages.broadcast_id (0050), with
---                        its foreign key to broadcasts.
+--   broadcast_id         the broadcast a copy was made from, as messages.broadcast_id (0050). Its
+--                        foreign key to broadcasts is 20261227170008's.
 --   broadcast_position   the copy's place among the broadcast's recipients, as
 --                        messages.broadcast_position (0052).
 --
@@ -19,12 +19,11 @@
 -- on this schema.
 --
 -- Every statement writes the catalog alone. Each column is nullable with no default and rewrites
--- no row. The foreign key and the check are added `not valid`, so neither reads a stored row:
--- every stored row has a null broadcast_id and exactly one owner. The foreign key takes SHARE ROW
--- EXCLUSIVE on broadcasts, which only a broadcast's send writes. The rest take ACCESS EXCLUSIVE on
--- comments until commit, and every read and write of comments waits behind them. Half a second,
--- shorter than deadlock_timeout, makes this migration give up first with 55P03, having applied
--- nothing, and the runner tries it again within its retry budget (internal/pgmigrate/doc.go).
+-- no row. The check is added `not valid`, so it reads no stored row: every stored row has exactly
+-- one owner. The statements take ACCESS EXCLUSIVE on comments, and on no other table, until commit,
+-- and every read and write of comments waits behind them. Half a second, shorter than
+-- deadlock_timeout, makes this migration give up first with 55P03, having applied nothing, and the
+-- runner tries it again within its retry budget (internal/pgmigrate/doc.go).
 --
 -- Rolling back past this migration is an image rollback while no comment has no issue and no
 -- document; once one does, the release before this one does not read it, and the down file's
@@ -36,11 +35,16 @@ alter table comments add column broadcast_id uuid;
 -- squawk-ignore prefer-bigint-over-int
 alter table comments add column broadcast_position integer;
 
-alter table comments add constraint comments_broadcast_id_fkey
-  foreign key (broadcast_id) references broadcasts (id) not valid;
-
 alter table comments add constraint comments_one_owner_or_session
   check (num_nonnulls(issue_key, artifact_id, direct_session_id) = 1) not valid;
 
 -- squawk-ignore ban-drop-constraint
 alter table comments drop constraint comments_one_owner;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (direct_session_id, broadcast_id, broadcast_position) on comments to dispatch_reader;
+  end if;
+end
+$$;

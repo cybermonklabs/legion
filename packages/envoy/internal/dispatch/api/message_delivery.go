@@ -1,13 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -18,19 +21,19 @@ type createDeliveryInput struct {
 }
 
 func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	var input createDeliveryInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !human {
 		var err error
-		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
-			s.writeHandlerError(w, r, err)
+		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
@@ -38,19 +41,14 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
-	s.retryCommentMention(w, asMessageRoute(r, true), actor, createCommentDeliveryInput{Delivery: delivery})
+	s.retryCommentMention(w, core.AsMessageRoute(r, true), actor, createCommentDeliveryInput{Delivery: delivery})
 }
 
 const acceptedAsUserTurn = "user_turn"
 
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
-const acceptFresh = `created_at >= now() - interval '1 minute'`
-
-type acceptedDelivery struct {
-	model.MessageDelivery
-	Body string `json:"body"`
-}
+const acceptFresh = `created_at >= now() - interval '` + contracts.DeliveryAcceptWindowInterval + `'`
 
 type acceptDeliveryInput struct {
 	Actor                   *model.Actor    `json:"actor"`
@@ -87,10 +85,10 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 }
 
 func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
-	r = asMessageRoute(r, true)
+	r = core.AsMessageRoute(r, true)
 	var input acceptDeliveryInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.takeCommentDeliveryOf(w, r, commentTakeInput{
@@ -114,8 +112,8 @@ type messageReplyInput struct {
 
 func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 	var input messageReplyInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	followUp, followUpErr := followUpRequested(r)
@@ -123,25 +121,25 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
-	r = asMessageRoute(r, true)
-	if err := replyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	target, err := s.messageMention(r.Context(), r.PathValue("id"))
+	r = core.AsMessageRoute(r, true)
+	reply, err := input.commentReply(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerCommentDelivery(w, r, commentReplyInput{
-		Actor: input.Actor, Target: target, Attempt: input.Attempt, Body: input.Body, Error: input.Error, CommandOutcome: input.CommandOutcome,
-		ReplyToBlock: input.InReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
-	}, followUp, followUpErr)
+	s.answerCommentDelivery(w, r, reply, followUp, followUpErr)
 }
 
-type replyRead struct {
-	shapedMessage
-	Duplicate bool `json:"duplicate,omitempty"`
+// commentReply is the reply to the comment that message is stored as, on the attempt of its recipient.
+func (input messageReplyInput) commentReply(ctx context.Context, q core.Queryer, message string) (commentReplyInput, error) {
+	if err := core.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		return commentReplyInput{}, err
+	}
+	target, err := core.MessageMention(ctx, q, message)
+	return commentReplyInput{
+		Actor: input.Actor, Target: target, Attempt: input.Attempt, Body: input.Body, Error: input.Error, CommandOutcome: input.CommandOutcome,
+		ReplyToBlock: input.InReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+	}, err
 }
 
 func followUpRequested(r *http.Request) (bool, error) {
@@ -157,5 +155,5 @@ func followUpRequested(r *http.Request) (bool, error) {
 			return false, nil
 		}
 	}
-	return false, errorf(apicode.MessageInput, "follow_up must be true or false")
+	return false, core.Errorf(apicode.MessageInput, "follow_up must be true or false")
 }

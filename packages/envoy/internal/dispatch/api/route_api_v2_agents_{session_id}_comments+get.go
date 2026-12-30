@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/comments", Caller: callerRule{Kind: callerPerson},
-		Sight: sightUntilPrivate,
-		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/comments", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 		Description: "A session's conversations, which need the person scope, the one that moved last first: every root " +
 			"post to the session - its direct posts, broadcast copies among them, each comment that mentions " +
 			"session:<id>, with or without an attempt, and each comment one of whose attempts reached the session. Each " +
@@ -16,10 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"the conversation holds a reply the reader has not read, and send_request_key, the request key of the " +
 			"person's own Send, to that person alone. unread=true keeps the unread conversations; limit 1 to 200 " +
 			"(default 50) and offset. An issue's or a document's comment is listed under its own project's read rule.",
-		Handler:  s.listAgentComments,
-		Resource: "comments", Kind: kindCollection, Key: "{id}",
+		Handler:  (&server{Server: s}).listAgentComments,
+		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:    agentCommentsQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[agentCommentRow]{}},
-		Refusals: listRefusals(sessionIDMalformedRefusal),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[agentCommentRow]{}},
+		Refusals: core.ListRefusals(sessionIDMalformedRefusal),
 	}
 })

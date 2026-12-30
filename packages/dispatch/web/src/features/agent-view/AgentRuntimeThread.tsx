@@ -6,12 +6,20 @@ import {
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import {
   completedShellOutput,
-  MOVED_ACCEPTED_SEND_REPLY,
   SHELL_COMMAND_REPORT_SEPARATOR,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
-import { type ReactNode, type Ref, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { dispatchNow, subscribeDispatchClock } from "../../api/dispatch-clock";
 import type { AgentComment, AgentCommentRow } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
@@ -46,6 +54,7 @@ import {
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { type SendTake, sendTakes } from "./send-takes";
+import { acceptWindowEnd } from "./send-window";
 import type { LineHold } from "./use-live-follow";
 import {
   placeSendRows,
@@ -82,31 +91,6 @@ function localSendContent(
   return report === undefined ? [original] : [original, { text: report, type: "text" }];
 }
 
-function closedBeforeTurn(
-  source: AgentComment,
-  storedById: ReconciledRows["storedById"],
-  sessionId: string
-): boolean {
-  return (
-    source.deliveries?.some((attempt) => {
-      if (
-        attempt.session_id !== sessionId ||
-        attempt.accepted_as !== "user_turn" ||
-        attempt.reply_id === null
-      ) {
-        return false;
-      }
-      const reply = storedById.get(attempt.reply_id);
-      return (
-        reply?.author.kind === "session" &&
-        reply.author.id === sessionId &&
-        answeredId(reply) === source.id &&
-        reply.body === MOVED_ACCEPTED_SEND_REPLY
-      );
-    }) === true
-  );
-}
-
 function sendRow(
   slot: SendSlot,
   message: Omit<TranscriptMessage, "id">,
@@ -118,7 +102,7 @@ function sendRow(
   const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
   const bound = slot.kind === "bound" && !slot.held;
   return {
-    awaitsTurn: stream === undefined && (bound || !noTurn) && takesTurn(slot) ? true : undefined,
+    awaitsTurn: stream === undefined && !noTurn && takesTurn(slot) ? true : undefined,
     bound: bound ? true : undefined,
     message: {
       ...message,
@@ -269,7 +253,8 @@ function mergeTranscript(
   shellReports: StoredShellReports,
   rows: ReconciledRows,
   sessionId: string,
-  viewer: string | undefined
+  viewer: string | undefined,
+  windowClock: number | undefined
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -279,6 +264,7 @@ function mergeTranscript(
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
+  let staleAt: number | undefined;
 
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
@@ -302,6 +288,10 @@ function mergeTranscript(
       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
       return;
     }
+    const end =
+      message.stream === undefined && takesTurn(slot) ? acceptWindowEnd(source) : undefined;
+    const passed = end !== undefined && windowClock !== undefined && windowClock > end;
+    if (end !== undefined && !passed) staleAt = Math.min(staleAt ?? end, end);
     local.set(
       slot.rowKey,
       sendRow(
@@ -310,7 +300,7 @@ function mergeTranscript(
         { ...sourceMarks, dispatchTurn: dispatchId(source.id), turn: undefined },
         source.created_at,
         message.stream,
-        withdrawn || closedBeforeTurn(source, storedById, sessionId)
+        passed
       )
     );
   }
@@ -504,7 +494,7 @@ function mergeTranscript(
     }
     if (row !== undefined) sends.set(row.message.id, row);
   }
-  return { holders, observedTakes, sends, timeline };
+  return { holders, observedTakes, sends, staleAt, timeline };
 }
 
 export function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
@@ -580,6 +570,7 @@ export function AgentRuntimeThread({
     [rows.storedById, sessionId, storedRows]
   );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
+  const [windowClock, setWindowClock] = useState(dispatchNow);
   const merged = useMemo(
     () =>
       mergeTranscript(
@@ -591,10 +582,29 @@ export function AgentRuntimeThread({
         shellReports,
         rows,
         sessionId,
-        viewer
+        viewer,
+        windowClock
       ),
-    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
+    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer, windowClock]
   );
+  const { staleAt } = merged;
+  useLayoutEffect(() => {
+    if (staleAt === undefined) return;
+    let timer: number | undefined;
+    const arm = () => {
+      window.clearTimeout(timer);
+      const now = dispatchNow();
+      if (now === undefined) return;
+      if (now > staleAt) setWindowClock(now);
+      else timer = window.setTimeout(arm, staleAt - now + 1);
+    };
+    arm();
+    const stopArming = subscribeDispatchClock(arm);
+    return () => {
+      stopArming();
+      window.clearTimeout(timer);
+    };
+  }, [staleAt]);
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
     () =>

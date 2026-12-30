@@ -8,14 +8,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 const itemBodyBytes = 600
@@ -102,7 +101,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			// (refs.AskIndexedText). The seed writes no ask block - each ask it makes points at a
 			// paragraph of a brief or notes document - and the server counts an ask as held only
 			// where the document's block index holds its block as an ask block
-			// (refs.AskBlockHeld, refs.AskBlockType), so each of these asks is read whole, as
+			// (refs.AskBlockHeldSQL, refs.AskBlockType), so each of these asks is read whole, as
 			// refs.RebuildAll reads it.
 			question := refs.AskIndexedText(model.Ask{Question: row.question, BlockID: blockID}, false).Question
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
@@ -203,9 +202,9 @@ func (r *seedRun) drawAsk(index int) (askRow, error) {
 	case asks.StateResolved:
 		var resolution model.AskResolution
 		if ask.Withdrawn {
-			resolution = docs.AskResolution(model.AskResolutionWithdrawn, api.WithdrawnReason(r.plan.issues[ask.Issue].Key), seedAuthor, ask.CreatedAt)
+			resolution = asks.Resolution(model.AskResolutionWithdrawn, asking.WithdrawnReason(r.plan.issues[ask.Issue].Key), seedAuthor, ask.CreatedAt)
 		} else {
-			resolution = docs.AskResolution("resolved", r.plan.vocabulary.phrase(r.random, 4), seedAuthor, ask.CreatedAt)
+			resolution = asks.Resolution("resolved", r.plan.vocabulary.phrase(r.random, 4), seedAuthor, ask.CreatedAt)
 		}
 		row.resolution = &resolution
 	}
@@ -313,7 +312,7 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	}
 	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
 	// The seed writes no ask block, so no document block holds any ask of its own
-	// (writeAsks, refs.AskBlockHeld): each is read whole.
+	// (writeAsks, refs.AskBlockHeldSQL): each is read whole.
 	indexed := refs.AskIndexedText(ask, false)
 	parts, err := refs.PlanAskParts(partIndex, reader, ask, indexed, at)
 	if err != nil {

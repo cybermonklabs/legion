@@ -5,25 +5,22 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
@@ -41,173 +38,41 @@ type directPostInput struct {
 	ConnectedOnly bool    `json:"connected_only"`
 }
 
-type directPost struct {
-	actor          model.Actor
-	session        string
-	sendRequestKey *string
-	urgency        *string
-	connectedOnly  bool
-	liveView       bool
-	returnPending  bool
-}
-
-func (direct *directPost) mentions(input commentInput) (string, commentParties, error) {
-	target := "session:" + direct.session
-	if len(input.Mentions) > 0 {
-		return "", commentParties{}, errorf(apicode.MentionInput,
-			"a direct post goes to its session alone (%s) and takes no mentions, and this one names %s: leave mentions out, or post on an issue to reach another party",
-			target, input.Mentions[0].Target)
-	}
-	delivery := "steer"
-	if input.Delivery != nil {
-		delivery = *input.Delivery
-		if !validDelivery(delivery) {
-			return "", commentParties{}, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
-		}
-	}
-	return delivery, commentParties{targets: []string{target}, named: true}, nil
-}
-
-func (direct *directPost) author() model.Actor {
-	if direct == nil {
-		return model.Actor{}
-	}
-	return direct.actor
-}
-
-func (direct *directPost) attempt() attemptDelivery {
-	if direct == nil {
-		return attemptDelivery{}
-	}
-	return attemptDelivery{urgency: direct.urgency, connectedOnly: direct.connectedOnly, requestedBy: &direct.actor}
-}
-
-func (direct *directPost) noted(ctx context.Context, comment model.Comment) {
-	accesslog.NoteDirectMessage(ctx, comment.ID, direct.liveView)
-	for _, attempt := range comment.Deliveries {
-		if attempt.Attempt == 1 && model.DeliveryTaken(attempt.State) && attempt.EnvelopeID != nil {
-			accesslog.NoteDirectSend(ctx, comment.ID, *attempt.EnvelopeID)
-			return
-		}
-	}
-	accesslog.NoteDirectSend(ctx, comment.ID, "")
-}
-
 func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	s.writeDirectPost(w, r, actor, v2Body[directPostInput](r))
+	s.writeDirectPost(w, r, actor, core.V2Body[directPostInput](r))
 }
 
 func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor model.Actor, input directPostInput) {
-	session, err := requestSessionID(r)
+	session, err := core.RequestSessionID(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if input.Urgency != nil && !validMessageUrgency(*input.Urgency) {
-		writeError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
+	if input.Urgency != nil && !core.ValidMessageUrgency(*input.Urgency) {
+		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
-	direct := &directPost{
-		actor: actor, session: session, urgency: input.Urgency, connectedOnly: input.ConnectedOnly,
-		liveView:      hasLiveViewMessageSource(r),
-		returnPending: actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
+	direct := &core.DirectPost{
+		Actor: actor, Session: session, Urgency: input.Urgency, ConnectedOnly: input.ConnectedOnly,
+		LiveView:      core.HasLiveViewMessageSource(r),
+		ReturnPending: actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
 	}
-	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok &&
-		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
-		direct.sendRequestKey = &claim.key
+	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
+		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
+		direct.SendRequestKey = &claim.Key
 	}
-	comment := commentInput{
+	s.ValidateAndWriteComment(w, r, core.SessionOwner(session), input.comment(), direct)
+}
+
+func (input directPostInput) comment() core.CommentInput {
+	return core.CommentInput{
 		Body: input.Body, ReplyTo: input.ReplyTo, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
 		Mentions: input.Mentions, Delivery: input.Delivery,
 	}
-	s.validateAndWriteComment(w, r, sessionOwner(session), comment, direct)
-}
-
-func (s *server) awaitOneAttemptSettled(ctx context.Context, comment *model.Comment, intents []string) {
-	if len(comment.Deliveries) != 1 {
-		return
-	}
-	opened := comment.Deliveries[0]
-	s.awaitRelayOutcome(ctx, deliveryWrite{PostKind: model.IntentPostComment, PostID: comment.ID, IntentIDs: intents}, intents,
-		func(ctx context.Context) (bool, error) {
-			settled, err := loadCommentDelivery(ctx, s.deps.Store.Pool, comment.ID, opened.Target, opened.Attempt)
-			if err != nil {
-				return false, err
-			}
-			comment.Deliveries = []model.CommentDelivery{settled}
-			return settled.State != model.DeliveryStatePending, nil
-		})
-}
-
-type ownDirectPost struct {
-	session, body, delivery string
-	author                  model.Actor
-	broadcastID             *string
-	broadcastPosition       *int
-	createdAt               time.Time
-	attempt                 attemptDelivery
-}
-
-func (s *server) queueDirectPost(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, post ownDirectPost, attempt *model.CommentDelivery, intents *[]string,
-) (model.Comment, *model.Event, error) {
-	mentions := []model.Mention{mentionForTarget("session:"+post.session, post.delivery)}
-	comment := model.Comment{
-		ID: commentRowID(), DirectSessionID: &post.session, BroadcastID: post.broadcastID, BroadcastPosition: post.broadcastPosition,
-		Author: post.author, Body: post.body, Mentions: mentions, Deliveries: []model.CommentDelivery{},
-	}
-	reads, err := readNewComment(ctx, tx, comment)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	if !post.createdAt.IsZero() {
-		reads.createdAt = post.createdAt
-	}
-	reads.project, reads.parties = graphstore.CommentScope("", "", post.session, post.author)
-	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", reads)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	if err := queueExec(ledger, `
-		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, $2, $3, $4)
-	`, comment.ID, mentions[0].Target, mentions[0].Delivery, mentions[0].SessionID); err != nil {
-		return model.Comment{}, nil, err
-	}
-	if err := queueMentionAttempt(ledger, comment.ID, mentions[0], post.attempt, attempt); err != nil {
-		return model.Comment{}, nil, err
-	}
-	references, err := s.queueCommentReferences(ctx, tx, ledger, comment, reads)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	event, err := s.queueCommentCreated(ctx, tx, ledger, sessionOwner(post.session), &comment, "", commentThreadTarget{}, "",
-		references, commentResolution{mentions: mentions}, stored, reads)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	if err := queueMentionIntents(ledger, comment, mentions, post.attempt, intents); err != nil {
-		return model.Comment{}, nil, err
-	}
-	return comment, event, nil
-}
-
-func (s *server) directPostOwner(ctx context.Context, id string) (direct bool, session, head string, found bool, err error) {
-	whole, ok := postgresUUID(id)
-	if !ok {
-		return false, "", "", false, nil
-	}
-	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select issue_key is null and artifact_id is null, coalesce(direct_session_id, ''), coalesce(reply_to, id)::text
-		from comments where id = $1`, whole).Scan(&direct, &session, &head)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, "", "", false, nil
-	}
-	return direct, session, head, err == nil, err
 }
 
 func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bool {
@@ -216,13 +81,13 @@ func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bo
 }
 
 func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) (string, bool) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return "", false
 	}
-	direct, owner, head, _, err := s.directPostOwner(r.Context(), r.PathValue("id"))
+	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
 	if person, _ := refs.DirectPostReader(caller); person || !direct {
@@ -233,20 +98,20 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		return "", false
 	}
 	if session == "" {
-		writeError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
+		core.WriteError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
 		return "", false
 	}
-	if err := s.refuseNamedConversationSession(r.Context(), caller, session); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := s.RefuseNamedConversationSession(r.Context(), s.Deps.Store.Pool, caller, session); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
-	in, successor, err := s.inDirectConversation(r, owner, head, session)
+	in, successor, err := s.InDirectConversation(r, owner, head, session)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
 	if !in {
-		writeError(w, r, apicode.ThreadForbidden,
+		core.WriteError(w, r, apicode.ThreadForbidden,
 			"session "+session+" is not in this direct conversation and did not replace its session")
 		return "", false
 	}
@@ -257,72 +122,29 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) admitsStoredTake(w http.ResponseWriter, r *http.Request, stored []byte) bool {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return false
 	}
 	var attempt struct {
 		SessionID string `json:"session_id"`
 	}
-	if !credentialProvesSession(caller) || json.Unmarshal(stored, &attempt) == nil && attempt.SessionID == caller.ID {
+	if !core.CredentialProvesSession(caller) || json.Unmarshal(stored, &attempt) == nil && attempt.SessionID == caller.ID {
 		return true
 	}
-	writeError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
+	core.WriteError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
 	return false
-}
-
-func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
-	if credentialProvesSession(caller) && caller.ID == session {
-		return nil
-	}
-	return s.refuseSessionOfAnotherPerson(ctx, caller.Owner, session)
 }
 
 func (s *server) directReader(w http.ResponseWriter, r *http.Request, caller model.Actor) (string, bool) {
 	person, proven := refs.DirectPostReader(caller)
-	session := requestSession(r)
+	session := core.RequestSession(r)
 	if !person && proven != "" && session != "" && session != proven {
-		writeError(w, r, apicode.ActorSessionMismatch,
+		core.WriteError(w, r, apicode.ActorSessionMismatch,
 			"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 		return "", false
 	}
 	return cmp.Or(session, proven), true
-}
-
-func (s *server) inDirectConversation(r *http.Request, owner, head, session string) (in, successor bool, err error) {
-	if owner == session {
-		return true, false, nil
-	}
-	var wrote bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		select exists (
-			select 1 from comments
-			where (id = $1 or reply_to = $1) and author->>'kind' = 'session' and author->>'id' = $2
-		)`, head, session).Scan(&wrote); err != nil {
-		return false, false, err
-	}
-	if wrote {
-		return true, false, nil
-	}
-	actor, _, ok := admittedCallerOf(r)
-	if !ok {
-		return false, false, errNoAdmittedCaller
-	}
-	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
-		return false, false, nil
-	}
-	actor.Kind, actor.ID = "session", session
-	principal, err := s.callerPrincipal(r)
-	if err != nil {
-		return false, false, err
-	}
-	route := "session:" + owner
-	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &owner, actor, principal)
-	if err != nil {
-		return false, false, err
-	}
-	allowed := resolution.allows(route)
-	return allowed, allowed, nil
 }
 
 func (s *server) confirmedSuccessorOwner(r *http.Request, caller model.Actor, id string) (string, error) {
@@ -330,104 +152,53 @@ func (s *server) confirmedSuccessorOwner(r *http.Request, caller model.Actor, id
 	if person || session == "" {
 		return "", nil
 	}
-	direct, owner, head, _, err := s.directPostOwner(r.Context(), id)
+	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil || !direct {
 		return "", err
 	}
-	_, successor, err := s.inDirectConversation(r, owner, head, session)
+	_, successor, err := s.InDirectConversation(r, owner, head, session)
 	if err != nil || !successor {
 		return "", err
 	}
 	return owner, nil
 }
 
-func (s *server) replyOutsideOwner(r *http.Request, owner owner, actor model.Actor, id string) error {
-	if owner.SessionID != nil {
-		return errReplyOutsideOwner
-	}
-	dropKeyedAnswer(r.Context())
-	if actor.Kind != "session" {
-		return errReplyOutsideOwner
-	}
-	reads, err := s.sessionReadsDirectPost(r, id, actor.ID)
-	if err != nil {
-		slog.Warn("dispatch: read whether a comment's reply_to names a direct post of its session; the refusal leaves out how to answer one",
-			"post", id, "error", err)
-	}
-	if !reads {
-		return errReplyOutsideOwner
-	}
-	place := "issue"
-	if owner.ArtifactID != nil {
-		place = "document"
-	}
-	return errorf(apicode.InvalidComment,
-		"%[1]s is a direct post to your session, not a comment on this %[2]s: answer it with dispatch message --in-reply-to %[1]s --body ...", id, place)
-}
-
-func (s *server) sessionReadsDirectPost(r *http.Request, id, session string) (bool, error) {
-	direct, owner, head, _, err := s.directPostOwner(r.Context(), id)
-	if err != nil || !direct {
-		return false, err
-	}
-	if in, _, err := s.inDirectConversation(r, owner, head, session); err != nil || !in {
-		return false, err
-	}
-	return s.seesDirectPost(r, id)
-}
-
-func (s *server) seesDirectPost(r *http.Request, id string) (bool, error) {
-	_, viewer, resolved, err := s.requestViewerOf(r)
-	if err != nil || !resolved || access.SeesEveryRow(viewer) {
-		return err == nil, err
-	}
-	var sees bool
-	err = s.deps.Store.Pool.QueryRow(r.Context(), sightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
-	return sees, err
-}
-
 func dropDirectRefusal(ctx context.Context, post model.Comment) {
 	if post.DirectSessionID != nil {
-		dropKeyedAnswer(ctx)
+		core.DropKeyedAnswer(ctx)
 	}
 }
 
-func answersSideQuestion(route apiRoute) bool {
+func answersSideQuestion(route core.ApiRoute) bool {
 	return route.Caller.Refusal == apicode.ReplyForbidden
 }
 
-func answersDelivery(route apiRoute) bool {
+func answersDelivery(route core.ApiRoute) bool {
 	return answersSideQuestion(route) || route.Caller.Refusal == apicode.AcceptForbidden
 }
 
-func (s *server) answeredBySession(r *http.Request, id string) (bool, error) {
-	direct, _, _, found, err := s.directPostOwner(r.Context(), id)
-	if err != nil {
+func answeredBySession(ctx context.Context, q core.Queryer, id string, viewer model.Viewer) (bool, error) {
+	direct, _, _, found, err := core.DirectPostOwner(ctx, q, id)
+	switch {
+	case err != nil:
 		return false, err
-	}
-	if direct {
-		return s.seesDirectPost(r, id)
-	}
-	if found {
+	case direct:
+		return core.SeesDirectPost(ctx, q, id, viewer)
+	case found:
 		return false, nil
 	}
-	_, viewer, _, err := s.requestViewerOf(r)
-	if err != nil {
-		return false, err
-	}
-	_, asked, err := s.sideQuestionWriter(r.Context(), id, viewer)
+	_, asked, err := sideQuestionWriter(ctx, q, id, viewer)
 	return asked, err
 }
 
 type deliveryAnswer struct {
-	Actor          *model.Actor     `json:"actor"`
-	Mentions       json.RawMessage  `json:"mentions"`
-	CommandOutcome *json.RawMessage `json:"command_outcome"`
+	Actor    *model.Actor    `json:"actor"`
+	Mentions json.RawMessage `json:"mentions"`
 }
 
 func readDeliveryAnswer(r *http.Request) (deliveryAnswer, error) {
 	var answer deliveryAnswer
-	body, err := readJSONBody(r, &answer, maxJSONRequestBytes, errJSONTooLarge)
+	body, err := core.ReadJSONBody(r, &answer, core.MaxJSONRequestBytes, core.ErrJSONTooLarge)
 	if err != nil {
 		return deliveryAnswer{}, err
 	}
@@ -435,39 +206,34 @@ func readDeliveryAnswer(r *http.Request) (deliveryAnswer, error) {
 	return answer, nil
 }
 
-const outcomeOfAnotherSession = "command_outcome requires the original session of an accepted direct command Send or Aside"
-
 func (answer deliveryAnswer) namesMentions() bool {
 	var mentions []json.RawMessage
 	return len(answer.Mentions) > 0 && (json.Unmarshal(answer.Mentions, &mentions) != nil || len(mentions) > 0)
 }
 
-func (s *server) gateDeliveryAnswer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	if !answersDelivery(route) {
-		return next
-	}
+func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	answers, outside := answersSideQuestion(route), replyForbiddenSession
 	if !answers {
 		outside = acceptForbiddenSession
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		direct, owner, head, found, err := s.directPostOwner(r.Context(), id)
+		direct, owner, head, found, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		var writer string
 		var asked bool
 		if !found && answers {
-			carried, viewer, _, err := s.requestViewerOf(r)
+			carried, viewer, _, err := s.RequestViewerOf(r)
 			if err != nil {
-				s.writeAuthenticationError(w, r, err)
+				s.WriteAuthenticationError(w, r, err)
 				return
 			}
 			r = carried
-			if writer, asked, err = s.sideQuestionWriter(r.Context(), id, viewer); err != nil {
-				s.writeHandlerError(w, r, err)
+			if writer, asked, err = sideQuestionWriter(r.Context(), s.Deps.Store.Pool, id, viewer); err != nil {
+				s.WriteHandlerError(w, r, err)
 				return
 			}
 		}
@@ -477,58 +243,94 @@ func (s *server) gateDeliveryAnswer(route apiRoute, next http.HandlerFunc) http.
 		}
 		answer, err := readDeliveryAnswer(r)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		actor, ok := s.requireActor(w, r, answer.Actor)
+		actor, ok := s.RequireActor(w, r, answer.Actor)
 		if !ok {
 			return
 		}
 		if asked {
 			if actor.ID != writer {
-				writeError(w, r, apicode.ReplyForbidden, notTheSideQuestionsWriter)
+				core.WriteError(w, r, apicode.ReplyForbidden, notTheSideQuestionsWriter)
 				return
 			}
 			next(w, r)
 			return
 		}
-		in, _, err := s.inDirectConversation(r, owner, head, actor.ID)
+		in, _, err := s.InDirectConversation(r, owner, head, actor.ID)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if !in {
-			writeError(w, r, route.Caller.Refusal, outside)
+			core.WriteError(w, r, route.Caller.Refusal, outside)
 			return
 		}
-		if answers && answer.CommandOutcome != nil && actor.ID != owner {
-			writeError(w, r, apicode.ReplyForbidden, outcomeOfAnotherSession)
-			return
-		}
-		if answers && answer.namesMentions() {
-			if route.ProjectOf == projectPathMessage {
-				r = asMessageRoute(r, true)
-			}
-			writeError(w, r, apicode.MentionInput,
-				"an answer to a direct post goes to its conversation alone and takes no mentions: leave mentions out, or post on an issue to reach another party")
+		if err := answer.mentionsRefusal(route); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		next(w, r)
 	}
 }
 
-func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {
-	direct, _, _, _, err := s.directPostOwner(r.Context(), r.PathValue("id"))
+func (answer deliveryAnswer) mentionsRefusal(route core.ApiRoute) error {
+	if !answersSideQuestion(route) || !answer.namesMentions() {
+		return nil
+	}
+	refusal := core.Errorf(apicode.MentionInput,
+		"an answer to a direct post goes to its conversation alone and takes no mentions: leave mentions out, or post on an issue to reach another party")
+	if route.ProjectOf == core.ProjectPathMessageForAPI {
+		return core.MessageRouteRefusal(refusal)
+	}
+	return refusal
+}
+
+// judgeDeliveryAnswer judges gateDeliveryAnswer. A session that neither owns the conversation nor
+// wrote in it answers there only as the owner's successor, which the listener alone knows.
+func (s *server) judgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {
+	direct, owner, head, _, err := core.DirectPostOwner(ctx, q, step.Path.PathValue("id"))
+	if err != nil || !direct {
+		return layerJudgement{}, err
+	}
+	var answer deliveryAnswer
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return layerJudgement{}, fmt.Errorf("read the answer to a direct post: %w", err)
+	}
+	writer, err := core.IssueWriterOf(ctx, q, caller, answer.Actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return true
+		return layerJudgement{refusal: err}, nil
+	}
+	spoke, err := core.SpokeInDirectConversation(ctx, q, owner, head, writer.Actor.ID)
+	if err != nil {
+		return layerJudgement{}, err
+	}
+	if !spoke {
+		return layerJudgement{atCall: core.RuleAtCallOf(step.Route.Caller.Refusal,
+			"the direct post is of another session's conversation, and only the Envoy listener says whether this session replaced that one")}, nil
+	}
+	return layerJudgement{refusal: answer.mentionsRefusal(*step.Route)}, nil
+}
+
+func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {
+	err := directPostWriteRefusal(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err != nil
+}
+
+func directPostWriteRefusal(ctx context.Context, q core.Queryer, id string) error {
+	direct, _, _, _, err := core.DirectPostOwner(ctx, q, id)
+	if err != nil {
+		return err
 	}
 	if direct {
-		writeError(w, r, apicode.NotAnIssueMessage,
+		return core.Errorf(apicode.NotAnIssueMessage,
 			"a post of a direct conversation is answered, retried or taken, and nothing else changes it through a comment route")
-		return true
 	}
-	return false
+	return nil
 }
 
 type directReplyInput struct {
@@ -545,9 +347,9 @@ type directReplyInput struct {
 
 func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	direct, _, _, found, err := s.directPostOwner(r.Context(), id)
+	direct, _, _, found, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if found && !direct {
@@ -555,25 +357,25 @@ func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
 			route = "POST /api/v1/comments/{id}/reply"
 		}
-		writeError(w, r, apicode.CommentNotDirect, "comment "+id+" belongs to an issue or a document: answer it at "+route)
+		core.WriteError(w, r, apicode.CommentNotDirect, "comment "+id+" belongs to an issue or a document: answer it at "+route)
 		return
 	}
-	input := v2Body[directReplyInput](r)
+	input := core.V2Body[directReplyInput](r)
 	reply := commentReplyInput{
 		Actor: input.Actor, Target: input.Target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
 		CommandOutcome: input.CommandOutcome, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
 	}
-	s.answerCommentDelivery(w, r, reply, v2Query[commentRepliesV2Query](r).FollowUp, nil)
+	s.answerCommentDelivery(w, r, reply, core.V2Query[commentRepliesV2Query](r).FollowUp, nil)
 }
 
 type agentCommentsQuery struct {
-	pageQuery
-	Unread bool `query:"unread"`
+	core.PageQuery `dispatch:"private"`
+	Unread         bool `query:"unread"`
 }
 
 type agentComment struct {
-	shapedComment
-	SendRequestKey *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
+	displaymodel.ShapedComment `dispatch:"private"`
+	SendRequestKey             *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
 }
 
 type agentCommentRow struct {
@@ -630,20 +432,20 @@ const agentCommentRootsCTE = `
 var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`ITEM_OWNER`", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4"), 1)
 
 func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	session, err := requestSessionID(r)
+	session, err := core.RequestSessionID(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	who, ok := s.actingPerson(w, r)
+	who, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[agentCommentsQuery](r)
+	query := core.V2Query[agentCommentsQuery](r)
 	args := []any{model.CanonicalLogin(who.ID), who.ID, session, nil, query.Unread}
 	items, total, err := s.agentCommentReads(r.Context(), who, caller, args, agentCommentRoots+`
 		select count(*) from roots where not $5::boolean or unread`, agentCommentRoots+`
@@ -651,18 +453,18 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 		from comments join roots using (id)
 		where not $5::boolean or unread
 		order by last_moved desc, id desc
-		limit $6 offset $7`, []any{query.Limit, query.Offset}, wantsDisplayTrees(r))
+		limit $6 offset $7`, []any{query.Limit, query.Offset}, texttrees.Wanted(r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query.PageQuery))
 }
 
 func (s *server) agentCommentReads(
 	ctx context.Context, who, caller model.Actor, args []any, count, roots string, more []any, trees bool,
 ) ([]agentCommentRow, int, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -686,7 +488,7 @@ func (s *server) agentCommentReads(
 	var unread []bool
 	for rows.Next() {
 		var held bool
-		root, err := scanComment(rows, &held)
+		root, err := core.ScanComment(rows, &held)
 		if err != nil {
 			rows.Close()
 			return nil, 0, err
@@ -697,7 +499,7 @@ func (s *server) agentCommentReads(
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	reader := s.readDisplayTrees(ctx, trees)
+	reader := s.ReadDisplayTrees(ctx, trees)
 	items, err := s.agentCommentRows(ctx, tx, who, read, unread, reader)
 	if err != nil {
 		return nil, 0, err
@@ -705,11 +507,11 @@ func (s *server) agentCommentReads(
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, err
 	}
-	reader.resolve()
+	reader.Resolve()
 	return items, total, nil
 }
 
-func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Actor, roots []model.Comment, unread []bool, reader *displayTreeReader) ([]agentCommentRow, error) {
+func (s *server) agentCommentRows(ctx context.Context, q core.Queryer, who model.Actor, roots []model.Comment, unread []bool, reader *texttrees.Reader) ([]agentCommentRow, error) {
 	if len(roots) == 0 {
 		return []agentCommentRow{}, nil
 	}
@@ -721,11 +523,11 @@ func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Acto
 	if err != nil {
 		return nil, err
 	}
-	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
+	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return core.ScanComment(row) })
 	if err != nil {
 		return nil, err
 	}
-	every, err := s.hydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), replies...))
+	every, err := s.HydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), replies...))
 	if err != nil {
 		return nil, err
 	}
@@ -741,7 +543,7 @@ func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Acto
 		return nil, err
 	}
 	keyed := func(post model.Comment) agentComment {
-		shaped := agentComment{shapedComment: shapedComment{Comment: post}}
+		shaped := agentComment{ShapedComment: displaymodel.ShapedComment{Comment: post}}
 		if key := keys[post.ID]; key != nil && ownsSendRequestKey(who, post.Author) {
 			shaped.SendRequestKey = key
 		}
@@ -759,15 +561,15 @@ func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Acto
 		if item.Replies == nil {
 			item.Replies = []agentComment{}
 		}
-		item.shapedComment.shape(reader)
+		texttrees.ShapeComment(&item.ShapedComment, reader)
 		for reply := range item.Replies {
-			item.Replies[reply].shapedComment.shape(reader)
+			texttrees.ShapeComment(&item.Replies[reply].ShapedComment, reader)
 		}
 	}
 	return items, nil
 }
 
-func commentSendRequestKeys(ctx context.Context, q queryer, ids []string) (map[string]*string, error) {
+func commentSendRequestKeys(ctx context.Context, q core.Queryer, ids []string) (map[string]*string, error) {
 	keys := map[string]*string{}
 	if len(ids) == 0 {
 		return keys, nil

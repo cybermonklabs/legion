@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden},
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
+		Sight: core.SightPathForAPI,
 		Description: "A session's answer to one attempt of a post of a direct conversation, the id a direct post's " +
 			"frame names in delivery.comment_id: actor, the answering session, attempt, the frame's delivery.attempt, " +
 			"and exactly one of body, an answer, and error, a report that the session could not take the delivery; " +
@@ -28,28 +29,30 @@ var _ = declareRow(func(s *server) routeRow {
 			"The broker's delegated token answers under the operation direct-reply, as the attempt's session, the " +
 			"role's live holder or the replier of an attempt kept for the role, with no error, command_outcome or " +
 			"follow_up. A process of a build that has no such route answers it as no route. " + definitionAnswerDescription,
-		Handler:     s.answerDirectReply,
-		GoingExempt: goingWriteNoToolYet,
-		Delegates:   delegationDirectReply,
-		Resource:    "direct-replies", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: directReplyInput{}},
+		Handler:     (&server{Server: s}).answerDirectReply,
+		GoingExempt: core.GoingWriteNoToolYet,
+		Delegates:   core.DelegationDirectReplyForAPI,
+		Resource:    "direct-replies", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: directReplyInput{}},
 		Query: commentRepliesV2Query{},
-		Shape: routeShape{
-			Status: http.StatusCreated, Response: commentWriteResponse{},
-			Also: []routeAnswer{
-				{Status: http.StatusOK, Body: commentReplyRead{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: core.CommentWriteResponse{},
+			Also: []core.RouteAnswer{
+				{Status: http.StatusOK, Body: core.CommentReplyRead{}},
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
 				{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 			},
 		},
-		Scope:          scopeSession,
+		Scope:          core.ScopeSessionForAPI,
 		IDs:            v2CommentIDs(),
 		SessionOwnsKey: true,
-		Reread:         (*server).rereadCommentReply,
+		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&server{Server: apiMoveServer}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
+		},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
-			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal,
-			quoteAmbiguousRefusal, actingSessionMismatchRefusal, definitionAnswerLateRefusal,
+			core.UndeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			core.MentionInvalidRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.TargetMissingRefusal,
+			core.QuoteAmbiguousRefusal, core.ActingSessionMismatchRefusal, definitionAnswerLateRefusal,
 			{Condition: apicode.DirectReplyToAnOwnedComment, Code: apicode.CommentNotDirect},
 		},
 	}

@@ -103,6 +103,7 @@ go_library(
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
@@ -113,7 +114,6 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -524,6 +524,6 @@ exports_files(
         "testdata/dev-only-run-jobs.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

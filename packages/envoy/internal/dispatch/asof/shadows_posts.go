@@ -138,8 +138,9 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // CommentAnchorBlocksNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id
 // of each comment whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E).
 // The backfill of anchor blocks (docs' Service.BackfillAnchorBlocks, the command
-// backfill-anchor-blocks) writes a block id into the row of a comment or an ask whose anchor names
-// none, an anchor written before anchors named their block, and appends no event. The shadow
+// backfill-anchor-blocks) writes a block id into the row of a comment whose anchor names none, as
+// an earlier release's did for an ask: an anchor written before anchors named their block. It
+// appends no event. The shadow
 // gives the anchor of the item's newest state event at the cut (s), so where that anchor names no
 // block (its block_id missing, null or empty), the anchor may have named one at the cut. The
 // backfill writes a block id only where the anchor names none, and no write clears one, so the
@@ -271,7 +272,8 @@ func commentsShadow(cut string) string {
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
 		c.moved as moved,
-		c.answer_target as answer_target
+		c.answer_target as answer_target,
+		c.project_key
 	from public.comments c
 	cross join lateral (
 		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -346,7 +348,11 @@ func commentDeliveriesShadow(cut string) string {
 			then d.command_outcome end as command_outcome,
 		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
 			then d.command_outcome_at end as command_outcome_at,
-		d.queues_unknown_session as queues_unknown_session
+		d.queues_unknown_session as queues_unknown_session,
+		d.project_key,
+		d.target_project_keys, d.target_owner_required, d.target_parties,
+		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
+		d.error_author
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

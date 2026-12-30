@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,7 +23,7 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 		return message.ID, err
 	}
 	err := s.writeSystemComment(poolguard.WithTransactionTracking(ctx), actor, message)
-	if isUniqueViolation(err) {
+	if core.IsUniqueViolation(err) {
 		if posted, readErr := s.systemCommentPosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
 		}
@@ -34,32 +35,32 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 }
 
 func (s *server) writeSystemComment(ctx context.Context, actor model.Actor, message model.SystemMessage) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := s.lockIssue(ctx, tx, message.IssueKey); err != nil {
+	if _, err := s.LockIssue(ctx, tx, message.IssueKey); err != nil {
 		return err
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
+	_, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	created, stored, err := s.queueIssueCommentAs(ctx, tx, ledger, message.ID, issueOwner(message.IssueKey), actor, message.Body)
+	created, stored, err := s.QueueIssueCommentAs(ctx, tx, ledger, message.ID, core.IssueOwner(message.IssueKey), actor, message.Body)
 	if err != nil {
 		return err
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		return err
 	}
-	s.publish(ctx, appendedEvents(created)...)
-	s.storeBodyDisplayTrees(ctx, message.ID, stored)
+	s.Publish(ctx, core.AppendedEvents(created)...)
+	s.StoreBodyDisplayTrees(ctx, message.ID, stored)
 	return nil
 }
 
 func (s *server) systemCommentPosted(ctx context.Context, actor model.Actor, message model.SystemMessage) (bool, error) {
 	var issue *string
 	var kind, id string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from comments where id = $1::uuid
 	`, message.ID).Scan(&issue, &kind, &id)
 	switch {

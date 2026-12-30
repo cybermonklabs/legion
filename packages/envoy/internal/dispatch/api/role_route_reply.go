@@ -1,16 +1,14 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,81 +18,22 @@ func attemptIsFor(attemptSession, session string) bool {
 	return attemptSession != "" && attemptSession == session
 }
 
-type roleHolderReply struct {
-	route string
-	named bool
-}
-
-func (r roleHolderReply) allows(route string) bool {
-	return r.named && r.route == route
-}
-
-func (s *server) roleHolderReplyOf(r *http.Request, actor model.Actor, id, query string, args ...any) (roleHolderReply, error) {
+func (s *server) roleHolderReplyOf(r *http.Request, actor model.Actor, id, query string, args ...any) (core.RoleHolderReply, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return roleHolderReply{}, nil
+		return core.RoleHolderReply{}, nil
 	}
 	var route string
 	var attemptSession *string
-	err := s.deps.Store.Pool.QueryRow(r.Context(), query, append([]any{id}, args...)...).Scan(&route, &attemptSession)
+	err := s.Deps.Store.Pool.QueryRow(r.Context(), query, append([]any{id}, args...)...).Scan(&route, &attemptSession)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return roleHolderReply{}, nil
+		return core.RoleHolderReply{}, nil
 	}
 	if err != nil {
-		return roleHolderReply{}, fmt.Errorf("read the route and the attempt that the reply to %s answers: %w", id, err)
+		return core.RoleHolderReply{}, fmt.Errorf("read the route and the attempt that the reply to %s answers: %w", id, err)
 	}
-	principal, err := s.callerPrincipal(r)
+	principal, err := s.CallerPrincipal(r)
 	if err != nil {
-		return roleHolderReply{}, err
+		return core.RoleHolderReply{}, err
 	}
-	return s.lookUpRoleHolderReply(r.Context(), route, attemptSession, actor, principal)
-}
-
-func (s *server) callerPrincipal(r *http.Request) (string, error) {
-	actor, resolved, err := s.brokerCredentialActor(r)
-	if err != nil {
-		return "", err
-	}
-	if !resolved || actor.Credential == nil {
-		return "", nil
-	}
-	return actor.Credential.Principal, nil
-}
-
-func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (roleHolderReply, error) {
-	verdict := roleHolderReply{route: route}
-	parsed, err := model.ParseRoute(route)
-	if err != nil || s.deps.Envoy == nil || (attemptSession != nil && *attemptSession == actor.ID) {
-		return verdict, nil
-	}
-	switch parsed.Kind {
-	case "role":
-		holder, err := s.deps.Envoy.Role(ctx, parsed.ID)
-		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			return verdict, errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery: %s", route, err.Error())
-		}
-		verdict.named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
-	case "session":
-		if attemptSession == nil {
-			return verdict, nil
-		}
-		successors, err := s.deps.Envoy.Successors(ctx, *attemptSession)
-		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			return verdict, errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery: %s", *attemptSession, err.Error())
-		}
-		if err == nil && successors.ReadPending {
-			return verdict, errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener cannot yet read which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
-		}
-		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
-	}
-	return verdict, nil
-}
-
-func actsForSuccessorPrincipal(actor model.Actor, actsFor, principal string) bool {
-	if !actor.Proven {
-		return true
-	}
-	return actsFor != "" && actsFor == principal
+	return s.LookUpRoleHolderReply(r.Context(), route, attemptSession, actor, principal)
 }

@@ -188,14 +188,10 @@ const (
 	IntentRefused = "refused"
 )
 
-// IntentPostKinds, IntentReasons and IntentStates are every value the post_kind, reason and state
-// checks of delivery_intents allow (migration 20261222210717_delivery_intents), which store's
-// TestEveryEnumerationCheckMatchesItsGoSet holds to these sets.
-var (
-	IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
-	IntentReasons   = []string{IntentReasonMention, IntentReasonDirect, IntentReasonBroadcast}
-	IntentStates    = []string{IntentPending, IntentSent, IntentQueued, IntentKept, IntentFailed, IntentRefused}
-)
+// IntentPostKinds is every post_kind that an intent of a comment can hold: IntentPostBroadcast on a
+// post of a broadcast, and IntentPostMessage on a comment that a build before release 1 wrote as a
+// message.
+var IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
 
 // DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent
 // inserts: the six delivery writers of internal/dispatch/api and the outbox's adoption of an
