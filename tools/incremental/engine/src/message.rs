@@ -581,8 +581,9 @@ pub struct Part<Q = Question> {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by: Vec<String>,
     /// Files that say that the memory can have given the result of work that nobody watched, as a cache that keeps how a test
-    /// ended. Where anything of the unit looked at one of these paths, in whatever way and also where nothing was there, no file
-    /// of the part goes out. Where nobody watched, nobody knows, so none goes out either.
+    /// ended. Where anything of the unit looked at one of these paths, in whatever way and also where nothing was there, only
+    /// those files of the part go out that were not there whenever the unit looked: the memory gave it nothing, so it did that
+    /// work itself. These paths never go out then. Where nobody watched, nobody knows, so nothing goes out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unless: Vec<String>,
 }

@@ -19,8 +19,8 @@ is ever there, and the look is the message:
 - `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
   start, and the client can ask which files these are (`Watched::at_start`). A file that a process of the unit or of its
   family still holds then is none of these, since a read of it can come later and does not stop. It can ask as well which
-  files only some programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path,
-  whoever did it (`Watched::looked_at`).
+  files only some programs used, such as a compiler's cache (`Watched::used_by`), which were not there at any look
+  (`Watched::missed`), and whether the unit looked at a path, whoever did it (`Watched::looked_at`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.

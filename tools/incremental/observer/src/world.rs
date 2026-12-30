@@ -2412,20 +2412,42 @@ impl World {
         let Some(target) = state.spans.span_of(unit) else { return true };
         let mut spans = state.spans.shared_with(target).0;
         spans.push(target);
-        // Its directory can have another name too, by a link.
-        let files: Vec<_> = files
-            .iter()
-            .map(|file| split(file.as_os_str().as_encoded_bytes()))
-            .map(|(dir, name)| (dir, name, mem::realpath(dir)))
-            .collect();
-        let is_one = |path: &[u8]| {
-            let (at, last) = split(path);
-            files
-                .iter()
-                .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
-        };
+        let is_one = is_one_of(files);
         let path_of = |place: usize| &state.answers[place].path[..];
-        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(is_one)))
+        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(&is_one)))
+    }
+
+    /// See [`crate::Watched::missed`].
+    pub fn missed(&self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit).filter(|one| state.spans.crossed(*one).is_some()) else {
+            return Vec::new();
+        };
+        let mut spans = state.spans.shared_with(target).0;
+        spans.push(target);
+        let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let is_shown = is_one_of(but);
+        // What a unit beside this one put there or took away can have been there at a look that found nothing.
+        let beside = self.changed_beside(&state, target);
+        let (mut missed, mut found) = (BTreeSet::new(), beside.iter().collect::<BTreeSet<_>>());
+        for (place, ..) in spans.iter().flat_map(|one| state.spans.users_of(*one)) {
+            let had = &state.answers[place];
+            if !files.iter().any(|at| below(&had.path, at)) {
+                continue;
+            }
+            let answers = [&had.file, &had.link, &had.may];
+            let was_none = answers.iter().any(|got| **got == Some(Got::Absent)) && !had.moved;
+            // What somebody else has put there since then can be what the unit saw at a later look.
+            let is_none = || had.closed || answer::stat(&had.path, false).is_err_and(|error| error == ENOENT);
+            if was_none && !is_shown(&had.path) && is_none() {
+                missed.insert(&had.path);
+            } else {
+                found.insert(&had.path);
+            }
+        }
+        // Whoever names a path means all below it too.
+        let is_whole = |path: &&&Vec<u8>| !found.iter().any(|at| below(at, path));
+        missed.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
     /// See [`crate::Watched::used_by`].
@@ -2484,25 +2506,19 @@ impl World {
         self.facts(&items, SHARED, &[]).0
     }
 
-    /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
-    /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
-    fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
+    /// Each look of a unit at a place that somebody beside it changed: the path, the kind and the unit that did it. An empty name
+    /// is what belongs to no unit.
+    fn looks_beside(&self, state: &State, target: usize) -> Vec<(Vec<u8>, u8, String)> {
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
         let is_over = |change: &races::Change, at: usize| spans.was_over(change, at);
         let hits =
             |look: &Looked, at: usize| all.hits(look, &races::Who { beside: &beside(Some(at)), is_over: &is_over });
-        let mut found: BTreeMap<String, String> = BTreeMap::new();
-        let mut strike = |path: &[u8], kind: u8, unit: String| {
-            let named = self.named(path);
-            if !self.is_left_out(question(kind), &named) && !parts.iter().any(|part| below(path, part)) {
-                found.entry(unit).or_insert(named);
-            }
-        };
+        let mut found = Vec::new();
         for with in spans.looks_of(target) {
             for ((place, kind), used_at) in &with.own_places {
                 let look = Looked { place, kind: *kind, number: None };
-                hits(&look, *used_at).into_iter().for_each(|(_, unit)| strike(&place.name, *kind, unit));
+                found.extend(hits(&look, *used_at).into_iter().map(|(_, unit)| (place.name.clone(), *kind, unit)));
             }
             for (item, used_at) in with.items.iter().zip(&with.used_at) {
                 let Item::Path(at, kind) = item else { continue };
@@ -2510,10 +2526,28 @@ impl World {
                 let Some(place) = &had.leads[usize::from(*kind != LINK)] else { continue };
                 let number = had.stamp.filter(|_| *kind == FILE).map(|(stamp, _)| number_of(stamp.dev, stamp.ino));
                 let look = Looked { place, kind: *kind, number };
-                hits(&look, *used_at).into_iter().for_each(|(_, unit)| strike(&had.path, *kind, unit));
+                found.extend(hits(&look, *used_at).into_iter().map(|(_, unit)| (had.path.clone(), *kind, unit)));
             }
         }
-        all.numbers(&beside(None)).into_iter().for_each(|(name, unit)| strike(&name, FILE, unit));
+        found.extend(all.numbers(&beside(None)).into_iter().map(|(name, unit)| (name, FILE, unit)));
+        found
+    }
+
+    /// The paths of [`World::looks_beside`]: what a unit saw there is not what it would have seen alone.
+    fn changed_beside(&self, state: &State, target: usize) -> BTreeSet<Vec<u8>> {
+        self.looks_beside(state, target).into_iter().map(|(path, ..)| path).collect()
+    }
+
+    /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
+    /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
+    fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
+        let mut found: BTreeMap<String, String> = BTreeMap::new();
+        for (path, kind, unit) in self.looks_beside(state, target) {
+            let named = self.named(&path);
+            if !self.is_left_out(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
+                found.entry(unit).or_insert(named);
+            }
+        }
         for (unit, path) in found {
             if !unit.is_empty() {
                 seen.raced.push(Raced { path, unit });
@@ -2653,6 +2687,21 @@ fn question(kind: u8) -> &'static str {
 
 /// What a look found, or its error.
 type There = Result<stat64, i32>;
+
+/// Whether a path is one of these files. The directory of one can have another name too, by a link.
+fn is_one_of(files: &[PathBuf]) -> impl Fn(&[u8]) -> bool {
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| split(file.as_os_str().as_encoded_bytes()))
+        .map(|(dir, name)| (dir, name, mem::realpath(dir)))
+        .collect();
+    move |path| {
+        let (at, last) = split(path);
+        files
+            .iter()
+            .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
+    }
+}
 
 /// Looks again at each path of these that the work did not change itself: at what is at its end, and at the path itself. A look
 /// waits for the disk or the kernel and not for this process, so many go side by side.

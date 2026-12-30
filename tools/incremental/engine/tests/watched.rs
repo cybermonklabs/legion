@@ -588,18 +588,27 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
 }
 
 /// The memory of a program can also give the result of work that nobody sees then. The plug-in names the file at which the program
-/// looks where that can be, and all of the memory counts for a unit that looked there.
+/// looks where that can be, and for a unit that looked there all counts that the memory had.
 #[test]
-fn the_memory_of_a_program_counts_as_a_whole_for_a_unit_that_looked_at_the_file_that_the_plug_in_names() {
+fn all_that_the_memory_of_a_program_had_counts_for_a_unit_that_looked_at_the_file_that_the_plug_in_names() {
     let units = [
         "plain=unless:/bin/cat:cat store/x",
         "looks=unless:/bin/cat:cat store/x store/last",
         "below=unless:/bin/cat,/bin/sh:sh -c 'cat store/x; test -e store/last'",
         "other=unless:/bin/cat:cat store/x; head -n 1 store/last",
         "doubts=by:/bin/cat:cat store/x",
+        // Nothing is there when they look.
+        "gone=unless:/bin/cat:cat store/last store/new",
+        "both=unless:/bin/cat:cat store/last store/new; head -n 1 store/new",
+        "fills=unless:/bin/cat,/bin/cp:cat store/last store/made; cp a.txt store/made; cat store/made",
+        "inside=unless:/bin/cat:cat store/last store/dir/in",
+        "lists=unless:/bin/cat,/bin/ls:cat store/last store/new; ls store",
+        "leads=unless:/bin/cat:cat store/last store/link",
     ];
     let project = Project::new(&units, &["--watch", "--accept", "plug-in"]);
     project.scratch.write("store/x", "one\n");
+    project.scratch.write("a.txt", "one\n");
+    symlink("../else", project.scratch.path("store/link")).unwrap();
     project.run();
     let looked = ["below", "looks", "other"];
     assert_eq!(project.ran(), ["doubts"], "it is never kept");
@@ -609,12 +618,30 @@ fn the_memory_of_a_program_counts_as_a_whole_for_a_unit_that_looked_at_the_file_
     };
     assert_eq!(says("plain"), (false, true));
     looked.iter().for_each(|unit| assert_eq!(says(unit), (true, false), "{unit}"));
+    let record = project.records("gone")[0].to_string();
+    assert!(!record.contains(r#""store/new""#) && record.contains(r#""store/last""#), "{record}");
+    assert!(record.contains(r#"{"accepted":"plug-in: it answers for what /bin/cat used of store"}"#), "{record}");
     assert_eq!(says("doubts"), (true, false), "something is missing in its record, and that can be who used what");
     project.scratch.write("store/x", "two\n");
     assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
-    // Nothing was there until now.
+    // The memory did not have it, so the unit did what it holds itself. Another program that looked there did not.
+    project.scratch.write("store/new", "1\n");
+    project.scratch.write("store/dir/in", "1\n");
+    assert_eq!(project.ran(), ["both", "doubts", "lists"]);
+    // The link was there, and now it leads to something.
+    project.scratch.write("else", "1\n");
+    assert_eq!(project.ran(), ["doubts", "leads"]);
+    // Nothing was at the file itself until now, and that always counts.
     project.scratch.write("store/last", "1\n");
-    assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
+    assert_eq!(
+        project.ran(),
+        ["below", "both", "doubts", "fills", "gone", "inside", "leads", "lists", "looks", "other"]
+    );
+    // These found it there now.
+    project.scratch.write("store/new", "2\n");
+    assert_eq!(project.ran(), ["both", "doubts", "gone", "lists"]);
+    project.scratch.write("store/made", "2\n");
+    assert_eq!(project.ran(), ["doubts", "fills"]);
     assert_eq!(project.ran(), ["doubts"]);
 }
 
