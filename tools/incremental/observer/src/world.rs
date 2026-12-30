@@ -1134,7 +1134,12 @@ impl World {
             Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
-                    self.state().spans.look(tid, &path);
+                    let look = self.state().spans.look(tid, &path);
+                    if let Some(look) = look {
+                        // Without the state, since a call that it waits for can need that to end.
+                        let held = mem::held(&look.of);
+                        self.state().spans.held(&look, held);
+                    }
                     return None;
                 }
                 if path == crate::child::CANARY.to_bytes() {
@@ -1683,9 +1688,16 @@ impl World {
             return;
         }
         for which in 0..many {
-            match mem::words::<2>(call.tid, at + which * step) {
-                Ok([0, _]) => {}
-                Ok([name, len]) => self.peer(call, name, len & 0xffff_ffff),
+            match mem::words::<6>(call.tid, at + which * step) {
+                Ok([name, name_len, _, _, parts, len]) => {
+                    if name != 0 {
+                        self.peer(call, name, name_len & 0xffff_ffff);
+                    }
+                    if parts != 0 && self.mark.is_some() {
+                        let files = mem::sent(call.tid, parts, len);
+                        self.state().spans.sends(files);
+                    }
+                }
                 Err(error) => return self.unread(call, error),
             }
         }
@@ -1935,7 +1947,7 @@ impl World {
     /// See [`crate::Watched::at_start`].
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         let state = self.state();
-        let Some((uses, open)) = state.spans.of_start(unit) else { return Vec::new() };
+        let Some((uses, held)) = state.spans.of_start(unit) else { return Vec::new() };
         let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
         let (mut early, mut late) = (BTreeSet::new(), BTreeSet::new());
         for (place, is_early) in uses {
@@ -1945,9 +1957,9 @@ impl World {
             }
             let now = || answer::stat(&had.path, true).ok().map(|there| (there.st_dev, there.st_ino));
             let file = had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)).or_else(now);
-            // What can not be asked any more can be one of those that were open.
-            let is_open = file.map_or(!open.is_empty(), |file| open.contains(&file));
-            if is_early && !is_open {
+            // What can not be asked any more can be one of those that were held.
+            let is_held = file.map_or(!held.is_empty(), |file| held.contains(&file));
+            if is_early && !is_held {
                 early.insert(&had.path)
             } else {
                 late.insert(&had.path)
