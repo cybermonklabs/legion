@@ -26,16 +26,12 @@ import { asUser } from "./users";
 const BUSY =
   "Dispatch is busy right now. This page will connect on its own, so you don't need to reload it.";
 
-// A page waits up to 30 s between two attempts.
 const CONNECTS_BY_ITSELF = { timeout: 45_000 };
 
 function busyWords(scope: Page | Locator): Locator {
   return scope.getByRole("status").filter({ hasText: BUSY });
 }
 
-/** Takes the whole limit and waits until the server has closed each document nothing uses. The
- *  server opens a new document for its first settlement, and a page that comes then joins it past
- *  the limit, so that settlement ends first. */
 async function fillRoomLimit(): Promise<void> {
   await expect
     .poll(

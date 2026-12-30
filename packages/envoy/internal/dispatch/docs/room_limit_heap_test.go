@@ -33,8 +33,6 @@ func heldHeap() int64 {
 	return held
 }
 
-// alternateRows is a paragraph of n characters from each of the writers, every other one deleted,
-// stored as each writer's insert and then its deletes.
 func alternateRows(writers, n int) [][]byte {
 	rows := make([][]byte, 0, 2*writers)
 	for range writers {
@@ -46,9 +44,6 @@ func alternateRows(writers, n int) [][]byte {
 			paragraph.InsertText(txn, 0, run)
 			run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
 		})
-		// The deletes are written out, since a run of 500,000 takes two minutes to delete from one by
-		// one: no items, then one client's ranges, each a clock and a length. The paragraph and its
-		// text hold the first two clocks.
 		deletes := binary.AppendUvarint([]byte{0, 1}, uint64(doc.ClientID()))
 		deletes = binary.AppendUvarint(deletes, uint64(n/2))
 		for at := 1; at < n; at += 2 {
@@ -59,8 +54,6 @@ func alternateRows(writers, n int) [][]byte {
 	return rows
 }
 
-// openQuietPage opens a page that reads every frame and keeps none, so the test's heap holds no
-// second copy of the document.
 func openQuietPage(t *testing.T, serverURL, id string) *gws.Conn {
 	t.Helper()
 	page := admitSocket(t, serverURL, id, "a page on the document")
@@ -204,8 +197,6 @@ func editOnServer(t *testing.T, service *Service, id string) {
 	}
 }
 
-// typeCharacters types n characters one at a time on a page of its own, which then leaves and
-// takes its copy of the document with it.
 func typeCharacters(t *testing.T, service *Service, serverURL, id string, n int) {
 	t.Helper()
 	page := connectWriter(t, serverURL, id, "alice")

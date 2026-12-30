@@ -1763,7 +1763,6 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		report.Skipped = "service stopping"
 		return report
 	}
-	// Nothing else counts an identity repair that no row holds yet as a use of its document.
 	held := s.holdForAdmission(artifactID)
 	defer func() {
 		s.releaseAdmission(artifactID, held)

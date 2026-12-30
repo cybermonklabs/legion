@@ -662,8 +662,6 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		observed:       time.Now(),
 		admission:      instance.senderAdmission(logged.Origin),
 	}
-	// A catch-up counts the rows it reads, and the one update that applies them all is smaller. A
-	// landing places updates that were counted when they came to wait.
 	landing := isGuardedLanding(logged.Origin)
 	if !remote && !landing {
 		class.resident = instance.resident

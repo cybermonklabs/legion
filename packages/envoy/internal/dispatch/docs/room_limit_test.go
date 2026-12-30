@@ -42,8 +42,6 @@ func storedBytes(t *testing.T, service *Service, id string) int64 {
 	return stored.bytes
 }
 
-// denseDocuments makes n documents of many small elements, and holds service to a limit that takes
-// fit of them and half of another.
 func denseDocuments(t *testing.T, service *Service, n, fit int) []string {
 	t.Helper()
 	return headingDocuments(t, service, 256, n, fit)
@@ -61,7 +59,6 @@ func headingDocuments(t *testing.T, service *Service, headings, n, fit int) []st
 	return ids
 }
 
-// markdownRows is the one stored row of a document that was written whole.
 func markdownRows(t *testing.T, markdown string) [][]byte {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -76,8 +73,6 @@ func markdownRows(t *testing.T, markdown string) [][]byte {
 	})}
 }
 
-// storeRows makes rows the stored history of a document that createDocuments made, and reads their
-// size back. Until that read the connection holds the last row, which a measured heap would count.
 func storeRows(t *testing.T, database *store.Store, id string, rows [][]byte) (stored int64) {
 	t.Helper()
 	for index, update := range rows {
@@ -125,8 +120,6 @@ func openWithNoPage(t *testing.T, service *Service, id string) {
 	}
 }
 
-// tryPage opens a page's socket on id. It answers the open socket, or the code the server closed
-// it with before any frame.
 func tryPage(t *testing.T, serverURL, id string) (*gws.Conn, int) {
 	t.Helper()
 	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, id), http.Header{"X-Dispatch-User": []string{"alice"}})
@@ -159,7 +152,6 @@ func refuseBusyPage(t *testing.T, service *Service, serverURL, id, what string) 
 	}
 }
 
-// awaitPage tries again until the page is let in, as a page's provider does.
 func awaitPage(t *testing.T, serverURL, id, what string) *gws.Conn {
 	t.Helper()
 	var connection *gws.Conn
@@ -199,12 +191,6 @@ func TestAPageThatComesWhileItsDocumentClosesIsHeldToTheLimit(t *testing.T) {
 	closing, waiting, resume := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
 	finishClose := sync.OnceFunc(func() { close(resume) })
 	testcleanup.Add(t, finishClose)
-	signal := func(to chan struct{}) {
-		select {
-		case to <- struct{}{}:
-		default:
-		}
-	}
 	service.afterRetireReserved = func(room string) {
 		if room == ids[0] {
 			signal(closing)
@@ -335,7 +321,6 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 		}
 	}
 
-	// The dialer reads its context's deadline and not its end, so the page leaves by its connection.
 	dialer, connected, left := documentDialer(t), make(chan net.Conn, 1), make(chan error, 1)
 	dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		connection, err := new(net.Dialer).DialContext(ctx, network, address)
@@ -364,7 +349,6 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 		t.Errorf("%d pages are counted as refused, want none for a page that left", refused)
 	}
 
-	// The page above can leave before it reaches the wait, so the wait itself gets a page that left.
 	gone, leave := context.WithCancel(t.Context())
 	leave()
 	ended := make(chan error, 1)
@@ -377,17 +361,86 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 	}
 }
 
+func TestASearchForSpaceClosesNothingMoreForAPageThatLeft(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestServiceInstance(t, storetest.Open(t))
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 3, 2)
+	openWithNoPage(t, service, ids[0])
+	openWithNoPage(t, service, ids[1])
+	page, leave := context.WithCancel(t.Context())
+	testcleanup.Add(t, leave)
+	service.afterRetireReserved = func(string) { leave() }
+
+	fits, err := service.takeSpace(page, ids[2], service.roomSlots.limit)
+	if open := openDocuments(service); fits || !errors.Is(err, context.Canceled) || len(open) != 1 {
+		t.Errorf("a page that needs the whole limit and left during the first close: fits %t, %v, with %v open, want its page's end and one document still open", fits, err, open)
+	}
+}
+
+func TestAPageThatComesWhileAWriteLoadsItsDocumentIsHeldToTheLimit(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	loading, finish := make(chan struct{}), make(chan struct{})
+	finishLoad := sync.OnceFunc(func() { close(finish) })
+	loads := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), during: func() {
+		close(loading)
+		<-finish
+	}}
+	deps := testServiceDeps(database)
+	deps.Persistence, deps.Settle = loads, time.Hour
+	service := newSeamService(t, deps)
+	testcleanup.Add(t, finishLoad)
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 2, 1)
+	loads.room = ids[1]
+	server := newTestServer(t, service)
+	admitSocket(t, server.URL, ids[0], "the document that takes the whole space")
+
+	loads.armed.Store(true)
+	loaded := make(chan error, 1)
+	go func() { loaded <- service.warmLiveDocument(context.Background(), ids[1]) }()
+	testwait.Receive(t, "a write to start loading the second document", loading)
+	refuseSocket(t, server.URL, ids[1], "a page of the document that a write loads, with the limit full")
+
+	service.roomSlots.mu.Lock()
+	service.roomSlots.limit *= 2
+	service.roomSlots.mu.Unlock()
+	page := dialSocketAsync(t, server.URL, ids[1])
+	testwait.Until(t, "a page to take the space of the document that a write loads", func() (int64, bool) {
+		charge := chargeOf(service, ids[1])
+		return charge, charge > 0
+	})
+	finishLoad()
+	if err := testwait.Receive(t, "the write to load the document", loaded); err != nil {
+		t.Fatalf("load the second document: %v", err)
+	}
+	opened := testwait.Receive(t, "the page's socket to open", page)
+	if opened.err != nil {
+		t.Fatalf("open the page: %v", opened.err)
+	}
+	testcleanup.Add(t, func() { _ = opened.connection.Close() })
+	_ = opened.connection.SetReadDeadline(socketDeadline(t))
+	if _, _, err := opened.connection.ReadMessage(); err != nil {
+		t.Errorf("the page's first frame: %v, want the room's sync", err)
+	}
+	if charge, want := chargeOf(service, ids[1]), roomCharge(storedBytes(t, service, ids[1])); charge != want {
+		t.Errorf("the document that a write loaded and a page joined is charged %d, want it charged once, %d", charge, want)
+	}
+}
+
 func TestARefusalForTheConnectionCapCallsNoDocumentTooLarge(t *testing.T) {
 	t.Parallel()
-	logs, logger := testLogger(slog.LevelInfo)
-	service, server := newTestServiceInstanceTo(t, storetest.Open(t), logger)
+	service, server := newTestServiceInstance(t, storetest.Open(t))
 	service.connectionCap = 1
 	ids := denseDocuments(t, service, 2, 2)
 	admitSocket(t, server.URL, ids[0], "the page that takes the one connection")
 	lowerLimit(service, 1)
 	refuseBusyPage(t, service, server.URL, ids[1], "a page past the connection cap")
-	if lines := linesHolding(logs.String(), "larger than the whole limit"); lines != "" {
-		t.Errorf("the log says %q, want nothing of a document whose size was no reason", lines)
+	service.busy.mu.Lock()
+	defer service.busy.mu.Unlock()
+	if refused, oversized := service.busy.total, service.busy.oversized; refused != 1 || len(oversized) != 0 {
+		t.Errorf("%d pages were refused and %v are named as larger than the limit, want one page and no document", refused, oversized)
 	}
 }
 
@@ -423,7 +476,6 @@ func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 	t.Parallel()
 	for _, use := range []struct {
 		name string
-		// hold starts a use of the document and answers what ends it.
 		hold func(t *testing.T, service *Service, id string) (release func())
 	}{
 		{"a save of it is due", func(t *testing.T, service *Service, id string) func() {
@@ -436,10 +488,7 @@ func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 			service.settle = time.Millisecond
 			service.afterSettleWarm = func(room string) {
 				if room == id {
-					select {
-					case saving <- struct{}{}:
-					default:
-					}
+					signal(saving)
 					<-resume
 				}
 			}
@@ -598,7 +647,6 @@ func TestADocumentLargerThanTheLimitOpensAlone(t *testing.T) {
 	refuseBusyPage(t, service, server.URL, small, "another document beside the one that takes the whole limit")
 }
 
-// foldAgedRows folds the stored rows of a document as a later pass does, once they are old enough.
 func foldAgedRows(t *testing.T, service *Service, id string) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(),
@@ -610,7 +658,6 @@ func foldAgedRows(t *testing.T, service *Service, id string) {
 	}
 }
 
-// storedRelay is what the process that stored the rows of id past through sends to the others.
 func storedRelay(t *testing.T, database *store.Store, id string, generation, through int64) roombus.Relay {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -882,7 +929,6 @@ func createEmptyDocument(t *testing.T, database *store.Store, index int) string 
 	return id
 }
 
-// ordinaryMarkdown is at least size bytes of the kinds of block a spec holds.
 func ordinaryMarkdown(size int) string {
 	const section = "## A heading of a section\n\n" +
 		"A paragraph of prose with **a bold run**, `some code` and [a link](https://example.com/page) in it. " +

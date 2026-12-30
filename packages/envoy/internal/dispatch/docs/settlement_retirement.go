@@ -38,9 +38,6 @@ func (s *Service) retireSettlementRoom(room string) {
 	}
 }
 
-// retireRoom closes room's open document when nothing uses it and may answers true for it. A save
-// or a write that starts meanwhile waits for the close. It calls ygo's Apply, not roomServer's: a
-// close that gives way must not start the next one.
 func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool) (retired bool, err error) {
 	var reserved *roomState
 	var retireErr error

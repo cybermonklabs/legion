@@ -445,8 +445,6 @@ func (s *Service) releaseAdmission(room string, state *roomState) {
 	s.unlockState(room, state)
 }
 
-// roomSlots counts the documents this process holds open, or has promised to open, and what they
-// are charged against the limit on open documents.
 type roomSlots struct {
 	mu      sync.Mutex
 	rooms   map[string]roomSlot
@@ -456,25 +454,20 @@ type roomSlots struct {
 }
 
 type roomSlot struct {
-	sockets int
-	// reserved is the charge of a document that its sockets have been promised and no load has taken.
+	sockets  int
 	reserved int64
 	loads    []*residentLoad
 }
 
 type residentLoad struct {
-	oldest int64
-	bytes  int64
-	charge int64
-	// uncapped is what charge would be if the limit did not cap it.
+	oldest   int64
+	bytes    int64
+	charge   int64
 	uncapped int64
-	// taken only rises, so a charge read anew can add what the document took during the read.
-	taken int64
-	ended bool
+	taken    int64
+	ended    bool
 }
 
-// chargeLocked sets held, one of the charges that make up the sum, to charge. A document charged
-// more than the limit takes the whole limit, so that it opens when nothing else is charged.
 func (slots *roomSlots) chargeLocked(held *int64, charge int64) {
 	charge = min(charge, slots.limit)
 	slots.charged += charge - *held
@@ -486,8 +479,6 @@ func (slots *roomSlots) chargeLoadLocked(load *residentLoad, charge int64) {
 	slots.chargeLocked(&load.charge, charge)
 }
 
-// overLocked also answers true for one document larger than the limit, which the sum cannot show:
-// its charge is capped at the limit.
 func (slots *roomSlots) overLocked() bool {
 	if slots.charged != slots.limit {
 		return slots.charged > slots.limit
@@ -530,7 +521,6 @@ func (s *Service) countTakenBytes(load *residentLoad, n int64) {
 
 func (slots *roomSlots) setLocked(room string, slot roomSlot) {
 	if len(slot.loads) == 0 && slot.sockets <= 0 {
-		slots.chargeLocked(&slot.reserved, 0)
 		delete(slots.rooms, room)
 		return
 	}
@@ -540,12 +530,11 @@ func (slots *roomSlots) setLocked(room string, slot roomSlot) {
 	slots.rooms[room] = slot
 }
 
-// takeSocket counts a socket on room when its document is open, is opening, or fits.
 func (s *Service) takeSocket(room string, charge int64) bool {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	slot := s.roomSlots.rooms[room]
-	if slot.reserved == 0 && !s.roomHeld(room) {
+	if slot.reserved == 0 && len(slot.loads) == 0 {
 		if s.roomSlots.charged+min(charge, s.roomSlots.limit) > s.roomSlots.limit {
 			return false
 		}
@@ -567,9 +556,6 @@ func (s *Service) releaseRoom(room string) {
 	s.roomSlots.setLocked(room, slot)
 }
 
-// roomLoaded counts a load of room from its stored rows. The load takes over the charge that
-// the document's sockets reserved. A document that a write or a save opens has none and is charged
-// here, past the limit if need be.
 func (s *Service) roomLoaded(room string, stored storedLog) *residentLoad {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
@@ -590,7 +576,6 @@ func (s *Service) roomLoadedHere(room string) bool {
 	return len(s.roomSlots.rooms[room].loads) > 0
 }
 
-// roomLoadFailed ends load, which opened no document.
 func (s *Service) roomLoadFailed(room string, load *residentLoad) {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
@@ -603,8 +588,6 @@ func (s *Service) roomUnloaded(room string) {
 	s.endLoadLocked(room, 0)
 }
 
-// endLoadLocked ends one load of room. Sockets that found the document open and have yet to join it
-// reserved nothing, so the last load leaves them its charge, for the next of them to load with.
 func (s *Service) endLoadLocked(room string, at int) {
 	slot := s.roomSlots.rooms[room]
 	if at >= 0 && at < len(slot.loads) {

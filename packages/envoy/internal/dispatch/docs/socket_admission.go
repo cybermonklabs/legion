@@ -210,7 +210,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.reserveConnection() {
-		// The rows are not read for a page that has no place, so its document's charge is not known.
 		s.refuseBusy(w, r, room, 0)
 		return
 	}

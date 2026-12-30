@@ -924,7 +924,7 @@
 ["TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode"]	300
 ["TestDocumentSocketRefusesARoomOutsideTheSchema"]	300
 ["TestDocumentTokensKeepTheLastNodeInPreOrderForARepeatedID"]	300
-["TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched"]	300
+["TestDocumentsOpenAfterMoreThanTheLimitHoldsWereTouched"]	300
 ["TestDurableAppendIsNotBlockedByTheOwnerLock"]	300
 ["TestDurableContentEditSurvivesEvictionThenSettles"]	300
 ["TestEachFormOfACheckBlocksAttributesReadsAlike"]	300
@@ -1154,7 +1154,7 @@
 ["TestRetirementWaitsForACurrentWindow"]	300
 ["TestRolledBackWriteNeverReachesTheRoom"]	300
 ["TestRoomLoadDiagnosticSmokeOfEachFailedLoad"]	300
-["TestRoomsTheAPIOpenedReleaseTheCapOnceIdle"]	300
+["TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle"]	300
 ["TestRunEveryReadsAWriteMadeDuringATickWithinOneIntervalOfIt"]	300
 ["TestRunEveryReturnsOnceItsContextEndsAndTicksNoMore"]	300
 ["TestRunEveryStartsTheNextTickAtOnceAfterATickLongerThanTheInterval"]	300

@@ -60,7 +60,6 @@ type RelayedAwarenessChanges struct {
 }
 
 type testHooks struct {
-	// roomLimitHeld is guarded by the service's roomSlots.mu.
 	roomLimitHeld int64
 
 	mu               sync.Mutex
