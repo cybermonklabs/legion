@@ -345,14 +345,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					continue
 				}
 				if QueuePlaceUnread(w.prs[i]) && !QueuePlaceUnread(v.prs[i]) {
-					checks := w.s.RequiredChecks
-					if w.s.BotHeadChecks {
-						checks = RequiredHeadChecks(checks)
-					}
-					approval := w.s.ApprovalCheck
-					if !w.checkMode {
-						approval = ApprovalCheck{}
-					}
+					checks, approval := w.headChecks()
 					if settledNotReady(v.prs[i], w.unreadLayer[i], checks, w.s.Rules.CheckApps, approval, w.s.BotHeadChecks) ||
 						approvalRefused(v.prs[i], approval, w.checkMode) {
 						v.priority[i] = rankExcluded
@@ -383,7 +376,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					}
 					v.s.Bot, copiedOffers = &bot, true
 				}
-				v.s.Bot.Takes[v.prs[i].Number] = BotTake{Take: value != 0}
+				v.s.Bot.Takes[v.prs[i].Number] = BotTake{Take: value != 0, Running: value != 0}
 			case replayStack:
 				if byHeadRef == nil {
 					byHeadRef = layersByHeadRef(v.prs)

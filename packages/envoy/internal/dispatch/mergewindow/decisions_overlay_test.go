@@ -567,9 +567,9 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     refusal, where #3 is not judged and its line names #1 for #2's checks. Where #3 is free, the
 //     window asks the worker nothing about #3 and #1: no outcome lets #1 hold #3.
 //   - The same stack under a queue cap of 10, with the merge bot off, where #2's required check
-//     failed at its head and its queue place is unread: only the queue can land #2, so #3 is not
-//     judged and its line names #1 for the queue of #2. The control is #2 with its queue place
-//     read, which holds nothing, so #3 is free.
+//     failed at its head and its queue place is unread, with its reviews read and unread: only
+//     the queue can land #2, so #3 is not judged and its line names #1 for the queue of #2 alone.
+//     The control is #2 with its queue place read, which holds nothing, so #3 is free.
 //   - #1 is held by #2, which is in the merge queue, and its own issue is unread. #3 has no
 //     Dispatch issue and #4 to #7 each have one; all five conflict with #1, and their checks were
 //     read only at older heads. That is more facts than the replay tries, so the line keeps the
@@ -577,9 +577,14 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     which can at best tie with it. The control is #3 with an issue.
 //   - #2 conflicts with #1, its own issue is unread, and its required check runs at its head
 //     under a running-holder limit, so it holds lower work while the check runs, with the merge
-//     bot off and where the bot answers that it lets #2 hold (BotTake.Running). Where its issue
-//     ranks above #1's, it holds #1, so #1 is not judged and its line names #2 for that fact.
-//     The control is #2 whose check failed, which holds nothing, so #1 is free.
+//     bot off and where the bot has not read #2's rank, as it answers for a rank not read. Where
+//     its issue ranks above #1's, it holds #1, so #1 is not judged and its line names #2 for that
+//     fact. The control is #2 whose check failed, which holds nothing, so #1 is free.
+//   - #3 conflicts with #1, the lower layer of a stack whose upper layer #2 ranks first and whose
+//     checks were read only at an older head. #1's required check runs under a running-holder
+//     limit. Where the merge bot lets #1 hold while it runs (BotTake.Running), a read of #2's
+//     checks can make #2 lend #1 its rank, so #3 is not judged and its line names #1. The control
+//     is a bot that does not take #1, where #3 is free.
 func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testing.T) {
 	t.Parallel()
 	type named struct {
@@ -758,13 +763,16 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 	})
 	t.Run("an upper layer whose required check failed, under a queue cap, with the merge bot off", func(t *testing.T) {
 		t.Parallel()
-		for _, queueUnread := range []bool{true, false} {
+		for _, row := range []struct{ queueUnread, reviewsUnread bool }{{true, false}, {true, true}, {false, false}, {false, true}} {
 			s := window(
 				pull(1, issueAt("ACME", 30), layerOf(5, "main")),
 				pull(2, issueAt("ACME", 10), layerOf(5, "b1"), func(p *mergewindow.PullRequest) {
 					p.PassedChecks, p.FailedChecks = nil, []string{"ci-ok"}
-					if queueUnread {
+					if row.queueUnread {
 						p.Unread = append(p.Unread, mergewindow.UnreadQueue)
+					}
+					if row.reviewsUnread {
+						p.Unread = append(p.Unread, mergewindow.UnreadReviews)
 					}
 				}),
 				pull(3, issueAt("ACME", 20)),
@@ -772,12 +780,12 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 			s.QueueCap = 10
 			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(1)})).Heads, 3)
 			want, asked := mergewindow.Free, map[string]int(nil)
-			if queueUnread {
+			if row.queueUnread {
 				want, asked = mergewindow.NotJudged, map[string]int{"the queue of #2": 1}
 			}
 			if v.Kind != want || len(v.Asked) != len(asked) || v.Asked["the queue of #2"] != asked["the queue of #2"] {
-				t.Fatalf("queue place of #2 unread %t: #3 = kind %v, title %q, names %v; want kind %v, naming %v: only the queue can land #2 and lend #1 its rank",
-					queueUnread, v.Kind, h.Title, v.Asked, want, asked)
+				t.Fatalf("queue place of #2 unread %t, its reviews unread %t: #3 = kind %v, title %q, names %v; want kind %v, naming %v: only the queue can land #2 and lend #1 its rank",
+					row.queueUnread, row.reviewsUnread, v.Kind, h.Title, v.Asked, want, asked)
 			}
 		}
 	})
@@ -823,10 +831,10 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 		}{
 			{"its check runs", mergewindow.CheckRun{Name: "ci-ok", Running: true}, []string{"ci-ok"}, nil, nil, mergewindow.NotJudged},
 			{"its check failed", mergewindow.CheckRun{Name: "ci-ok", Conclusion: "failure", Failed: true}, nil, []string{"ci-ok"}, nil, mergewindow.Free},
-			{"its check runs and the merge bot lets it hold", mergewindow.CheckRun{Name: "ci-ok", Running: true}, []string{"ci-ok"}, nil,
-				&mergewindow.BotTake{Running: true}, mergewindow.NotJudged},
-			{"its check failed and the merge bot does not take it", mergewindow.CheckRun{Name: "ci-ok", Conclusion: "failure", Failed: true}, nil, []string{"ci-ok"},
-				&mergewindow.BotTake{}, mergewindow.Free},
+			{"its check runs and the merge bot has not read its rank", mergewindow.CheckRun{Name: "ci-ok", Running: true}, []string{"ci-ok"}, nil,
+				&mergewindow.BotTake{Unread: "the delivery rank of #2"}, mergewindow.NotJudged},
+			{"its check failed and the merge bot has not read its rank", mergewindow.CheckRun{Name: "ci-ok", Conclusion: "failure", Failed: true}, nil, []string{"ci-ok"},
+				&mergewindow.BotTake{Unread: "the delivery rank of #2"}, mergewindow.Free},
 		} {
 			s := window(pull(1, issueAt("ACME", 30)), pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2", LinkUnread: true}, func(p *mergewindow.PullRequest) {
 				p.PassedChecks, p.RunningChecks, p.FailedChecks = nil, row.running, row.failed
@@ -846,6 +854,36 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 			named := slices.Contains(possibleHolders(v.Line), 2)
 			if v.Kind != row.want || asked != (row.want == mergewindow.NotJudged) || named != asked {
 				t.Fatalf("%s: #1 = kind %v, title %q, line %q, names %v; want kind %v, and #2 named %t",
+					row.name, v.Kind, h.Title, v.Line, v.Asked, row.want, row.want == mergewindow.NotJudged)
+			}
+		}
+	})
+	t.Run("a running holder that an upper layer's unread checks would lend a rank", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name string
+			take mergewindow.BotTake
+			want mergewindow.VerdictKind
+		}{
+			{"the merge bot lets it hold while its check runs", mergewindow.BotTake{Running: true}, mergewindow.NotJudged},
+			{"the merge bot does not take it", mergewindow.BotTake{}, mergewindow.Free},
+		} {
+			s := window(
+				pull(1, issueAt("ACME", 30), layerOf(5, "main"), func(p *mergewindow.PullRequest) {
+					p.PassedChecks, p.RunningChecks = nil, []string{"ci-ok"}
+					p.CheckRuns = []mergewindow.CheckRun{{Name: "ci-ok", Running: true}}
+					p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+					p.Mergeable, p.ReviewDecision = mergewindow.MergeableYes, mergewindow.ReviewDecisionApproved
+				}),
+				pull(2, issueAt("ACME", 10), layerOf(5, "b1"), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
+				pull(3, issueAt("ACME", 20)),
+			)
+			s.RunningHolderLimit = 90 * time.Minute
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: row.take, 3: {Take: true}}}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(1)})).Heads, 3)
+			named := slices.Contains(possibleHolders(v.Line), 1)
+			if v.Kind != row.want || named != (row.want == mergewindow.NotJudged) {
+				t.Fatalf("%s: #3 = kind %v, title %q, line %q, names %v; want kind %v, and the line naming #1 %t",
 					row.name, v.Kind, h.Title, v.Line, v.Asked, row.want, row.want == mergewindow.NotJudged)
 			}
 		}
@@ -924,9 +962,6 @@ func TestTheMergeBotAndTheWindowShareTheBotsRefusals(t *testing.T) {
 			bot := &mergebot.Bot{Modes: mergebot.Modes{s.Repo: mergebot.ModePrint},
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
-				},
-				OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI {
-					return mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}
 				},
 			}
 			if take := (mergebot.View{Bot: bot}).WouldTake(t.Context(), rs, running); take.Take || take.Running != (row.refusal == "") {

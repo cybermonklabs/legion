@@ -647,14 +647,32 @@ func (w *window) ruledOut(i int) bool {
 }
 
 func (w *window) refusedOutsideQueue(i int) bool {
-	p := w.prs[i]
+	p := outsideQueue(w.prs[i])
 	if (!p.stateUnread() || w.checkMode) && approvalRefused(p, w.s.ApprovalCheck, w.checkMode) {
 		return true
 	}
 	if !slices.Contains(p.Unread, UnreadReviewRules) && unenforcedRule(p, w.checkMode).Unread != "" {
 		return true
 	}
-	return w.botLeavesOut(i)
+	checks, approval := w.headChecks()
+	return settledNotReady(p, w.readiness[i], checks, w.s.Rules.CheckApps, approval, w.s.BotHeadChecks) || w.botLeavesOut(i)
+}
+
+func outsideQueue(p PullRequest) PullRequest {
+	p.Queued, p.QueueHead = false, ""
+	p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(fact string) bool { return fact == UnreadQueue })
+	return p
+}
+
+func (w *window) headChecks() ([]string, ApprovalCheck) {
+	checks := w.s.RequiredChecks
+	if w.s.BotHeadChecks {
+		checks = RequiredHeadChecks(checks)
+	}
+	if !w.checkMode {
+		return checks, ApprovalCheck{}
+	}
+	return checks, w.s.ApprovalCheck
 }
 
 func (w *window) queueAlone(i int) bool {
