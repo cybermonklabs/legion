@@ -45,6 +45,9 @@ func TestSpliceTakesTheAllowedStructuralChanges(t *testing.T) {
 		{"marker class changes", &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two")))}}, func(doc *Node) blockChange {
 			return newBlockChanger(doc, "changed", "paragraph emptied").keep(1).replace(paragraph("")).done()
 		}},
+		{"a list with spanned cells changes its marker", &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph("one"))), bulletList(false, listItem(false, paragraph("two"), spliceTableOverHalfTheSpanBudget())), paragraph("last")}}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "deleted", "first list deleted").remove().done()
+		}},
 		{"charged table deleted", &Node{Type: "doc", Children: []*Node{paragraph("intro"), spliceSpanTable(), paragraph("last")}}, func(doc *Node) blockChange {
 			return newBlockChanger(doc, "deleted", "table deleted").keep(1).remove().done()
 		}},
@@ -238,12 +241,25 @@ func literalProbes() []*Node {
 	}
 }
 
+func spliceCell(kind, value string, columns, rows float64) *Node {
+	return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(columns), Colwidth: Null[[]float64](), Rowspan: Some(rows)}}, Children: []*Node{paragraph(value)}}
+}
+
 func spliceSpanTable() *Node {
-	cell := func(kind, value string, columns float64) *Node {
-		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(columns), Colwidth: Null[[]float64](), Rowspan: Some(1.0)}}, Children: []*Node{paragraph(value)}}
-	}
 	return &Node{Type: "table", Children: []*Node{
-		{Type: "table_header_row", Children: []*Node{cell("table_header", "a", 1), cell("table_header", "b", 1)}},
-		{Type: "table_row", Children: []*Node{cell("table_cell", "c", 2)}},
+		{Type: "table_header_row", Children: []*Node{spliceCell("table_header", "a", 1, 1), spliceCell("table_header", "b", 1, 1)}},
+		{Type: "table_row", Children: []*Node{spliceCell("table_cell", "c", 2, 1)}},
 	}}
+}
+
+func spliceTableOverHalfTheSpanBudget() *Node {
+	const rows = 60
+	table := &Node{Type: "table", Children: []*Node{
+		{Type: "table_header_row", Children: []*Node{spliceCell("table_header", "a", 1, 1)}},
+		{Type: "table_row", Children: []*Node{spliceCell("table_cell", "b", maxSpanCells*0.6/rows, rows)}},
+	}}
+	for range rows - 1 {
+		table.Children = append(table.Children, &Node{Type: "table_row", Children: []*Node{spliceCell("table_cell", "c", 1, 1)}})
+	}
+	return table
 }
