@@ -21,6 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// TestGlobalChildEventsConcealPrivateParent: a public issue has a private parent, and its status changes. Whoever does not see
+// the parent reads the child's own event in both lists and no event of the parent's, since the event that a child leaves on its
+// parent is of both projects. The socket still sends that event without its parent.
 func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context()})
@@ -81,6 +84,31 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 		}
 		t.Errorf("public child's status event is missing (authorized=%t): %s", authorized, events)
 	}
+	assertOwnEventAlone := func(t *testing.T, events []json.RawMessage) {
+		t.Helper()
+		own := 0
+		for _, raw := range events {
+			var event struct {
+				Type     string  `json:"type"`
+				IssueKey *string `json:"issue_key"`
+				Payload  struct {
+					Child string `json:"child_key"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Payload.Child == child || strings.Contains(string(raw), parent) {
+				t.Errorf("a reader outside the parent's project reads what the child left on it: %s", raw)
+			}
+			if event.Type == "issue.updated" && event.IssueKey != nil && *event.IssueKey == child {
+				own++
+			}
+		}
+		if own != 1 {
+			t.Errorf("a reader outside the parent's project reads %d events of the child's status change, want 1: %s", own, events)
+		}
+	}
 	readSocket := func(t *testing.T, client *testserver.SocketClient) []json.RawMessage {
 		t.Helper()
 		var events []json.RawMessage
@@ -131,7 +159,11 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				assert(t, events, authorized)
+				if authorized {
+					assert(t, events, true)
+				} else {
+					assertOwnEventAlone(t, events)
+				}
 			}
 		})
 	}

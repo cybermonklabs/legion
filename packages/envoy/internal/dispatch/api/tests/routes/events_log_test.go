@@ -347,6 +347,8 @@ func eventMoment(t *testing.T, database *store.Store, id int64) time.Time {
 	return at
 }
 
+// TestEventLogAnswersAsOneJoinedStatement: the log gives each reader what one statement over the joined rows gives them. A
+// recorded step or plan on one issue that names another is of both projects, so whoever does not see both reads neither.
 func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	t.Parallel()
 	rig, readers := newEventLogRig(t, testserver.TestServerOptions{})
@@ -431,8 +433,8 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	seen := map[string]struct{ records, direct int }{
 		"the server":                           {14, 1},
 		"the private project's owner":          {12, 1},
-		"a member outside the private project": {6, 1},
-		"a token cut to one project":           {6, 0},
+		"a member outside the private project": {4, 1},
+		"a token cut to one project":           {4, 0},
 	}
 	for _, reader := range readers {
 		pages(func(after, through int64, limit int) {
