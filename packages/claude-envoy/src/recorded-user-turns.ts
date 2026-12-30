@@ -373,6 +373,7 @@ export function createRecordedUserTurns<Effort>(
               else inTime()
               if (options.inbox !== undefined) {
                 start()
+                await hostRecordsProof("hand-over", { binding: runtime.binding, identity })
                 const sending = options.inbox({
                   content: acceptedTurn.body,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
