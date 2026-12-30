@@ -251,22 +251,17 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var issue, project string
 	var provenSessions bool
 	var now time.Time
-	err = lockFoundIssueAndRead(r.Context(), tx, key, `
-		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, &issue, &project, &provenSessions, &now)
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
+			return err
+		}
+		return lockFoundIssueAndRead(ctx, tx, key, `
+			select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
+		`, &issue, &project, &provenSessions, &now)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
@@ -275,6 +270,7 @@ func putIssueRoleHoldersFrom[A any](
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	defer tx.Rollback(r.Context())
 	if provenSessions && !writer.Actor.Proven {
 		writeRoleHoldersNotProven(w, r, project, key)
 		return
