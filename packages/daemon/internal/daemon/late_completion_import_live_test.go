@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -248,11 +249,34 @@ func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, strin
 	cmd.Dir = r.workspace
 	cmd.Env = append(r.rt.paneEnvironment(token, claudelaunch.Environment(configDir), r.key),
 		"LEGION_ROLE="+string(claim.RoleImplementer), "LEGION_ISSUE="+r.key, "LEGION_CLAIM="+string(token))
-	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"` + lateRetainedTurn + `"}}` + "\n")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out, failed bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &failed
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("the turn the release before left in Claude Code session %s: %v\nstdout: %s\nstderr: %s", session, err, out.String(), failed.String())
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the turn the release before left in Claude Code session %s: %v", session, err)
+	}
+	seeded, failedSeed := []byte("seeded session "+session), []byte("the session's seed failed")
+	lines := bufio.NewScanner(logs)
+	ended, stopped := false, false
+	for !ended && !stopped && lines.Scan() {
+		failed.Write(lines.Bytes())
+		failed.WriteByte('\n')
+		ended, stopped = bytes.Contains(lines.Bytes(), seeded), bytes.Contains(lines.Bytes(), failedSeed)
+	}
+	_ = in.Close()
+	for lines.Scan() {
+		failed.Write(lines.Bytes())
+		failed.WriteByte('\n')
+	}
+	if err := cmd.Wait(); err != nil || !ended {
+		t.Fatalf("the turn the release before left in Claude Code session %s (seeded %t): %v\nstdout: %s\nstderr: %s", session, ended, err, out.String(), failed.String())
 	}
 	found, err := filepath.Glob(filepath.Join(configDir, "projects", "*", session+".jsonl"))
 	if err != nil || len(found) != 1 {
