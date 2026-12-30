@@ -612,7 +612,7 @@ impl Spans {
             let is_others = |orphan: i32| {
                 let line = self.new_line(orphan);
                 of.zip(line.root).is_some_and(|(of, root)| root != of && !line.above.contains(&of))
-                    || self.heard.is_anothers(orphan, line.began)
+                    || self.heard.is_anothers(orphan, (line.began, line.stack))
             };
             lives_on = mem::started_below(by, self.first, at, &is_adopted, &is_others);
         }
@@ -709,6 +709,9 @@ impl Spans {
             self.forked.extend(self.open_in(&chain));
             chain.first().copied()
         } else {
+            // Another recorder has to know whose the new process is, also where this one tells no processes apart.
+            let who = mem::group(tid);
+            mem::program(who).into_iter().for_each(|now| self.heard.hears(who, now));
             None
         };
         self.forks.entry(who.unwrap_or_else(|| mem::group(tid))).or_default().push(mem::now());
@@ -765,7 +768,7 @@ impl Spans {
             let line = self.new_line(tid);
             self.known.extend(&line.chain);
             if let Some(who) = line.chain.first().filter(|_| line.began != 0) {
-                self.heard.hears(*who, line.began);
+                self.heard.hears(*who, (line.began, line.stack));
             }
             if let Some(who) = line.chain.first().filter(|_| line.stack != 0) {
                 self.stacks.insert(*who, (line.began, line.stack));
@@ -971,9 +974,7 @@ impl Spans {
 
     /// The span of a unit, or why its use can not be told apart from that of others.
     pub fn of(&self, unit: &str) -> Result<usize, String> {
-        // Another recorder may have heard one of them only after the end mark: it had just been made then.
-        let is_its = |(who, began): &&(i32, u64)| !self.heard.is_anothers(*who, *began);
-        let left = self.units.get(unit).filter(|one| one.ended).and_then(|one| one.lives_on.iter().find(is_its));
+        let left = self.units.get(unit).filter(|one| one.ended).and_then(|one| one.lives_on.first());
         if let Some((who, _)) = left {
             return Err(format!("mark: it left the process {who} running, which can still be at work for it"));
         }
@@ -1060,23 +1061,6 @@ mod tests {
         let other = others.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).next();
         assert!(other.is_none_or(|pid: i32| !mem::is_gone(pid)), "{other:?}");
         println!("a process of another user: {other:?}");
-    }
-
-    #[test]
-    fn a_process_that_another_recorder_hears_later_was_not_left_and_hides_no_other() {
-        let mut spans = Spans::new(None, false, "process".to_owned());
-        let unit =
-            |lives_on| Unit { target: SHARED, ended: true, is_split: false, by: 1, at: 0, lives_on, start: None };
-        let (another, own) = ((-7, 5), (-8, 5));
-        spans.units.insert("both".to_owned(), unit(vec![another, own]));
-        spans.units.insert("one".to_owned(), unit(vec![another]));
-        let left =
-            |who: i32| Err(format!("mark: it left the process {who} running, which can still be at work for it"));
-        assert_eq!(["one", "both"].map(|unit| spans.of(unit)), [left(-7), left(-7)], "nobody heard it yet");
-        let other = mem::Heard::default();
-        other.hears(another.0, another.1);
-        spans.heard.hears(own.0, own.1);
-        assert_eq!(["one", "both"].map(|unit| spans.of(unit)), [Ok(SHARED), left(-8)]);
     }
 
     #[test]
