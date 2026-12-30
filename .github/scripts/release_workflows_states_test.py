@@ -92,8 +92,8 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("postgres-missing", dict(plant={"postgres-fixture-oci": lambda _: {}}), (*without_infra, "infra", "nats")),
             ("postgres-attest", dict(failures=["publish_postgres:postgres_attest"]), (*without_infra, "infra", "nats", "postgres")),
             ("infra-notes", dict(plant={"envoy-infra-notes": lambda _: {"other.md": b"unplanned"}}), (*without_infra, "nats", "postgres")),
-            ("infra-archive", dict(plant={"envoy-infra-assets-1": lambda _: {}}), (*without_infra, "nats", "postgres")),
-            ("infra-extra-file", dict(plant={"envoy-infra-assets-1": lambda files: files | {"unplanned.tar.gz": b"unplanned"}}), (*without_infra, "nats", "postgres")),
+            ("infra-archive", dict(plant={"envoy-infra-assets-0": lambda _: {}}), (*without_infra, "nats", "postgres")),
+            ("infra-extra-file", dict(plant={"envoy-infra-assets-0": lambda files: files | {"unplanned.tar.gz": b"unplanned"}}), (*without_infra, "nats", "postgres")),
         ):
             with self.subTest(name=name):
                 run = WorkflowRun(name, self.world(name), **options)
