@@ -370,9 +370,6 @@ func resolvePrivateProjects(ctx context.Context, pool *store.Pool, explicit []st
 }
 
 func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivate []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]string, *copyPrivateIDs, error) {
-	if err := setKeyTriggers(ctx, database.Pool, false); err != nil {
-		return nil, nil, err
-	}
 	colTypes, err := loadColumnTypes(ctx, database.Pool)
 	if err != nil {
 		return nil, nil, err
