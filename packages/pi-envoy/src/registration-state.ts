@@ -2,7 +2,6 @@ import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import type { RegistrationVisit } from "@legion/envoy-client/registration-lane";
 import {
   EnvoyApiError,
-  type EnvoyClient,
   newClientInstanceID,
   type RoleClaimRetryState,
   roleHeldBy,
@@ -20,6 +19,7 @@ import {
 import { listenerRoleKey } from "./listener-role-name";
 import type { RoleTopicFollows } from "./role-topics";
 import type { SessionInbound } from "./session-inbound";
+import type { SessionRegistry } from "./session-registry";
 import { createQueue, type RunningTask, refuseStep, type TaskQueue } from "./task-queue";
 
 export type RegistrationInput = Omit<SubscribeInput, "clientInstanceID">;
@@ -49,7 +49,8 @@ export interface DialLimit {
 }
 
 export interface RegistrationStateDeps {
-  readonly client: () => EnvoyClient;
+  readonly client: () => SessionRegistry;
+  readonly subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
   readonly sessionOpen: (id: string) => boolean;
   readonly visit: () => RegistrationVisit;
   readonly stopping: () => boolean;
@@ -125,6 +126,10 @@ export interface RegistrationState {
   readonly roleMoves: TaskQueue<TaskHandle, TaskRefusal>;
 
   readonly refreshRegistration: (input: RegistrationInput) => Promise<SubscribeResult>;
+  readonly registering: <Answer>(
+    registered: Pick<RegistrationInput, "sessionID" | "topics">,
+    send: () => Promise<Answer>
+  ) => Promise<Answer>;
   readonly registrationFresherThan: (sessionID: string, ms: number) => boolean;
   readonly deregister: (sessionID: string, timeoutMs?: number) => Promise<void>;
   readonly handBackAllHolds: (log: RegistrationStateLog) => Promise<void>;
@@ -202,18 +207,17 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     if (closed.length > 0) deps.closeSubjects(held, closed);
   };
 
-  const refreshRegistration = (input: RegistrationInput): Promise<SubscribeResult> => {
-    holds.adoptFor(input.sessionID);
-    deps.roleTopics.registered(input.topics);
-    return deps
-      .client()
-      .subscribe({ ...input, clientInstanceID })
-      .then((result) => {
-        registeredFor = input.sessionID;
-        registeredAt = Date.now();
-        return result;
-      });
+  const registering: RegistrationState["registering"] = ({ sessionID, topics }, send) => {
+    holds.adoptFor(sessionID);
+    deps.roleTopics.registered(topics);
+    return send().then((result) => {
+      registeredFor = sessionID;
+      registeredAt = Date.now();
+      return result;
+    });
   };
+  const refreshRegistration = (input: RegistrationInput): Promise<SubscribeResult> =>
+    registering(input, () => deps.subscribe({ ...input, clientInstanceID }));
 
   const moveHold = async (
     topic: string,
@@ -569,6 +573,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     ),
 
     refreshRegistration,
+    registering,
     registrationFresherThan: (sessionID, ms) =>
       registeredFor === sessionID && Date.now() - registeredAt < ms,
     deregister: async (sessionID, timeoutMs) => {
