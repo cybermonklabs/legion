@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -661,8 +660,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}()
 	l.takeRoomCursors()
 	err := l.service.commitConsuming(ctx, commit, captures, func(err error) {
-		var beforeCommit *store.BeforeCommitError
-		if errors.As(err, &beforeCommit) || errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) {
+		if store.CommitWasNotSent(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
 			l.forgetOwnerTakes()
 		}
 		l.ownerTakes = nil

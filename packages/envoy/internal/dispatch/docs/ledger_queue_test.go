@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -258,8 +259,8 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 	t.Parallel()
 	errStopped := errors.New("the rebuild's commit step failed")
 	stop := func(context.Context, pgx.Tx) error { return errStopped }
-	commit := func(ctx context.Context, ledger *Ledger) error { return ledger.Commit(ctx) }
-	commitAborted := func(ctx context.Context, ledger *Ledger) error {
+	commit := func(_ *testing.T, ctx context.Context, ledger *Ledger) error { return ledger.Commit(ctx) }
+	commitAborted := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
 		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var refused *pgconn.PgError
 			if _, err := tx.Exec(ctx, `select 1/0`); !errors.As(err, &refused) {
@@ -268,7 +269,7 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 			return nil
 		})
 	}
-	commitCanceled := func(ctx context.Context, ledger *Ledger) error {
+	commitCanceled := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		return ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
@@ -276,12 +277,20 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 			return nil
 		})
 	}
+	commitAfterItsClientLeft := func(t *testing.T, _ context.Context, ledger *Ledger) error {
+		request := aborttest.Serve(t, func(ctx context.Context) error {
+			<-ctx.Done()
+			return ledger.Commit(ctx)
+		})
+		request.End()
+		return request.Answer(t, "the rebuild whose client left")
+	}
 	unwrapped := func(tx pgx.Tx) pgx.Tx { return tx }
 	for _, test := range []struct {
 		name     string
 		step     store.BeforeCommit
 		wrap     func(pgx.Tx) pgx.Tx
-		commit   func(context.Context, *Ledger) error
+		commit   func(*testing.T, context.Context, *Ledger) error
 		answered func(error) bool
 		keeps    bool
 	}{
@@ -294,6 +303,9 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 		}},
 		{name: "its COMMIT was never sent", wrap: unwrapped, commit: commitCanceled, answered: func(err error) bool {
 			return errors.Is(err, context.Canceled) && pgconn.SafeToRetry(err)
+		}},
+		{name: "its client left before its COMMIT", wrap: unwrapped, commit: commitAfterItsClientLeft, answered: func(err error) bool {
+			return errors.As(err, new(*store.CommitNotSentError)) && !pgconn.SafeToRetry(err)
 		}},
 		{name: "its COMMIT's answer was lost", wrap: func(tx pgx.Tx) pgx.Tx { return lostCommitAnswerTx{Tx: tx} }, commit: commit, answered: func(err error) bool {
 			return errors.Is(err, errCommitAnswerLost)
@@ -326,7 +338,7 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 				if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 					t.Fatalf("rebuild before its commit: %v", err)
 				}
-				if err := test.commit(ctx, ledger); !test.answered(err) {
+				if err := test.commit(t, ctx, ledger); !test.answered(err) {
 					t.Fatalf("Commit answered %v, which is not the outcome under test", err)
 				}
 				if after, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || after != want {
