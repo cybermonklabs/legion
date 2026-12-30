@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/cipherd/session_paths_fence_live_test.go
++++ b/packages/envoy/cmd/cipherd/session_paths_fence_live_test.go
+@@ -135,8 +135,11 @@
+ 	if status != http.StatusOK || fromPathEnds.IsZero() {
+ 		t.Fatalf("the move of %s = %d %v, want 200 with from_path_ends", p.name, status, answer)
+ 	}
++	present := p.admittedOn(t, s.brokers[0], "native")
++	label := s.pathLabel(t, present)
++	present.Close()
+ 	asked := time.Now()
+-	listed := slices.Contains(s.listedAs(t, p.name), cid)
++	listed := slices.Contains([]string{label}, s.labels(t, connected)["envoy-path"])
+ 
+ 	ended := s.ended(t, cid)
+ 	switch {
