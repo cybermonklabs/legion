@@ -49,3 +49,31 @@ func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 		t.Fatalf("the planner's open runs = %d after the apply and %d after the handler's settle, want 1 and 0", inside, settled)
 	}
 }
+
+func TestTaskWorkflowImportKeepsPositionalRunCleanup(t *testing.T) {
+	t.Parallel()
+	r, _ := planned(t)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update step_starts set generation = 6
+			where issue = $1 and role = 'planner' and run = 'open'`, issueKey); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+			values ($1, 'LEGION', gen_random_uuid(), 7,
+				'[{"id":"default","legacy_task":"default","legacy_place":1,"generation":7,"role":"planner","type":"planning"}]', '{}')`, issueKey)
+		return err
+	})
+
+	const oldRun = `select count(*) from step_starts where issue = $1 and role = 'planner' and generation = 6`
+	if n := r.count(oldRun+` and run = 'open'`, issueKey); n != 1 {
+		t.Fatalf("before settlement the previous generation has %d open planner runs, want 1", n)
+	}
+	c := r.adapter()
+	events := workflowcore.NewEvents(r.runner(), c)
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		return events.Settle(c.OpenFact(ctx), tx, issueKey, "settle-imported-workflow")
+	})
+	if n := r.count(oldRun+` and run = 'ended'`, issueKey); n != 1 {
+		t.Fatalf("after settlement for the staged task workflow, the previous generation has %d ended planner runs, want 1", n)
+	}
+}
