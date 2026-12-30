@@ -913,7 +913,6 @@ func (m *Machine) awaitAuditLocks(ctx context.Context, read []releasedName) erro
 		`lock table enrollments in access share mode`,
 		`lock table broker_serving in access share mode`,
 		`lock table audit in row exclusive mode`,
-		`select nextval(pg_get_serial_sequence('audit', 'id'))`,
 	}
 	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
 		locks = append(locks, `lock table google_account_live_tokens in row exclusive mode`)
