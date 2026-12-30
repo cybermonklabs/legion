@@ -658,6 +658,63 @@ func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []Ver
 	return unread
 }
 
+func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worlds []replayWorld, held [][]int) map[string]int {
+	var asked map[string]int
+	for k, f := range inputs {
+		if w.ownFact(x, i, f) {
+			continue
+		}
+		owns := func(number int) bool {
+			return slices.ContainsFunc(f.members, func(m int) bool { return w.prs[m].Number == number })
+		}
+		chosen := 0
+		for m, world := range worlds {
+			left := world.choices
+			left[k] = 0
+			for n, other := range worlds {
+				right := other.choices
+				right[k] = 0
+				if n == m || left != right {
+					continue
+				}
+				for _, number := range held[m] {
+					if q := w.byNumber(number); slices.Contains(held[n], number) || q < 0 || !w.mayHold(q) {
+						continue
+					}
+					if chosen == 0 || owns(number) && !owns(chosen) || owns(number) == owns(chosen) && number < chosen {
+						chosen = number
+					}
+				}
+			}
+		}
+		if chosen != 0 {
+			asked = recordAsked(asked, chosen, f.key.name)
+		}
+	}
+	return asked
+}
+
+func (w *window) ownFact(x completionIndex, i int, f replayFact) bool {
+	if f.key.kind == replayConflict {
+		return true
+	}
+	return slices.ContainsFunc(f.members, func(m int) bool {
+		return w.prs[m].Head == w.prs[i].Head || slices.ContainsFunc(w.chain[i], func(layer int) bool {
+			return m == layer || slices.Contains(x.lenders[layer], m)
+		})
+	})
+}
+
+func holderNumbers(j judgement) []int {
+	var numbers []int
+	for _, h := range slices.Concat(j.holders, j.confirmed) {
+		if !slices.Contains(numbers, h.Number) {
+			numbers = append(numbers, h.Number)
+		}
+	}
+	return numbers
+}
+
 func (w *window) samePeerReads(original judgement, unread facts, inputs []replayFact) bool {
 	if !original.peerReadOnly || len(unread.names) == 0 {
 		return false
@@ -741,7 +798,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			n := w.prs[i].Number
 			var classes [maxCompletionWorlds]VerdictKind
-			var replayAsked map[string]int
+			var held [maxCompletionWorlds][]int
 			var first judgement
 			agree := len(worlds) > 0
 			for k, world := range worlds {
@@ -754,7 +811,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 						if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
 							verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
 						}
-						replayAsked = mergeAsked(replayAsked, verdict.asked)
+						held[k] = holderNumbers(verdict)
 						classes[k] = completionClass(verdict.kind)
 						if k == 0 {
 							first = verdict
@@ -771,7 +828,11 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if !agree {
 				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
-				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: mergeAsked(mergeAsked(nil, original.asked), replayAsked),
+				asked := original.asked
+				if len(worlds) > 0 {
+					asked = w.replayAsked(x, i, inputs, worlds, held[:len(worlds)])
+				}
+				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: asked,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
 				if len(worlds) == 0 && original.kind == Held && w.holdStands(i) {
