@@ -1,16 +1,19 @@
-# run.py --shares N [--seeds N] [--sets A,B] [--tests 883|d8] [--kinds] [--minutes N] [--binary FILE] [--out DIR]
+# run.py --shares N [--seeds N] [--sets A,B] [--tests 883|d8] [--kinds] [--minutes N] [--binary FILE] [--build] [--out DIR]
 # builds the runs of this tree and plays them in N shares, as many as the job has processors: a container sees those of its
 # whole host. A set is drawn, more or beside, with -late for a host whose call returns after its word. Each seed is
-# accounted for: played, or skipped with its reason. The last line is RUNS_DONE complete, or what is missing.
+# accounted for: played, or skipped with its reason. The last line is RUNS_DONE complete, or what is missing. --build stops
+# after the build, whose file is play.test in DIR.
 import argparse, collections, concurrent.futures, glob, os, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.abspath(os.path.join(here, '../..'))
 p = argparse.ArgumentParser(); p.add_argument('--seeds', type=int, default=40000); p.add_argument('--shares', type=int, required=True)
 p.add_argument('--sets', default='beside'); p.add_argument('--tests', action='append', default=[]); p.add_argument('--kinds', action='store_true'); p.add_argument('--minutes', type=int, default=60)
-p.add_argument('--binary'); p.add_argument('--out'); a = p.parse_args()
+p.add_argument('--binary'); p.add_argument('--build', action='store_true'); p.add_argument('--out'); a = p.parse_args()
 out = a.out or tempfile.mkdtemp(prefix='runs-'); os.makedirs(out, exist_ok=True); binary, bad = a.binary and os.path.abspath(a.binary), []
 if not binary:
+    if not os.path.isdir(os.path.join(root, 'nativeclient')): sys.exit(f'RUNS_DONE nothing is built: there is no nativeclient in {root}')
     binary = os.path.join(out, 'play.test'); r = subprocess.run(['go', 'test', '-c', '-vet=off', '-o', binary, './nativeclient'], cwd=root); print('BUILD', r.returncode, flush=True)
     if r.returncode: sys.exit('RUNS_DONE nothing is built')
+    if a.build: sys.exit()
 def play(name, **env):
     log = os.path.join(out, name + '.log')
     with open(log, 'w') as to:

@@ -237,7 +237,11 @@ func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*n
 		case !s.stands(c) && !c.noted:
 			c.noted, ended = true, c.seq
 		case s.stands(c) && s.sees(rights, c.message.project) && !slices.Contains(s.record.refused, c.seq):
-			p.Copies = append(p.Copies, s.written(c))
+			copied := s.written(c)
+			if copied.ListSeq == 0 {
+				copied.ListSeq = s.list.ListSeq
+			}
+			p.Copies = append(p.Copies, copied)
 		}
 	}
 	if ended != 0 {

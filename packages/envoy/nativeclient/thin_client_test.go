@@ -1010,16 +1010,24 @@ func (c *thinClient) ends(within time.Duration, forGood bool) {
 		c.endsBy = now.Add(within)
 	}
 	c.stopping, c.forGood, c.readyBy = true, forGood, now.Add(wait)
-	until := c.readyBy
+	until, left := c.readyBy, c.times.Farewell
+	if c.bounded {
+		left = c.endsBy.Sub(until)
+	}
 	c.post(func() {
 		c.mailEnds = true
-		c.core.stops()
 		if forGood {
-			c.core.list.held = true
-			c.core.list.end(until)
+			thinEnds(c.core, until, thinPause(left))
+		} else {
+			c.core.stops()
 		}
 	})
 	c.pump()
+}
+
+// thinPause is the pause between two tries of an end that has left to go through.
+func thinPause(left time.Duration) time.Duration {
+	return min(time.Second, max(250*time.Millisecond, left/4))
 }
 
 func (c *thinClient) leavesAt() time.Time {
@@ -1044,9 +1052,9 @@ func (c *thinClient) leaves(now time.Time) {
 		if !c.bounded {
 			c.endsBy = now.Add(c.times.Farewell)
 		}
-		c.pause = min(time.Second, max(250*time.Millisecond, c.endsBy.Sub(now)/4))
+		c.pause = thinPause(c.endsBy.Sub(now))
 		if c.forGood {
-			c.post(func() { c.core.list.letsEnd(runclock.Now(), c.pause) })
+			c.post(func() { thinLetsEnd(c.core, runclock.Now(), c.pause) })
 		}
 		c.saysAgain = true
 	}
