@@ -1,6 +1,7 @@
 -- Restore the version marker before removing its timestamp. Run in one transaction.
 lock table public.document_block_versions in access exclusive mode nowait;
-create or replace function document_block_versions_owe() returns trigger language plpgsql as $$
+create or replace function document_block_versions_owe() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   insert into document_block_versions (artifact_id, version, windows_owed_at)
   values (new.artifact_id, null, now())
