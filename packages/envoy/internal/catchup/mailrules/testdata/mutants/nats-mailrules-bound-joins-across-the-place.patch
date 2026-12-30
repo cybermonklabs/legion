@@ -1,0 +1,15 @@
+# nats-mailrules-bound-joins-across-the-place: more than 256 noted ranges join the lowest one below the place with one above it, so the loss of an unread number between them counts as told.
+# package: ./internal/catchup/mailrules/
+# must fail: TestNotedRangesOverTheirBoundGoBelowThePlaceFirstSoThatAnUnreadNumberKeepsItsOwnLoss/the_lowest_passed_range_goes
+# must fail: TestNotedRangesOverTheirBoundGoBelowThePlaceFirstSoThatAnUnreadNumberKeepsItsOwnLoss/two_above_are_joined_where_none_below_can_go
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -274,7 +274,7 @@
+ 		}
+ 	}
+ 	out := record
+-	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(noted[:n], place, restsOn)
++	out.Gaps, out.NotedLost = decision.Gaps, joinLowestRanges(noted[:n], notedRangesMax)
+ 	return MailboxRecoveryDecision{Record: out, Write: true}
+ }
+ 
