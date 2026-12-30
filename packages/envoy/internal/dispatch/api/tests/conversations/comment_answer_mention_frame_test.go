@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A comment the answer route wrote has no comment.created. A Retry of a mention that an edit
@@ -26,53 +28,8 @@ import (
 // the thread, its ask's question, state, turn and sessions, and the document's name, slug and project.
 func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 	t.Parallel()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},{"session_id":"s2","title":"tester","capabilities":["steer"]}]`
-	var mu sync.Mutex
-	var frames []mentionFrame
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && (r.URL.Path == "/v1/registry/s1" || r.URL.Path == "/v1/registry/s2"):
-			apitest.WriteSessionRecord(t, w, sessions, path.Base(r.URL.Path))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				Payload string `json:"payload"`
-				Session string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode mention send: %v", err)
-			}
-			if !contracts.DispatchPayloadIsEvent([]byte(request.Payload)) {
-				t.Errorf("the listener and its clients take no event from the frame %s", request.Payload)
-			}
-			var frame mentionFrame
-			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
-				t.Errorf("decode mention delivery frame %s: %v", request.Payload, err)
-			}
-			mu.Lock()
-			frames = append(frames, frame)
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "envelope", "recipient": request.Session})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, frameOf := newFrameServer(t)
 	apitest.CreateTestProject(t, handler, "OWN")
-	frameOf := func(t *testing.T, comment string, attempt int) mentionFrame {
-		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
-		index := slices.IndexFunc(frames, func(frame mentionFrame) bool {
-			return frame.Delivery.CommentID == comment && frame.Delivery.Attempt == attempt
-		})
-		if index < 0 {
-			t.Fatalf("the listener took no frame of attempt %d of comment %s", attempt, comment)
-		}
-		return frames[index]
-	}
 
 	for name, row := range map[string]struct {
 		project  string
@@ -195,5 +152,92 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 				t.Errorf("the frame places the comment at %+v, want %+v as the create route's frame does", placed(comment), placed(want.Payload))
 			}
 		})
+	}
+}
+
+// The frame of a mention is the comment's own event. A server that cannot read the stored payload
+// of that event builds it from the comment, so a Retry hands the session the frame that the first
+// attempt did.
+func TestAMentionWhoseEventCannotBeReadIsFramedFromTheComment(t *testing.T) {
+	t.Parallel()
+	handler, database, frameOf := newFrameServer(t)
+	issue := "/api/v1/issues/" + testserver.CreateTestIssue(t, handler, "TASK", "Steps")
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, issue+"/asks", map[string]any{"question": "Is step one right?"}, "alice")
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("open the ask: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	comment := apitest.DecodeMentionedComment(t, apitest.DispatchRequest(t, handler, http.MethodPost, issue+"/comments", map[string]any{
+		"body": "Step one is right.", "ask_id": apitest.DecodeBody[model.Ask](t, asked).ID,
+		"mentions": []map[string]any{{"target": "session:s1"}},
+	}, "alice")).ID
+	testserver.SettledCommentDeliveries(t, database, comment)
+	for _, statement := range []string{
+		`update events set payload = payload || '{"future":1e400}' where type = 'comment.created' and payload ->> 'id' = $1`,
+		`update comment_deliveries set state = 'failed', error = 'not sent' where comment_id::text = $1`,
+		`update delivery_intents set state = 'failed' where post_id::text = $1`,
+	} {
+		if tag, err := database.Pool.Exec(t.Context(), statement, comment); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("%s: %d rows, %v", statement, tag.RowsAffected(), err)
+		}
+	}
+
+	retried := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+		map[string]any{"delivery": "steer"}, "alice")
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("retry the mention: status=%d body=%s, want 201", retried.Code, retried.Body.String())
+	}
+	testserver.SettledCommentDeliveries(t, database, comment)
+	if got, want := frameOf(t, comment, 2).Event, frameOf(t, comment, 1).Event; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the Retry's frame carries the event %+v, want the first attempt's %+v", got, want)
+	}
+}
+
+func newFrameServer(t *testing.T) (http.Handler, *store.Store, func(t *testing.T, comment string, attempt int) mentionFrame) {
+	t.Helper()
+	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},{"session_id":"s2","title":"tester","capabilities":["steer"]}]`
+	var mu sync.Mutex
+	var frames []mentionFrame
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/v1/registry/s1" || r.URL.Path == "/v1/registry/s2"):
+			apitest.WriteSessionRecord(t, w, sessions, path.Base(r.URL.Path))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(sessions))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			var request struct {
+				Payload string `json:"payload"`
+				Session string `json:"target_session"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode mention send: %v", err)
+			}
+			if !contracts.DispatchPayloadIsEvent([]byte(request.Payload)) {
+				t.Errorf("the listener and its clients take no event from the frame %s", request.Payload)
+			}
+			var frame mentionFrame
+			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
+				t.Errorf("decode mention delivery frame %s: %v", request.Payload, err)
+			}
+			mu.Lock()
+			frames = append(frames, frame)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "envelope", "recipient": request.Session})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	return handler, database, func(t *testing.T, comment string, attempt int) mentionFrame {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		index := slices.IndexFunc(frames, func(frame mentionFrame) bool {
+			return frame.Delivery.CommentID == comment && frame.Delivery.Attempt == attempt
+		})
+		if index < 0 {
+			t.Fatalf("the listener took no frame of attempt %d of comment %s", attempt, comment)
+		}
+		return frames[index]
 	}
 }
