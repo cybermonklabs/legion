@@ -7,6 +7,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, Now, drive, status};
 use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Question, Ran, Seen, Side, Unit, Used, Why};
+use incremental::place::Below;
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -245,6 +246,44 @@ fn a_reader_whose_layer_went_after_the_writer_wrote_runs_in_that_run() {
     says.set(false);
     plugin.units = vec![unit("first"), needs("use", &["first"]), needs("make", &["first"]), needs("late", &["make"])];
     runs_in_that_run(&scratch, &mut plugin);
+}
+
+/// `use` is kept by an answer that names a file on which it rests, and does not say that this is all. After that `make` writes
+/// there, for the first time or once more, and says so or only that it wrote there. Nothing orders the two.
+#[test]
+fn a_reader_whose_answer_names_only_a_part_of_what_it_rests_on_runs_in_that_run() {
+    for how in [Says::Grounds, Says::Part] {
+        for (made_before, is_output) in [(false, true), (true, true), (false, false), (true, false)] {
+            let scratch = Scratch::new();
+            let is_slow = Cell::new(false);
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Own(..) => says(how, &made(&scratch), &[file("made.txt")]),
+                _ => yes(asked),
+            };
+            let both = vec![unit("first"), needs("use", &["first"]), needs("make", &["first"])];
+            let units = if made_before { both.clone() } else { both[..2].to_vec() };
+            let mut plugin = readers_by_an_answer(&scratch, units, (true, &is_slow), answer);
+            if !is_output {
+                let mut run = plugin.run;
+                plugin.run = Box::new(move |name| {
+                    let mut ran = run(name);
+                    if name == "make" {
+                        ran.outputs.clear();
+                        ran.touched.push(Below { place: String::new(), path: "made.txt".to_owned() });
+                    }
+                    ran
+                });
+            }
+            scratch.write("made.txt", "1");
+            scratch.write("in", "1");
+            (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+            runs_nothing(&scratch, &mut plugin);
+            scratch.write("in", "2");
+            plugin.units = both;
+            println!("{how:?}, made before: {made_before}, an output: {is_output}");
+            runs_in_that_run(&scratch, &mut plugin);
+        }
+    }
 }
 
 /// The answer to "may it be kept" rests on `made.txt`. It is never a layer.
@@ -487,6 +526,8 @@ fn a_unit_is_decided_again_where_its_answer_came_to_rest_on_the_output_of_a_late
 enum Says {
     /// With all on which the answer rests.
     Grounds,
+    /// With what the answer rests on, and without the word that this is all.
+    Part,
     /// With the answer alone.
     Alone,
 }
@@ -494,6 +535,10 @@ enum Says {
 fn says(how: Says, text: &str, rests_on: &[Question]) -> Given {
     match how {
         Says::Grounds => layer(text, rests_on),
+        Says::Part => {
+            let answer = Some(Answer::Found(text.to_owned()));
+            Given::Full(Full { answer, rests_on: rests_on.to_vec(), ..full() })
+        }
         Says::Alone => found(text),
     }
 }
@@ -523,7 +568,7 @@ fn is_for_the_next_run(
 /// answer is the same one nobody says anything, whatever `writes` put there.
 #[test]
 fn a_unit_that_ran_is_for_the_next_run_where_the_answer_of_its_run_is_another_one_by_the_end() {
-    for how in [Says::Grounds, Says::Alone] {
+    for how in [Says::Grounds, Says::Part, Says::Alone] {
         for (kind, runs) in [("txt", [1, 0, 0, 0, 0]), ("csv", [1, 1, 0, 1, 0])] {
             let scratch = Scratch::new();
             let tables = || {
@@ -580,7 +625,7 @@ fn a_unit_that_ran_is_for_the_next_run_where_the_answer_of_its_run_is_another_on
 /// more in that run and takes the file that is there. Where it says nothing of that, the next run starts it.
 #[test]
 fn a_unit_that_left_a_file_which_a_later_one_changed_is_decided_again() {
-    for how in [Says::Grounds, Says::Alone] {
+    for how in [Says::Grounds, Says::Part, Says::Alone] {
         let scratch = Scratch::new();
         let left = || own("left", "made.txt mine");
         let run = |name: &str| match name {
@@ -610,7 +655,7 @@ fn a_unit_that_left_a_file_which_a_later_one_changed_is_decided_again() {
         let (ends, later) = drive_and_later(&scratch, &mut plugin);
         assert_eq!(starts(&plugin, "writes"), 1, "{how:?}: {ends:?}");
         match how {
-            Says::Grounds => {
+            Says::Grounds | Says::Part => {
                 assert_eq!((starts(&plugin, "takes"), &later), (2, &BTreeMap::new()), "{ends:?}");
                 runs_nothing(&scratch, &mut plugin);
             }

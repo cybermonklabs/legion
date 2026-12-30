@@ -116,6 +116,7 @@ You can say more than the answer:
 
 - `{"answer": "one", "rests_on": [{"file": "lines.txt"}], "complete": true}`: the engine keeps the answer, and next time asks only what it rests on.
   Say `complete` only if the list also names the directory or the list that you looked through, and what you looked for and did not find.
+  Without `complete` the engine asks you again next time, and what you named counts in this run: where another unit writes there after the asker was decided, the asker is decided again.
   An answer on which others rest must change whenever something changes that can change one of them.
   The digest of its value is enough only if the value holds all of that.
 
