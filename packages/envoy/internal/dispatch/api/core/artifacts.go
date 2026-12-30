@@ -2017,6 +2017,9 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if mutation == nil {
+		documentCtx = docs.WithReportedLoss(documentCtx)
+	}
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}

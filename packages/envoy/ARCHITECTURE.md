@@ -193,7 +193,8 @@ The three share one module, which pins their dependency versions, and one image;
   A failed or panicking question or preload releases the turn before returning; an acquisition failure keeps the document service's unavailable classification, while cancellation keeps its cause.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
   Under the owner's lock the joined write asks the other processes to store again before it takes its copy, so its guard, its quotes, its deletes and the comparison with a reviewed document all read their text; before the commit it asks for what they still hold, and refuses the edit whose text a page has deleted since.
-  Once a process has not answered within 0.5 s, the edit asks nothing more under that lock, neither for its loss check nor for a rebuild past the decode cap, and the loss is judged after the commit.
+  Once a process has not answered within 0.5 s, an edit whose answer reports `lost_ops` (`docs.WithReportedLoss`) asks nothing more under that lock, neither for its loss check nor for a rebuild past the decode cap, and the loss is judged after the commit.
+  Every other write asks again before its commit, an approved Going edit included, because a loss found after the commit would reach nobody.
   A process that needs longer than that to store counts as one that does not answer, so a stale guard can then still pass and an edit can still delete text that the process holds.
   Flush and share use the existing room-query contract, so both serving builds can answer during a rolling release.
   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
