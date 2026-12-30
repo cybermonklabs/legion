@@ -215,6 +215,11 @@ func routedCheckControllerPending(t *testing.T, runner *outbox, want int) {
 
 func startRoutedCheckDispatch(t *testing.T) *scratchDispatch {
 	t.Helper()
+	return startScratchDispatchOn(t, scratchDispatchOptions{github: routedCheckGitHub(t)})
+}
+
+func routedCheckGitHub(t *testing.T) string {
+	t.Helper()
 	const repo = "/repos/acme/widgets"
 	// The results reader verifies the default branch through GitHub even when
 	// recordScratchProtectedMerge has already stored the pull and its merge.
@@ -229,7 +234,7 @@ func startRoutedCheckDispatch(t *testing.T) *scratchDispatch {
 	})
 	server := httptest.NewServer(routes)
 	t.Cleanup(server.Close)
-	return startScratchDispatchOn(t, scratchDispatchOptions{github: server.URL})
+	return server.URL
 }
 
 func readRoutedCheckMerge(t *testing.T, board *scratchDispatch, issue string) (string, time.Time) {
@@ -248,10 +253,48 @@ func readRoutedCheckMerge(t *testing.T, board *scratchDispatch, issue string) (s
 	return commit, mergedAt
 }
 
-func TestAClosedChildCheckGetsOneQuestionFromItsOpenParent(t *testing.T) {
+func TestAClosedChildCheckReachesItsOpenParentArchitect(t *testing.T) {
 	t.Parallel()
+	failure := newClosedChildCheckCase(t, startRoutedCheckDispatch(t))
+	const architect = "ses_parent_check_owner"
+	failure.registerHolder(t, architect)
+	failure.requireClosedChildRefusesQuestion(t)
+	var logs bytes.Buffer
+	runner, _ := routedOutbox(t, &logs, time.Now)
+	runner.supervisor, _ = newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, runner.supervisor, failure.parent, supervise.StateWorking, architect)
+	listener := newNoticeListener()
+	listener.holds(string(mustClaimToken(t, failure.parent, claim.RoleArchitect)), architect)
+	listener.holds(legionController, "ses_controller")
+	listener.refuseUnheldRoles()
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	runner.notices = notify.New(server.URL, "")
+	failure.route(t, runner)
+	notices := listener.acceptedOn(architectTopic(t, failure.parent))
+	if len(notices) != 1 {
+		t.Fatalf("the parent architect received %d notices, want one: %+v", len(notices), notices)
+	}
+	failure.requireNotice(t, notices[0])
+	if sent := listener.acceptedOn(controllerRoleTopic); len(sent) != 0 {
+		t.Fatalf("the controller received a copy of the closed child's failure: %+v", sent)
+	}
+}
+
+type closedChildCheckCase struct {
+	board         *scratchDispatch
+	client        *dispatch.HTTPClient
+	parent, child string
+	merge, result string
+	closeRevision int64
+	hint          intake.IssueHint
+}
+
+const closedChildCheckBlock = "closed-child-check"
+
+func newClosedChildCheckCase(t *testing.T, board *scratchDispatch) closedChildCheckCase {
+	t.Helper()
 	ctx := t.Context()
-	board := startRoutedCheckDispatch(t)
 	parent := createScratchDispatchIssue(t, board.base, "legion")
 	setDispatchStatus(t, board.base, parent, "in_progress")
 	var child scratchIssue
@@ -260,7 +303,7 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParent(t *testing.T) {
 	}, &child, asPerson)
 	setDispatchStatus(t, board.base, child.Key, "in_progress")
 	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
-	const task, check, architect = "closed-child", "closed-child-check", "ses_parent_check_owner"
+	const task = "closed-child"
 	if _, err := client.PutTaskPlan(ctx, parent, uuid.NewString(), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
 			{ID: task, Role: "implementer", Type: "implementation", Agent: "implementer", ChildIssue: child.Key, Needs: []string{}, Merges: new(false)},
@@ -268,19 +311,15 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParent(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.PutRoleHolders(ctx, parent, []dispatch.RoleHolder{{Role: "architect", Session: architect,
-		Claim: string(mustClaimToken(t, parent, claim.RoleArchitect))}}); err != nil {
-		t.Fatal(err)
-	}
 	rig := &personHandoverRig{t: t, baseURL: board.base}
-	verification := rig.writeDocument(child.Key, "verification.md", ":::check{#"+check+" when=\"after_merge\"}\nVerify the deployment.\n:::\n")
+	verification := rig.writeDocument(child.Key, "verification.md", ":::check{#"+closedChildCheckBlock+" when=\"after_merge\"}\nVerify the deployment.\n:::\n")
 	rig.approve(verification)
 	recordScratchProtectedMerge(t, board.database, child.Key)
 	merge, _ := readRoutedCheckMerge(t, board, child.Key)
 	result := func(verdict, observed string) {
 		t.Helper()
 		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues/"+child.Key+"/results", map[string]any{
-			"check": check, "commit": merge, "verdict": verdict, "observed": observed,
+			"check": closedChildCheckBlock, "commit": merge, "verdict": verdict, "observed": observed,
 			"negative_control": "Compare the deployed output with the sample that has the old format.",
 		}, nil, asPerson)
 	}
@@ -314,35 +353,39 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParent(t *testing.T) {
 	if resultID == "" || hint.Revision <= closed.Revision {
 		t.Fatalf("Dispatch did not record an exact failure after the verified close: result %q, hint %+v, close %+v", resultID, hint, closed)
 	}
-	var logs bytes.Buffer
-	runner, _ := routedOutbox(t, &logs, time.Now)
-	runner.dispatch = client
-	runner.supervisor, _ = newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, runner.supervisor, parent, supervise.StateWorking, architect)
-	listener := newNoticeListener()
-	listener.holds(string(mustClaimToken(t, parent, claim.RoleArchitect)), architect)
-	listener.holds(legionController, "ses_controller")
-	listener.refuseUnheldRoles()
-	server := httptest.NewServer(listener)
-	t.Cleanup(server.Close)
-	runner.notices = notify.New(server.URL, "")
+	return closedChildCheckCase{board: board, client: client, parent: parent, child: child.Key,
+		merge: merge, result: resultID, closeRevision: closed.Revision, hint: hint}
+}
+
+func (f closedChildCheckCase) registerHolder(t *testing.T, architect string) {
+	t.Helper()
+	if err := f.client.PutRoleHolders(t.Context(), f.parent, []dispatch.RoleHolder{{Role: "architect", Session: architect,
+		Claim: string(mustClaimToken(t, f.parent, claim.RoleArchitect))}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f closedChildCheckCase) route(t *testing.T, runner *outbox) {
+	t.Helper()
+	ctx, parent := t.Context(), f.parent
+	runner.dispatch = f.client
 	for _, issue := range []record.Issue{
 		{Key: parent, Tree: parent, Project: "LEGION", Repo: "acme/widgets", Status: "in_progress", Phase: phase.Implementing, Generation: 1, Rank: "U"},
-		{Key: child.Key, Tree: parent, Project: "LEGION", Repo: "acme/widgets", Status: "done", Phase: phase.Done, Parent: &parent,
-			Generation: 1, Rank: "V", LastDispatchSeq: closed.Revision},
+		{Key: f.child, Tree: parent, Project: "LEGION", Repo: "acme/widgets", Status: "done", Phase: phase.Done, Parent: &parent,
+			Generation: 1, Rank: "V", LastDispatchSeq: f.closeRevision},
 	} {
 		issue.Title, issue.GitHubRepo, issue.DefaultBranch, issue.DispatchStatus = issue.Key, issue.Repo, "main", issue.Status
 		putOutboxIssue(t, runner.pool, runner.records, issue)
 	}
 	engine := workflow.New(runner.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	work := &workflowRuntime{pool: runner.pool, records: runner.records, engine: engine, dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	work := &workflowRuntime{pool: runner.pool, records: runner.records, engine: engine, dispatch: f.client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	queue, err := newTaskIssueQueue(work, f.client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	queue.offerClosedChildCheckNotice = work.offerClosedChildCheckNotice
 	for range 2 {
-		if err := queue.reconcile(ctx, hint); err != nil {
+		if err := queue.reconcile(ctx, f.hint); err != nil {
 			t.Fatal(err)
 		}
 		routedCheckControllerPending(t, runner, 0)
@@ -351,41 +394,42 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParent(t *testing.T) {
 		}
 		routedCheckControllerPending(t, runner, 0)
 	}
-	ask := map[string]any{"question": "Who should repair the closed child's failed check?", "actor": map[string]string{"kind": "session", "id": architect}}
-	status, body := dispatchAnswerWith(t, board.base, http.MethodPost, "/api/v2/issues/"+child.Key+"/asks", ask, bearing(board.token))
+}
+
+func (f closedChildCheckCase) requireClosedChildRefusesQuestion(t *testing.T) {
+	t.Helper()
+	ask := withSessionActor(t, map[string]any{"question": "Who should repair the closed child's failed check?"})
+	status, body := dispatchAnswerWith(t, f.board.base, http.MethodPost, "/api/v2/issues/"+f.child+"/asks", ask, bearing(f.board.token))
 	if status != http.StatusConflict || !strings.Contains(string(body), "ISSUE_CLOSED") {
 		t.Fatalf("a new question on the closed child answered HTTP %d: %s", status, body)
 	}
-	var notices []listenerPublish
-	for _, sent := range listener.acceptedOn(architectTopic(t, parent)) {
-		if strings.Contains(sent.Payload, `"kind":"closed-check-failed"`) {
-			notices = append(notices, sent)
-		}
+	rig := &personHandoverRig{t: t, baseURL: f.board.base}
+	if got := rig.asks(f.child); len(got) != 0 {
+		t.Fatalf("the closed child has questions: %+v", got)
 	}
+}
+
+func (f closedChildCheckCase) requireNotice(t *testing.T, notice listenerPublish) {
+	t.Helper()
 	var received record.Notice
-	if len(notices) != 1 || json.Unmarshal([]byte(notices[0].Payload), &received) != nil ||
-		!strings.Contains(received.Reason, resultID) || !strings.Contains(received.Reason, check) ||
-		!strings.Contains(received.Reason, merge) || !strings.Contains(received.Reason, "open one Dispatch question") {
-		t.Fatalf("the live parent architect must receive the exact late failure once before opening a question: %+v", notices)
+	if notice.Topic != architectTopic(t, f.parent) || notice.Message != "closed-check-failed on "+f.child || notice.DedupeKey == "" ||
+		json.Unmarshal([]byte(notice.Payload), &received) != nil || received.Kind != record.ClosedCheckFailedNotice ||
+		!f.namesFailure(received.Reason) || !strings.Contains(received.Reason, "open one Dispatch question on "+f.parent) {
+		t.Fatalf("the parent architect did not receive the exact late failure: %+v", notice)
 	}
-	question := fmt.Sprintf("Which repair should we use for %s? %s", child.Key, received.Reason)
-	ask["question"] = question
-	status, body = dispatchAnswerWith(t, board.base, http.MethodPost, "/api/v2/issues/"+parent+"/asks", ask, bearing(board.token))
-	if status != http.StatusCreated {
-		t.Fatalf("the parent architect's question answered HTTP %d: %s", status, body)
-	}
-	var asks []struct {
-		ID              string       `json:"id"`
-		State           string       `json:"state"`
-		Question        string       `json:"question"`
-		Author          scratchActor `json:"author"`
-		WaitingOnPerson string       `json:"waiting_on_person"`
-	}
-	dispatchCall(t, board.base, http.MethodGet, "/api/v1/issues/"+parent+"/asks?state=all", nil, &asks)
-	if len(asks) != 1 || asks[0].ID == "" || asks[0].State != "open" || asks[0].Question != question ||
-		asks[0].Author != (scratchActor{Kind: "session", ID: architect}) || asks[0].WaitingOnPerson != "smoke" {
-		t.Fatalf("the parent must hold one open question from its architect waiting on the decision owner smoke: %+v", asks)
-	}
+}
+
+func (f closedChildCheckCase) namesFailure(text string) bool {
+	return strings.Contains(text, f.result) && strings.Contains(text, closedChildCheckBlock) && strings.Contains(text, f.merge)
+}
+
+func (f closedChildCheckCase) question() string {
+	return fmt.Sprintf("Which repair should we use for %s after check %s recorded failure %s on %s?",
+		f.child, closedChildCheckBlock, f.result, f.merge)
+}
+
+func (f closedChildCheckCase) requirePersonInbox(t *testing.T, architect string) string {
+	t.Helper()
 	var inbox struct {
 		Items []struct {
 			Kind string `json:"kind"`
@@ -394,16 +438,27 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParent(t *testing.T) {
 			} `json:"ask"`
 		} `json:"items"`
 	}
-	readMergeUpgradeJSON(t, board, http.MethodGet, "/api/v2/me/inbox?type=question&issue="+parent, nil, &inbox, "smoke")
-	if len(inbox.Items) != 1 || inbox.Items[0].Kind != "ask" || inbox.Items[0].Ask.ID != asks[0].ID {
-		t.Fatalf("the decision owner's Inbox has %+v, want the parent architect's question %s", inbox.Items, asks[0].ID)
+	readMergeUpgradeJSON(t, f.board, http.MethodGet, "/api/v2/me/inbox?type=question&issue="+f.parent, nil, &inbox, "smoke")
+	if len(inbox.Items) != 1 || inbox.Items[0].Kind != "ask" || inbox.Items[0].Ask.ID == "" {
+		t.Fatalf("smoke's Inbox has %d questions for %s, want one from the parent architect: %+v", len(inbox.Items), f.parent, inbox.Items)
 	}
-	if got := rig.asks(child.Key); len(got) != 0 {
-		t.Fatalf("the closed child has questions: %+v", got)
+	var asks []struct {
+		ID              string       `json:"id"`
+		State           string       `json:"state"`
+		Question        string       `json:"question"`
+		Author          scratchActor `json:"author"`
+		WaitingOnPerson string       `json:"waiting_on_person"`
 	}
-	if sent := listener.acceptedOn(controllerRoleTopic); len(sent) != 0 {
-		t.Fatalf("the controller received a copy of the closed child's failure: %+v", sent)
+	dispatchCall(t, f.board.base, http.MethodGet, "/api/v1/issues/"+f.parent+"/asks?state=all", nil, &asks)
+	if len(asks) != 1 || asks[0].ID == "" || asks[0].State != "open" || asks[0].Question != f.question() ||
+		asks[0].Author != (scratchActor{Kind: "session", ID: architect}) || asks[0].WaitingOnPerson != "smoke" {
+		t.Fatalf("Dispatch holds %d open-parent questions; want one exact question from architect session %s waiting on smoke: %+v",
+			len(asks), architect, asks)
 	}
+	if inbox.Items[0].Ask.ID != asks[0].ID {
+		t.Fatalf("smoke's Inbox names question %s, want %s from architect session %s", inbox.Items[0].Ask.ID, asks[0].ID, architect)
+	}
+	return asks[0].ID
 }
 
 func TestLateFailureOnAParentlessClosedRootKeepsItsDefectWithoutContact(t *testing.T) {

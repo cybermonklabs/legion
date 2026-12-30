@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -25,20 +26,67 @@ import (
 
 func TestBacklogTreeAnswerStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "backlog", true, false)
+	checkParkedDecisionInDispatch(t, "backlog", parkedTreeAnswer)
 }
 
 func TestBacklogPrimaryApprovalStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "backlog", false, true)
+	checkParkedDecisionInDispatch(t, "backlog", parkedPrimaryApproval)
 }
 
 func TestIceboxAnswerStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "icebox", false, false)
+	checkParkedDecisionInDispatch(t, "icebox", parkedRootAnswer)
 }
 
-func checkParkedDecisionInDispatch(t *testing.T, status string, childAnswer, approve bool) {
+func TestBacklogAnswerStaysInDispatchUntilThePersonRestarts(t *testing.T) {
+	t.Parallel()
+	checkParkedDecisionInDispatch(t, "backlog", parkedRootAnswer)
+}
+
+func TestIceboxTreeAnswerStaysInDispatchUntilThePersonRestarts(t *testing.T) {
+	t.Parallel()
+	checkParkedDecisionInDispatch(t, "icebox", parkedTreeAnswer)
+}
+
+func TestIceboxPrimaryApprovalStaysInDispatchUntilThePersonRestarts(t *testing.T) {
+	t.Parallel()
+	checkParkedDecisionInDispatch(t, "icebox", parkedPrimaryApproval)
+}
+
+type parkedDecisionKind string
+
+const (
+	parkedRootAnswer      parkedDecisionKind = "root-answer"
+	parkedTreeAnswer      parkedDecisionKind = "tree-answer"
+	parkedPrimaryApproval parkedDecisionKind = "primary-approval"
+)
+
+const parkedAnswerText = "Start with the north rows."
+
+type parkedDecisionCase struct {
+	r               *personHandoverRig
+	listener        *controllerRoleListener
+	root, owner     scratchIssue
+	status          string
+	kind            parkedDecisionKind
+	architect       claim.Token
+	askID           string
+	approvalVersion int
+}
+
+func checkParkedDecisionInDispatch(t *testing.T, status string, kind parkedDecisionKind) {
+	t.Helper()
+	p := newParkedDecisionCase(t, status, kind)
+	p.save()
+	p.restart(func() int { return p.r.launches(string(p.architect)) }, func() storedTask {
+		return p.r.launchedArchitect(p.root.Key)
+	})
+	p.requireSavedDecision()
+	p.checkCopies()
+}
+
+func newParkedDecisionCase(t *testing.T, status string, kind parkedDecisionKind) *parkedDecisionCase {
 	t.Helper()
 	r := newPersonHandoverRig(t, 1)
 	listener := newControllerRoleListener()
@@ -52,7 +100,7 @@ func checkParkedDecisionInDispatch(t *testing.T, status string, childAnswer, app
 	root = r.setStatus(root.Key, status)
 	root = r.addLabel(root.Key, asPerson, "legion")
 	owner := root
-	if childAnswer {
+	if kind == parkedTreeAnswer {
 		owner = r.create(asPerson, "Check the north rows", map[string]any{"parent": root.Key})
 		owner = r.setStatus(owner.Key, "backlog")
 	}
@@ -70,79 +118,156 @@ func checkParkedDecisionInDispatch(t *testing.T, status string, childAnswer, app
 	}); err != nil {
 		t.Fatalf("record the parked tree: %v", err)
 	}
+	return &parkedDecisionCase{r: r, listener: listener, root: root, owner: owner, status: status,
+		kind: kind, architect: r.architectToken(root.Key)}
+}
+
+func (p *parkedDecisionCase) save() {
+	r := p.r
+	t := r.t
+	t.Helper()
 	r.boot()
-
-	const answerText = "Start with the north rows."
-	var ask scratchAsk
-	var approvalVersion int
 	var event scratchEvent
-	if approve {
-		review := r.approve(root.PrimaryArtifactID)
-		approvalVersion = review.Version
-		event = r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approvalVersion })
+	if p.kind == parkedPrimaryApproval {
+		review := r.approve(p.root.PrimaryArtifactID)
+		if review.Version < 1 {
+			t.Fatalf("the person's primary approval has invalid version %d", review.Version)
+		}
+		p.approvalVersion = review.Version
+		event = r.newestEvent(p.root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == p.approvalVersion })
 	} else {
-		dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+owner.Key+"/asks",
+		var ask scratchAsk
+		dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+p.owner.Key+"/asks",
 			map[string]any{"question": "Which rows need water first?"}, &ask, asSession)
-		dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
-			map[string]any{"text": answerText, "expected_edited_at": nil}, nil, asPerson)
-		event = r.newestEvent(owner.Key, "ask.answered", nil)
+		if ask.ID == "" {
+			t.Fatalf("Dispatch returned no ID for the question on %s", p.owner.Key)
+		}
+		p.askID = ask.ID
+		dispatchCallAs(t, r.baseURL, http.MethodPost, p.decisionPath()+"/answer",
+			map[string]any{"text": parkedAnswerText, "expected_edited_at": nil}, nil, asPerson)
+		event = r.newestEvent(p.owner.Key, "ask.answered", nil)
 	}
-	r.acknowledgedDecision(owner.Key, event)
-	r.notQueued(root.Key, status, 0)
-	architect := r.architectToken(root.Key)
-	if count := r.launches(string(architect)); count != 0 {
-		t.Fatalf("the daemon started %s's architect %d times before the person's todo, want zero", root.Key, count)
-	}
-	checkParkedDecisionCopies(t, r, listener, root.Key, owner.Key, ask.ID)
+	r.acknowledgedDecision(p.owner.Key, event)
+}
 
-	r.handovers.hold(root.Key, 2)
-	r.setStatus(root.Key, "todo")
-	r.applied(r.newestEvent(root.Key, "issue.updated", func(e scratchEvent) bool {
+func (p *parkedDecisionCase) restart(launches func() int, firstTask func() storedTask) string {
+	r, root := p.r, p.root.Key
+	t := r.t
+	t.Helper()
+	r.notQueued(root, p.status, 0)
+	if p.owner.Key != root {
+		r.notQueued(p.owner.Key, p.owner.Status, 0)
+	}
+	if count := launches(); count != 0 {
+		t.Fatalf("the daemon started %s's architect %d times before the person's todo, want zero", root, count)
+	}
+	p.checkCopies()
+
+	r.handovers.hold(root, 2)
+	r.setStatus(root, "todo")
+	r.applied(r.newestEvent(root, "issue.updated", func(e scratchEvent) bool {
 		return e.status() == "todo" && e.Actor.Kind == "user"
 	}))
-	first := r.launchedArchitect(root.Key)
+	first := firstTask()
 	var task string
 	if err := r.pool.QueryRow(t.Context(), `select task from pending_task_deliveries where claim_token = $1 and delivery_id = $2`,
-		string(architect), first.ID).Scan(&task); err != nil {
+		string(p.architect), first.ID).Scan(&task); err != nil {
 		t.Fatalf("read the architect's first task: %v", err)
 	}
-	if !strings.Contains(task, root.Key) || strings.Contains(task, answerText) || (ask.ID != "" && strings.Contains(task, ask.ID)) {
-		t.Errorf("the architect's first task = %q; want %s without the parked answer or its ask reference", task, root.Key)
-	}
+	p.checkFirstTask(task)
 	if len(first.Kept.Decisions) != 0 || first.Kept.Approved != 0 {
 		t.Errorf("the architect's first task also carries parked decisions: %+v", first.Kept)
 	}
-	if count := r.launches(string(architect)); count != 1 {
-		t.Errorf("the daemon started %s's architect %d times after the person's todo, want one", root.Key, count)
-	}
+	p.requireOneLaunch(launches())
+	t.Logf("person's todo started %s's architect once with first delivery %s: %q", root, first.ID, task)
+	return task
+}
 
-	if approve {
-		reader := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(scratchAgentToken, nil))
-		approval, err := reader.Approval(t.Context(), root.PrimaryArtifactID)
-		if err != nil || !approval.Stands() || approval.Version == nil || *approval.Version != approvalVersion || approval.By.ID != "smoke" {
-			t.Fatalf("the architect's independent Dispatch read of the primary approval = %+v, %v; want version %d approved by smoke", approval, err, approvalVersion)
-		}
-		t.Logf("read Dispatch's saved approval of %s version %d", root.Key, approvalVersion)
-	} else {
-		var saved struct {
-			Ask struct {
-				ID       string `json:"id"`
-				IssueKey string `json:"issue_key"`
-				State    string `json:"state"`
-				Answer   struct {
-					Text string `json:"text"`
-					User string `json:"user"`
-				} `json:"answer"`
-			} `json:"ask"`
-		}
-		dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, &saved, asSession)
-		if got := saved.Ask; got.ID != ask.ID || got.IssueKey != owner.Key || got.State != "answered" || got.Answer.Text != answerText || got.Answer.User != "smoke" {
-			t.Fatalf("the architect's independent Dispatch read of ask %s = %+v; want the person's saved answer %q on %s", ask.ID, got, answerText, owner.Key)
-		}
-		t.Logf("read Dispatch's saved answer to %s on %s", ask.ID, owner.Key)
+func (p *parkedDecisionCase) checkFirstTask(task string) {
+	t := p.r.t
+	t.Helper()
+	if !strings.Contains(task, p.root.Key) || strings.Contains(task, parkedAnswerText) || (p.askID != "" && strings.Contains(task, p.askID)) {
+		t.Errorf("the architect's first task = %q; want %s without the parked answer or its ask reference", task, p.root.Key)
 	}
-	checkParkedDecisionCopies(t, r, listener, root.Key, owner.Key, ask.ID)
-	t.Logf("person's todo started %s's architect once with first task %q", root.Key, task)
+}
+
+func (p *parkedDecisionCase) requireOneLaunch(count int) {
+	t := p.r.t
+	t.Helper()
+	if count != 1 {
+		t.Errorf("the daemon started %s's architect %d times after the person's todo, want one", p.root.Key, count)
+	}
+}
+
+func (p *parkedDecisionCase) decisionPath() string {
+	if p.kind == parkedPrimaryApproval {
+		return dispatch.ArtifactPath(p.root.PrimaryArtifactID)
+	}
+	return "/api/v1/asks/" + p.askID
+}
+
+func (p *parkedDecisionCase) requireSavedDecision() {
+	t := p.r.t
+	t.Helper()
+	status, saved := dispatchAnswerAs(t, p.r.baseURL, http.MethodGet, p.decisionPath(), nil, asPerson)
+	if status != http.StatusOK {
+		t.Fatalf("read the decision saved in Dispatch at %s as the person: %d %s", p.decisionPath(), status, saved)
+	}
+	if err := p.checkDecision(saved); err != nil {
+		t.Fatalf("Dispatch did not keep the person's decision: %v", err)
+	}
+	t.Logf("Dispatch kept the person's decision at %s", p.decisionPath())
+}
+
+func (p *parkedDecisionCase) checkDecision(body []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if p.kind == parkedPrimaryApproval {
+		var saved struct {
+			ID       string `json:"id"`
+			IssueKey string `json:"issue_key"`
+			Primary  bool   `json:"primary"`
+			Approval struct {
+				State         string       `json:"state"`
+				Version       int          `json:"version"`
+				LatestVersion int          `json:"latest_version"`
+				DigestOwed    *bool        `json:"digest_owed"`
+				By            scratchActor `json:"by"`
+			} `json:"approval"`
+		}
+		if err := decoder.Decode(&saved); err != nil {
+			return fmt.Errorf("decode the primary approval: %w", err)
+		}
+		approval := saved.Approval
+		stands := approval.LatestVersion == approval.Version
+		if approval.DigestOwed != nil {
+			stands = !*approval.DigestOwed
+		}
+		if saved.ID != p.root.PrimaryArtifactID || saved.IssueKey != p.root.Key || !saved.Primary || !stands ||
+			approval.State != "approved" || approval.Version != p.approvalVersion || approval.By != (scratchActor{Kind: "user", ID: "smoke"}) {
+			return fmt.Errorf("primary approval = %+v, want %s's document %s at version %d approved by smoke",
+				saved, p.root.Key, p.root.PrimaryArtifactID, p.approvalVersion)
+		}
+		return nil
+	}
+	var saved struct {
+		Ask struct {
+			ID       string `json:"id"`
+			IssueKey string `json:"issue_key"`
+			State    string `json:"state"`
+			Answer   struct {
+				Text string `json:"text"`
+				User string `json:"user"`
+			} `json:"answer"`
+		} `json:"ask"`
+	}
+	if err := decoder.Decode(&saved); err != nil {
+		return fmt.Errorf("decode the saved answer: %w", err)
+	}
+	if got := saved.Ask; got.ID != p.askID || got.IssueKey != p.owner.Key || got.State != "answered" ||
+		got.Answer.Text != parkedAnswerText || got.Answer.User != "smoke" {
+		return fmt.Errorf("answer = %+v, want smoke's answer %q to %s on %s", got, parkedAnswerText, p.askID, p.owner.Key)
+	}
+	return nil
 }
 
 func parkedAnswerIssue(r *personHandoverRig, root, issue scratchIssue) record.Issue {
@@ -178,8 +303,18 @@ func (r *personHandoverRig) acknowledgedDecision(key string, event scratchEvent)
 	dispatchHandled(t, js, r.cfg.Project, message.Sequence)
 }
 
-func checkParkedDecisionCopies(t *testing.T, r *personHandoverRig, listener *controllerRoleListener, root, owner, ask string) {
+func (p *parkedDecisionCase) checkCopies() {
+	r, root, owner, ask := p.r, p.root.Key, p.owner.Key, p.askID
+	t := r.t
 	t.Helper()
+	var kept int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from parked_decisions where issue in ($1, $2)`,
+		root, owner).Scan(&kept); err != nil {
+		t.Fatalf("read the daemon's parked decisions: %v", err)
+	}
+	if kept != 0 {
+		t.Errorf("the daemon kept %d local copies of the parked decision on %s, want zero", kept, owner)
+	}
 	var pending int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where issue in ($1, $2)
 		and kind = 'controller_notice' and payload->>'kind' = 'parked-decision'`, root, owner).Scan(&pending); err != nil {
@@ -188,8 +323,9 @@ func checkParkedDecisionCopies(t *testing.T, r *personHandoverRig, listener *con
 	if pending != 0 {
 		t.Errorf("the daemon queued %d controller copies of the parked decision on %s", pending, owner)
 	}
-	for _, sent := range listener.publishes() {
-		if strings.Contains(sent.Message, "parked-decision") || (ask != "" && strings.Contains(sent.Message, ask)) {
+	for _, sent := range p.listener.publishes() {
+		if strings.Contains(sent.Message, "parked-decision") || strings.Contains(sent.Message, parkedAnswerText) ||
+			(ask != "" && strings.Contains(sent.Message, ask)) {
 			t.Errorf("the listener received a copy of the parked decision: %q on %s", sent.Message, sent.Topic)
 		}
 	}
