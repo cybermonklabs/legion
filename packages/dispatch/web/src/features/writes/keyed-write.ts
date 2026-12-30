@@ -147,10 +147,6 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
   );
 }
 
-export function mayStandUnderAnotherKey(refusal: Error): boolean {
-  return unseenBefore.get(refusal) === "elsewhere";
-}
-
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
   return endedWithoutVerdict(ending) && !(ending instanceof SendInterruptedError)
     ? "elsewhere"
@@ -166,6 +162,12 @@ export interface RetryWords {
   readonly perhaps: string;
 }
 
+export function retryEffect(refusal: Error): "expired" | "once" | "twice" {
+  if (unseenBefore.get(refusal) === "elsewhere") return "twice";
+  if (retriesUnderItsKey(refusal)) return "once";
+  return refusal instanceof SendExpiredError ? "expired" : "twice";
+}
+
 export function retryNote(
   keyed: boolean,
   refusal: Error,
@@ -173,14 +175,10 @@ export function retryNote(
   words?: RetryWords
 ): string {
   if (!keyed) return UNKEYED_RETRY_NOTE;
-  const elsewhere = mayStandUnderAnotherKey(refusal);
-  if (retriesUnderItsKey(refusal)) {
-    return elsewhere ? (words?.perhaps ?? secondTimeNote(made)) : sameKeyRetryNote(made);
-  }
-  if (words !== undefined) return words.anew;
-  return refusal instanceof SendExpiredError && !elsewhere
-    ? expiredRetryNote(made)
-    : secondTimeNote(made);
+  const effect = retryEffect(refusal);
+  if (effect === "once") return sameKeyRetryNote(made);
+  if (words !== undefined) return retriesUnderItsKey(refusal) ? words.perhaps : words.anew;
+  return effect === "expired" ? expiredRetryNote(made) : secondTimeNote(made);
 }
 
 export type StoppedControl =

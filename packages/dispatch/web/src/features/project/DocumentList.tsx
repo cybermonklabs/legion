@@ -141,7 +141,9 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         />
       ) : null}
       {documents.data.length === 0 ? (
-        <EmptyState label="Project documents empty state" message="No documents yet." />
+        documents.isError ? null : (
+          <EmptyState label="Project documents empty state" message="No documents yet." />
+        )
       ) : (
         <ul>
           {documents.data.map((document) => (

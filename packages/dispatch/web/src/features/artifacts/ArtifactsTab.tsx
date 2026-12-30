@@ -3,7 +3,7 @@ import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
@@ -643,14 +643,16 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       ) : null}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (
-          <p
-            className={`text-sm ${textMutedOnSurface}`}
-            {...{ elementtiming: "issue-panel-empty" }}
-          >
-            {orderedArtifacts.length === 0
-              ? "No artifacts yet."
-              : "No artifacts match this filter."}
-          </p>
+          artifacts.isError && orderedArtifacts.length === 0 ? null : (
+            <p
+              className={`text-sm ${textMutedOnSurface}`}
+              {...{ elementtiming: "issue-panel-empty" }}
+            >
+              {orderedArtifacts.length === 0
+                ? "No artifacts yet."
+                : "No artifacts match this filter."}
+            </p>
+          )
         ) : (
           <ul className={`rounded-lg border px-3 ${borderDefault}`}>
             {visibleArtifacts.map((artifact, index) => (

@@ -168,6 +168,7 @@ test.each([
     lost: 1,
     said:
       "Dispatch has not confirmed the upload of first.md: it may have been stored. " +
+      'Dispatch\'s last answer: "This attempt was forbidden". ' +
       "Uploading the file again is a new upload, which Dispatch may store a second time.",
     what: "a refusal after a lost answer",
   },
