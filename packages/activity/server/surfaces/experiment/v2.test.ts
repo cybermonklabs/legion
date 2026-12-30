@@ -1299,12 +1299,12 @@ test("a share whose issue difference passes the threshold is real, and one that 
     null,
     0,
   ]);
-  // The same reader with no issue contributions reaches neither verdict.
+  // The same reader, whose model holds no session split, reaches neither verdict.
   const alone = await sampled(comparisonReader(model as never));
   const blocked = alone.measures.find((entry) => entry.measure === "part_share:work");
   expect([blocked?.verdict, blocked?.reason]).toEqual([
     "not_verifiable",
-    "The issue contributions for one or both selections are unavailable.",
+    "Baseline: the session split of the hour from 2026-12-26T00:00:00.000Z is not read yet",
   ]);
 });
 

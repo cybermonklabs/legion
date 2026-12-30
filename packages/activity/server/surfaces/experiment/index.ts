@@ -1,6 +1,7 @@
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { gradeMigrations, gradesRefresh } from "./grades";
+import { experimentIssueTimeMigrations, experimentIssueTimeRefresh } from "./issue-time";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
 import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
 import type { ExperimentConfiguration } from "./read";
@@ -12,6 +13,7 @@ export const migrations = [
   ...gradeMigrations,
   ...mergeFactsMigrations,
   ...experimentMessageMigrations,
+  ...experimentIssueTimeMigrations,
 ];
 
 const configuration = (): ExperimentConfiguration => ({
@@ -24,6 +26,7 @@ export function refresh(store: StoreReader) {
   return [
     ...costAndToolsRefresh(store),
     experimentMessageRefresh(store),
+    experimentIssueTimeRefresh(store),
     ...(project === undefined
       ? []
       : [mergeFactsRefresh(store, project), gradesRefresh(store, project)]),

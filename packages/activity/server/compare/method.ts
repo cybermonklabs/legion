@@ -10,6 +10,7 @@
 import { canonicalCost, microDollars } from "../../shared/canonical-cost";
 import { type Calibration, type Counts, calibrationHourMs } from "./calibration";
 import calibrationRecords from "./calibration-records.json";
+import { absentShareSample } from "./issue-samples";
 import { type IssueSamples, issueComparison } from "./issues";
 
 /** Each selection is cut into this many equal periods (see `quartersOf`). */
@@ -770,8 +771,10 @@ function verdictEvidence(
     reason =
       "The calibration covers distinct, nonoverlapping periods that start on whole hours and adjacent periods before and after a change.";
   } else {
-    const first = baseline.issues?.[m];
-    const second = compared.issues?.[m];
+    const first =
+      baseline.issues?.[m] ?? absentShareSample(baseline.issues, m, baseline.whole.tools.unknown);
+    const second =
+      compared.issues?.[m] ?? absentShareSample(compared.issues, m, compared.whole.tools.unknown);
     if (!first || !second) {
       reason = "The issue contributions for one or both selections are unavailable.";
     } else if ("reason" in first) {

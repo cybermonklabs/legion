@@ -13,6 +13,7 @@ import { defineV2Route } from "../../http";
 import type { ReadModel } from "../../model";
 import { type ProblemCode, ProblemError } from "../../problem";
 import { type ExactWindow, enumList, exactWindow, listPage, text } from "../../v2-query";
+import { itemIssueSamples } from "./v2-issues";
 import { type ItemFacts, itemAnswer, windowText } from "./v2-item";
 import {
   readCollectionFromExperimentReader,
@@ -95,7 +96,8 @@ function windowOfMs(from: number, to: number): ExactWindow {
 /**
  * The comparison's item reader: each selection's whole window and its 4 periods come from one
  * read of its sessions (`readPeriodItems`), and the answers are kept for this request alone, so
- * the 10 windows of a comparison read 2 session populations, not 10.
+ * the 10 windows of a comparison read 2 session populations, not 10. A whole window also carries
+ * its issue contributions, which a verdict needs (`itemIssueSamples`).
  */
 export function comparisonReader(model: ReadModel): ReadItem {
   const answers = new Map<string, ItemNumbers>();
@@ -109,22 +111,28 @@ export function comparisonReader(model: ReadModel): ReadItem {
     if (kept !== undefined) return kept;
     const { project, id } = comparedExperiment("experiment", ref);
     const periods = quartersOf(from, to);
-    const read = readPeriodItems(
-      model,
-      {
-        project,
-        experiment: id,
-        label: project === null ? null : `experiment:${id}`,
-        window: windowOfMs(from, to),
-      },
-      periods.map(([a, b]) => windowOfMs(a, b))
-    );
-    answers.set(key(ref, from, to), numbers(read.window));
+    // The issue contributions read the population that the whole window's read leaves on this
+    // connection, so both run in one transaction, with nothing between them.
+    const { read, issues } = model.db.transaction(() => {
+      const items = readPeriodItems(
+        model,
+        {
+          project,
+          experiment: id,
+          label: project === null ? null : `experiment:${id}`,
+          window: windowOfMs(from, to),
+        },
+        periods.map(([a, b]) => windowOfMs(a, b))
+      );
+      return { read: items, issues: itemIssueSamples(model, items.window) };
+    })();
+    const whole = { ...numbers(read.window), issues };
+    answers.set(key(ref, from, to), whole);
     for (const [k, [a, b]] of periods.entries()) {
       const period = read.periods[k];
       if (period !== undefined) answers.set(key(ref, a, b), numbers(period));
     }
-    return numbers(read.window);
+    return whole;
   };
 }
 
