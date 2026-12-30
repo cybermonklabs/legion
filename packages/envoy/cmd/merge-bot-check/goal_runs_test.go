@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -372,6 +373,120 @@ func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 			if refused := search.refusals(); refused != tc.refused || time.Now().Before(reset) || !client.budget.searchReset.IsZero() {
 				t.Errorf("%d searches refused (want %d); the second search done at %v, the reset at %v; the next search held until %v",
 					refused, tc.refused, time.Now(), reset, client.budget.searchReset)
+			}
+		})
+	}
+}
+
+// Not parallel: the fixture captures the process logger.
+func TestGoalReadRetryAdmissionAndDisposition(t *testing.T) {
+	for _, row := range []struct {
+		name, remaining, retryAfter, body string
+		status, attempts                  int
+		verdict, gap                      bool
+		disposition, class, kind          string
+	}{
+		{"headerless 429", "", "", `{"message":"slow down"}`, http.StatusTooManyRequests, 1, false, false, "", "unclassified", ""},
+		{"undecodable 429", "", "", `{"message":`, http.StatusTooManyRequests, 1, false, true, "", "unclassified", ""},
+		{"404 with Retry-After on goal", "", "1", `{"message":"Not Found"}`, http.StatusNotFound, 1, false, false, "unknown", "", ""},
+		{"404 with Retry-After on verdict", "", "1", `{"message":"Not Found"}`, http.StatusNotFound, 1, true, false, "unknown", "", ""},
+		{"secondary with quota left", "14000", "", `{"message":"You have exceeded a secondary rate limit."}`, http.StatusForbidden, 1, false, false, "", "secondary", ""},
+		{"permission with quota left", "14000", "", `{"message":"Resource not accessible by integration"}`, http.StatusForbidden, 1, false, false, "", "", "permission"},
+		{"403 with no quota left", "0", "", `{"message":"API rate limit exceeded"}`, http.StatusForbidden, 2, false, true, "", "primary", ""},
+		{"verdict admits a headerless 429", "", "", `{"message":"slow down"}`, http.StatusTooManyRequests, 2, true, false, "", "unclassified", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			log, err := os.Create(filepath.Join(t.TempDir(), "answers.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(log, nil)))
+			defer slog.SetDefault(previous)
+			start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+			clk := clocktest.New(start)
+			clk.MoveAtEachArm(t)
+			var attempts atomic.Int32
+			const path = "/repos/acme/widgets"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != path {
+					t.Errorf("unexpected upstream request %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("X-RateLimit-Resource", "core")
+				if attempts.Add(1) == 1 {
+					if row.remaining != "" {
+						w.Header().Set("X-RateLimit-Remaining", row.remaining)
+					}
+					if row.retryAfter != "" {
+						w.Header().Set("Retry-After", row.retryAfter)
+					}
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(start.Add(time.Minute).Unix(), 10))
+					w.WriteHeader(row.status)
+					_, _ = fmt.Fprint(w, row.body)
+					return
+				}
+				w.Header().Set("X-RateLimit-Remaining", "14000")
+				_, _ = fmt.Fprint(w, `{}`)
+			}))
+			defer server.Close()
+			client := apiClient{http: server.Client(), github: server.URL, clock: clk}
+			if row.verdict {
+				client.verdictBudget = &verdictReadBudget{clock: clk}
+			} else {
+				client.budget = &goalBudget{remaining: -1, clock: clk}
+			}
+			var answer struct{}
+			err = client.get(t.Context(), path, &answer)
+			sent := int(attempts.Load())
+			t.Logf("GET %s status=%d charged=%d total=%d", path, row.status, sent, sent)
+			if sent != row.attempts {
+				t.Errorf("sent %d GitHub requests; want %d", sent, row.attempts)
+			}
+			if row.attempts == 1 {
+				var status *statusError
+				if !errors.As(err, &status) || status.status != row.status || !clk.Now().Equal(start) {
+					t.Errorf("read gave %v at %s; want GitHub's %d immediately", err, clk.Now(), row.status)
+				}
+			} else if err != nil || clk.Now().Before(start.Add(time.Minute)) {
+				t.Errorf("read gave %v at %s; want its answer after the retry wait", err, clk.Now())
+			}
+			raw, err := os.ReadFile(log.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var dispositions []map[string]any
+			gaps := 0
+			for line := range strings.Lines(string(raw)) {
+				var fields map[string]any
+				if err := json.Unmarshal([]byte(line), &fields); err != nil {
+					t.Fatal(err)
+				}
+				switch fields["msg"] {
+				case "github_quota_response", "github_quota_refusal", "github_quota_non_rate_refusal":
+					dispositions = append(dispositions, fields)
+				case "github_quota_inspection_gap":
+					gaps++
+				}
+			}
+			if (gaps == 1) != row.gap || gaps > 1 {
+				t.Errorf("inspection gaps=%d; want one=%t", gaps, row.gap)
+			}
+			if len(dispositions) == 0 || len(dispositions) != sent {
+				t.Fatalf("wrote %d dispositions for %d responses", len(dispositions), sent)
+			}
+			first := dispositions[0]
+			for key, want := range map[string]string{"disposition": row.disposition, "class": row.class, "kind": row.kind} {
+				got, _ := first[key].(string)
+				if got != want {
+					t.Errorf("status %d %s=%q; want %q", row.status, key, got, want)
+				}
+			}
+			if first["status"] != float64(row.status) || first["observed_timestamp_seconds"] != float64(start.Unix()) {
+				t.Errorf("first disposition has wrong status or arrival: %v", first)
+			}
+			if sent == 2 && (dispositions[1]["status"] != float64(http.StatusOK) || dispositions[1]["disposition"] != "answered") {
+				t.Errorf("second disposition should be the served 200: %v", dispositions[1])
 			}
 		})
 	}
