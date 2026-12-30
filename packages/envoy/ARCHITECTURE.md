@@ -20,6 +20,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
   Several replicas share the heartbeats through one queue group.
   For 91 seconds after its start and after each loss of its connection, a replica takes every heartbeat instead, since the hub gives a connection that has died its share of the queue for up to 80 seconds.
+  A connection from that queue that is lost while its login is being replaced counts as such a loss too.
   It uses two logins, so that the one that answers a session has no right on any store.
   It works out the address of each answer from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
   It keeps a record of itself beside the presences, since every reader of a missing presence relies on it.

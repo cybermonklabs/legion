@@ -17,14 +17,16 @@ import (
 )
 
 const (
-	recordEvery   = 15 * time.Second
-	recordAgain   = 5 * time.Second
-	failureWindow = 30 * time.Second
+	recordEvery    = 15 * time.Second
+	recordAgain    = 5 * time.Second
+	failureWindow  = 30 * time.Second
+	presenceWindow = 55 * time.Second
 )
 
 var (
-	errDropped = errors.New("the replica dropped heartbeats")
-	errAway    = fmt.Errorf("the replica has not been subscribed to the heartbeats for %s without a break", AttendsFor)
+	errDropped    = errors.New("the replica dropped heartbeats")
+	errAway       = fmt.Errorf("the replica has not been subscribed to the heartbeats for %s without a break", AttendsFor)
+	errNoPresence = fmt.Errorf("the replica has stored no presence in the last %s", presenceWindow)
 )
 
 type heldBack struct {
@@ -147,10 +149,13 @@ func (s *Service) takesHeartbeats(ctx context.Context) error {
 		return heldBack{left, errAway}
 	}
 	s.mu.Lock()
-	failed := s.failure
+	failed, storedAt := s.failure, s.presenceStoredAt
 	s.mu.Unlock()
 	if left := failed.at.Add(failureWindow).Sub(now); failed.err != nil && left > 0 {
 		return heldBack{left, fmt.Errorf("a presence was not written in the last %s: %w", failureWindow, failed.err)}
+	}
+	if s.settings.RecordNeedsHeartbeats && elapsed(storedAt, now) > presenceWindow {
+		return errNoPresence
 	}
 	return nil
 }

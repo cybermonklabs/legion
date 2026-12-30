@@ -57,17 +57,18 @@ type Service struct {
 	requestPlaces *stores.Places
 	wave          chan struct{}
 
-	mu           sync.Mutex
-	first        *logins
-	logins       *logins
-	apartUntil   time.Time
-	status       string
-	why          string
-	failure      failure
-	recordedAt   time.Time
-	recordsSince time.Time
-	waiting      string
-	recordRead   bool
+	mu               sync.Mutex
+	first            *logins
+	logins           *logins
+	apartUntil       time.Time
+	status           string
+	why              string
+	failure          failure
+	presenceStoredAt time.Time
+	recordedAt       time.Time
+	recordsSince     time.Time
+	waiting          string
+	recordRead       bool
 }
 
 type failure struct {

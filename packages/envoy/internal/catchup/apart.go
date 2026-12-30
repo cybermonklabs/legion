@@ -15,6 +15,9 @@ import (
 // ApartFor is how long a replica takes every heartbeat by a subscription of its own, from its start and from
 // each loss of its answering connection. A NATS server that has not noticed the death of a connection goes on
 // giving it a share of the queue, so ApartFor has to be longer than the hub keeps a connection that is dead.
+// A connection that is replaced and may be in the queue is such a loss too, unless the server confirms within
+// confirmTimeout that it has left. That time begins before the UNSUB is written: nats.go drops one whose write
+// takes no byte for writeLimit, and a flush after that can succeed.
 const ApartFor = 91 * time.Second
 
 func (s *Service) begin(p *logins) error {
@@ -54,6 +57,43 @@ func (s *Service) turn(ctx context.Context, p *logins) {
 	p.turnsAt = s.clock.Now().Add(overlap)
 }
 
+func (s *Service) lose(ctx context.Context, p *logins, queued bool) {
+	if s.standing() == p {
+		s.attendance.leave()
+		s.takeAll(p)
+		p.joined = p.shared != nil
+		_ = s.attend(ctx)
+	}
+	if queued {
+		s.loseBeside(p)
+	}
+}
+
+func (s *Service) loseBeside(p *logins) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.logins == nil || s.logins == p {
+		return
+	}
+	select {
+	case s.logins.lostBeside <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) leaveQueue(ctx context.Context, p *logins, connection uint64) {
+	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
+	defer cancel()
+	s.end(p, &p.own)
+	s.end(p, &p.shared)
+	if !p.joined || s.standing() == p {
+		return
+	}
+	if p.answer.FlushWithContext(ctx) != nil || ctx.Err() != nil || p.answer.Stats().Reconnects != connection {
+		s.loseBeside(p)
+	}
+}
+
 func (s *Service) takeAll(p *logins) {
 	s.mu.Lock()
 	s.apartUntil = s.clock.Now().Add(ApartFor)
@@ -72,6 +112,9 @@ func (s *Service) goWithoutOwn(p *logins, refused error) {
 }
 
 func (s *Service) subscribe(p *logins, as **nats.Subscription, queue string) error {
+	if queue != "" && !p.joined {
+		p.joined, p.joinedOn = true, p.answer.Stats().Reconnects
+	}
 	sub, err := p.answer.QueueSubscribe(natsgrant.CatchupHeartbeats, queue, func(msg *nats.Msg) { s.take(p, msg) })
 	if err != nil {
 		return fmt.Errorf("subscribe to the heartbeats: %w", err)

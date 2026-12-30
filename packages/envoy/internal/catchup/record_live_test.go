@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -253,4 +256,203 @@ func TestAReplicaThatDropsHeartbeatsCountsThemAndWritesNoRecord(t *testing.T) {
 	release()
 	require.Equal(t, native.HeartbeatPresenceStands, h.signIn(t, sessionA).beat(t, "a2").Presence)
 	require.True(t, h.record(t).Since.Equal(first.Since))
+}
+
+func startReplicaThatNeedsHeartbeats(t *testing.T, url string, c *clocktest.Fake, needs bool) *replica {
+	t.Helper()
+	r := runReplicaSet(t, c, catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: tokenFile(t, serviceToken), RecordNeedsHeartbeats: needs})
+	r.awaitReady(t, http.StatusOK)
+	r.awaitAtRest(t)
+	return r
+}
+
+func (r *replica) requireHeardNobody(t *testing.T) {
+	t.Helper()
+	last, _ := r.lastTry(t)
+	require.Equal(t, "held_back", last)
+	require.Contains(t, r.logs.Lines("does not write its own record"), "the replica has stored no presence in the last 55s")
+}
+
+func TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds(t *testing.T) {
+	t.Parallel()
+	const s, ms = time.Second, time.Millisecond
+	const never, firstTry, looksAt = 0 * s, attendsAfter, attendsAfter + recordEvery
+	const sleeps = 60 * s
+	type event int64
+	const (
+		stored event = iota
+		storedAcrossASleep
+		slept
+		ended
+		refused
+	)
+	type happens struct {
+		at time.Duration
+		is event
+	}
+	for name, row := range map[string]struct {
+		events  []happens
+		written time.Duration
+	}{
+		"none since the start":                           {nil, never},
+		"one 54 s ago":                                   {[]happens{{2 * s, stored}}, looksAt},
+		"one 55 s ago":                                   {[]happens{{s, stored}}, looksAt},
+		"one 55001 ms ago":                               {[]happens{{s - ms, stored}}, firstTry},
+		"one 56 s ago":                                   {[]happens{{0, stored}}, firstTry},
+		"one 56 s ago and an end 26 s ago":               {[]happens{{0, stored}, {30 * s, ended}}, firstTry},
+		"one 56 s ago and a refused write 46 s ago":      {[]happens{{0, stored}, {10 * s, refused}}, firstTry},
+		"none but an end 26 s ago":                       {[]happens{{30 * s, ended}}, never},
+		"none but a refused write 46 s ago":              {[]happens{{10 * s, refused}}, never},
+		"one 51 s ago and then 60 s asleep":              {[]happens{{5 * s, stored}, {5 * s, slept}}, never},
+		"one 51 s ago with 60 s asleep until its answer": {[]happens{{5 * s, storedAcrossASleep}}, never},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := startTimedStore(t)
+			store.clock = clocktest.New(time.Now())
+			began := store.clock.Now()
+			r := startReplicaThatNeedsHeartbeats(t, store.url, store.clock, true)
+			var happening atomic.Int64
+			_, err := store.admin.Subscribe("$KV."+native.PresenceBucket+".*.*", func(write *natsgo.Msg) {
+				answer := fmt.Appendf(nil, `{"stream":%q,"seq":1}`, presenceStream)
+				switch event(happening.Load()) {
+				case storedAcrossASleep:
+					r.waits.sleep(t, sleeps)
+				case refused:
+					answer = []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+				}
+				_ = write.Respond(answer)
+			})
+			require.NoError(t, err)
+			require.NoError(t, store.admin.FlushWithContext(testnats.Context(t)))
+			session := signIn(t, store.url, sessionA)
+			passUntil := func(at time.Duration) {
+				r.advance(t, at-store.clock.Now().Sub(began))
+				r.awaitAtRest(t)
+			}
+			lastWritten := func() time.Duration {
+				record := store.record(t)
+				if record.Revision == 0 {
+					return never
+				}
+				return record.StoredAt.Sub(began)
+			}
+			for _, event := range row.events {
+				passUntil(event.at)
+				happening.Store(int64(event.is))
+				switch event.is {
+				case stored, storedAcrossASleep:
+					require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
+				case slept:
+					r.waits.sleep(t, sleeps)
+				case ended:
+					require.Equal(t, native.HeartbeatPresenceEnded, session.ask(t, native.HeartbeatRequest{End: "a1"}).Presence)
+				case refused:
+					_, _, err := session.postBeat(t, "a1")
+					require.NoError(t, err)
+					r.awaitOutcomes(t, "unavailable", 1)
+				}
+			}
+			happening.Store(int64(stored))
+			passUntil(firstTry)
+			passUntil(looksAt)
+			require.Equal(t, row.written, lastWritten(), "how long after its start the replica last wrote the record, and 0s for never")
+			if row.written == looksAt {
+				return
+			}
+			r.requireHeardNobody(t)
+
+			require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
+			passUntil(looksAt + recordAgain)
+			require.Equal(t, looksAt+recordAgain, lastWritten(), "when the replica writes the record after a heartbeat that came at %s", looksAt)
+		})
+	}
+}
+
+func TestTheReplicaThatHearsSessionsKeepsTheRecordWhileTheOtherHoldsBack(t *testing.T) {
+	t.Parallel()
+	s := startTimedStore(t)
+	s.takePresences(t)
+	replicas := []*replica{
+		startReplicaThatNeedsHeartbeats(t, s.url, clocktest.New(s.clock.Now()), true),
+		startReplicaThatNeedsHeartbeats(t, s.url, clocktest.New(s.clock.Now()), true),
+	}
+	session := signIn(t, s.url, sessionA)
+	tryAgain(t, attendsAfter, replicas...)
+	require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
+	for _, r := range replicas {
+		r.awaitOutcomes(t, "stands", 1)
+		r.share(t)
+	}
+	require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
+	hears, other := replicas[0], replicas[1]
+	testwait.Until(t, "one of the replicas to count the heartbeat that they share", func() (float64, bool) {
+		if other.outcomes(t, "stands") == 2 {
+			hears, other = other, hears
+		}
+		counted := hears.outcomes(t, "stands")
+		return counted, counted == 2
+	})
+	for range 3 {
+		last := s.record(t)
+		tryAgain(t, recordEvery, replicas...)
+		require.Greater(t, s.record(t).Revision, last.Revision, "no replica wrote the record")
+	}
+	last, _ := hears.lastTry(t)
+	require.Equal(t, "written", last)
+	other.requireHeardNobody(t)
+}
+
+func (h *hub) letSessionsPublish(t *testing.T, subject func(sessionID) string) {
+	t.Helper()
+	users := hubUsers(t, natsgrant.CatchupAnswer())
+	for _, sid := range []sessionID{sessionA, sessionB} {
+		users = strings.ReplaceAll(users, heartbeatSubject(t, sid), subject(sid))
+	}
+	for i := range h.store.Servers {
+		require.NoError(t, h.store.ReloadMember(t, i, users))
+	}
+}
+
+func TestNoRecordIsWrittenWhileNoHeartbeatMayBePublished(t *testing.T) {
+	t.Parallel()
+	for setting, needs := range map[string]bool{"on": true, "off": false} {
+		t.Run(setting, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			r := startReplicaThatNeedsHeartbeats(t, h.url, clocktest.New(time.Now()), needs)
+			session := h.signIn(t, sessionA)
+			require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
+			tryAgain(t, attendsAfter, r)
+			first := h.awaitRecord(t, "the first record", after(presence.ServiceRecord{}))
+			attends := r.service.AttendsSince()
+
+			refused := make(chan error, 8)
+			session.conn.SetErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { refused <- err })
+			h.letSessionsPublish(t, func(sessionID) string { return "nowhere" })
+			_, _, err := session.postBeat(t, "a1")
+			require.NoError(t, err)
+			require.ErrorContains(t, testwait.Receive(t, "the server to refuse the heartbeat", refused), `Permissions Violation for Publish to "`+heartbeatSubject(t, sessionA)+`"`)
+
+			last := first
+			for range 8 {
+				tryAgain(t, recordEvery, r)
+				if needs {
+					require.Equal(t, first, h.record(t), "a replica that hears no session wrote the record")
+					r.requireHeardNobody(t)
+					continue
+				}
+				record := h.record(t)
+				require.Greater(t, record.Revision, last.Revision, "a replica that needs no heartbeats wrote no record")
+				last = record
+			}
+			require.Equal(t, attends, r.service.AttendsSince(), "the replica lost its subscription, so this shows nothing about lost heartbeats")
+			require.True(t, r.service.Attending())
+
+			h.letSessionsPublish(t, func(sid sessionID) string { return heartbeatSubject(t, sid) })
+			require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
+			tryAgain(t, recordEvery, r)
+			require.Greater(t, h.record(t).Revision, last.Revision, "no record was written once a heartbeat got through again")
+		})
+	}
 }
