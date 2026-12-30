@@ -183,9 +183,6 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	} else {
 		f.lg.Print("no block-index tables (a build older than migration 0121): no backfill to wait for")
 	}
-	if err := f.waitWindows(ctx, db); err != nil {
-		return err
-	}
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
