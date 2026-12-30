@@ -6,12 +6,6 @@ export async function keepTodaysConversation(
   context: BrowserContext,
   login: string
 ): Promise<void> {
-  await context.addInitScript(
-    ({ key }) => {
-      try {
-        window.localStorage.setItem(key, "today");
-      } catch {}
-    },
-    { key: `dispatch.conversation.page:${login.toLowerCase()}` }
-  );
+  const key = JSON.stringify(`dispatch.conversation.page:${login.toLowerCase()}`);
+  await context.addInitScript(`try { window.localStorage.setItem(${key}, "today"); } catch {}`);
 }

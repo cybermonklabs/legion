@@ -239,10 +239,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	collectResultsGitHub(env, &boot, problems)
-	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
-	problems.invalid("DISPATCH_INVOCATIONS", err)
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
+	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
+	problems.invalid("DISPATCH_INVOCATIONS", err)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
