@@ -694,29 +694,56 @@ func typeIn(file *codeFile, expr ast.Expr) typeRef {
 	return typeRef{}
 }
 
-func (code *serverCode) fieldType(base typeRef, name string) typeRef {
-	pkg := code.pkgs[base.pkg]
+func (code *serverCode) structOf(ref typeRef) (*ast.StructType, *codeFile) {
+	pkg := code.pkgs[ref.pkg]
 	if pkg == nil {
-		return typeRef{}
+		return nil, nil
 	}
-	decl, ok := pkg.types[base.name]
+	decl, ok := pkg.types[ref.name]
 	if !ok {
-		return typeRef{}
+		return nil, nil
 	}
-	st, ok := decl.spec.Type.(*ast.StructType)
-	if !ok {
+	st, _ := decl.spec.Type.(*ast.StructType)
+	return st, decl.file
+}
+
+func (code *serverCode) encodedAs(of typeRef, key ast.Expr) string {
+	switch key := key.(type) {
+	case *ast.BasicLit:
+		text, _ := strconv.Unquote(key.Value)
+		return text
+	case *ast.Ident:
+		st, _ := code.structOf(of)
+		if st == nil {
+			return ""
+		}
+		for _, field := range st.Fields.List {
+			if field.Tag == nil || !slices.ContainsFunc(field.Names, func(id *ast.Ident) bool { return id.Name == key.Name }) {
+				continue
+			}
+			tag, _ := strconv.Unquote(field.Tag.Value)
+			name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ",")
+			return name
+		}
+	}
+	return ""
+}
+
+func (code *serverCode) fieldType(base typeRef, name string) typeRef {
+	st, file := code.structOf(base)
+	if st == nil {
 		return typeRef{}
 	}
 	for _, field := range st.Fields.List {
 		for _, id := range field.Names {
 			if id.Name == name {
-				return typeIn(decl.file, field.Type)
+				return typeIn(file, field.Type)
 			}
 		}
 	}
 	for _, field := range st.Fields.List {
 		if len(field.Names) == 0 {
-			if found := code.fieldType(typeIn(decl.file, field.Type), name); found.pkg != "" {
+			if found := code.fieldType(typeIn(file, field.Type), name); found.pkg != "" {
 				return found
 			}
 		}
@@ -874,11 +901,10 @@ func (d *derivation) read(fn *codeFunc) {
 				if d.kind != "query" || !fn.pkg.client {
 					return
 				}
+				payload := typeIn(r.file, node.Type)
 				for _, element := range node.Elts {
-					if kv, ok := element.(*ast.KeyValueExpr); ok {
-						if key, ok := kv.Key.(*ast.BasicLit); ok && key.Value == `"query"` {
-							d.place(fn, node, use{texts: r.eval(kv.Value, map[ast.Node]bool{}), via: "the GraphQL payload"}, r, flows)
-						}
+					if kv, ok := element.(*ast.KeyValueExpr); ok && d.code.encodedAs(payload, kv.Key) == "query" {
+						d.place(fn, node, use{texts: r.eval(kv.Value, map[ast.Node]bool{}), via: "the GraphQL payload"}, r, flows)
 					}
 				}
 			}
