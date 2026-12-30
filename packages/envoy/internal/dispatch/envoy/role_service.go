@@ -95,7 +95,7 @@ func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesen
 		return s.unanswered(ctx, message, err, rolesend.Answer{Outcome: rolesend.Unavailable})
 	}
 	defer func() { <-s.places }()
-	if request.Deadline != nil && !s.clock.Now().Before(request.Deadline()) {
+	if request.Deadline != nil && !time.Now().Before(request.Deadline()) {
 		return rolesend.Answer{Outcome: rolesend.NotSent}
 	}
 	asking, cancel := s.clock.WithTimeout(ctx, roleSendWait)

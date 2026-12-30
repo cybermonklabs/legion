@@ -855,7 +855,8 @@ grant, `refused` one NATS refuses however often it is retried,
 `unanswered` a forward NATS took whose stored copy the stream did not acknowledge (which is the
 whole of a forward's answer, for every holder alike), `role_service` a copy that the role service
 did not take, which waits and logs at INFO (`dispatch outbox: event waits for the role service`),
-and `failed` any other failure. A denied publish also logs at ERROR, naming the subject:
+`send_window` a post whose send limit passed before its request started, which logs at INFO (`dispatch outbox: event waits for its post's send window`), and `failed` any other failure.
+A denied publish also logs at ERROR, naming the subject:
 `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
@@ -896,8 +897,9 @@ send the mention within 24 hours of that commit, the limit is the end of those 2
 unless the 72 hours end sooner (`model.DeliveryIntent.RetryDeadline`).
 The cause of a long wait is what keeps the earlier
 event unpublished: a failed publish, which logs `dispatch outbox: publish event` at ERROR at each
-attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a wait for its role's
-holder, which logs at INFO (above), a mention of the earlier comment that is still being sent,
+attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a post's send limit that passed
+before its request started, which logs at INFO and counts under `send_window` (above), a wait for its
+role's holder, which logs at INFO (above), a mention of the earlier comment that is still being sent,
 which no log line shows, or a NATS server that refuses the outbox's inbox, while which the outbox
 sends nothing and `/healthz` names the refusal in `outbox_inbox_refused`.
 
