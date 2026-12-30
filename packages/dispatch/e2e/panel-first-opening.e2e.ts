@@ -406,7 +406,7 @@ test("the issue list of a message to an agent keeps the focus that the reader pu
 });
 
 // SLOW(>=2s): the Agents page is drawn, and its issue list opened and picked from while its script is held.
-test("the issue list of a message to an agent opens before the panels' script has come with the focus in its search, and stays open as it comes @webkit @firefox", async ({
+test("the issue list of a message to an agent opens twice before the panels' script has come, each time with the focus in its search, and stays open as it comes @webkit @firefox", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -414,20 +414,19 @@ test("the issue list of a message to an agent opens before the panels' script ha
   try {
     const page = await context.newPage();
     const panels = await holdPanels(page);
-    const issues = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return url.pathname === "/api/v1/issues" && url.searchParams.has("open");
-    });
     await page.goto("/agents", { waitUntil: "commit" });
     const row = shownAgentRows(page).nth(0);
     await row.locator("[data-agent-toggle]").click();
     await panels.asked;
-    await (await issues).finished();
-    await nextFrames(page);
-    await row.getByRole("button", { name: "Choose issue" }).click();
+    const toggle = row.getByRole("button", { name: "Choose issue" });
     const search = issueSearchIn(row);
-    await expect(issueOption(row, "CORE-1")).toBeVisible();
-    await expect(search).toBeFocused();
+    for (const time of ["first", "second"]) {
+      if (time === "second") await page.keyboard.press("Escape");
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await toggle.click();
+      await expect(issueOption(row, "CORE-1"), `the ${time} time`).toBeVisible();
+      await expect(search, `the ${time} time`).toBeFocused();
+    }
 
     await scriptComes(page, panels.release);
     await expect(search).toBeFocused();
