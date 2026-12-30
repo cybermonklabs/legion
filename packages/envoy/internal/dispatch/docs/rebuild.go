@@ -35,7 +35,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
 	}
-	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
+	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false, false)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
@@ -210,13 +210,16 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	return report, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks}, nil
 }
 
-func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every bool) (string, error) {
+func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every, serverSilent bool) (string, error) {
 	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
 		return "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
 	}
 	ledgerFrom(ctx).holdRebuild(artifactID)
 	if open(artifactID) {
 		return roomOpenHere, nil
+	}
+	if serverSilent {
+		return roomUnanswered, nil
 	}
 	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
 	if err != nil {

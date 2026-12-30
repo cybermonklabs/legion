@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -175,35 +177,50 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	appendEditHistory(t, service, artifactID)
 	runRoomSync(t, newRoomSync(service))
 	history := historyCountOf(t, service, artifactID)
-	silentMember(t, service)
+	precondition := liveDocumentToken(t, service, artifactID)
 
+	member := uuid.NewString()
+	listenerConnection(t, service, member)
+	answersFlush := func() {
+		service.roomQueries.mu.Lock()
+		queries := slices.Collect(maps.Keys(service.roomQueries.pending))
+		service.roomQueries.mu.Unlock()
+		for _, query := range queries {
+			answer, err := json.Marshal(roomAnswerPart{ID: query, Process: member, Last: true})
+			if err != nil {
+				t.Error(err)
+			}
+			service.roomQueries.answer(context.Background(), string(answer))
+		}
+	}
 	var mu sync.Mutex
-	var read bool
-	var armed time.Time
-	service.afterForkRead = onFirst(artifactID, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		read = true
-	})
+	var asked []time.Time
+	var answered int
 	service.roomQueries.waitEach = func() time.Duration {
 		mu.Lock()
 		defer mu.Unlock()
-		if read && armed.IsZero() {
-			armed = time.Now()
+		if asked = append(asked, time.Now()); len(asked) <= answered {
+			answersFlush()
 		}
 		return roomQueryWait
 	}
-	_, err := applyEditPastDecodeCap(service, artifactID, nil)
-	answered := time.Now()
-	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
-	mu.Lock()
-	defer mu.Unlock()
-	if armed.IsZero() {
-		t.Fatal("no room query was asked after the edit read the document, want the rebuild's query of the silent member")
+	refused := func(name string, answers int) {
+		t.Helper()
+		asked, answered = nil, answers
+		_, err := applyEditPastDecodeCap(service, artifactID, precondition)
+		ended := time.Now()
+		rebuildRefused(t, service, artifactID, name, err, roomUnanswered, editAfterAnswer, history)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(asked) != answers+1 {
+			t.Fatalf("%s: the edit asked %d questions under its lock, want %d and none after the one without an answer", name, len(asked), answers+1)
+		}
+		if waited := ended.Sub(asked[answers]); waited < roomQueryWait {
+			t.Fatalf("%s: the edit answered %v after its last question, want it to wait %v for the silent member's answer", name, waited, roomQueryWait)
+		}
 	}
-	if waited := answered.Sub(armed); waited < roomQueryWait {
-		t.Fatalf("the rebuild answered %v after its query of the other processes started, want it to wait %v for the silent member's answer", waited, roomQueryWait)
-	}
+	refused("a member silent before the edit's copy", 0)
+	refused("a member silent after the edit's copy", 1)
 }
 
 //nolint:paralleltest // its oversizedHistory fixture peaks at 543 MB of HeapInuse without the race detector (TestAnUndecodableHistoryLoadsAsDocumentUnloadable); keeping its million structs beside other tests would exceed this target's memory.

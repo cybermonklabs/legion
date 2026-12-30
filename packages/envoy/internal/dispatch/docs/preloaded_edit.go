@@ -37,15 +37,15 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 		return nil, nil, err
 	}
 	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
-	edit := &preloadedEdit{artifactID: artifactID}
 	if s.srv.GetDoc(artifactID) == nil {
 		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
 		if err != nil {
 			return nil, nil, editLoadError(err)
 		}
-		edit.loaded = loaded
+		if loaded.Doc != nil {
+			ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded})
+		}
 	}
-	ctx = context.WithValue(ctx, preloadedEditKey{}, edit)
 	callerOwns = true
 	return ctx, release, nil
 }

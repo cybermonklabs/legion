@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Document edits ask other servers to store their pending room updates before opening the write transaction.
-  A server that does not answer adds its first wait before the issue lock is taken.
+  Document edits ask other servers to store their pending room updates before opening the write transaction, and again under the issue lock.
+  An edit waits at most 0.5 s under the lock for servers that do not answer.
 time: 2026-12-29T16:49:00Z
 custom:
   Issue: INFRA-7364

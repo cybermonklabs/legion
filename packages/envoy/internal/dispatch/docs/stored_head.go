@@ -12,34 +12,37 @@ import (
 )
 
 func (s *Service) askBeforeLock(ctx context.Context, artifactID string) error {
-	rooms, err := s.store.Pool.Rooms()
-	if err != nil {
-		return editLoadError(err)
-	}
-	conn, err := rooms.Acquire(ctx)
-	if err != nil {
-		return editLoadError(err)
-	}
-	read, err := func() (roomMembersRead, error) {
+	var read roomMembersRead
+	if err := loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the read of the processes to ask before an edit", func(ctx context.Context) error {
+		rooms, err := s.store.Pool.Rooms()
+		if err != nil {
+			return editLoadError(err)
+		}
+		conn, err := rooms.Acquire(ctx)
+		if err != nil {
+			return editLoadError(err)
+		}
 		defer conn.Release()
-		return readRoomQueryMembers(ctx, conn, artifactID, true)
-	}()
-	if err != nil {
+		read, err = readRoomQueryMembers(ctx, conn, artifactID, true)
+		return err
+	})); err != nil {
 		return err
 	}
-	_, _, _, err = s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+	_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
 	return err
 }
 
-func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
+func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) (silent bool, err error) {
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	if read, ahead := ledger.takeMembersAhead(artifactID); ahead {
-		_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
-		return err
+	read, ahead := ledger.takeMembersAhead(artifactID)
+	if !ahead {
+		if read, err = readRoomQueryMembers(ctx, ledger.tx, artifactID, true); err != nil {
+			return false, err
+		}
 	}
-	_, _, err := s.roomQueries.ask(ctx, ledger.tx, artifactID, roomQueryFlush)
-	return err
+	_, _, unanswered, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+	return len(unanswered) > 0 && !read.locked, err
 }
 
 func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {

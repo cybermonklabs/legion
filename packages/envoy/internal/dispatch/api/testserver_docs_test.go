@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -14,6 +15,7 @@ type docsTestOptions struct {
 	documentTestHooks     bool
 	deferBlockIndexBlocks int
 	persistence           func(*store.Store) docs.VersionedStore
+	roomQueryDeadline     clock.Deadline
 	documentSocket        bool
 	documentLogger        *slog.Logger
 	browserPeers          bool
@@ -40,6 +42,7 @@ func docsTestServiceDeps(options docsTestOptions, deps docs.Deps) docs.Deps {
 	deps.Logger = cmp.Or(options.documentLogger, deps.Logger)
 	deps.DeferBlockIndexBlocks = options.deferBlockIndexBlocks
 	deps.NoCompactionQueue = options.noCompactionQueue
+	deps.RoomQueryDeadline = options.roomQueryDeadline
 	deps.TestHooks = options.documentTestHooks
 	deps.RoomIdleTimeout = options.documentRoomIdle
 	return deps
