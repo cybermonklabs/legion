@@ -9,6 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // pendingScope selects the pending requests endPendingRequests ends, by comparing one column with
@@ -100,11 +104,13 @@ const endPendingRequestsStatement = `with ended as (
 )
 select id, enrollment_id, record_id from ended`
 
-// endedRequestWakesQuery answers, for each request of $1 that is owed a receipt, the session it
-// goes to: its session as the broker holds it everywhere (storedRequestSession), which is the
-// session its enrollment records, whatever the request named, and for an enrollment that records
-// none, as a person's sign-in on a machine records none, the session the request named when it
-// was made. A request with neither is owed none. Neither is a request of a revoked enrollment,
+// endedRequestWakesQuery answers, for each request of $1 that is owed a receipt, what the session
+// it goes to is read from: the session its enrollment records, whatever the request named; and,
+// for an enrollment that records none, as a person's sign-in on a machine records none, the
+// session the request named when it was made, with what holds that name as this statement runs
+// (heldByAnother reads it): the principal of its live binding (oauth_session_bindings) and, where
+// it has none, the kind, operator and subject of each live or dormant enrollment that records it.
+// A request with neither session is owed none. Neither is a request of a revoked enrollment,
 // unless the enrollment ended dormant, as carriesForItsSession in package enroll reads it: a box
 // whose lease lapsed leaves its pending request standing for its session, which still hears of
 // the request's end.
@@ -115,10 +121,32 @@ select id, enrollment_id, record_id from ended`
 // end it under the adopting enrollment; a join in that statement reads its first snapshot, which
 // does not hold that enrollment, and would find no session. This statement takes a snapshot of its
 // own, which does.
-var endedRequestWakesQuery = `select r.id::text, ` + storedRequestSession + `
+var endedRequestWakesQuery = `select r.id::text, nullif(e.session_id, ''), nullif(r.session_id, ''), e.kind, coalesce(e.operator, ''),
+		coalesce(e.subject, ''), held.principal, coalesce(recorded.kinds, '{}'), coalesce(recorded.operators, '{}'),
+		coalesce(recorded.subjects, '{}')
 	from requests r join enrollments e on e.id = r.enrollment_id
 		and (e.revoked_at is null or e.dormant_since is not null)
+	left join oauth_session_bindings held on nullif(e.session_id, '') is null and held.session = r.session_id
+		and held.expires_at > now()
+	left join lateral (select array_agg(s.kind) as kinds, array_agg(coalesce(s.operator, '')) as operators,
+			array_agg(coalesce(s.subject, '')) as subjects
+		from enrollments s where nullif(e.session_id, '') is null and held.session is null and s.session_id = r.session_id
+			and (s.revoked_at is null or s.dormant_since is not null)) recorded on true
 	where r.id = any($1::uuid[]) and ` + storedRequestSession + ` is not null`
+
+// endedRequestRow is one row of endedRequestWakesQuery.
+type endedRequestRow struct {
+	RequestID string
+	// Enrolled is the session the request's enrollment records, Named the one the request named.
+	Enrolled, Named *string
+	// Kind, Operator and Subject are the request's enrollment's, "" where it has none.
+	Kind, Operator, Subject string
+	// Holder is the principal of Named's live binding, nil for none.
+	Holder *string
+	// The kind, operator and subject of each live or dormant enrollment that records Named, read
+	// where Named has no live binding.
+	RecordedKinds, RecordedOperators, RecordedSubjects []string
+}
 
 // endedRequestWake is one receipt an ended request is owed: the request and the session it goes to.
 type endedRequestWake struct {
@@ -126,9 +154,10 @@ type endedRequestWake struct {
 	SessionID string
 }
 
-// endedRequestWakes reads, in tx, the receipt each of ended is owed (endedRequestWakesQuery); a
-// request owed none has no row.
-func endedRequestWakes(ctx context.Context, tx pgx.Tx, ended []endedRequest) ([]endedRequestWake, error) {
+// endedRequestWakes reads, in tx, the receipt each of ended is owed (endedRequestWakesQuery): to
+// the session its enrollment records, else to the session the request named unless another
+// principal holds that name now (heldByAnother). A request owed none has no entry.
+func (m *Machine) endedRequestWakes(ctx context.Context, tx pgx.Tx, ended []endedRequest) ([]endedRequestWake, error) {
 	if len(ended) == 0 {
 		return nil, nil
 	}
@@ -140,7 +169,70 @@ func endedRequestWakes(ctx context.Context, tx pgx.Tx, ended []endedRequest) ([]
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[endedRequestWake])
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[endedRequestRow])
+	if err != nil {
+		return nil, err
+	}
+	owed := make([]endedRequestWake, 0, len(found))
+	for _, row := range found {
+		switch {
+		case row.Enrolled != nil:
+			owed = append(owed, endedRequestWake{RequestID: row.RequestID, SessionID: *row.Enrolled})
+		case !m.heldByAnother(row):
+			owed = append(owed, endedRequestWake{RequestID: row.RequestID, SessionID: *row.Named})
+		}
+	}
+	return owed, nil
+}
+
+// heldByAnother reports whether a principal other than the requesting enrollment's
+// (receiptPrincipal) holds the session row's request named: its live binding names another
+// principal (holderPrincipal), or, where it has none, a live or dormant enrollment of another
+// principal records it. A name no principal holds is held by no other, and an enrollment whose
+// principal cannot be read holds no name any principal holds.
+func (m *Machine) heldByAnother(row endedRequestRow) bool {
+	own := m.receiptPrincipal(row.Kind, row.Operator, row.Subject)
+	if row.Holder != nil {
+		return own == "" || holderPrincipal(*row.Holder) != own
+	}
+	for i := range row.RecordedKinds {
+		if own == "" || m.receiptPrincipal(row.RecordedKinds[i], row.RecordedOperators[i], row.RecordedSubjects[i]) != own {
+			return true
+		}
+	}
+	return false
+}
+
+// receiptPrincipal is the principal whose sessions an enrollment's receipts may go to: for an
+// enrollment under a person's login, that person (exchange.PersonPrincipal of the canonical
+// login); otherwise the principal the enrollment's session name binds to
+// (enroll.Service.namePrincipal), its account's for a pod and its machine's for a machine's own
+// session. It is "" for any other enrollment, or where the broker reads no identities.
+func (m *Machine) receiptPrincipal(kind, operator, subject string) string {
+	switch {
+	case operator != "":
+		return exchange.PersonPrincipal(record.CanonicalLogin(operator))
+	case m.Subjects == nil || subject == "":
+		return ""
+	case kind == "pod":
+		return m.Subjects.PodPrincipal(subject)
+	case kind == "session":
+		if read := m.Subjects.ReadSubject(subject); read.Kind == identity.SubjectMachine {
+			return read.Principal
+		}
+	}
+	return ""
+}
+
+// holderPrincipal is the principal a session name's binding names, as receiptPrincipal names
+// principals: a person's binding, or that of a sign-in the person approved
+// (oauthwire.ConsentedPrincipal), is that person.
+func holderPrincipal(holder string) string {
+	switch kind, person := oauthstore.KindOf(holder); kind {
+	case oauthstore.KindPerson, oauthstore.KindSignIn:
+		return exchange.PersonPrincipal(record.CanonicalLogin(person))
+	}
+	return holder
 }
 
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside

@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -114,14 +113,15 @@ var (
 	// name instead, and the repositories, for a profile that names some.
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
-	// unsigned claim any enrolled process may send, never verified against a signature) is longer
-	// than 128 characters, or is a name exchange.ReceiptSession refuses: one the token exchange
-	// refuses (not printable, whitespace, '*' or '>'), one Envoy's listener refuses as the target
-	// of the broker's receipt (a '.', takeover, or a task subagent address), or, as a request's own
-	// name, one opening the broker's person-pod prefix. It is refused before it is ever stored or
-	// forwarded to Envoy's wake. An unprintable character, such as the format character U+202E or
-	// U+200B, writes nothing visible and can change how a log viewer shows the name the refusal
-	// line records.
+	// unsigned claim any enrolled process may send, never verified against a signature) is a name
+	// ValidSessionID refuses: longer than 128 characters; one exchange.ReceiptSession refuses, which
+	// is one the token exchange refuses (not printable, whitespace, '*' or '>') or one Envoy's
+	// listener refuses as the target of the broker's receipt (a '.', takeover, or a task subagent
+	// address); or one opening the broker's person-pod prefix, which ReceiptSession takes as the
+	// name of a person's pod and ValidSessionID refuses for a request's own name. It is refused
+	// before it is ever stored or forwarded to Envoy's wake. An unprintable character, such as the
+	// format character U+202E or U+200B, writes nothing visible and can change how a log viewer
+	// shows the name the refusal line records.
 	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix + "; and " + exchange.ReceiptSessionRule)
 	ErrActionSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
 )
@@ -2390,10 +2390,12 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 // transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
 //
 // A session name stored before the broker held every writer to exchange.ReceiptSession can be a
-// name Envoy's listener refuses as a target (contracts.ServiceSendTarget). No new wake is recorded
-// for it, on either of the broker's paths, and one line (unwakeableSessionMessage) says so once tx
-// has committed. A wake recorded before stays, and is sent on the path it was recorded with. A
-// broker that records no wakes (wake.Wakes.Recording) reads no owed wake and logs no such line.
+// name the path of the broker's receipt refuses as a target: Envoy's listener refuses it
+// (contracts.ServiceSendTarget), or the broker's own lane, which takes fewer names, cannot name it
+// (wake.ErrSessionRefused). No new wake is recorded for it, and one line
+// (unwakeableSessionMessage) says so once tx has committed. A wake recorded before stays, and is
+// sent on the path it was recorded with where that path takes its session. A broker that records
+// no wakes (wake.Wakes.Recording) reads no owed wake and logs no such line.
 func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
@@ -2402,16 +2404,17 @@ func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope,
 	}
 	var unwakeable []endedRequestWake
 	if m.Wakes != nil && m.Wakes.Recording() {
-		owed, err := endedRequestWakes(ctx, tx, ended)
+		owed, err := m.endedRequestWakes(ctx, tx, ended)
 		if err != nil {
 			return 0, err
 		}
 		for _, w := range owed {
-			if !contracts.ServiceSendTarget(w.SessionID) {
+			err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, *end.DecidedAt)
+			if errors.Is(err, wake.ErrSessionRefused) {
 				unwakeable = append(unwakeable, w)
 				continue
 			}
-			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, *end.DecidedAt); err != nil {
+			if err != nil {
 				return 0, err
 			}
 		}
@@ -2429,8 +2432,8 @@ func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope,
 }
 
 // unwakeableSessionMessage is logged, at WARN, once for each request endPending ends whose session
-// is a name Envoy's listener refuses as the target of the broker's receipt.
-const unwakeableSessionMessage = "broker: an ended request's session is a name Envoy's listener refuses as the target of the broker's receipt, so no wake is recorded for it"
+// is a name the path of the broker's receipt refuses as a target (wake.ErrSessionRefused).
+const unwakeableSessionMessage = "broker: an ended request's session is a name the path of the broker's receipt refuses as a target, so no wake is recorded for it"
 
 // ApplyPageDecision decides a pending agent_secret record as the person signed in to the broker's
 // own approval page under session (approval.Page.decide, its one caller), whose login decides it.

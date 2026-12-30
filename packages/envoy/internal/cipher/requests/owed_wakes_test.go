@@ -1,16 +1,19 @@
 package requests
 
 import (
+	"crypto/ecdsa"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -20,14 +23,15 @@ import (
 )
 
 // The end of a request and the wake its session is owed are one write: after the expiry alone, with
-// nothing sent, each wake stands in session_wakes for the request's session as the broker holds it
-// (storedRequestSession), on the path the broker's setting names. That is the session the
-// requesting enrollment records, whatever the request named; for an enrollment that records none,
-// as a person's sign-in on a machine records none, the session the request named. A request that
-// names none from an enrollment that records none owes no wake. A revoked enrollment's request
-// owes none either, whatever it named, unless the enrollment ended dormant: a box whose lease
-// lapsed leaves its pending request standing for its session, which is still owed the wake. Where
-// the wake cannot be recorded, the request stays pending.
+// nothing sent, each wake stands in session_wakes for the request's session, on the path the
+// broker's setting names. That is the session the requesting enrollment records, whatever the
+// request named; for an enrollment that records none, as a person's sign-in on a machine records
+// none, the session the request named, which here no principal holds
+// (TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt). A request that names none from
+// an enrollment that records none owes no wake. A revoked enrollment's request owes none either,
+// whatever it named, unless the enrollment ended dormant: a box whose lease lapsed leaves its
+// pending request standing for its session, which is still owed the wake. Where the wake cannot be
+// recorded, the request stays pending.
 func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -183,6 +187,213 @@ func TestAnExpiryRecordsNoWakeForAStoredSessionTheListenerRefuses(t *testing.T) 
 	if !maps.Equal(logged, unwakeable) {
 		t.Fatalf("the expiry logged no wake for the requests and sessions %v; want %v", logged, unwakeable)
 	}
+}
+
+// The broker's own lane takes fewer session names than Envoy's listener: its subject names a
+// session of [-/_=A-Za-z0-9] alone (native.BrokerWakeSubject), so a name with a ':' is a target of
+// the listener's receipt and not of the lane's. On a broker that records its wakes on the lane, the
+// expiry records no wake for such a session and logs the WARN line for its request; a broker that
+// sends its wakes through the listener records the wake.
+func TestAnExpiryOnTheLaneRecordsNoWakeForASessionTheLaneCannotName(t *testing.T) {
+	t.Parallel()
+	for _, onLane := range []bool{true, false} {
+		t.Run(fmt.Sprintf("on the lane %t", onLane), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			m, enrollment, key, _ := newFixture(t)
+			capture := &logtest.Recorder{}
+			m.Log = slog.New(capture)
+			m.Wakes = &wake.Wakes{Pool: m.Store.Pool, OnLane: onLane}
+			if !onLane {
+				m.Wakes.Listener = &wake.Envoy{}
+			}
+			m.PendingTTL = -time.Hour
+			const session = "ses:colon"
+			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id = $1 where id = $2`, session, enrollment); err != nil {
+				t.Fatalf("store the session: %v", err)
+			}
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enrollment), signRequest(t, m, key, "its session holds a colon", "DEEL_API_KEY"), "")
+			if err != nil || req.State != "pending" {
+				t.Fatalf("Create = %+v, %v; want it pending", req, err)
+			}
+			if n, err := m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
+				t.Fatalf("ExpirePending = %d, %v; want the request expired", n, err)
+			}
+			var owed int
+			if err := m.Store.Pool.QueryRow(ctx, `select count(*) from session_wakes where request_id = $1 and session_id = $2`, req.ID, session).Scan(&owed); err != nil {
+				t.Fatalf("read the owed wakes: %v", err)
+			}
+			warned := 0
+			for _, record := range capture.Records() {
+				if record.Message == unwakeableSessionMessage {
+					warned++
+				}
+			}
+			if onLane && (owed != 0 || warned != 1) {
+				t.Fatalf("on the lane the expiry recorded %d wakes for %s and logged %q %d times; want none and the line once", owed, session, unwakeableSessionMessage, warned)
+			}
+			if !onLane && (owed != 1 || warned != 0) {
+				t.Fatalf("through the listener the expiry recorded %d wakes for %s and logged %q %d times; want one wake and no line", owed, session, unwakeableSessionMessage, warned)
+			}
+		})
+	}
+}
+
+// The receipt of a request whose enrollment records no session goes to the session the request
+// named, unless another principal holds that name as the sweep runs: a live binding of the name
+// to another principal (oauth_session_bindings), or, where the name has no live binding, a live
+// or dormant enrollment of another principal that records it. The requester's principal is its
+// person for an enrollment under a person's login, where a binding of that person's sign-in
+// (consented:<person>:<sign-in>) is the same person, and otherwise the principal its session
+// name binds to: its pod's account's for a pod. A name no principal holds gets the receipt, and
+// so does one the requester's own principal holds. The request stays readable by its id either
+// way.
+func TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	m, _, _, _ := newFixture(t)
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, OnLane: true}
+	m.PendingTTL = -time.Hour
+	const otherPerson = "ada@example.com"
+	otherAccount := "system:serviceaccount:example:another-sa"
+	person, personKey := newEnrollment(t, m.Store, "session", "box-person-"+t.Name(), new(fixtureOperator), nil)
+	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
+	bind := func(session, principal, expires string) {
+		t.Helper()
+		if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() + $3::interval)`, session, principal, expires); err != nil {
+			t.Fatalf("bind %s to %s: %v", session, principal, err)
+		}
+	}
+	record := func(session string, enrollment string, revoked bool) {
+		t.Helper()
+		if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id = $1, revoked_at = case when $3 then now() end where id = $2`, session, enrollment, revoked); err != nil {
+			t.Fatalf("have the enrollment %s record %s: %v", enrollment, session, err)
+		}
+	}
+	type row struct {
+		name, session string
+		requester     string
+		key           *ecdsa.PrivateKey
+		hold          func(session string)
+		woken         bool
+	}
+	slug := func(name string) string {
+		return strings.Map(func(r rune) rune {
+			if 'a' <= r && r <= 'z' {
+				return r
+			}
+			return '-'
+		}, name)
+	}
+	byPerson := func(name string, woken bool, hold func(string)) row {
+		return row{name: "a person's request: " + name, session: "ses-person-" + slug(name), requester: person, key: personKey, hold: hold, woken: woken}
+	}
+	byPod := func(name string, woken bool, hold func(string)) row {
+		return row{name: "a pod's request: " + name, session: "ses-pod-" + slug(name), requester: pod, key: podKey, hold: hold, woken: woken}
+	}
+	enrolled := func(operator *string, service, subject *string, revoked bool) func(string) {
+		return func(session string) {
+			kind := "session"
+			if subject != nil {
+				kind = "pod"
+			}
+			id, _ := insertEnrollment(t, m.Store, kind, "box-holding-"+session, operator, service, subject)
+			record(session, id, revoked)
+		}
+	}
+	bound := func(principal, expires string) func(string) {
+		return func(session string) { bind(session, principal, expires) }
+	}
+	rows := []row{
+		byPerson("a name no principal holds", true, nil),
+		byPerson("its person's binding", true, bound("person:"+fixtureOperator, "1 hour")),
+		byPerson("its person's binding written in capitals", true, bound("person:"+strings.ToUpper(fixtureOperator), "1 hour")),
+		byPerson("its person's sign-in binding", true, bound("consented:"+fixtureOperator+":"+uuid.NewString(), "1 hour")),
+		byPerson("its person's enrollment", true, enrolled(new(fixtureOperator), nil, nil, false)),
+		byPerson("another person's binding", false, bound("person:"+otherPerson, "1 hour")),
+		byPerson("another person's sign-in binding", false, bound("consented:"+otherPerson+":"+uuid.NewString(), "1 hour")),
+		byPerson("another person's enrollment", false, enrolled(new(otherPerson), nil, nil, false)),
+		byPerson("a pod's binding", false, bound("account:"+fixtureSubject, "1 hour")),
+		byPerson("another person's lapsed binding", true, bound("person:"+otherPerson, "-1 hour")),
+		byPerson("another person's revoked enrollment", true, enrolled(new(otherPerson), nil, nil, true)),
+		byPod("a name no principal holds", true, nil),
+		byPod("its account's binding", true, bound("account:"+fixtureSubject, "1 hour")),
+		byPod("its account's enrollment", true, enrolled(nil, new(fixtureService), new(fixtureSubject), false)),
+		byPod("another account's binding", false, bound("account:"+otherAccount, "1 hour")),
+		byPod("another account's enrollment", false, enrolled(nil, new(fixtureService), &otherAccount, false)),
+		byPod("a person's binding", false, bound("person:"+fixtureOperator, "1 hour")),
+	}
+	want := map[string]string{}
+	names := map[string]string{}
+	for _, r := range rows {
+		req, err := m.Create(ctx, fixturePrincipal(t, m, r.requester), signRequest(t, m, r.key, r.name, "DEEL_API_KEY"), r.session)
+		if err != nil || req.State != "pending" {
+			t.Fatalf("Create for %s = %+v, %v; want it pending", r.name, req, err)
+		}
+		if r.hold != nil {
+			r.hold(r.session)
+		}
+		names[req.ID] = r.name
+		if r.woken {
+			want[req.ID] = r.session
+		}
+	}
+	if n, err := m.ExpirePending(ctx, time.Now()); err != nil || n != len(rows) {
+		t.Fatalf("ExpirePending = %d, %v; want all %d expired", n, err, len(rows))
+	}
+	got := owedSessions(t, m)
+	for id, name := range names {
+		if got[id] != want[id] {
+			t.Errorf("%s: the expiry recorded the wake %q; want %q", name, got[id], want[id])
+		}
+		if read, err := m.Get(ctx, id); err != nil || read.State != "expired" {
+			t.Errorf("%s: the request reads %+v, %v; want it expired and readable by its id", name, read, err)
+		}
+	}
+}
+
+// Whether another principal holds the name a request named is read as the sweep ends the request,
+// not as the request is made: a name no principal held when the request was made, which another
+// principal holds by the time the request expires, gets no receipt.
+func TestAnExpiryReadsWhoHoldsTheNamedSessionAsItRuns(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	m, _, _, _ := newFixture(t)
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, OnLane: true}
+	m.PendingTTL = -time.Hour
+	person, personKey := newEnrollment(t, m.Store, "session", "box-person-"+t.Name(), new(fixtureOperator), nil)
+	const session = "ses-held-after-the-request"
+	req, err := m.Create(ctx, fixturePrincipal(t, m, person), signRequest(t, m, personKey, "names a session nobody holds yet", "DEEL_API_KEY"), session)
+	if err != nil || req.State != "pending" {
+		t.Fatalf("Create = %+v, %v; want it pending", req, err)
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, 'person:ada@example.com', now() + interval '1 hour')`, session); err != nil {
+		t.Fatalf("bind the session to another person: %v", err)
+	}
+	if n, err := m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
+		t.Fatalf("ExpirePending = %d, %v; want the request expired", n, err)
+	}
+	if got := owedSessions(t, m); len(got) != 0 {
+		t.Fatalf("the expiry recorded the wakes %v; want none, since another person holds %s as the sweep runs", got, session)
+	}
+}
+
+// owedSessions is the session of each wake session_wakes holds, by request.
+func owedSessions(t *testing.T, m *Machine) map[string]string {
+	t.Helper()
+	rows, err := m.Store.Pool.Query(testwait.Context(t), `select request_id::text, session_id from session_wakes`)
+	if err != nil {
+		t.Fatalf("read the owed wakes: %v", err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Request, Session string }])
+	if err != nil {
+		t.Fatalf("read the owed wakes: %v", err)
+	}
+	got := map[string]string{}
+	for _, w := range owed {
+		got[w.Request] = w.Session
+	}
+	return got
 }
 
 // A broker with no wake path, neither its own lane nor a listener, records no wake for any session

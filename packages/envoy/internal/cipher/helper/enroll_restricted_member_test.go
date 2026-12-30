@@ -22,7 +22,7 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
 	f.enrollRestricted = true
-	srv, sess := enrollRefusedOnce(t, f, "", "RESTRICTED_MEMBER_ENROLLS_NOTHING")
+	srv, sess := enrollRefusedOnce(t, f, "", "", "RESTRICTED_MEMBER_ENROLLS_NOTHING")
 	st := sess.snapshot()
 	if signed := srv.notEnrolled(st); signed.Code != CodeNotEnrolled || !strings.Contains(signed.Error, "refuses to enroll this session") ||
 		!strings.Contains(signed.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
@@ -50,29 +50,63 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 
 // The broker refuses a session's name (400 SESSION_INVALID) again on every ask until the session
 // takes another name, so the helper asks once, as for a restricted member, and the refusal it
-// keeps says what to do instead.
+// keeps says what to do instead, in the words agent-secrets register prints: the command that
+// starts the session again under another name.
 func TestASessionNameTheBrokerRefusesIsAskedOnce(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
 	f.enrollBadName = true
-	srv, sess := enrollRefusedOnce(t, f, "ada.devbox", "SESSION_INVALID")
-	if !strings.Contains(sess.snapshot().LastError, sessionNameRemedy) {
-		t.Fatalf("the refused session's last error is %q; want it to say: %s", sess.snapshot().LastError, sessionNameRemedy)
+	srv, sess := enrollRefusedOnce(t, f, "ada.devbox", "", "SESSION_INVALID")
+	const printed = "start the session again under a session id the broker's rule takes: agent-secrets register --session-id <name> --exec -- <agent>"
+	if !strings.HasSuffix(sess.snapshot().LastError, "; "+printed) {
+		t.Fatalf("the refused session's last error is %q; want it to end: %s", sess.snapshot().LastError, printed)
 	}
 	reg := srv.registerReply(sess, time.Hour)
-	if !reg.OK || reg.State != "refused" || !strings.Contains(reg.Error, "SESSION_INVALID") || !strings.Contains(reg.Error, sessionNameRemedy) {
+	if !reg.OK || reg.State != "refused" || !strings.Contains(reg.Error, "SESSION_INVALID") || !strings.Contains(reg.Error, printed) {
 		t.Fatalf("register --wait of the refused session: %+v; want state refused naming SESSION_INVALID and what to do", reg)
 	}
 	if signed := srv.notEnrolled(sess.snapshot()); signed.Code != CodeNotEnrolled || !strings.Contains(signed.Error, "refuses to enroll this session") ||
-		!strings.Contains(signed.Error, sessionNameRemedy) {
+		!strings.Contains(signed.Error, printed) {
 		t.Fatalf("sign of the refused session: %+v; want NOT_ENROLLED naming the refusal and what to do", signed)
 	}
 }
 
-// enrollRefusedOnce runs the enroll loop of a session named sessionID ("" for none) against f,
-// which refuses each enrollment with code, and fails t unless the loop asks the broker once and
-// ends, leaving the session refused, with no enrollment and the refusal as its last error.
-func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, code string) (*Server, *Session) {
+// A name that opens pod/ is the broker's name for a person's pod, which it refuses for an
+// enrolment (400 SESSION_RESERVED) on every ask, as final as a name it refuses by its rule: the
+// helper asks once, and the refusal it keeps says what to do instead.
+func TestAReservedSessionNameIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollReservedName = true
+	srv, sess := enrollRefusedOnce(t, f, "pod/ada", "", "SESSION_RESERVED")
+	reg := srv.registerReply(sess, time.Hour)
+	if !reg.OK || reg.State != "refused" || !strings.Contains(reg.Error, "SESSION_RESERVED") || !strings.Contains(reg.Error, sessionNameRemedy) {
+		t.Fatalf("register --wait of the refused session: %+v; want state refused naming SESSION_RESERVED and what to do", reg)
+	}
+}
+
+// A session that came back holding the enrollment its record kept, which the broker no longer
+// honours, enrolls afresh. Where the broker refuses that enrollment for good, the session keeps no
+// enrollment id: it signs nothing under the old one, so register's "no secrets access" is true.
+func TestARefusedSessionThatCameBackKeepsNoEnrollment(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollRestricted = true
+	f.refuseRenewNext = 1
+	srv, sess := enrollRefusedOnce(t, f, testSessionID, "enr-kept", "RESTRICTED_MEMBER_ENROLLS_NOTHING")
+	if id := sess.identity().EnrollmentID; id != "" {
+		t.Fatalf("the refused session signs under the enrollment %q; want none", id)
+	}
+	if signed := srv.notEnrolled(sess.snapshot()); signed.Code != CodeNotEnrolled || !strings.Contains(signed.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
+		t.Fatalf("sign of the refused session: %+v; want NOT_ENROLLED naming the refusal", signed)
+	}
+}
+
+// enrollRefusedOnce runs the enroll loop of a session named sessionID ("" for none), holding the
+// enrollment inherited as one its record kept ("" for none), against f, which refuses each
+// enrollment with code, and fails t unless the loop asks the broker once and ends, leaving the
+// session refused, with no enrollment and the refusal as its last error.
+func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code string) (*Server, *Session) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	srv := &Server{
@@ -95,6 +129,9 @@ func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, code string) (*Se
 	sess, err := newSession(os.Getpid(), 1, "testhost:1:1", sessionID, key, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if inherited != "" {
+		sess.inherit(inherited)
 	}
 	srv.Registry.Add(sess)
 	sess.wakeEnroll()
