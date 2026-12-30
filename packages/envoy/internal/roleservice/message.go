@@ -16,10 +16,7 @@ import (
 // ErrInvalidSend refuses a send that can never be taken as it is. A repeat of it gets the same error.
 var ErrInvalidSend = errors.New("the send cannot be taken")
 
-const (
-	daemonNotices = "notifications.envoy.kept.daemon."
-	takenOverKey  = "agent.takeover."
-)
+const daemonNotices = "notifications.envoy.kept.daemon."
 
 type message struct {
 	id      string
@@ -69,7 +66,7 @@ func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelop
 	}
 	eventID := id.Keyed(copyID)
 	if by.Kind == rolelease.CallerSession {
-		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, takenOverKey) {
+		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) {
 			return item, nil, fmt.Errorf("the dedupe key %q is a listener's", item.DedupeKey)
 		}
 		item = e.sessionText(by.Session, item)
