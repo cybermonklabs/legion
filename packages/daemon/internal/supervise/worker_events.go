@@ -40,7 +40,9 @@ func (d Delivery) promptReason(role claim.Role) string {
 	reason := string(role) + " start"
 	switch {
 	case d.Reason != "" && d.WaitID == "":
-		reason, _, _ = strings.Cut(d.Reason, ":")
+		if reason = d.Reason; strings.HasPrefix(reason, "wake checks:") || strings.HasPrefix(reason, "wake followed_topic:") {
+			reason, _, _ = strings.Cut(reason, ":")
+		}
 	case d.Relaunch():
 		reason = "relaunch after process end"
 	case d.RetroWake():
