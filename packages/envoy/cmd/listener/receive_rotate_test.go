@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 type releasedBuild struct {
@@ -647,6 +648,92 @@ func TestAHandOverBetweenTwoPodsOfThisBuildLeavesTheDurableOnItsSubject(t *testi
 	if got := next.requireReceivesWhereTheDurableDelivers(t); got != subject {
 		t.Fatalf("the hand-over moved the durable from %q to %q, want it left where it was", subject, got)
 	}
+}
+
+func connectReleaseBefore(t *testing.T, uri, consumer string) *releasedBuild {
+	t.Helper()
+	before := connectReleasedBuild(t, uri, consumer, "")
+	config := listenerDurableConfig(before.client, consumer)
+	if !strings.HasPrefix(config.DeliverSubject, natsgo.InboxPrefix) {
+		t.Fatalf("the release before takes its messages at %q, want an address under %s", config.DeliverSubject, natsgo.InboxPrefix)
+	}
+	if _, err := before.client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("make the durable as the release before does: %v", err)
+	}
+	if err := before.bind(); err != nil {
+		t.Fatalf("bind the release before to the durable: %v", err)
+	}
+	awaitPushBound(t, before.client, consumer, true, "the release before to receive")
+	return before
+}
+
+func TestADurableAtAnAddressWithoutItsStoresWordMovesAndNoMessageIsLost(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, uri, machineID string) (*receiverRig, <-chan receivedMessage) {
+		t.Helper()
+		handle, received := recordingHandler()
+		return startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-new", handle, testReceiveTiming(), patientLeaseTiming(),
+			bus.WithStoreReplies(bus.Stream, natslayout.ListenerReplies(machineID))), received
+	}
+	requireNamed := func(t *testing.T, rig *receiverRig, machineID string) string {
+		t.Helper()
+		subject := rig.requireReceivesWhereTheDurableDelivers(t)
+		if prefix := "_INBOX_envoy.listener." + machineID + ".notifications."; !strings.HasPrefix(subject, prefix) {
+			t.Fatalf("the durable delivers to %q, want an address under %s", subject, prefix)
+		}
+		return subject
+	}
+	t.Run("the-release-before-has-gone", func(t *testing.T) {
+		t.Parallel()
+		const machineID = "box-address-gone"
+		uri := testnats.URL(t)
+		before := connectReleaseBefore(t, uri, bus.ListenerDurable(machineID))
+		requireEachHandledOnceBy(t, "old", before.handled, nil, publishNumbered(t, before.client, "before the roll"))
+		bustest.Close(t, before.client)
+		publisher := connectStreamOwner(t, uri)
+		waiting := publishNumbered(t, publisher, "while no listener runs")
+		next, received := start(t, uri, machineID)
+		next.awaitState(t, receiveActive, 10*time.Second)
+		requireEachHandledOnceBy(t, "new", nil, received, waiting)
+		requireNamed(t, next, machineID)
+	})
+	t.Run("the-release-before-still-receives", func(t *testing.T) {
+		t.Parallel()
+		const machineID = "box-address-beside"
+		uri := testnats.URL(t)
+		relay := startListenerRelay(t, uri)
+		before := connectReleaseBefore(t, relay.relayed, bus.ListenerDurable(machineID))
+		next, received := start(t, uri, machineID)
+		next.awaitState(t, receiveAwaitingBinding, 10*time.Second)
+		requireEachHandledOnceBy(t, "old", before.handled, received, publishNumbered(t, next.client, "beside the release before"))
+		if state := next.receiver.report().State; state != receiveAwaitingBinding {
+			t.Fatalf("the new listener is %s beside the release before, want it waiting", state)
+		}
+		heal := before.loseLink(t, relay)
+		next.awaitState(t, receiveActive, 10*time.Second)
+		heal()
+		before.requireSubscribed(t, uri)
+		requireEachHandledOnceBy(t, "new", before.handled, received, publishNumbered(t, next.client, "once the release before is back on its old address"))
+		requireNamed(t, next, machineID)
+	})
+	t.Run("the-release-before-comes-back", func(t *testing.T) {
+		t.Parallel()
+		const machineID = "box-address-back"
+		uri := testnats.URL(t)
+		next, received := start(t, uri, machineID)
+		next.awaitState(t, receiveActive, 10*time.Second)
+		subject := requireNamed(t, next, machineID)
+		stopReceiver(next)
+		before := connectReleasedBuild(t, uri, next.consumer, "")
+		awaitPushBound(t, before.client, next.consumer, false, "the new listener to leave the durable")
+		if err := before.bind(); err != nil {
+			t.Fatalf("bind the release before where the durable delivers: %v", err)
+		}
+		requireEachHandledOnceBy(t, "old", before.handled, received, publishNumbered(t, before.client, "after the way back"))
+		if before.binding.Subject != subject {
+			t.Fatalf("the release before receives at %q, want the durable's %q", before.binding.Subject, subject)
+		}
+	})
 }
 
 func TestAnOldBuildThatStartsWhileTheDurableMovesCannotTakeItBack(t *testing.T) {

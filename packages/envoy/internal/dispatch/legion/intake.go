@@ -80,7 +80,6 @@ const (
 func consumerConfig() natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchLegionStateDurable,
-		DeliverSubject: natsgo.NewInbox(),
 		FilterSubject:  stateSubject,
 		DeliverPolicy:  natsgo.DeliverNewPolicy,
 		AckPolicy:      natsgo.AckExplicitPolicy,

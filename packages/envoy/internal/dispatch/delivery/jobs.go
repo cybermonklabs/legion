@@ -89,7 +89,6 @@ func (j *JobIntake) Run(ctx context.Context) {
 func jobConsumerConfig(*intakeTuning) natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchJobDurable,
-		DeliverSubject: natsgo.NewInbox(),
 		FilterSubject:  jobSubject,
 		DeliverPolicy:  natsgo.DeliverNewPolicy,
 		AckPolicy:      natsgo.AckExplicitPolicy,

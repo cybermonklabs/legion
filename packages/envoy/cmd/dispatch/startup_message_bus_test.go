@@ -59,7 +59,7 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 		prefix string
 	}{
 		{"the outbox's reply path", state.replyPath, natsgrant.DispatchOutboxInbox("host.example") + "."},
-		{"Dispatch's publishing connection", state.natsClient, natsgo.InboxPrefix},
+		{"Dispatch's publishing connection", state.natsClient, "_INBOX.notifications."},
 	} {
 		testwait.Until(t, row.name+" connected", func() (bool, bool) { return true, row.sender.Connected() })
 		item := contracts.Envelope{EventID: row.name, DedupeKey: row.name, Source: "dispatch", SourceEventID: row.name,
