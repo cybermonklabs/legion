@@ -333,8 +333,8 @@ func compactionSweepSentence(s *compactionSweepReading) string {
 			passes[i] = fmt.Sprintf("at %s, failed: %s", at, p.Error)
 			continue
 		}
-		passes[i] = fmt.Sprintf("at %s, %d compacted of %d candidates (%d rows deleted, %d left to the queue, %d forgotten)",
-			at, p.Compacted, p.Candidates, p.RowsDeleted, p.LeftToQueue, p.Forgotten)
+		passes[i] = fmt.Sprintf("at %s, %d compacted of %d candidates (%d rows deleted, %d left to the queue, %d left to their owner, %d forgotten)",
+			at, p.Compacted, p.Candidates, p.RowsDeleted, p.LeftToQueue, p.LeftToOwner, p.Forgotten)
 	}
 	noun := "passes"
 	if len(s.Passes) == 1 {
