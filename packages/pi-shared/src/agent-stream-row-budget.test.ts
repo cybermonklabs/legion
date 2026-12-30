@@ -875,6 +875,28 @@ test("T17 a batch publishes the skipped rows if the source cannot page them", ()
   expect(stream.replay(SESSION).earlier).toBeNull();
 });
 
+test("T17 a proven batch cut still publishes each skipped row the source cannot page", async () => {
+  const published: string[] = [];
+  const stream = new agentStream.AgentStreamPublisher({
+    now: () => 1_000,
+    publish: (_, payload) => {
+      const frame = JSON.parse(payload);
+      if (frame.kind === "message") published.push(frame.message.id);
+    },
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const rows = Array.from({ length: 202 }, (_, index) => row(`row-${index}`, index + 1, "once"));
+  const at = (raw: IdentifiedReply) => ({ at: raw.timestamp });
+  stream.attachHistory(SESSION, {
+    read: () => ({ ...materializedHistory(rows.slice(1)), positionOf: at }),
+  });
+  stream.noteViewer();
+  stream.commitBatch(SUBJECT, rows, () => undefined, at);
+  expect(published).toEqual(["row-0", ...rows.slice(2).map(({ streamId }) => streamId)]);
+  const replay = stream.replay(SESSION);
+  expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["row-1"]);
+});
+
 test("T4 a refusal at a key's last position is not proved where the page index places its first", () => {
   const failures: string[] = [];
   const old = row("old", 10, "older source");

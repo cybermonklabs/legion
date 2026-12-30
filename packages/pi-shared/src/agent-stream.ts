@@ -288,6 +288,7 @@ interface AttachedHistory {
   readonly readImage: (place: ImagePlace, watch?: boolean) => Promise<ImageRead | undefined>;
   readonly covers: (row: OrderedHistoryEntry, raw?: unknown) => boolean;
   readonly coversAsync: (row: OrderedHistoryEntry) => boolean | Promise<boolean>;
+  readonly pageable: () => ((row: OrderedHistoryEntry) => boolean) | undefined;
   readonly hasEarlier: () => boolean;
   readonly generation: number;
   readonly secret: Uint8Array;
@@ -822,6 +823,23 @@ export class AgentStreamPublisher {
           : transcript.positionOf(first)?.at) === row.at
       );
     };
+    const placed = (
+      transcript: AgentStreamHistoryRead<M, Body>
+    ): Map<string, number | undefined> => {
+      const positions = new Map<string, number | undefined>();
+      const walk = transcriptWalk();
+      for (const candidate of transcript.messages) {
+        if (transcript.positionOf === undefined) {
+          const entry = this.#placeNext(walk, candidate, undefined);
+          if (entry !== undefined && !positions.has(entry.key)) positions.set(entry.key, entry.at);
+          continue;
+        }
+        const at = transcript.positionOf(candidate)?.at;
+        const key = readSlot(candidate, at)?.key;
+        if (key !== undefined && !positions.has(key)) positions.set(key, at);
+      }
+      return positions;
+    };
     const history: AttachedHistory = {
       framesSubject: agentStreamFramesSubject(sessionID),
       hasEarlier,
@@ -852,6 +870,20 @@ export class AgentStreamPublisher {
             .catch(() => false);
         } catch {
           return false;
+        }
+      },
+      pageable: () => {
+        try {
+          const transcript = source.read();
+          if (transcript instanceof Promise) {
+            void transcript.catch(() => undefined);
+            return undefined;
+          }
+          if (transcript === undefined) return undefined;
+          const positions = placed(transcript);
+          return (row) => positions.has(row.key) && positions.get(row.key) === row.at;
+        } catch {
+          return undefined;
         }
       },
       readPage: async (boundary) => {
@@ -2195,8 +2227,10 @@ export class AgentStreamPublisher {
       if (history !== undefined && refused !== undefined) witnessed = this.#refuseRow(refused);
       else if (history !== undefined && skipped !== undefined)
         witnessed = this.#cutWithProof(skipped, true, false);
-      if (!witnessed && this.watched) {
+      if (this.watched) {
+        const pageable = witnessed ? history?.pageable() : undefined;
         for (const slot of latest.slice(0, first)) {
+          if (pageable?.(slot) === true) continue;
           const row = refused?.key === slot.key ? refused : this.#restoredRow(slot, () => slot.id);
           if (row !== undefined) this.#show(subject, { ...row, seq: ++this.#seq });
         }
