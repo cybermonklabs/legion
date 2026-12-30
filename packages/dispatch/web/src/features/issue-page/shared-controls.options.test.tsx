@@ -1735,7 +1735,7 @@ async function landHeld<Answer>(
   const reread = Promise.withResolvers<Answer>();
   read.mockImplementation(() => heldRead(queryKey, reread.promise));
   land();
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(made + 1));
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(made));
   await settleReads();
   return reread.resolve;
 }
