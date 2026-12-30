@@ -283,9 +283,14 @@ def test_what_c_code_reads_between_two_stages_counts_for_the_later_ones(
     assert "words.txt" in of_project(one) and "words.txt" in of_project(two)
 
 
-def test_what_python_opens_itself_is_not_noted_twice(root: pathlib.Path, library: str) -> None:
+@pytest.mark.parametrize(
+    "lists", ["os.listdir('notes')", "glob.glob('notes/*/')", "[*pathlib.Path('notes').glob('*/')]"]
+)
+def test_what_python_opens_itself_is_not_noted_twice(
+    lists: str, root: pathlib.Path, library: str
+) -> None:
     ((one,), (*_, raw)) = do(
-        root, library, "import os, wave; open('words.txt').read(); os.listdir('notes')"
+        root, library, f"import glob, os, pathlib, wave; open('words.txt').read(); {lists}"
     )
     assert (of_project(one), one["dirs"]) == (["words.txt"], ["notes"])
     assert [line for line in raw if str(root) in line] == []

@@ -456,6 +456,11 @@ FAULTS = {
         "if (0)",
         "never_asked_is_named",
     ),
+    "who asks for what a function holds takes the mark of a listing away": (
+        '!strcmp(event, "gc.get_referents")',
+        "0",
+        "not_noted_twice",
+    ),
     "a library at the place of a closed one is taken for that one": (
         "if (pass->is_closed && libraries[i].name",
         "if (0 && libraries[i].name",
