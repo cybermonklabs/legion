@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person's Retry of a post that the session may already have been given carries the repeat line also
+  where the earlier attempt arrived as a message and the Retry as a comment, as when Dispatch was
+  updated between the two. Before, the session got such a Retry as if it were new.
+time: 2026-12-30T19:35:00Z
+custom:
+  Issue: INFRA-9373

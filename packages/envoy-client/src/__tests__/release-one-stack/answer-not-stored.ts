@@ -49,7 +49,6 @@ async function sessionWhoseAnswersAreHeld(
   const answersRoute = (post: string): string => `/api/v1/comments/${post}/direct-replies`;
   const held = new Map<string, string>();
   let serving = dispatch.url;
-  let asPerson = harness.signedInAt(serving);
   let verdict: () => ProxyVerdict = () => "forward";
   const proxy = startRecordingProxy(() => serving, {
     before: ({ path: route, body }) => {
@@ -132,14 +131,18 @@ async function sessionWhoseAnswersAreHeld(
       await released.promise;
       return [{ type: "text", text: answer }];
     });
-    const { id } = await directPost(session.sid, { body: question, delivery: "btw" }, asPerson);
+    const { id } = await directPost(
+      session.sid,
+      { body: question, delivery: "btw" },
+      harness.signedInAt(serving)
+    );
     await until(`${label}'s side question at the stand-in model`, () =>
       turnsOf(label, 0).some((turn) => newInputText(turn).includes(question))
     );
     return { post: id, text: answer };
   };
   const typedCommand = async (): Promise<Answered> => {
-    const { id } = await directPost(session.sid, { body: command }, asPerson);
+    const { id } = await directPost(session.sid, { body: command }, harness.signedInAt(serving));
     const outcome = await until(`${label}'s outcome of ${command}`, () =>
       held.get(answersRoute(id))
     );
@@ -165,7 +168,6 @@ async function sessionWhoseAnswersAreHeld(
         dispatch.startProcess({ binary: await harness.dispatchServer() })
       );
       serving = url;
-      asPerson = harness.signedInAt(url);
       await phase("the older build's stop", () => older.stop());
     },
     answersGet(next: () => ProxyVerdict): void {

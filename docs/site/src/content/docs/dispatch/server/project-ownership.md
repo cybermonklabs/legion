@@ -34,7 +34,7 @@ Carry each `project` record's visibility into derived rows so a private project'
 Key imported events by issue and `seq`, hand-offs and runs by `id`, so a second import does not create duplicates, and replace the stored row at each import: a later edit or deletion changes an earlier event's line.
 
 Dispatch's own derived facts (`issue_facts`) and what it observed of Legion (`legion_observations`) are not among the records, so the reader's derivation can differ from its own.
-Each event carries its stored payload, marked where its comment or message was edited, and marked and without its text where it was deleted, so an ask event can lack the `revision`, the part ids and the counts that the events route adds.
+Each event carries its stored payload, marked where its comment was edited, and marked and without its text where it was deleted, so an ask event can lack the `revision`, the part ids and the counts that the events route adds.
 The text leaves only the deleted post's own events: its words can still stand in the `reply_body` or `reply_block` of a reply to it, in the `renamed_version` of its `comment.deleted` event, and in the name and the `diff` of the version that accepted a suggestion (`artifact.version`), so look for them there before the file leaves the operators.
 An `ask.answered`'s `null` or absent `selected`, which that route answers as `[]`, is printed as stored.
 With `--project`, the command reads the named projects alone; without it, every public project.

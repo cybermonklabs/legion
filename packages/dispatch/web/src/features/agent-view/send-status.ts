@@ -2,10 +2,12 @@ import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
 import type { AgentComment, CommentDelivery } from "../../api/types";
+import { answeredId } from "../agents/exchange-delivery";
 import {
   acceptedAttemptFailure,
   acceptedParts,
   attemptsAsMade,
+  attemptsToSession,
   closedBeforeSeenText,
   deliveryMode,
   KEPT_FOR_ROLE_WINDOW_MS,
@@ -30,19 +32,13 @@ export interface SendStatusContext {
 }
 
 function latestAttempt(source: AgentComment, sessionId: string): CommentDelivery | undefined {
-  const attempts = attemptsAsMade(source.deliveries);
-  const targets = new Set(
-    attempts
-      .filter((tried) => tried.session_id === sessionId || tried.target === `session:${sessionId}`)
-      .map((tried) => tried.target)
+  const toSession = attemptsToSession(source.deliveries, sessionId);
+  return attemptsAsMade(source.deliveries).findLast(
+    (tried) =>
+      toSession.includes(tried) ||
+      (keptForRole(tried.target, tried.session_id) &&
+        (toSession.length === 0 || toSession.some((reached) => reached.target === tried.target)))
   );
-  return attempts
-    .filter(
-      (tried) =>
-        tried.session_id === sessionId ||
-        ((tried.session_id ?? "") === "" && (targets.size === 0 || targets.has(tried.target)))
-    )
-    .at(-1);
 }
 
 export function queuedLineEnd(source: AgentComment, sessionId: string): number | undefined {
@@ -67,6 +63,18 @@ function rowsReachBack(rowsSince: number | undefined, source: AgentComment): boo
   );
 }
 
+function sessionAnswered(
+  source: AgentComment,
+  storedById: SendStatusContext["storedById"]
+): boolean {
+  return [...storedById.values()].some(
+    (post) =>
+      post.author.kind === "session" &&
+      answeredId(post) === source.id &&
+      post.body !== MOVED_ACCEPTED_SEND_REPLY
+  );
+}
+
 export function sendStatusMarks(
   source: AgentComment,
   { listed, now, rowsSince, sessionId, storedById, watched }: SendStatusContext
@@ -82,6 +90,7 @@ export function sendStatusMarks(
   }
   const failure = acceptedAttemptFailure(latest);
   if (failure !== undefined) return { sendStatus: failure };
+  if (listed === false && sessionAnswered(source, storedById)) return {};
   if (latest.reply_id != null) {
     const reply = storedById.get(latest.reply_id);
     const moved = reply?.author.id === sessionId && reply.body === MOVED_ACCEPTED_SEND_REPLY;

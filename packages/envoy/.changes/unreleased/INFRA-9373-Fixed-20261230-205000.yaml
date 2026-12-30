@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A direct post that its session already answered no longer offers **Send again** after a Retry once
+  that session is not listed.
+time: 2026-12-30T20:50:00Z
+custom:
+    Issue: INFRA-9373

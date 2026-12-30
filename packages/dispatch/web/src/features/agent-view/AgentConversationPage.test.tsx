@@ -3833,18 +3833,25 @@ test.each(["Start an agent on the cache costs", "!uptime"])(
   "an accepted direct post %s that a row carries offers no Send again once its session is not listed",
   async (body) => {
     const id = "carried-session-gone";
-    const { row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+    const { history, row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
     await within(row).findByText(ACCEPTED_SEND);
+    const offersNothing = () => {
+      expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+      expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+      expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+    };
 
     await nextRegistryRead(view, []);
     await within(row).findByRole("button", { name: "Send again" });
 
-    view.frame(userFrame(2, stored + 2_000, body, id));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument()
-    );
-    expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
-    expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+    const carried = userFrame(2, stored + 2_000, body, id);
+    view.frame(carried);
+    await waitFor(offersNothing);
+
+    const reloaded = reloadWith(view, [history, carried], { conversation: FIRST_CONVERSATION });
+    await waitFor(() => expect(drawnTurns()).toEqual([history.message.id, `dispatch:${id}`]));
+    await nextRegistryRead(reloaded, []);
+    offersNothing();
   }
 );
 

@@ -301,7 +301,7 @@ the write exceeded. `dispatch limits` prints the limits of the server you write 
 - an approval request's summary may have at most 1,000 UTF-16 code units, before Dispatch adds the document name and version;
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
-- a comment or message body is bounded block by block: each block — a paragraph, list, quote,
+- a comment body is bounded block by block: each block — a paragraph, list, quote,
   table or code block — is at most 32,000 characters, and one body holds at most 32,768 blocks.
   A body holding an ask block (`:::ask`) is refused whatever its length, `400
   DECISION_BLOCK_IN_BODY`: nobody can answer a question there, so it belongs in the issue's own
@@ -537,8 +537,8 @@ codes.
 
 ## References
 
-Link everything you mention. Dispatch reads `dispatch://` references in every document, ask,
-comment, and message, and records what points where:
+Link everything you mention.
+Dispatch reads `dispatch://` references in every document, ask and comment, and records what points where:
 
 ```text
 dispatch://KEY
@@ -559,7 +559,7 @@ the comment of the same id, so a `message` reference reads as that comment, and 
 as the comment's block of the same id.
 
 Write each id whole. Where one reaches you short, Dispatch still resolves it: 8 or more of the
-characters an id starts with name the one ask, comment, message, document or block that carries
+characters an id starts with name the one ask, comment, document or block that carries
 them, in a reference, in a page address and on the API routes that take an id in their path, and
 what is stored is the whole id. A short id two items share resolves to neither: the API answers
 `409 ID_AMBIGUOUS` with the matches, and the text stays as written.
@@ -572,12 +572,13 @@ but on no document resolves against the issue's spec. Both enter the reference g
 
 To write a literal `#id` in a document rather than a link to that question, put it in a code
 span: a document keeps no escape of its own, since it stores `\#q2` as `#q2`, and code shows as
-text on every surface. A comment, an ask and an issue message store their body as you wrote it,
-so `\#q2` stays text there.
+text on every surface.
+A comment and an ask store their body as you wrote it, so `\#q2` stays text there.
 
-A comment or message is made of blocks, one per paragraph, list or other top-level block, named
-`b1`, `b2` and so on. `#b-<block>` names one of them, and a link in a comment or issue message
-starts at the block that holds it. A comment block keeps its id when its author moves, rewords or
+A comment is made of blocks, one per paragraph, list or other top-level block, named
+`b1`, `b2` and so on.
+`#b-<block>` names one of them, and a link in a comment starts at the block that holds it.
+A comment block keeps its id when its author moves, rewords or
 splits it in the dashboard (a split block's id stays with the part holding its start), and
 `@v<N>` pins it to revision N of the comment, so `dispatch read` shows the text it had then and
 whether it has changed or been removed since. A block reference in the `message` form takes no

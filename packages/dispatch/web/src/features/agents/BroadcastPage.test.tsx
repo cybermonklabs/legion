@@ -344,7 +344,6 @@ test("a recipient that took the message as its turn is offered no retry once its
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     expect(row.textContent).toContain("Failed: listener closed");
-    expect(within(row).queryByText(/deliver it twice/)).not.toBeInTheDocument();
     expect(within(row).queryAllByRole("button")).toHaveLength(0);
   } finally {
     page.view.unmount();

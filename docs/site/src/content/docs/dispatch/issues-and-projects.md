@@ -81,7 +81,7 @@ A status-change dry run to Done accepts proposed `external_links`, `repo`, and `
 Dispatch uses them to check the basis for the close without saving them or anything it discovers.
 Those fields are valid only on a status-change request to Done with `dry_run: true`.
 
-A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
+A closed issue still takes comments, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,
 and a mentioned agent is still told and can answer. Everything else waits for **Reopen**: a new
 ask, an answer to an ask, a suggestion, a document edit or named version, an upload, a review or
@@ -339,7 +339,7 @@ reads **not running**.
 
 Press `c` anywhere. Pick the project, type a title of up to 1,000 characters, and optionally the
 first line of the spec. A short moment after you stop typing the title, Dispatch lists the items
-it already holds on the same subject — issues, asks, comments, messages and documents — each a
+it already holds on the same subject — issues, asks, comments and documents — each a
 link that opens in a new tab, so your draft stays as you left it. When it searched and found
 nothing it says so, and when it could not search at all it says that instead, with the words to
 search for yourself. If the title closely matches an existing issue in the project, Dispatch
@@ -370,7 +370,7 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 
 - **Advances**: the priorities the issue serves.
 - **Opened by**: who opened the issue.
-- **Message route**: where new asks, comments and messages on the issue go, with a line under it
+- **Message route**: where new asks and comments on the issue go, with a line under it
   that says what the route is for.
 - **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** asks one agent's
   program to end its subscription, after you confirm, and the program tells the agent. The agent
@@ -380,7 +380,7 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
   released agent program can confirm a request yet, so it stays even after the agent has stopped
   listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the agent
   never comes back, you need do nothing. A project document lists its subscribers the same way.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
+- **Referenced by** lists every issue, document, ask and comment that links here. Its
   button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
@@ -546,12 +546,12 @@ stop working at once.
   a card in the current plan. A saved Steps address opens Plan at the task it names or at the
   task of the newest run.
 - **Conversation** is the issue's conversations, one card each: every ask with its replies and
-  its answer, every comment thread with its replies, every message thread with its replies. The
-  conversation with the newest reply is at the top, so a thread rises when someone answers it,
+  its answer, and every comment thread with its replies.
+  The conversation with the newest reply is at the top, so a thread rises when someone answers it,
   and the whole list is there however old a conversation is. **All**, **Open** and **Closed**
-  filter it: an ask is Closed once it is answered, resolved or retracted, a comment thread once
-  it is resolved or its suggestion is accepted or rejected, and a message thread is never
-  closed. The filter opens on **All** every visit. A conversation holding something you have
+  filter it: an ask is Closed once it is answered, resolved or retracted, and a comment thread once
+  it is resolved or its suggestion is accepted or rejected.
+  The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
   done, and its latest activity.
@@ -585,7 +585,7 @@ An issue with no Verification document, or no plan document, shows on that tab t
 ### Writing in the Conversation
 
 The box at the foot of the Conversation posts a comment on the issue, on a closed issue too: its
-composers, **Reply** on a message and a delivery's **Retry** all work there, and you can still
+composers, **Reply** on a comment and a delivery's **Retry** all work there, and you can still
 comment on a quote of its documents: select the text and choose **Comment**, which with
 **Define** is all the selection bar offers on a closed issue's document, and the comment opens in
 the margin.
@@ -606,9 +606,9 @@ A comment's mention, a message to an agent and each recipient of a broadcast all
 A delivery that Dispatch had recorded as sent or kept before it failed shows its reason alone.
 A failed mention offers no **Retry** once a later attempt was sent.
 
-Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
+Select words of a comment or a reply in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
-For a message, the box at the foot of the tab then replies to that message.
+For a reply in a thread that began as a message, the box at the foot of the tab then answers that reply.
 
 Paste or drop a picture into the box to show it inline, or any other file to attach it.
 

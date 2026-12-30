@@ -83,21 +83,21 @@ const ordinary = stored("ordinary", "Done: it is at /dash.", {
   reply_to: "send",
 });
 
-const watchedListed: SendStatusContext = {
+const watchedListed: Omit<SendStatusContext, "storedById"> = {
   listed: true,
   now: NOW,
   rowsSince: undefined,
   sessionId: SESSION,
-  storedById: new Map([
-    [moved.id, moved],
-    [ordinary.id, ordinary],
-  ]),
   watched: true,
 };
 
 function line(deliveries: readonly CommentDelivery[], context: Partial<SendStatusContext> = {}) {
+  const replies = [moved, ordinary].filter((reply) =>
+    deliveries.some((tried) => tried.reply_id === reply.id)
+  );
   return sendStatusMarks(stored("send", BODY, { deliveries: [...deliveries] }), {
     ...watchedListed,
+    storedById: new Map(replies.map((reply) => [reply.id, reply])),
     ...context,
   });
 }
@@ -240,10 +240,22 @@ test.each([
     { ...ended, ...notSending },
     { sendAgainBody: BODY, sendStatus: CLOSED },
   ],
+  [
+    "a Retry's accept once the session answered the attempt before it and is not listed",
+    [attempt({ ...accepted, reply_id: ordinary.id }), attempt({ ...accepted, attempt: 2 })],
+    ended,
+    {},
+  ],
+  [
+    "a Retry's accept once the moved reply answered the attempt before it and the session is not listed",
+    [attempt({ ...accepted, reply_id: moved.id }), attempt({ ...accepted, attempt: 2 })],
+    ended,
+    { sendAgainBody: BODY, sendStatus: UNKNOWN },
+  ],
   ["a Stop's withdrawal", [attempt({ ...accepted, withdrawn_at: SENT })], ended, {}],
   [
     "an accept by another session",
-    [attempt({ ...accepted, session_id: "reviewer-session" })],
+    [attempt({ ...accepted, session_id: "reviewer-session", target: "role:reviewer" })],
     ended,
     {},
   ],
@@ -253,12 +265,6 @@ test.each([
     expect(line(deliveries, context)).toEqual(expected);
   }
 );
-
-test("a queued attempt that names no session yet, sent to this session, says this session is stopped", () => {
-  expect(line([attempt({ session_id: null, state: "queued" })], ended)).toEqual({
-    sendStatus: QUEUED,
-  });
-});
 
 test.each([
   ["a queued attempt", [attempt({ state: "queued" })], 72 * HOUR],
@@ -277,18 +283,23 @@ test("an accepted Send's line has no end of its own", () => {
 test("a Send that also went to a role keeps this session's own line, and a later attempt at a role this session was reached by replaces it", () => {
   const toRole = attempt({ ...accepted, target: "role:reviewer" });
   const later = { ...keptForReviewer, attempt: 2 };
-  expect(line([attempt(accepted), later], ended)).toEqual({
+  expect(line([attempt(accepted), keptForReviewer], ended)).toEqual({
     sendAgainBody: BODY,
     sendStatus: UNKNOWN,
   });
   expect(line([toRole, later], ended)).toEqual({ sendStatus: KEPT });
-  expect(line([attempt({ session_id: null, state: "queued" }), later], ended)).toEqual({
+  expect(line([attempt({ state: "queued" }), keptForReviewer], ended)).toEqual({
     sendStatus: QUEUED,
   });
 });
 
 test("the newest attempt is the last one made, whatever order Dispatch lists the recipients in", () => {
   const older = attempt({ ...accepted, created_at: "2026-09-27T21:16:10.100Z" });
-  const newer = { ...keptForReviewer, attempt: 1 };
-  expect(line([newer, older], ended)).toEqual(line([older, newer], ended));
+  const newer = attempt({
+    ...accepted,
+    error: "The session refused the turn",
+    state: "failed",
+    target: "role:reviewer",
+  });
+  expect(line([newer, older], ended)).toEqual({ sendStatus: REFUSED });
 });

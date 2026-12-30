@@ -550,21 +550,22 @@ async function afterAnUnsavedCard(label: string, body = WORDS) {
   return { journal: kept, dispatch };
 }
 
-test.each(
-  (["steer", "aside"] as const).flatMap((mode) =>
-    [false, true].map((handedBefore) => ({ mode, handedBefore }))
-  )
-)(
-  "an accepted Retry in $mode carries the repeat warning only after an earlier hand-over ($handedBefore)",
-  async ({ mode, handedBefore }) =>
+test.each([
+  ...(["steer", "aside"] as const).flatMap((mode) =>
+    [false, true].map((handedBefore) => ({ mode, handedBefore, form: "message" }))
+  ),
+  { mode: "aside", handedBefore: true, form: "direct post" } as const,
+])(
+  "an accepted Retry in $mode, sent as a $form, carries the repeat warning only after an earlier hand-over ($handedBefore)",
+  async ({ mode, handedBefore, form }) =>
     await inRow(async () => {
-      const label = `typed-repeat-${mode}-${handedBefore}`;
+      const label = `typed-repeat-${mode}-${handedBefore}-${form.length}`;
       const journal = handedBefore
         ? (await afterAnUnsavedCard(`${label}-first`)).journal
         : new ConfirmedJournal();
       const dispatch = new RecordedDispatch();
       const host = await bootRecordedHost(`${label}-back`, journal, { dispatch });
-      const raw = personMail({ attempt: 2, mode });
+      const raw = personMail({ attempt: 2, mode, post: form === "direct post" });
       const inbox = host.relay(2, raw);
       await settlement(host, inbox);
       expect(host.settled(inbox)).toEqual(["done"]);

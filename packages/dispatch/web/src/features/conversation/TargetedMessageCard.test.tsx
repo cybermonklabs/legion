@@ -285,7 +285,6 @@ test("a delivery a stop withdrew says so in place of taken as a turn", () => {
   const view = render(card({ attempts }));
   try {
     expect(screen.getByText("A stop withdrew this message before it ran.")).toBeInTheDocument();
-    expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -313,7 +312,6 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
   try {
     expect(screen.getByText(/^Failed: /).textContent).toBe("Failed: The session refused the turn");
     expect(screen.queryByText(/not yet confirmed in its conversation/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/won't deliver it twice/)).not.toBeInTheDocument();
     expect(screen.queryByText(/The session answered with an error/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {

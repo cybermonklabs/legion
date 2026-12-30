@@ -29,7 +29,7 @@ What Envoy keeps:
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
-- A message sent to a session's agent subject — an Envoy direct message, a person's answer, comment or message that a Dispatch claim routes to that session, or a person's targeted message that Dispatch queued there itself because no store of the listener's held the session — is stored by Envoy or by Dispatch, and reaches the session from its own consumer when it runs again, for 72 hours after it was stored.
+- A message sent to a session's agent subject — an Envoy direct message, a person's answer or comment that a Dispatch claim routes to that session, or a person's targeted message that Dispatch queued there itself because no store of the listener's held the session — is stored by Envoy or by Dispatch, and reaches the session from its own consumer when it runs again, for 72 hours after it was stored.
   The listener's known-session store holds a stopped session for 30 days, and a person's targeted Dispatch message to such a session is recorded `queued`, as its card says.
   A message that neither stored, such as a direct send that Envoy refused, does not reach it, and its sender must send it again.
 

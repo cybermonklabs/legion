@@ -102,7 +102,7 @@ export function movedMessage(
       ...(attempt.first_tried_at === undefined ? {} : { first_tried_at: attempt.first_tried_at }),
       reply_id: attempt.reply_id,
       resolve_error: null,
-      session_id: attempt.session_id,
+      session_id: attempt.session_id || null,
       state: attempt.state,
       ...(attempt.stopped_at === undefined ? {} : { stopped_at: attempt.stopped_at }),
       target: target ?? "",
