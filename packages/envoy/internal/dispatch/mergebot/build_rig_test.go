@@ -287,6 +287,7 @@ type memJournal struct {
 	readFail     bool
 	afterAppend  func(BuildEvent)
 	afterIntents func()
+	afterEvents  func()
 }
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
@@ -302,8 +303,8 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 
 func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error) {
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	if j.readFail {
+		j.mu.Unlock()
 		return nil, errors.New("the journal's database is unreachable")
 	}
 	var out []BuildEvent
@@ -311,6 +312,11 @@ func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UU
 		if e.Repo == repo && e.Staging == staging && e.Push == push {
 			out = append(out, e)
 		}
+	}
+	after := j.afterEvents
+	j.mu.Unlock()
+	if after != nil {
+		after()
 	}
 	return out, nil
 }
