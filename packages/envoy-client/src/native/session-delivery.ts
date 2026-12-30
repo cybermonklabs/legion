@@ -63,6 +63,18 @@ export function movedStore(turn: Turn): void {
   outdate(turn, ({ kind }) => kind === "refuse");
 }
 
+export function countAtHost(
+  turn: Turn,
+  copies: readonly { readonly message_id: string; readonly seq: bigint }[]
+): void {
+  const { identities } = turn.state.mailbox;
+  const isAtHost = (id: string): boolean =>
+    identities.get(id)?.completed === "host" ||
+    turn.state.row.entries.some(({ key, place }) => key === id && place.kind === "open");
+  for (const { message_id, seq } of copies)
+    if (seq > turn.state.atHost && isAtHost(message_id)) update(turn, { atHost: seq });
+}
+
 export function restore(turn: Turn, store: string, pages: number): void {
   const before = turn.state.mailbox.store;
   update(turn, { mailbox: otherMailbox(endWait(turn.state.mailbox, store, pages), store) });
@@ -189,18 +201,17 @@ function isLiveHeard({ state }: Turn, connection = state.version): boolean {
   return state.up && state.end === undefined && connection === state.version;
 }
 
-function hearLive(turn: Turn, copy: Parameters<typeof isNext>[1], own: boolean, isKnown: boolean) {
+function hearLive(turn: Turn, copy: Parameters<typeof isNext>[1], isKnown: boolean) {
   const { follows, mailbox } = turn.state;
   const next = isNext(mailbox, copy, {
     firstList: follows.firstList,
     now: turn.now,
-    isOwn: own,
     isFree: free(turn.state),
     isKnown,
     hasWaiting: hasWaiting(turn.state),
   });
   update(turn, { mailbox: next.state });
-  if (own && "log_id" in copy.copy) update(turn, { follows: underLog(follows, copy.copy.log_id) });
+  if ("log_id" in copy.copy) update(turn, { follows: underLog(follows, copy.copy.log_id) });
   if (mailbox.store !== next.state.store) movedStore(turn);
   return next;
 }
@@ -220,22 +231,28 @@ export function liveUnreadable(
   if (!isLiveHeard(turn, connection)) return;
   countDropped(turn);
   if (own && mailbox !== undefined)
-    hearLive(turn, { mailbox_id: mailbox.id, copy: { seq: mailbox.seq } }, own, false);
+    hearLive(turn, { mailbox_id: mailbox.id, copy: { seq: mailbox.seq } }, false);
 }
 
-function countDropped(turn: Turn): void {
+export function countDropped(turn: Turn): void {
   const { counters } = turn.state;
   update(turn, { counters: { ...counters, dropped: counters.dropped + 1 } });
 }
 
 export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection?: number): void {
   if (!isLiveHeard(turn, connection)) return;
+  if (!own) {
+    countDropped(turn);
+    return;
+  }
   const id = "message_id" in copy.copy ? copy.copy.message_id : undefined;
   const known =
     id !== undefined &&
     (turn.state.refusals.reasons.has(id) ||
       turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "gone"));
-  const next = hearLive(turn, copy, own, known);
+  const next = hearLive(turn, copy, known);
+  if ("message_id" in copy.copy && copy.mailbox_id === next.state.store)
+    countAtHost(turn, [copy.copy]);
   if (next.kind === "give" && copy.copy.kind !== "gap") {
     ingest(turn, [copy.copy], copy.mailbox_id);
     update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });

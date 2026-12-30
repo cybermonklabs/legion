@@ -1,17 +1,16 @@
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import {
-  chain,
   change,
   type Follows,
   heartbeat as followsBeat,
   isHostAsked,
-  isSignInOwed,
+  isMailHeld,
   newFollows,
-  type PendingChange,
   reconnect as reconnectFollows,
   type SessionMailOptions,
   signIn,
 } from "./follows";
+import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
 import { cut, hearReach, newMailbox } from "./mailbox";
@@ -25,6 +24,8 @@ import {
   callRefusals,
   restLanes,
 } from "./session-calls";
+import { chain, type PendingChange } from "./session-changes";
+import { confirm } from "./session-confirmation";
 import {
   forgetMail,
   give,
@@ -34,8 +35,10 @@ import {
   takeCapabilities,
   word,
 } from "./session-delivery";
+import { reconnect as reconnectElsewhere } from "./session-elsewhere";
 import { isAnswerBeingSaved } from "./session-news";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
+import { type SessionUnder, signedIn } from "./session-rights";
 import {
   type HeartbeatFence,
   later,
@@ -45,7 +48,7 @@ import {
   type Turn,
   update,
 } from "./session-state";
-import { reconnect, regular } from "./session-waits";
+import { notBefore, reconnect, regular } from "./session-waits";
 import { observe } from "./session-watch";
 import { pause } from "./wait";
 
@@ -82,6 +85,7 @@ export function newSession(inputs: {
     attempts: [],
     past: new Map(),
     lanes: { list: {}, mail: {}, receipt: {}, end: {} },
+    elsewhere: [],
     handledAnswered: null,
     putAside: new Map(),
     receipts: 0,
@@ -89,21 +93,23 @@ export function newSession(inputs: {
     atHost: 0n,
     counters: { live: 0, page: 0, dropped: 0, reads: {} },
     changeSince: new Map(),
+    nothingMissingAt: new Map(),
     watched: { mail: undefined, changes: new Map() },
     unfit: new Set(),
     changedTries: 0,
-    lostTries: 0,
+    lost: { tries: 0 },
     ready: false,
   };
 }
 
-export function heartbeatFence(state: Session): HeartbeatFence {
+export function heartbeatFence(state: Session, sentAt?: number): HeartbeatFence {
   const { answeredCall, savedNews } = state.follows;
   return {
     connection: state.version,
     list: { answeredCall, savedNews },
     receipts: state.receipts,
     pages: state.mailbox.pages,
+    ...(sentAt === undefined ? {} : { sentAt }),
   };
 }
 
@@ -126,7 +132,7 @@ export function hasEnded(state: Session, now: number): boolean {
   );
 }
 
-export function status(state: Session) {
+export function status(state: Session): MailStatus {
   return {
     number: state.mailbox.number,
     reach: state.mailbox.reach,
@@ -138,6 +144,8 @@ export function status(state: Session) {
         completed !== undefined &&
         (numbers.get(state.mailbox.store ?? "") ?? 0n) > (state.mailbox.answered?.seq ?? 0n)
     ).length,
+    listConfirmedAt: state.listConfirmedAt,
+    nothingMissingAt: state.nothingMissingAt,
     ...state.counters,
   };
 }
@@ -151,7 +159,7 @@ export function step(
 ): { readonly state: Session; readonly acts: readonly SessionAct[]; readonly at?: number } {
   const turn: Turn = { state, now, random, acts: [], due: [] };
   take(turn, event);
-  stampChanges(turn);
+  stamp(turn);
   if (event.kind === "time" && !hasEnded(turn.state, now)) {
     save(turn);
     callEnds(turn);
@@ -192,6 +200,7 @@ function reset(turn: Turn, rights: boolean): void {
       receipt: reconnect(state.lanes.receipt, turn.now),
       end: reconnect(state.lanes.end, turn.now),
     },
+    elsewhere: reconnectElsewhere(state.elsewhere, turn.now),
     refusals: reconnectRefusals(state.refusals, turn.now),
   });
 }
@@ -236,6 +245,12 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
     turn.state.mailbox.savedGaps.length === 0
   )
     update(turn, { gapDemand: turn.state.gapDemand ?? turn.state.calls });
+  confirm(turn, event.fence, mail);
+}
+
+function standUnder(turn: Turn, own: SessionUnder): void {
+  const { follows } = turn.state;
+  update(turn, { follows: { ...follows, under: { ...follows.under, own } } });
 }
 
 function take(turn: Turn, event: SessionEvent): void {
@@ -243,6 +258,7 @@ function take(turn: Turn, event: SessionEvent): void {
     case "up":
       reset(turn, false);
       update(turn, { up: true, barred: false, offSince: undefined });
+      standUnder(turn, event.under);
       return;
     case "down":
       reset(turn, false);
@@ -252,9 +268,16 @@ function take(turn: Turn, event: SessionEvent): void {
       reset(turn, false);
       update(turn, { up: false, barred: true, offSince: undefined, unknownSince: undefined });
       return;
+    case "rights-ended":
     case "rights":
       reset(turn, true);
       update(turn, { up: false, barred: false, offSince: turn.state.offSince ?? turn.now });
+      if (event.kind === "rights") standUnder(turn, event.under);
+      return;
+    case "signed-in-again":
+      update(turn, {
+        follows: { ...turn.state.follows, under: signedIn(turn.state.follows.under) },
+      });
       return;
     case "presence-ended":
       if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });
@@ -344,12 +367,15 @@ function take(turn: Turn, event: SessionEvent): void {
   }
 }
 
-function stampChanges(turn: Turn): void {
-  const { changeSince, follows } = turn.state;
+function stamp(turn: Turn): void {
+  const { changeSince, follows, mailHeldSince = turn.now } = turn.state;
   const times = [...follows.changes.values()].flatMap((word) =>
     unanswered(follows, word).map((id) => [id, changeSince.get(id) ?? turn.now] as const)
   );
-  update(turn, { changeSince: new Map(times) });
+  update(turn, {
+    changeSince: new Map(times),
+    mailHeldSince: isMailHeld(follows) ? mailHeldSince : undefined,
+  });
 }
 
 const unanswered = (follows: Follows, word: PendingChange): readonly string[] =>
@@ -381,10 +407,11 @@ function save(turn: Turn): void {
 
 function watch(turn: Turn): void {
   if (turn.state.end !== undefined || turn.state.barred) return;
+  const { mailHeldSince = Infinity } = turn.state;
+  const { list, ...lanes } = turn.state.lanes;
   const waits = [
-    ...Object.entries(turn.state.lanes)
-      .filter(([kind]) => kind !== "list" || isSignInOwed(turn.state.follows))
-      .map(([, pace]) => pace),
+    notBefore(list, mailHeldSince),
+    ...Object.values(lanes),
     ...turn.state.refusals.pending.values(),
   ];
   let missing = Infinity;
@@ -394,7 +421,12 @@ function watch(turn: Turn): void {
     paused = Math.min(paused, wait?.since ?? Infinity);
   }
   const host = hostSince(turn.state.row);
+  const { signingIn } = turn.state.follows.under;
   const candidates = [
+    {
+      what: "sign-in",
+      since: Math.max(signingIn?.since ?? Infinity, mailHeldSince),
+    },
     { what: "answer", since: missing },
     { what: turn.state.watched.mail?.what === "answer" ? "answer" : "pause", since: paused },
     { what: "unknown", since: turn.state.unknownSince ?? Infinity },

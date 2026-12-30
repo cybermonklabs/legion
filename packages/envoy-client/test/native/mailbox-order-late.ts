@@ -36,6 +36,15 @@ class Believer extends Sitter {
   }
 }
 
+class Nameless extends MailboxLibrary {
+  override asks(gate: ReadGate): Demand | undefined {
+    const demand = super.asks(gate);
+    if (demand === undefined || demand.after.size > 0) return demand;
+    const { reach, mailbox_id, ...rest } = demand;
+    return rest;
+  }
+}
+
 class Waiter extends MailboxLibrary {
   readonly #missing = new Map<string, bigint>();
 
@@ -160,6 +169,12 @@ export const LATE_CONTROLS: readonly NamedControl[] = [
     statement: "over",
     library: () => new Believer(),
     order: [...EARLIER_READ, "the receipt is asked"],
+  },
+  {
+    name: "a read for a message that a late page has shown that does not say its number",
+    statement: "reach",
+    library: () => new Nameless(),
+    order: [...LATE, "the read is asked"],
   },
   {
     name: "an open message that a page shows under a higher number alone",

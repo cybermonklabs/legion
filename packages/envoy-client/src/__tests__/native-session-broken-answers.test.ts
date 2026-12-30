@@ -53,6 +53,27 @@ test("a page that ends below its reach and brings nothing further waits like a c
   expect(messages(rig.answer("mail", page([copy(1), copy(2), copy(3)], 3n)))).toHaveLength(3);
 });
 
+test.each([
+  ["says more", true],
+  ["ends below its reach", false],
+])("a place of another session is no step forward in a page that %s", (_, more) => {
+  const rig = beat(idle(), known(1n));
+  const other = { seq: 1n, log_seq: 10n, log_id: "l1" };
+  const own = { seq: 0n, log_seq: 0n, log_id: "l1" };
+  const through = new Map([
+    [session, own],
+    ["another session", other],
+  ]);
+  const sent: number[] = [];
+  for (let round = 0; round < 3; round += 1) {
+    const before = reads(rig);
+    rig.answer("mail", page([], 0n, { through, more }));
+    while (reads(rig) === before) rig.advance(rig.at ?? Infinity);
+    sent.push(rig.now);
+  }
+  expect(sent).toEqual([5_000, 15_000, 35_000]);
+});
+
 test("a page that ends below its reach and names a wait keeps to that wait", () => {
   const rig = beat(idle(), known(3n));
   const before = reads(rig);

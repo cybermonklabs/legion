@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { rightsTo } from "../../test/native/hub-bench";
 import {
   copy,
   idle,
@@ -11,6 +12,7 @@ import {
   saveAll,
   session,
 } from "../../test/native/session-bench";
+import { signedIn, signIns } from "../../test/native/session-rights-bench";
 import { heartbeatFence } from "../native/session";
 
 const MINUTE = 60_000;
@@ -119,11 +121,14 @@ test("FO23 v34: late project mail follows rights storage while the pending follo
     list: { ...list, list_seq: 2n },
   });
   saveAll(rig);
+  expect(signIns(rig)).toBe(1);
   const hidden = { ...known(1n), list_seq: 2n };
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: hidden }).run();
   rig.answer("mail", page([], 1n));
   const late = rig.last("mail");
-  rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+  const fresh = { context_id: "other", rights: rightsTo("ACME", "OPS") };
+  rig.event({ kind: "rights", under: fresh }).event({ kind: "up", under: fresh }).run();
+  signedIn(rig);
   const reads = rig.calls("mail").length;
   expect(rig.last("list").request).toMatchObject({
     request: { start: false, whole: false, add: [], remove: [] },
@@ -151,6 +156,7 @@ test("FO23 v34: late project mail follows rights storage while the pending follo
   rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: ["T"] } });
   saveAll(rig);
   expect(rig.state.follows.changes.size).toBe(0);
+  expect(signIns(rig)).toBe(1);
   rig.word("m1", "handled");
   expect(rig.last("receipt").request).toEqual(
     expect.objectContaining({

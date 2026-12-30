@@ -12,7 +12,6 @@ import {
   giveUpRead,
   hearReach,
   isNext,
-  isReadHeard,
   isSafe,
   type Mailbox,
   newMailbox,
@@ -84,7 +83,6 @@ export const live = (
 });
 export const gate = {
   now: 0,
-  isOwn: true,
   firstList: { log_id: "l1", list_seq: 9n },
   isFree: true,
   isKnown: false,
@@ -235,9 +233,8 @@ export class MailboxRun {
     changes: Partial<SessionMailPage> = {}
   ) {
     const page = mailPage(copies, spot(through), changes);
-    if (isReadHeard(this.#state, read, this.now))
-      for (const [sent, receipt] of this.#receipts)
-        this.#receipts.set(sent, { ...receipt, ...pageShown(receipt, read, page, "s") });
+    for (const [sent, receipt] of this.#receipts)
+      this.#receipts.set(sent, pageShown(this.#state, receipt, read, page, this.now));
     const next = takePage(this.#state, read, page, new Set(this.#host.keys()), this.now, () => 0);
     this.#state = next.state;
     this.#gives(next.copies, page.mailbox_id);

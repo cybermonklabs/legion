@@ -6,6 +6,7 @@ import type { Event } from "../../test/native/mailbox-order-events";
 import { HIDDEN_PLACE_CONTROLS } from "../../test/native/mailbox-order-hidden";
 import { KNOWN_ORDERS } from "../../test/native/mailbox-order-known";
 import { LATE_CONTROLS } from "../../test/native/mailbox-order-late";
+import { LOWER, LOWER_CONTROLS, LowerNamer } from "../../test/native/mailbox-order-lower";
 import { DECIDED_ORDERS, RUNS } from "../../test/native/mailbox-order-runs";
 import {
   faultsOf,
@@ -14,6 +15,7 @@ import {
   statementOf,
 } from "../../test/native/mailbox-order-search";
 import { STATEMENTS, type Statement } from "../../test/native/mailbox-order-statements";
+import { WAIT_CONTROLS } from "../../test/native/mailbox-order-waits";
 
 const FOUND_BEFORE: readonly { readonly name: string; readonly order: readonly Event[] }[] = [
   {
@@ -122,6 +124,34 @@ describe("runs of the rules", () => {
   });
 });
 
+test("rule 4: a library that names the lower place before that page keeps to the rules too", () => {
+  expect(played(LOWER)).toEqual([]);
+  expect(played([...LOWER, "the receipt is asked"])).toBeUndefined();
+  const trial = { library: () => new LowerNamer() };
+  expect(played([...LOWER, "the receipt is asked"], trial)).toEqual([]);
+});
+
+test("rule 4: the place of a confirmed copy stays one after its message has come again", () => {
+  const order: readonly Event[] = [
+    "a message is stored",
+    "a message is stored",
+    "the read is asked",
+    "the read is judged",
+    "the read is answered",
+    "the host puts off the last",
+    "the host is slow from now on",
+    "the rights change",
+    "the host handles the last",
+    "another program confirms all",
+    "the records are restored",
+    "another program confirms all",
+    "a message that is too large is stored",
+    "the last message is copied again",
+    "the first message is copied again",
+  ];
+  expect(played(order)).toEqual([]);
+});
+
 describe("judge controls", () => {
   test.each(Object.entries(CONTROLS))("%s: its broken client is found", (name, control) => {
     const { order, ...trial } = control;
@@ -141,6 +171,8 @@ const NAMED_CONTROLS = [
   ...LATE_CONTROLS,
   ...AHEAD_CONTROLS,
   ...END_CONTROLS,
+  ...LOWER_CONTROLS,
+  ...WAIT_CONTROLS,
 ];
 
 describe("rule 4: broken clients that hold or pass a place wrongly", () => {

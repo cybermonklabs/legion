@@ -20,6 +20,7 @@ interface Dropped {
   readonly store: string;
   readonly seq: bigint;
   readonly since: number;
+  readonly isAway?: true;
 }
 
 interface PageWait {
@@ -34,6 +35,8 @@ export interface Mailbox {
   readonly reads: number;
   readonly tries: ReadonlyMap<number, number>;
   readonly readsFrom: number;
+  readonly endedFrom: number;
+  readonly pagedFrom: number;
   readonly store?: string;
   readonly storeFrom: number;
   readonly leftStores: ReadonlyMap<string, readonly Passed[]>;
@@ -62,7 +65,6 @@ export interface Mailbox {
 export interface LiveGate {
   readonly firstList: SessionListBase | undefined;
   readonly now: number;
-  readonly isOwn: boolean;
   readonly isFree: boolean;
   readonly isKnown: boolean;
   readonly hasWaiting: boolean;
@@ -105,6 +107,8 @@ export function newMailbox(session: string): Mailbox {
     reads: 0,
     tries: new Map(),
     readsFrom: 0,
+    endedFrom: 0,
+    pagedFrom: 0,
     storeFrom: 0,
     pages: 0,
     leftStores: new Map(),
@@ -135,8 +139,13 @@ export function cut(state: Mailbox): Mailbox {
   };
 }
 
+const endReads = ({ reads }: Mailbox): Pick<Mailbox, "readsFrom" | "endedFrom"> => ({
+  readsFrom: reads,
+  endedFrom: reads,
+});
+
 export function outdateReads(state: Mailbox): Mailbox {
-  return { ...state, readsFrom: state.reads, isReadOwed: true };
+  return { ...state, ...endReads(state), isReadOwed: true };
 }
 
 export function reread(state: Mailbox): Mailbox {
@@ -195,7 +204,7 @@ function move(state: Mailbox, store: string): Mailbox {
     storeFrom: state.reads,
     leftStores,
     reading: "none",
-    readsFrom: state.reads,
+    ...endReads(state),
     number: { seq: 0n, log_seq: 0n, log_id: "" },
     passed: state.leftStores.get(store) ?? [],
     lastHandled: newestHandled(state),
@@ -222,9 +231,8 @@ export function isNext(
   gate: LiveGate
 ): {
   readonly state: Mailbox;
-  readonly kind: "give" | "known" | "read" | "mailbox" | "drop";
+  readonly kind: "give" | "known" | "read" | "mailbox";
 } {
-  if (!gate.isOwn) return { state, kind: "drop" };
   const { copy, mailbox_id: store } = live;
   const observed = "message_id" in copy ? drop(state, store, [copy]) : state;
   if (state.store === undefined)
@@ -277,10 +285,16 @@ function hear(
 }
 
 function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2]): Mailbox {
-  const answered = state.store === store ? (state.answered?.seq ?? -1n) : -1n;
+  const isAway = state.store !== undefined && state.store !== store;
   const words = copies
-    .filter(({ message_id: id, seq }) => seq > answered && !isComplete(state, id))
-    .map(({ message_id: id, seq }) => ({ id, store, seq, since: state.reads }));
+    .filter(({ message_id: id }) => !isComplete(state, id))
+    .map(({ message_id: id, seq }) => ({
+      id,
+      store,
+      seq,
+      since: state.reads,
+      ...(isAway ? { isAway } : {}),
+    }));
   const isAgain = (one: Dropped): boolean =>
     words.some(({ id, seq }) => one.store === store && one.id === id && one.seq === seq);
   return {
@@ -319,13 +333,15 @@ function lowestDropped({ store, dropped }: Mailbox): bigint | undefined {
 const reaches = (seq: bigint, lowest: bigint | undefined): boolean =>
   lowest !== undefined && seq >= lowest;
 
+const passedOver = (state: Mailbox): readonly Dropped[] =>
+  state.dropped.filter(
+    ({ id, store, seq }) => store === state.store && seq <= state.number.seq && !isPassed(state, id)
+  );
+
 function reasonToStartOver(state: Mailbox): ReadReason | undefined {
   if (state.reading !== "stands") return "from-place";
   if (state.otherStores !== undefined) return "mailbox";
-  const isPassedOver = state.dropped.some(
-    ({ id, store, seq }) => store === state.store && seq <= state.number.seq && !isPassed(state, id)
-  );
-  return isPassedOver ? "dropped" : undefined;
+  return passedOver(state).length > 0 ? "dropped" : undefined;
 }
 
 function reasonToReadOn(state: Mailbox, gaps = false): ReadReason | undefined {
@@ -349,21 +365,25 @@ export function readWanted(
     readonly gaps?: boolean;
   }
 ): ReadCall | undefined {
-  if (options.listDue || (!state.isReadOwed && options.now < (options.until ?? 0)))
-    return undefined;
+  const canWait = !state.isReadOwed && state.otherStores === undefined;
+  if (options.listDue || (canWait && options.now < (options.until ?? 0))) return undefined;
   if (isWaiting(state, options.now)) return undefined;
   const checkingStore = state.otherStores !== undefined;
   const fromPlace = reasonToStartOver(state);
   if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
   const why = fromPlace ?? reasonToReadOn(state, options.gaps);
   if (why === undefined) return undefined;
+  const reach = passedOver(state).reduce(
+    (highest, { seq, isAway }) => (isAway ? highest : higher(seq, highest)),
+    state.reach
+  );
   return {
     why,
     moment: state.reads + 1,
     ...(state.store === undefined ? { isFirst: true } : {}),
-    ...(!checkingStore && (!fromPlace || state.reach > 0n) ? { mailbox_id: state.store } : {}),
+    ...(!checkingStore && (!fromPlace || reach > 0n) ? { mailbox_id: state.store } : {}),
     after: new Map(fromPlace ? [] : [[state.session, state.number.seq]]),
-    ...(!checkingStore && state.reach > 0n ? { reach: state.reach } : {}),
+    ...(!checkingStore && reach > 0n ? { reach } : {}),
   };
 }
 
@@ -385,11 +405,14 @@ export function giveUpRead(state: Mailbox, call: ReadCall): Mailbox {
 }
 
 export function pageShown<Receipt extends ReceiptCall>(
+  state: Mailbox,
   receipt: Receipt,
   read: ReadCall,
   page: SessionMailPage,
-  session: string
+  now: number
 ): Receipt {
+  if (!isReadHeard(state, read, now)) return receipt;
+  const { session } = state;
   const named = page.gaps.filter((gap) => receipt.gaps.some((one) => sameGap(one, gap)));
   const lower =
     read.after.has(session) || receipt.mailbox_id !== page.mailbox_id
@@ -433,7 +456,7 @@ export function takePage(
   if (
     isOfOther ||
     (goesOn
-      ? ![...page.through].some(([name, { seq }]) => seq > (after.after.get(name) ?? -1n))
+      ? through === undefined || through.seq <= (from ?? -1n)
       : through === undefined && page.retry_after_ms === undefined)
   )
     return { kind: "unreadable", state: ended, gaps: [], copies: [] };
@@ -460,7 +483,7 @@ export function takePage(
   if (through === undefined) {
     return {
       kind: "page",
-      state: { ...current, readsFrom: state.reads, hasMore },
+      state: { ...current, ...endReads(state), pagedFrom: state.reads, hasMore },
       gaps: newGaps(current, page),
       copies: [],
     };
@@ -489,7 +512,8 @@ export function takePage(
   const next: Mailbox = {
     ...reading,
     ...unanswered(otherStores, page.mailbox_id, after.moment),
-    readsFrom: state.reads,
+    ...endReads(state),
+    pagedFrom: state.reads,
     number,
     reading: "stands",
     reach: number.seq >= reach ? 0n : reach,

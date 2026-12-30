@@ -2,10 +2,8 @@ import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
 export interface Pace {
   readonly wait?: Wait;
-  readonly blockedAt?: number;
+  readonly hold?: "blocked" | "repair";
   readonly closedUntil?: number;
-  readonly isRepair?: true;
-  readonly isElsewhere?: true;
   readonly refused?: number;
 }
 
@@ -30,12 +28,12 @@ export function refusedAgain(before: Pace, call: number, now: number, random: ()
 
 export function named(before: Pace, ms: number, now: number, random: () => number): Pace {
   const wait = pause(ms, now, random, before.wait);
-  const { blockedAt, closedUntil = wait.until } = before;
+  const { hold, closedUntil = wait.until } = before;
   const until = Math.max(wait.until, closedUntil);
   return {
     wait: { ...wait, missingSince: until, until },
     closedUntil: until,
-    ...(blockedAt === undefined ? {} : { blockedAt }),
+    ...(hold === "blocked" ? { hold } : {}),
   };
 }
 
@@ -45,16 +43,12 @@ export function longer({ wait }: Pace, other: Pace): Pace {
     : other;
 }
 
-export function blocked(before: Pace, now: number): Pace {
-  return { ...before, blockedAt: before.blockedAt ?? now };
-}
+export const blocked = (before: Pace): Pace => ({ ...before, hold: "blocked" });
 
 export function regular(before: Pace, now: number): Pace {
-  const { blockedAt, refused, ...rest } = before;
-  if (blockedAt === undefined) return before;
-  if (rest.wait === undefined) return opened(rest, now);
-  const until = Math.max(now, rest.closedUntil ?? now);
-  return { ...rest, wait: cutTo({ ...rest.wait, tries: 0 }, until) };
+  const { hold, refused, ...rest } = before;
+  if (hold !== "blocked") return before;
+  return rest.wait === undefined ? opened(rest, now) : reconnect(rest, now);
 }
 
 export function reconnect(before: Pace, now: number): Pace {
@@ -69,9 +63,22 @@ function cutTo(wait: Wait, until: number): Wait {
   return { ...wait, since, missingSince: Math.min(wait.missingSince, until), until };
 }
 
+export function notBefore({ wait, ...pace }: Pace, time: number): Pace {
+  if (wait === undefined) return pace;
+  const { since, missingSince } = wait;
+  return {
+    ...pace,
+    wait: {
+      ...wait,
+      since: Math.max(since, time),
+      missingSince: Math.max(missingSince, time),
+    },
+  };
+}
+
 export function opened(before: Pace, now: number): Pace {
-  const { blockedAt, closedUntil } = before;
-  if (blockedAt !== undefined) return before;
+  const { hold, closedUntil } = before;
+  if (hold === "blocked") return answered(before, now);
   if (closedUntil === undefined || now >= closedUntil) return {};
   const wait = { since: now, missingSince: closedUntil, tries: 0, until: closedUntil };
   return { wait, closedUntil };
@@ -89,28 +96,24 @@ export function readAtOnce(before: Pace, now: number): Pace | undefined {
   return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
 }
 
-/** @internal After the nth list in a row that has to go again: the first retry goes at once, and the next ones wait. */
-export function overtaken(
-  before: Pace,
-  nth: number,
-  call: number,
-  now: number,
-  random: () => number
-): Pace {
-  if (nth < 2 || before.blockedAt !== undefined) return before;
+/** @internal After the nth list in a row that has to go again: the first retry goes at once, and the next ones wait. This pause names no call, so neither a new connection nor the regular heartbeat ends it. */
+export function overtaken(before: Pace, nth: number, now: number, random: () => number): Pace {
+  if (nth < 2) return before;
   const { until } = ask(
-    call,
+    0,
     now,
     random,
     { since: now, missingSince: now, tries: nth - 2, until: now },
     30_000
   );
-  const pause = { call, since: now, missingSince: now, tries: 0, until };
+  const pause = { since: now, missingSince: now, tries: 0, until };
   return { ...before, wait: { ...pause, until: Math.max(until, before.closedUntil ?? now) } };
 }
 
-export function answered({ wait }: Pace, now: number): Pace {
-  return wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } };
+export function answered(before: Pace, now: number): Pace {
+  const wait = before.wait && startAgain(before.wait, now);
+  if (isClosed(before, now)) return wait === undefined ? before : { ...before, wait };
+  return wait === undefined ? {} : { wait: { ...wait, tries: 0 } };
 }
 
 /** @internal After an answer that brings nothing: the call goes again as after any other, and the standstill goes on. */
@@ -123,24 +126,28 @@ export function unmoved({ wait }: Pace, after: Pace, now: number): Pace {
 export function idle(before: Pace, now: number): Pace {
   const { wait, ...rest } = before;
   if (wait === undefined) return before;
-  if (rest.blockedAt !== undefined) return rest;
-  if (isDue(wait, now)) return {};
-  const { until } = wait;
+  const { call, until } = wait;
+  if (rest.hold === "blocked") {
+    if (call !== undefined || until <= Math.max(now, rest.closedUntil ?? now)) return rest;
+  } else if (isDue(wait, now)) return {};
   return wait.since === until
     ? before
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
 export function wanted(before: Pace, now: number): Pace {
-  return before.blockedAt === undefined || before.wait !== undefined
-    ? before
-    : { ...before, wait: { since: now, missingSince: now, tries: 0, until: now } };
+  const { hold, wait } = before;
+  if (hold !== "blocked" || (wait !== undefined && wait.since <= now)) return before;
+  return {
+    ...before,
+    wait: { ...wait, since: now, missingSince: now, tries: 0, until: wait?.until ?? now },
+  };
 }
 
-export function isClosed({ blockedAt, closedUntil = -Infinity }: Pace, now: number): boolean {
-  return blockedAt !== undefined || now < closedUntil;
+export function isClosed({ hold, closedUntil = -Infinity }: Pace, now: number): boolean {
+  return hold === "blocked" || now < closedUntil;
 }
 
 export function canGo(before: Pace, now: number): boolean {
-  return before.blockedAt === undefined && (before.wait === undefined || isDue(before.wait, now));
+  return before.hold !== "blocked" && (before.wait === undefined || isDue(before.wait, now));
 }

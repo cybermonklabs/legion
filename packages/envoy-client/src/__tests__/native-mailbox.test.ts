@@ -56,7 +56,6 @@ describe("the live rule", () => {
     ["LV8", { list_seq: 8n }, {}, "read"],
     ["LV10", { before: 0n }, {}, "read"],
     ["LO3", { log_id: "l2" }, {}, "read"],
-    ["LV15", {}, { isOwn: false }, "drop"],
   ] as const)(
     "%s: a failed live condition never moves the number",
     (_rule, change, options, kind) => {
@@ -64,7 +63,7 @@ describe("the live rule", () => {
       const next = isNext(state, live(change), { ...gate, ...options });
       expect(next.kind).toBe(kind);
       expect(next.state.number.seq).toBe(40n);
-      expect(next.state.reach).toBe(kind === "drop" ? 0n : 41n);
+      expect(next.state.reach).toBe(41n);
     }
   );
   test("LV11: a live gap raises reach and never reaches the host", () => {

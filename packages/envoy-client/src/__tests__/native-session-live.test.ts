@@ -3,6 +3,7 @@ import {
   ack,
   answerTo,
   beat,
+  comes,
   copy,
   gap,
   idle,
@@ -15,7 +16,7 @@ import {
   session,
   zero,
 } from "../../test/native/session-bench";
-import { heartbeatFence, openCalls, status } from "../native/session";
+import { heartbeatFence, heartbeatMail, openCalls, status } from "../native/session";
 
 test("LV1: consecutive live copies are given without reading each one", () => {
   const rig = new Rig().start().answer("mail", page());
@@ -389,6 +390,15 @@ for (const header of ["Envoy-Mailbox-Before", "Envoy-List-Seq", "Envoy-Message-I
     expect(messages(rig)).toEqual(["m1"]);
   });
 }
+
+test("LV15: a copy under the subject of another session raises no number at the host", () => {
+  const rig = idle();
+  comes(rig, copy(1));
+  const before = heartbeatMail(rig.state);
+  const live = { mailbox_id: "m1", copy: { ...copy(5), message_id: copy(1).message_id } };
+  rig.event({ kind: "live", own: false, live }).run();
+  expect(heartbeatMail(rig.state)).toEqual(before);
+});
 
 test("LV15: foreign live mailbox subjects change no number and start no read", () => {
   const rig = idle();

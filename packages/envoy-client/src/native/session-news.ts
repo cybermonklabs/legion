@@ -3,6 +3,7 @@ import type {
   SessionTopicGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
+import type { ProjectRecord } from "./project-record";
 
 export interface TopicChange {
   readonly id: string;
@@ -20,6 +21,19 @@ export interface ListAt {
   readonly logId: string;
   readonly listSeq: bigint;
 }
+
+export type SessionWord =
+  | {
+      readonly kind: "project-back";
+      readonly project: string;
+      readonly since: number;
+      readonly until: number;
+    }
+  | {
+      readonly kind: "mail-may-be-missing";
+      readonly since?: number;
+      readonly until?: number;
+    };
 
 export interface SessionNews {
   readonly answered: readonly string[];
@@ -39,6 +53,8 @@ export interface SessionNews {
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: true;
   readonly listAskIsOver?: true;
+  readonly projectRecord?: ProjectRecord;
+  readonly notices?: readonly SessionWord[];
 }
 
 export interface NewsEntry {

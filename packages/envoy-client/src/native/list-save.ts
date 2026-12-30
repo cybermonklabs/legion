@@ -1,5 +1,6 @@
-import { chain, type Follows, isRecoveryOpen, type PendingChange, waitOf } from "./follows";
+import { type Follows, isRecoveryOpen } from "./follows";
 import { afterList } from "./list-answer";
+import { chain, type PendingChange, waitOf } from "./session-changes";
 import { afterSave, movedBy, queueNews, removedBy, wordsAfter } from "./session-news";
 
 export function saveNews(state: Follows, id: number): Follows {

@@ -6,6 +6,7 @@ export type NamedList = Pick<SessionList, "log_id"> & { readonly list_seq: bigin
 export interface ToldRemoval {
   readonly notice: number;
   readonly list: NamedList;
+  readonly calls: number;
 }
 
 export type ToldRemovals = ReadonlyMap<string, ToldRemoval>;
@@ -18,10 +19,23 @@ export function newRemovals(told: ToldRemovals, takenOff: TopicsByReason): reado
   );
 }
 
+export interface NewsMoment {
+  readonly savedNews: number;
+  readonly call?: number;
+}
+
 export function stillTold(
-  told: ToldRemovals,
+  {
+    told,
+    calls,
+    trying,
+  }: {
+    readonly told: ToldRemovals;
+    readonly calls: number;
+    readonly trying: ReadonlySet<string>;
+  },
   word: NamedList & Pick<SessionList, "taken_off"> & { readonly topics?: readonly string[] },
-  savedNews: number,
+  { savedNews, call = 0 }: NewsMoment,
   added: readonly string[] = []
 ): ToldRemovals {
   const { log_id, list_seq, taken_off, topics = [] } = word;
@@ -29,18 +43,24 @@ export function stillTold(
   const next = new Map<string, ToldRemoval>();
   for (const [topic, removal] of told) {
     if (added.includes(topic)) continue;
-    if (named.has(topic))
-      next.set(
-        topic,
-        list_seq === null || isOlder(word, removal.list)
-          ? removal
-          : { ...removal, list: { log_id, list_seq } }
-      );
-    else if (savedNews < removal.notice && !(topics.includes(topic) && isOlder(removal.list, word)))
-      next.set(topic, removal);
+    if (named.has(topic) && trying.has(topic)) next.set(topic, removal);
+    else if (named.has(topic))
+      next.set(topic, {
+        ...removal,
+        calls,
+        ...(list_seq === null || isOlder(word, removal.list) ? {} : { list: { log_id, list_seq } }),
+      });
+    else {
+      const isNewer = call > removal.calls || isOlder(removal.list, word);
+      if (topics.includes(topic) ? !isNewer : savedNews < removal.notice) next.set(topic, removal);
+    }
   }
   return next;
 }
+
+export const isNamedByOther = (removal: ToldRemoval | undefined, list: NamedList): boolean =>
+  removal !== undefined &&
+  (removal.list.log_id !== list.log_id || removal.list.list_seq !== list.list_seq);
 
 const isOlder = (one: NamedList, other: NamedList): boolean =>
   one.log_id === other.log_id &&

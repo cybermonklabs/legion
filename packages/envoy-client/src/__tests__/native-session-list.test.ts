@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionListResult, SessionMailPage } from "@legion/contracts/envoy-native";
 import {
   ack,
+  answerTo,
   beat,
   copy,
   currentReceipt,
@@ -17,6 +18,7 @@ import {
   STORED,
   saveAll,
   saves,
+  session,
   withOptions,
 } from "../../test/native/session-bench";
 import { isHostAsked } from "../native/follows";
@@ -424,7 +426,11 @@ test("FO4: a changed list below its own base asks the host for the whole list wi
     },
   });
   const before = rig.acts.length;
-  rig.answer("list", { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } });
+  rig.answer("list", {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 12n, topics: ["U"] },
+  });
   expect(
     rig.acts.slice(before).flatMap((act) => (act.kind === "save" ? act.news.takenOff : []))
   ).toEqual([]);
@@ -485,7 +491,11 @@ test("FO5: a first page that names only a gap which the host has saved already e
 
 test("FO4: while the save of the recovered list fails, nothing signs in and no page can end the mark", () => {
   const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
-  const lower = { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } };
+  const lower = {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 12n, topics: ["U"] },
+  };
   const rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
   rig.answer("list", lower).event({
     kind: "whole",
@@ -669,6 +679,20 @@ test("rule 7: such pauses begin anew once a removal has ended the last wish and 
   expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
 });
 
+test("rule 7: such pauses begin anew once the last wish has found no room and nothing is left to send", () => {
+  const rig = lostList();
+  wish(rig, "w1", "A");
+  loses(rig);
+  loses(rig);
+  expect(asked(rig.advance(5_000))).toMatchObject({ add: ["A"], whole: false });
+  answerTo(rig, rig.last("list"), { refusal: { code: "list_too_large" } });
+  saveAll(rig);
+  expect(rig.state.follows.changes.size).toBe(0);
+  wish(rig, "w2", "B");
+  loses(rig);
+  expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
+});
+
 test("rule 7: such pauses begin anew once a change is stored, also with another one still to send", () => {
   const rig = lostList();
   wish(rig, "w1", "A");
@@ -680,6 +704,72 @@ test("rule 7: such pauses begin anew once a change is stored, also with another 
   loses(rig, ["A"]);
   expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
 });
+
+test.each([
+  ["the whole list", (rig: Rig) => stores(rig)],
+  [
+    "the sign-in after a whole list that found another one",
+    (rig: Rig) => {
+      const other = { ...list, list_seq: 20n, topics: ["T"] };
+      rig.answer("list", { status: "changed", context_id: "c", list: other });
+      saveAll(rig);
+      expect(asked(rig)).toMatchObject({ start: true, whole: false });
+      stores(rig);
+    },
+  ],
+] as const)(
+  "rule 7: the pause of a wish after no_list counts from the time at which %s is stored",
+  (_, recovers) => {
+    const rig = lostList();
+    wish(rig, "w1", "A");
+    loses(rig);
+    rig.answer("list", { status: "no_list" });
+    saveAll(rig);
+    recovers(rig.advance(4_000));
+    const sent = rig.calls("list").length;
+    expect(rig.advance(8_999).calls("list")).toHaveLength(sent);
+    expect(asked(rig.advance(9_000))).toMatchObject({ start: false, add: ["A"] });
+  }
+);
+
+const beatOf = (rig: Rig, other: object) =>
+  beat(rig, { ...known(), list_seq: rig.state.follows.base?.list_seq ?? null, ...other });
+
+test.each([
+  ["a heartbeat of another log", "l2", (rig: Rig) => beatOf(rig, { log_id: "l2" })],
+  [
+    "a heartbeat that asks for the replaced sessions",
+    "l1",
+    (rig: Rig) => beatOf(rig, { replaces_wanted: true }),
+  ],
+  [
+    "the no_list of a read",
+    "l1",
+    (rig: Rig) =>
+      beatOf(rig, { newest: new Map([[session, 1n]]) }).event({
+        kind: "answer",
+        call: rig.last("mail").call,
+        answer: { request_id: "r", refusal: { code: "no_list" } },
+      }),
+  ],
+] as const)(
+  "rule 7: a wish that waits after no_list holds back no sign-in for %s, and keeps its own time",
+  (_, log_id, needs) => {
+    const rig = lostList().answer("mail", page());
+    wish(rig, "w1", "A");
+    loses(rig);
+    loses(rig);
+    loses(rig.advance(5_000));
+    const sent = rig.calls("list").length;
+    needs(rig.advance(7_000)).run();
+    expect(rig.calls("list")).toHaveLength(sent + 1);
+    expect(asked(rig)).toMatchObject({ start: true, whole: false, add: [] });
+    rig.answer("list", { ...STORED, list: { ...list, log_id, list_seq: 9n, topics: ["T"] } });
+    saveAll(rig);
+    expect(rig.advance(14_999).calls("list")).toHaveLength(sent + 1);
+    expect(asked(rig.advance(15_000))).toMatchObject({ start: false, add: ["A"] });
+  }
+);
 
 test("rule 7: a whole list that hears no_list itself does not lengthen the pause of the wish behind it", () => {
   const rig = lostList();

@@ -14,6 +14,7 @@ export interface Facts {
   readonly isRecovering: boolean;
   readonly named: Named;
   readonly hold: Hold;
+  readonly isHeldByOther: boolean;
   readonly words: Words;
 }
 
@@ -45,12 +46,13 @@ export function owesStart({ number, named, words }: Facts): boolean {
 }
 
 function readDuty(facts: Facts, gate: ReadGate): Duty {
-  const { number, reach, top, isMore, isRecovering, named, hold } = facts;
+  const { number, reach, top, isMore, isRecovering, named, hold, isHeldByOther } = facts;
   const { unseen, doubtful, ahead } = facts.words;
   const { now, hasWaiting, isFree, gaps, until, listDue } = gate;
   if (listDue) return "must not";
   if (named === "new") return "must";
-  const held = named === "perhaps" || isPast(number, doubtful) ? "may" : "must not";
+  const isDoubtful = named === "perhaps" && !(hold === "yes" && isHeldByOther);
+  const held = isDoubtful || isPast(number, doubtful) ? "may" : "must not";
   if (hold === "yes") return held;
   const owed = hold === "perhaps" ? "may" : "must";
   if (isRecovering || named === "left") return owed;
@@ -62,7 +64,7 @@ function readDuty(facts: Facts, gate: ReadGate): Duty {
 }
 
 function* demandFaults(
-  { store, number, reach, top, named, words: { unseen, doubtful } }: Facts,
+  { store, number, reach, top, named, words: { unseen, doubtful, missed } }: Facts,
   demand: ReadDemand
 ): Generator<readonly [Statement, string]> {
   const after = demand.after.get(SESSION);
@@ -73,7 +75,10 @@ function* demandFaults(
       if (after !== undefined) yield ["unseen", `a read after ${after} goes past ${unseen}`];
     } else if (after !== number && !(after === undefined && isPast(number, doubtful)))
       yield ["number", `a read after ${after}, not ${number}`];
+    const first = missed(number ?? -1n);
     if (asked < reach) yield ["reach", `${asked} for ${reach}`];
+    else if (asked < first)
+      yield ["reach", `${asked} for ${first}, which only a dropped copy has shown`];
   } else if (!isBare) yield ["number", "another mailbox was named, and the read has a number"];
   if (asked > top) yield ["reach", `${asked} was never heard of here`];
   if (!isBare && demand.mailbox_id !== store) yield ["reach", "a number without its mailbox"];

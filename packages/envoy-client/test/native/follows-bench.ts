@@ -14,7 +14,8 @@ import type { TopicChange } from "../../src/native/session-news";
 export const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 export const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });
 export const SESSION = "me";
-export const newFollows = (options: SessionMailOptions): Follows => followsOf(SESSION, options);
+export const newFollows = (options: Omit<SessionMailOptions, "listConfirmedAt">): Follows =>
+  followsOf(SESSION, { listConfirmedAt: 0, ...options });
 export type ListAnswer = SessionListResult | "list_too_large";
 export const list = (seq = 10, topics: readonly string[] = [], log_id = "l1"): SessionList => ({
   log_id,
@@ -69,6 +70,7 @@ export const wholeListAfterMark = (
   state: Follows,
   words: Parameters<typeof hostNamed>[1]
 ): Follows => hostNamed(asked(state), words);
+export const besidesId = ({ newestList, ...state }: Follows): Omit<Follows, "newestList"> => state;
 export function forgotten(state: Follows): Follows {
   return saved(answer(state, { status: "no_list" }));
 }

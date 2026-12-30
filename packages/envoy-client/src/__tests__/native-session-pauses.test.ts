@@ -108,6 +108,34 @@ test.each(SIGN_INS)(
   }
 );
 
+for (const how of ["a heartbeat", "a live copy"] as const)
+  test(`rule 11: a bad_request to a sign-in that ${how} of another log has overtaken lets the new one go after its pause`, () => {
+    const rig = idle().event({ kind: "rights" }).event({ kind: "up" }).run();
+    const old = rig.last("list");
+    expect(old.request.request).toMatchObject({ start: false, add: [] });
+    if (how === "a heartbeat") beat(rig, { ...known(), log_id: "l2" });
+    else comes(rig, copy(1, { log_id: "l2" }));
+    expect(rig.last("list").call).toBe(old.call);
+    const before = rig.acts.length;
+    answerTo(rig, old, refusal("bad_request"));
+    expect(rig.acts.slice(before)).toEqual([]);
+    const sent = rig.calls("list").length;
+    expect(rig.advance(4_999).calls("list")).toHaveLength(sent);
+    expect(rig.advance(5_000).calls("list")).toHaveLength(sent + 1);
+    expect(rig.last("list").request.request).toMatchObject({ start: true });
+  });
+
+test("rule 11: a bad_request to a sign-in lets the one go that the no_list of a read has asked for since", () => {
+  const rig = beat(idle(), known(1n));
+  const read = rig.last("mail");
+  const old = beat(rig, { ...known(1n), log_id: "l2" }).last("list");
+  expect(old.request.request).toMatchObject({ start: true });
+  answerTo(rig, read, refusal("no_list"));
+  answerTo(rig, old, refusal("bad_request"));
+  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+  expect(rig.advance(5_000).last("list").call).toBeGreaterThan(old.call);
+});
+
 test.each(SIGN_INS)(
   "rule 11: a wait that the service names for a list that a sign-in for $why has replaced holds the sign-in's repeat",
   ({ beatOf }) => {
@@ -162,14 +190,22 @@ test("RD10: only the first answer to a refusal counts, also where it names anoth
   expect(rig.state.refusals.pending.has("m1")).toBe(true);
 });
 
-test.each(["m1", "m2"])(
-  "rule 11: the wait that the service names for a refusal outlives a word on another mailbox, and the page of %s",
-  (mailbox_id) => {
+test.each([
+  ["m1", "before it"],
+  ["m2", "before it"],
+  ["m1", "after it"],
+  ["m2", "after it"],
+])(
+  "rule 11: the wait that the service names for a refusal outlives a word on another mailbox, and the page of %s, where it comes %s",
+  (mailbox_id, order) => {
     const rig = idle();
     saveAll(rig);
     comes(rig, copy(1)).word("m1", "never");
-    answerTo(rig, rig.last("refuse"), refusal("unavailable", { retry_after_ms: 30_000 }));
-    beat(rig.advance(100), { ...known(), mailbox_id: "m2" });
+    const wait = refusal("unavailable", { retry_after_ms: 30_000 });
+    const refused = rig.last("refuse");
+    if (order === "before it") answerTo(rig, refused, wait).advance(100);
+    beat(rig, { ...known(), mailbox_id: "m2" });
+    if (order === "after it") answerTo(rig, refused, wait).advance(100);
     rig.answer("mail", page([copy(1)], 1n, { mailbox_id }));
     const sent = rig.calls("refuse").length;
     expect(rig.advance(29_999).calls("refuse")).toHaveLength(sent);
@@ -271,13 +307,118 @@ test("rule 11: a late bad_request to a list whose sign-in still waits its turn c
   expect(rig.last("list").request.request).toMatchObject({ start: true });
 });
 
-test("rule 11: a bad_request to an older try of a list counts for nothing while a newer one is out", () => {
+function twoTries(verb: "list" | "mail" | "receipt" | "refuse") {
   const rig = idle();
   saveAll(rig);
-  const old = changes(rig, "c1").last("list");
-  const newer = rig.advance(5_000).last("list");
+  if (verb === "list") changes(rig, "c1");
+  else if (verb === "mail") beat(rig, known(2n));
+  else comes(rig, copy(1)).word("m1", verb === "refuse" ? "never" : "handled");
+  const old = rig.last(verb);
+  const newer = rig.advance(5_000).last(verb);
   expect(newer.call).toBeGreaterThan(old.call);
+  return { rig, old, newer };
+}
+
+test.each(["list", "mail", "receipt", "refuse"] as const)(
+  "rule 11: a bad_request to an older try counts for nothing while a newer one is out: %s",
+  (verb) => {
+    const { rig, old, newer } = twoTries(verb);
+    answerTo(rig, old, refusal("bad_request"));
+    expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+    expect(rig.advance(14_999).last(verb).call).toBe(newer.call);
+    expect(rig.advance(15_000).last(verb).call).toBeGreaterThan(newer.call);
+  }
+);
+
+test.each(["list", "mail", "receipt", "refuse"] as const)(
+  "rule 11: a bad_request to an older try counts for nothing after the newer one was told to wait: %s",
+  (verb) => {
+    const { rig, old, newer } = twoTries(verb);
+    answerTo(rig, newer, refusal("unavailable", { retry_after_ms: 60_000 }));
+    answerTo(rig, old, refusal("bad_request"));
+    expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+    expect(rig.advance(64_999).last(verb).call).toBe(newer.call);
+    expect(rig.advance(65_000).last(verb).call).toBeGreaterThan(newer.call);
+  }
+);
+
+test("rule 11: a bad_request to an older try of a refusal counts for nothing after the newer one heard of another mailbox", () => {
+  const rig = beat(idle(), { ...known(), mailbox_id: "m2" });
+  rig.answer("mail", page([], 0n, { mailbox_id: "m2" }));
+  beat(rig, known(1n))
+    .answer("mail", page([copy(1)]))
+    .word("m1", "never");
+  const old = rig.last("refuse");
+  const newer = rig.advance(5_000).last("refuse");
+  expect(newer.call).toBeGreaterThan(old.call);
+  answerTo(rig, newer, refusal("other_mailbox", { mailbox_id: "m2" }));
   answerTo(rig, old, refusal("bad_request"));
   expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
-  expect(rig.advance(15_000).last("list").call).toBeGreaterThan(newer.call);
+});
+
+test("rule 11: another mailbox named to an older try of a refusal leaves the pause of the newer one as it is", () => {
+  const rig = beat(idle(), { ...known(), mailbox_id: "m2" });
+  rig.answer("mail", page([], 0n, { mailbox_id: "m2" }));
+  beat(rig, known(1n))
+    .answer("mail", page([copy(1)]))
+    .word("m1", "never");
+  const old = rig.last("refuse");
+  const newer = rig.advance(5_000).last("refuse");
+  answerTo(rig, old, refusal("other_mailbox", { mailbox_id: "m2" }));
+  expect(rig.advance(14_999).last("refuse").call).toBe(newer.call);
+  expect(rig.advance(15_000).last("refuse").call).toBeGreaterThan(newer.call);
+});
+
+test("rule 11: the refusal of a later message makes no older try of an earlier one", () => {
+  const rig = idle();
+  saveAll(rig);
+  comes(rig, copy(1)).word("m1", "never");
+  const first = rig.last("refuse");
+  comes(rig, copy(2)).word("m2", "never");
+  expect(rig.last("refuse").call).toBeGreaterThan(first.call);
+  answerTo(rig, first, refusal("bad_request"));
+  expect(rig.acts).toContainEqual({
+    kind: "tell",
+    notice: { kind: "call-unfit", call: "refuse" },
+  });
+});
+
+test("rule 11: a bad_request to a list for new rights lets the sign-in go that has become due since", () => {
+  const rig = idle().event({ kind: "rights" }).event({ kind: "up" }).run();
+  const old = rig.last("list");
+  expect(old.request.request).toMatchObject({ start: false, add: [] });
+  beat(rig, { ...known(), replaces_wanted: true });
+  answerTo(rig, old, refusal("bad_request"));
+  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+  expect(rig.advance(5_000).last("list").call).toBeGreaterThan(old.call);
+  expect(rig.last("list").request.request).toMatchObject({ start: true });
+});
+
+test("rule 13: a late answer that names the mailbox which its own call has named says nothing of the present one", () => {
+  const rig = idle();
+  saveAll(rig);
+  comes(rig, copy(1)).word("m1", "never");
+  const old = rig.last("refuse");
+  beat(rig, { ...known(), mailbox_id: "m2" });
+  answerTo(rig, old, refusal("other_mailbox", { mailbox_id: "m1" }));
+  rig.answer("mail", page([], 0n, { mailbox_id: "m2" }));
+  const reads = rig.calls("mail").length;
+  expect(rig.advance(60_000).calls("mail")).toHaveLength(reads);
+  expect(rig.state.mailbox).toMatchObject({ store: "m2", reading: "stands" });
+});
+
+test("rule 7: the pause of a change that was overtaken goes on where the service has called a newer try wrong", () => {
+  const { rig } = new Overtaken().changed().changed();
+  const older = rig.advance(5_000).last("list");
+  const newer = rig.advance(10_000).last("list");
+  expect(newer.call).toBeGreaterThan(older.call);
+  answerTo(rig, newer, refusal("bad_request"));
+  const result = { status: "changed", context_id: "c", list: { ...list, list_seq: 9n } };
+  answerTo(rig, older, { result });
+  saveAll(rig);
+  const { length } = rig.calls("list");
+  const fence = heartbeatFence(rig.state);
+  rig.event({ kind: "heartbeat", regular: true, fence, mail: { ...known(), list_seq: 9n } }).run();
+  expect(rig.advance(19_999).calls("list")).toHaveLength(length);
+  expect(rig.advance(20_000).calls("list")).toHaveLength(length + 1);
 });

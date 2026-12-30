@@ -1,0 +1,84 @@
+import {
+  isAnswerBeingSaved,
+  isRemovalBeingSaved,
+  type NewsQueue,
+  type TopicChange,
+  wordsAfter,
+} from "./session-news";
+
+export interface PendingChange extends TopicChange {
+  readonly until?: number;
+  readonly before: readonly Omit<TopicChange, "topic">[];
+}
+
+interface ChangeQueue extends NewsQueue {
+  readonly changes: ReadonlyMap<string, PendingChange>;
+}
+
+export function chain({ before, topic, until, ...word }: PendingChange): PendingChange["before"] {
+  return [...before, word];
+}
+
+export const waitOf = (
+  { kind }: Pick<TopicChange, "kind">,
+  previous: PendingChange | undefined
+): Pick<PendingChange, "until"> =>
+  kind === "unfollow" || previous?.until === undefined ? {} : { until: previous.until };
+
+export const isPartOf = (word: PendingChange | undefined, id: string): boolean =>
+  word !== undefined && chain(word).some((one) => one.id === id);
+
+export function joined(
+  words: ReadonlyMap<string, PendingChange>,
+  newer: readonly TopicChange[]
+): Map<string, PendingChange> {
+  const changes = new Map(words);
+  for (const word of newer) {
+    const previous = changes.get(word.topic);
+    const before = previous === undefined ? [] : chain(previous);
+    if (before.some(({ id }) => id === word.id)) continue;
+    changes.delete(word.topic);
+    changes.set(word.topic, { ...word, ...waitOf(word, previous), before });
+  }
+  return changes;
+}
+
+export function withWhole(
+  state: ChangeQueue,
+  words: readonly TopicChange[]
+): ReadonlyMap<string, PendingChange> {
+  const changes = joined(new Map(), words);
+  for (const [topic, word] of state.changes) {
+    const listed = changes.get(topic);
+    if (listed === undefined || listed.id === word.id) changes.set(topic, word);
+    else if (isAnswerBeingSaved(state, word.id))
+      changes.set(topic, {
+        ...listed,
+        ...waitOf(listed, word),
+      });
+    else changes.set(topic, { ...word, before: [...chain(listed), ...word.before] });
+  }
+  return changes;
+}
+
+export function wordsOnceSaved(
+  { changes, news }: ChangeQueue,
+  topic: string
+): PendingChange["before"] {
+  const word = changes.get(topic);
+  return word === undefined
+    ? []
+    : news.reduce((words, entry) => wordsAfter(words, topic, entry.news), chain(word));
+}
+
+export const isHeldByRemoval = (state: NewsQueue, { kind, topic }: PendingChange): boolean =>
+  kind === "follow" && isRemovalBeingSaved(state, topic);
+
+export function readyChanges(state: ChangeQueue, now: number): readonly PendingChange[] {
+  return [...state.changes.values()].filter(
+    (word) =>
+      (word.until === undefined || now >= word.until) &&
+      !isAnswerBeingSaved(state, word.id) &&
+      !isHeldByRemoval(state, word)
+  );
+}

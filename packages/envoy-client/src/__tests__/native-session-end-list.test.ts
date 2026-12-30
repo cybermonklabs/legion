@@ -262,7 +262,7 @@ describe("rule 14: from the host's word on a heartbeat asks for no sign-in, so t
   });
 });
 
-describe("rule 14: the end of a session waits for no receipt and no refusal whose pause ends after its bound", () => {
+describe("rule 14: the end of a session waits for no receipt and no refusal whose pause ends after its presence has to end", () => {
   const WORDS = [
     { what: "a receipt", call: "receipt", word: "handled" },
     { what: "a refusal", call: "refuse", word: "never" },
@@ -273,14 +273,19 @@ describe("rule 14: the end of a session waits for no receipt and no refusal whos
     return answerTo(rig, rig.last(call), { refusal: { code: "unavailable", retry_after_ms } });
   };
 
-  test.each(WORDS)("$what goes no more within the bound", (one) => {
-    const rig = end(paused(one, BOUND));
+  const PRESENCE = 2_000;
+
+  test.each(WORDS)("$what can go only after that", (one) => {
+    const rig = end(paused(one, BOUND - PRESENCE + 1));
     expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
   });
 
   test.each(WORDS)("$what goes just before it, or is out", (one) => {
-    const rig = end(paused(one, BOUND - 1));
+    const rig = end(paused(one, BOUND - PRESENCE));
     expect([presences(rig), ends(rig)]).toEqual([0, []]);
+    const count = rig.calls(one.call).length;
+    rig.advance(rig.now + BOUND - PRESENCE);
+    expect(rig.calls(one.call)).toHaveLength(count + 1);
     const open = comes(idle(), copy(1));
     open.word("m1", one.word);
     open.advance(open.now + 5_000).advance(open.now + 15_000);

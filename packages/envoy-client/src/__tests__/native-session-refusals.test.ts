@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { encodeSessionRefuseRequest } from "@legion/contracts/envoy-native";
 import {
   answer,
+  close,
   paced,
   type Refusals,
   refusalOf,
@@ -65,4 +66,11 @@ test("rule 11: the wait of a refusal whose mailbox has ended is kept no longer t
   state = restore(state, "m2", 0);
   expect(restore(state, "m3", 59_999).closed).toEqual(new Map([["x", 60_000]]));
   expect(restore(state, "m3", 60_000).closed).toEqual(new Map());
+});
+
+test("rule 11: of two waits for a refusal whose mailbox has ended the longer one counts", () => {
+  const empty: Refusals = { pending: new Map(), reasons: new Map(), closed: new Map() };
+  const state = close(empty, "x", 60_000);
+  expect(close(state, "x", 1_000).closed).toEqual(new Map([["x", 60_000]]));
+  expect(close(state, "x", 90_000).closed).toEqual(new Map([["x", 90_000]]));
 });

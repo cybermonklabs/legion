@@ -19,8 +19,10 @@ import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
 import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
 import type { Row } from "./row";
+import { type Elsewheres, elsewhereUntil, type Naming } from "./session-elsewhere";
 import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
+import type { SessionUnder } from "./session-rights";
 import { type Pace, sent } from "./session-waits";
 import type { SessionWatch, WatchNotice } from "./session-watch";
 
@@ -63,11 +65,21 @@ export interface HeartbeatFence {
   readonly list: ListMoment;
   readonly receipts: number;
   readonly pages: number;
+  readonly sentAt?: number;
 }
 
 export type SessionEvent =
   | { readonly kind: "time"; readonly isStarting?: boolean }
-  | { readonly kind: "up" | "down" | "rights" | "no-rights" | "beat" | "presence-ended" }
+  | { readonly kind: "up" | "rights"; readonly under: SessionUnder }
+  | {
+      readonly kind:
+        | "down"
+        | "rights-ended"
+        | "no-rights"
+        | "beat"
+        | "presence-ended"
+        | "signed-in-again";
+    }
   | {
       readonly kind: "live";
       readonly own: boolean;
@@ -101,7 +113,7 @@ export type SessionAct =
   | { readonly kind: "call"; readonly call: number; readonly request: SessionRequest }
   | { readonly kind: "give"; readonly call: number; readonly item: SessionItem }
   | { readonly kind: "save"; readonly id: number; readonly news: SessionNews }
-  | { readonly kind: "whole" | "ready" | "end-presence" }
+  | { readonly kind: "whole" | "ready" | "end-presence" | "sign-in-again" }
   | { readonly kind: "tell"; readonly notice: SessionMailNotice }
   | { readonly kind: "beat-by"; readonly at: number }
   | { readonly kind: "project-removed"; readonly messageId: string; readonly project: string }
@@ -122,7 +134,11 @@ export type Queued =
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
-export type Attempt = { readonly call: number; readonly pages: number } & (
+export type Attempt = {
+  readonly call: number;
+  readonly pages: number;
+  readonly isRepeated?: true;
+} & (
   | { readonly kind: "list"; readonly list: ListCall }
   | { readonly kind: "mail"; readonly read: ReadCall }
   | {
@@ -136,7 +152,7 @@ export type Attempt = { readonly call: number; readonly pages: number } & (
 export type Lane = "list" | "mail" | "receipt" | "end";
 
 interface PastTry {
-  readonly pages: number;
+  readonly attempt: Attempt;
   readonly until: number;
 }
 
@@ -155,7 +171,10 @@ export interface Session {
   readonly attempts: readonly Attempt[];
   readonly past: ReadonlyMap<number, PastTry>;
   readonly lanes: Readonly<Record<Lane, Pace>>;
+  readonly elsewhere: Elsewheres;
   readonly handledAnswered: SessionHandled | null;
+  readonly listConfirmedAt?: number;
+  readonly nothingMissingAt: ReadonlyMap<string, number>;
   readonly receipts: number;
   readonly lastHandledTold: boolean;
   readonly atHost: bigint;
@@ -167,7 +186,7 @@ export interface Session {
   };
   readonly movedAt?: number;
   readonly hostPause?: number;
-  /** @internal When the host put off each message whose five seconds still run. */
+  /** @internal When the host last put off each message. One whose five seconds are over leaves with the next put-off. */
   readonly putAside: ReadonlyMap<string, number>;
   readonly gapDemand?: number;
   readonly unknownSince?: number;
@@ -175,12 +194,16 @@ export interface Session {
   readonly whole?: { readonly until?: number };
   readonly saving?: { readonly id: number; readonly until?: number };
   readonly changeSince: ReadonlyMap<string, number>;
+  readonly mailHeldSince?: number;
   readonly watched: SessionWatch;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
   /** @internal How many tries of the list in a row have found another program's list. */
   readonly changedTries: number;
-  /** @internal How many lists in a row have heard `no_list`, without the whole lists that followed. */
-  readonly lostTries: number;
+  /**
+   * @internal The lists in a row that have heard `no_list`, without the whole lists that followed. Their pause begins
+   * once the recovery is stored, and holds back every list but one that the mail waits for.
+   */
+  readonly lost: { readonly tries: number; readonly pace?: Pace };
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -224,7 +247,13 @@ export function send(
     | Omit<Extract<Attempt, { kind: "end" }>, "call" | "pages">
 ): number {
   const call = turn.state.calls + 1;
-  const { attempts, mailbox } = turn.state;
+  const { mailbox } = turn.state;
+  const attempts = turn.state.attempts.map((open) =>
+    open.kind === attempt.kind &&
+    (attempt.kind !== "refuse" || (open.kind === "refuse" && open.messageId === attempt.messageId))
+      ? { ...open, isRepeated: true as const }
+      : open
+  );
   update(turn, {
     calls: call,
     attempts: [...attempts, { ...attempt, call, pages: mailbox.pages }],
@@ -255,11 +284,25 @@ export function drop(turn: Turn, call: number): void {
   update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.call !== call) });
 }
 
+export function namingOf(attempt: Attempt): Naming | undefined {
+  const { kind } = attempt;
+  if (kind === "refuse") return { kind, store: attempt.store };
+  const { mailbox_id: store = undefined } =
+    kind === "receipt" ? attempt.request : kind === "mail" ? attempt.read : {};
+  return store === undefined || kind === "list" || kind === "end" ? undefined : { kind, store };
+}
+
+export function isHeldElsewhere(turn: Turn, naming: Naming): boolean {
+  const until = elsewhereUntil(turn.state.elsewhere, naming);
+  later(turn, until);
+  return turn.now < until;
+}
+
 export function outdate(turn: Turn, which: (attempt: Attempt) => boolean): void {
   const until = turn.now + TRY_MS;
   const past = new Map([...turn.state.past].filter(([, one]) => turn.now < one.until));
   for (const attempt of turn.state.attempts)
-    if (which(attempt)) past.set(attempt.call, { pages: attempt.pages, until });
+    if (which(attempt)) past.set(attempt.call, { attempt, until });
   update(turn, { past, attempts: turn.state.attempts.filter((attempt) => !which(attempt)) });
 }
 

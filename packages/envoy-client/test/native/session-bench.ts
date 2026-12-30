@@ -16,9 +16,16 @@ import {
   type SessionEvent,
   step,
 } from "../../src/native/session";
+import type { SessionUnder } from "../../src/native/session-rights";
 import { envelopeText } from "./envelope-text";
+import { rightsTo } from "./hub-bench";
 
 export const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
+
+export const under: SessionUnder = { context_id: "c", rights: rightsTo("ACME") };
+
+export type RigOptions = Omit<SessionMailOptions, "listConfirmedAt"> &
+  Partial<Pick<SessionMailOptions, "listConfirmedAt">>;
 
 export const list: SessionList = {
   log_id: "l1",
@@ -85,13 +92,22 @@ export class Rig {
   constructor(limit = 16) {
     this.state = newSession({
       session,
-      options: { changes: [], isNew: false },
+      options: { changes: [], isNew: false, listConfirmedAt: this.now },
       limits: { hostCalls: limit },
     });
     this.event({ kind: "capabilities", capabilities: ["steer"] });
   }
-  event(event: SessionEvent): this {
-    const result = step(this.state, event, this.now, this.random);
+  event(
+    event:
+      | SessionEvent
+      | { readonly kind: "up"; readonly under?: SessionUnder }
+      | { readonly kind: "rights"; readonly under?: SessionUnder }
+  ): this {
+    const input =
+      event.kind === "up" || event.kind === "rights"
+        ? { kind: event.kind, under: event.under ?? under }
+        : event;
+    const result = step(this.state, input, this.now, this.random);
     this.state = result.state;
     this.at = result.at;
     this.acts.push(...result.acts);
@@ -230,9 +246,9 @@ export const answerTo = (
     .event({ kind: "answer", call, answer: { request_id: `${call}`, ...answer } } as SessionEvent)
     .run();
 
-export function withOptions(options: SessionMailOptions): Rig {
+export function withOptions(options: RigOptions): Rig {
   const rig = new Rig();
-  rig.state = newSession({ session, options });
+  rig.state = newSession({ session, options: { listConfirmedAt: rig.now, ...options } });
   rig.event({ kind: "capabilities", capabilities: ["steer"] });
   return rig;
 }

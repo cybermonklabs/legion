@@ -1,0 +1,50 @@
+import type { HeartbeatMail } from "@legion/contracts/envoy-native";
+import type { Follows } from "./follows";
+import { type HeartbeatFence, type Session, type Turn, update } from "./session-state";
+
+type KnownMail = Extract<HeartbeatMail, { readonly state: "known" }>;
+
+function isListWaiting({ hostQuestion, projects, news }: Follows): boolean {
+  return (
+    hostQuestion?.taken !== undefined ||
+    projects.isUnsaved ||
+    news.some(
+      ({ news: { list, projectRecord } }) => list !== undefined || projectRecord !== undefined
+    )
+  );
+}
+
+function isConfirmed(follows: Follows, answeredCall: number, mail: KnownMail): boolean {
+  return (
+    mail.list_read &&
+    !mail.gaps &&
+    answeredCall === follows.answeredCall &&
+    follows.base?.log_id === mail.log_id &&
+    follows.base.list_seq === mail.list_seq &&
+    !isListWaiting(follows)
+  );
+}
+
+function hostHasAll({ mailbox, row, name }: Session, mail: KnownMail): boolean {
+  return (
+    mailbox.store === mail.mailbox_id &&
+    mailbox.reading === "stands" &&
+    !mailbox.hasMore &&
+    mailbox.number.seq >= (mail.newest.get(name) ?? 0n) &&
+    row.entries.every(({ place }) => place.kind === "open")
+  );
+}
+
+export function confirm(turn: Turn, { list, sentAt }: HeartbeatFence, mail: KnownMail): void {
+  const { follows, listConfirmedAt = -Infinity, nothingMissingAt, name } = turn.state;
+  if (sentAt === undefined || !isConfirmed(follows, list.answeredCall, mail)) return;
+  const at = Math.max(listConfirmedAt, sentAt);
+  const nothingAt = Math.max(nothingMissingAt.get(name) ?? -Infinity, sentAt);
+  update(turn, {
+    listConfirmedAt: at,
+    follows: { ...follows, projects: { ...follows.projects, since: at } },
+    ...(hostHasAll(turn.state, mail)
+      ? { nothingMissingAt: new Map([...nothingMissingAt, [name, nothingAt]]) }
+      : {}),
+  });
+}

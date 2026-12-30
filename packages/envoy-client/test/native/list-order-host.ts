@@ -12,6 +12,9 @@ export interface Disk {
   readonly savedList?: SavedList;
 }
 
+export const movedOn = ({ takenOn }: SessionNews): readonly string[] =>
+  takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic);
+
 export function takenOffByService({ takenOff }: SessionNews): readonly string[] {
   return takenOff.filter(({ reason }) => reason !== ELSEWHERE).map(({ topic }) => topic);
 }
