@@ -1,12 +1,13 @@
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
 import { apiErrorMessage, type DeclineAskInput, declineAskRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
-import { heldOrDisabled, heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -16,7 +17,6 @@ import {
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
-  primaryButtonDisabled,
 } from "../../theme/classes";
 import {
   card,
@@ -26,11 +26,6 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -54,9 +49,7 @@ import { declineSubject, useDeclineOut, useHeldDecline } from "./decline-write";
 const TONES = {
   main: {
     backdrop: backdrop40,
-    cancel: `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`,
     count: textMutedOnSurface,
-    decline: `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
     dialog: card,
     explained: textMutedOnSurface,
     failed: dangerText,
@@ -66,9 +59,7 @@ const TONES = {
   },
   page: {
     backdrop: "bg-icon-rail/40",
-    cancel: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     count: pageQuietText,
-    decline: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
     dialog: `${pageHairBorder} ${pagePaperBg}`,
     explained: pageMutedText,
     failed: pageFailedText,
@@ -78,12 +69,66 @@ const TONES = {
   },
 } as const;
 
+const PAGE_ACTS = {
+  primary: `rounded-lg px-3 py-1.5 text-sm font-medium ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+  secondary: `rounded-lg border px-3 py-1.5 text-sm font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
+} as const;
+
+const NOTE_TOO_LONG = `The note is too long. It can hold at most ${DISPATCH_EVENT_BODY_MAX.toLocaleString("en-US")} characters.`;
+
 export function declineRefusal(error: Error): string {
   return error instanceof SendStoppedError
     ? stoppedWriteNote(ASK_DECLINE_WORDS.stopped.what, ASK_DECLINE_WORDS.stopped.done, {
         anew: ASK_DECLINE_WORDS.again,
       })
     : apiErrorMessage(error, ASK_DECLINE_WORDS.failed);
+}
+
+function DeclineAct({
+  children,
+  look,
+  marks,
+  onPress,
+  palette,
+  pending,
+  refused,
+}: {
+  children: string;
+  look: keyof typeof PAGE_ACTS;
+  marks: TextMarks | undefined;
+  onPress: () => void;
+  palette: AskPalette;
+  pending: boolean;
+  refused?: string;
+}): ReactNode {
+  if (palette === "main") {
+    return (
+      <Button
+        onClick={(event) => {
+          armHeldClick(event);
+          onPress();
+        }}
+        pending={pending}
+        refused={refused}
+        variant={look}
+        {...marks?.pageChrome}
+      >
+        {children}
+      </Button>
+    );
+  }
+  return (
+    // biome-ignore lint/plugin/native-control: these two buttons move to the shared Button in a later change
+    <button
+      className={PAGE_ACTS[look]}
+      {...heldOrDisabled(pending, refused !== undefined)}
+      onClick={onPress}
+      type="button"
+      {...marks?.pageChrome}
+    >
+      {children}
+    </button>
+  );
 }
 
 function DeclineDialog({
@@ -172,23 +217,25 @@ function DeclineDialog({
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${tones.cancel}`}
-              {...heldPress(saving, close)}
-              type="button"
-              {...marks?.pageChrome}
+            <DeclineAct
+              look="secondary"
+              marks={marks}
+              onPress={close}
+              palette={palette}
+              pending={saving}
             >
               {ASK_DECLINE_WORDS.cancel}
-            </button>
-            <button
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tones.decline}`}
-              {...heldOrDisabled(held, left < 0)}
-              onClick={send}
-              type="button"
-              {...marks?.pageChrome}
+            </DeclineAct>
+            <DeclineAct
+              look="primary"
+              marks={marks}
+              onPress={send}
+              palette={palette}
+              pending={held}
+              refused={left < 0 ? NOTE_TOO_LONG : undefined}
             >
               {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
-            </button>
+            </DeclineAct>
           </div>
         </div>
       </div>

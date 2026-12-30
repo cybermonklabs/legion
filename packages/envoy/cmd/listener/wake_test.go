@@ -178,7 +178,7 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
-		if item.EventID != keyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
+		if item.EventID != id.Keyed(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
 			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
 				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
 		}
@@ -513,7 +513,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		handler := jetStreamDeliveryHandler(cfg)
 		released := make(chan struct{})
 		delivered := make(chan uint64, consumerMaxDeliver)
-		run := startEnvelopeDeliveryThrough(t, rig.harness, func(msg *nats.Msg) {
+		run := startEnvelopeDeliveryThrough(t, rig.harness, func(ctx context.Context, msg *nats.Msg) {
 			meta, err := msg.Metadata()
 			if err != nil {
 				t.Errorf("read the delivery's metadata: %v", err)
@@ -522,11 +522,11 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			if meta.NumDelivered > 1 {
 				select {
 				case <-released:
-				case <-t.Context().Done():
+				case <-ctx.Done():
 					return
 				}
 			}
-			handler(msg)
+			handler(ctx, msg)
 			delivered <- meta.NumDelivered
 		}, consumerOf, item)
 		endHeldAttempt(t, attemptClock, withheld, func() bool { return len(delivered) > 0 })

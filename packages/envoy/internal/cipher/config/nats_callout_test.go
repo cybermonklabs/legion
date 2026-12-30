@@ -196,6 +196,9 @@ func TestNATSCalloutSettings(t *testing.T) {
 		edit  func(map[string]string)
 		names string
 	}{
+		{"a broker wake with a machine id", func(e map[string]string) {
+			e[NATSServicesVariable] = "broker-wake/host-a/*=system:serviceaccount:example-ns:broker"
+		}, NATSServicesVariable},
 		{"no URLs", func(e map[string]string) { delete(e, "BROKER_NATS_URLS") }, "BROKER_NATS_URLS"},
 		{"no seed file", func(e map[string]string) { delete(e, "BROKER_NATS_SEED_FILE") }, "BROKER_NATS_SEED_FILE"},
 		{"no issuer seed file", func(e map[string]string) { delete(e, "BROKER_NATS_ISSUER_SEED_FILE") }, "BROKER_NATS_ISSUER_SEED_FILE"},
@@ -225,6 +228,10 @@ func TestNATSCalloutSettings(t *testing.T) {
 		{"the shared Envoy bearer", func(e map[string]string) { e["BROKER_ENVOY_TOKEN"] = "shared" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
 		{"the shared Envoy bearer's file", func(e map[string]string) { e["BROKER_ENVOY_TOKEN_FILE"] = "/run/token" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
 		{"an Envoy URL with no account token", func(e map[string]string) { e["BROKER_ENVOY_URL"] = "https://listener.example" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
+		{"a wake lane with no token to publish on it", func(e map[string]string) { e["BROKER_ENVOY_WAKE_LANE"] = "brokerwake" }, "BROKER_ENVOY_WAKE_TOKEN_FILE"},
+		{"a wake lane that is no lane of the broker's", func(e map[string]string) {
+			e["BROKER_ENVOY_WAKE_LANE"], e["BROKER_ENVOY_WAKE_TOKEN_FILE"] = "true", "/run/wake-token"
+		}, "BROKER_ENVOY_WAKE_LANE must be brokerwake"},
 		{"only the account", func(e map[string]string) {
 			for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", "BROKER_NATS_SERVICES"} {
 				delete(e, name)
@@ -310,6 +317,32 @@ func TestNATSCalloutSettings(t *testing.T) {
 			t.Fatalf("read %q", cfg.EnvoyAccountTokenFile)
 		}
 	})
+	for _, row := range []struct {
+		name, lane string
+		onLane     bool
+	}{
+		{"a wake lane and its token file", "brokerwake", true},
+		{"a wake token file whose lane was cleared", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := full()
+			e["BROKER_ENVOY_WAKE_LANE"], e["BROKER_ENVOY_WAKE_TOKEN_FILE"] = row.lane, "/run/wake-token"
+			cfg, err := Load(env(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.EnvoyWakeOnLane != row.onLane || cfg.EnvoyWakeTokenFile != "/run/wake-token" {
+				t.Fatalf("read on lane %t with token file %q; want %t with /run/wake-token", cfg.EnvoyWakeOnLane, cfg.EnvoyWakeTokenFile, row.onLane)
+			}
+		})
+	}
+	t.Run("a wake token file with no hub", func(t *testing.T) {
+		e := validEnv()
+		e["BROKER_ENVOY_WAKE_TOKEN_FILE"] = "/run/wake-token"
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_NATS_URLS") {
+			t.Fatalf("Load = %v; want the missing BROKER_NATS_URLS named", err)
+		}
+	})
 }
 
 func holdKey(t *testing.T) (ed25519.PublicKey, string) {
@@ -332,22 +365,22 @@ func TestNATSHoldSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.NATS.HoldRead || cfg.NATS.HoldSigningKeys != nil || cfg.NATS.HoldPoolSize != 2 {
-			t.Fatalf("an environment naming no hold setting read HoldRead %v, %d keys, pool %d; want false, none and 2",
-				cfg.NATS.HoldRead, len(cfg.NATS.HoldSigningKeys), cfg.NATS.HoldPoolSize)
+		if cfg.NATS.HoldRead || cfg.NATS.HoldSigningKeys != nil || cfg.NATS.HoldPoolSize != 2 || cfg.NATS.PathPoolSize != 8 {
+			t.Fatalf("an environment naming no hold setting read HoldRead %v, %d keys, pools %d and %d; want false, none, 2 and 8",
+				cfg.NATS.HoldRead, len(cfg.NATS.HoldSigningKeys), cfg.NATS.HoldPoolSize, cfg.NATS.PathPoolSize)
 		}
 	})
 	t.Run("every setting", func(t *testing.T) {
 		e := validEnv()
 		e["BROKER_NATS_HOLD_READ"] = "true"
 		e["BROKER_NATS_HOLD_SIGNING_KEYS"] = " " + firstText + ",\n" + secondText + " ,, " + thirdText + "\t"
-		e["BROKER_NATS_HOLD_POOL_SIZE"] = "5"
+		e["BROKER_NATS_HOLD_POOL_SIZE"], e["BROKER_NATS_PATH_POOL_SIZE"] = "64", "63"
 		cfg, err := Load(env(e))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !cfg.NATS.HoldRead || cfg.NATS.HoldPoolSize != 5 {
-			t.Fatalf("read HoldRead %v and pool %d, want true and 5", cfg.NATS.HoldRead, cfg.NATS.HoldPoolSize)
+		if !cfg.NATS.HoldRead || cfg.NATS.HoldPoolSize != 64 || cfg.NATS.PathPoolSize != 63 {
+			t.Fatalf("read HoldRead %v and pools %d and %d, want true, 64 and 63", cfg.NATS.HoldRead, cfg.NATS.HoldPoolSize, cfg.NATS.PathPoolSize)
 		}
 		want := []ed25519.PublicKey{first, second, third}
 		if len(cfg.NATS.HoldSigningKeys) != len(want) {
@@ -377,8 +410,10 @@ func TestNATSHoldSettings(t *testing.T) {
 		{"a key of 31 bytes", "BROKER_NATS_HOLD_SIGNING_KEYS", secondText + "," + short, "BROKER_NATS_HOLD_SIGNING_KEYS entry 2", []string{short}},
 		{"a key in standard base64", "BROKER_NATS_HOLD_SIGNING_KEYS", standard, "BROKER_NATS_HOLD_SIGNING_KEYS entry 1", []string{standard}},
 		{"a pool of none", "BROKER_NATS_HOLD_POOL_SIZE", "0", "BROKER_NATS_HOLD_POOL_SIZE", nil},
-		{"a pool above the broker's own", "BROKER_NATS_HOLD_POOL_SIZE", "11", "BROKER_NATS_HOLD_POOL_SIZE", nil},
+		{"a pool above the most", "BROKER_NATS_HOLD_POOL_SIZE", "65", "BROKER_NATS_HOLD_POOL_SIZE", nil},
 		{"a pool that is no number", "BROKER_NATS_HOLD_POOL_SIZE", "two", "BROKER_NATS_HOLD_POOL_SIZE", nil},
+		{"a paths' pool of none", "BROKER_NATS_PATH_POOL_SIZE", "0", "BROKER_NATS_PATH_POOL_SIZE", nil},
+		{"a paths' pool above the most", "BROKER_NATS_PATH_POOL_SIZE", "65", "BROKER_NATS_PATH_POOL_SIZE", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			e := validEnv()

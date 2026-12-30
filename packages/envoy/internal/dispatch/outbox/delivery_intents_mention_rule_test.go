@@ -38,9 +38,8 @@ import (
 // drops a session that left it (addAuthorRoutes.considerCredit, threadLeave.keeps). Each keeps
 // such a session where a mention of the comment decides its copy, which for an event that has
 // delivery intents is what that event's session: intent targets say
-// (destinations.mentionDecidesCopy): the build reads no mention attempts for such an event, so a
-// rule that asked mentionDeliveries alone would drop the session before D4's rule is ever asked,
-// and the comment its mention failed to reach it with would reach it by no road at all.
+// (destinations.mentionDecidesCopy). A rule that dropped the session before that was asked would
+// leave the comment its mention failed to reach it with no road at all.
 //
 // Each row reads what the event recorded beside what the session's subject holds: the copy the
 // mention's intent delivered is skipped, and a skipped copy is sent to nobody, so the event's
@@ -168,7 +167,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				return publishedAt(t, rig.database, created) != nil
 			})
 
-			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer")
+			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 1)
 			lane := listener.lanes.of(session)
 			// subject is where every copy of the comment bound for the session lands, the mention's
 			// own among them; recorded is what the event's own publish says it reached
@@ -221,11 +220,11 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 }
 
 // A copy of a comment whose mention's intent is still pending waits for that mention's outcome,
-// and that wait is a hold and not a failure: the event settles blocked, as it does for a mention
-// the base is still sending (settleEvent, batchEvent.mentionPending), so no attempt is counted
-// toward the dead-letter threshold the scan logs at (retry.DeadLetterAttempts, backOffAttempt),
-// no publish failure is counted on the metric an operator alerts on, and no ERROR line is
-// written for a copy nothing of the bus ever refused (dispatch://INFRA-7343, D4).
+// and that wait is a hold and not a failure: the event settles blocked (settleEvent, sendState
+// waiting), so no attempt is counted toward the dead-letter threshold the scan logs at
+// (retry.DeadLetterAttempts, backOffAttempt), no publish failure is counted on the metric an
+// operator alerts on, and no ERROR line is written for a copy nothing of the bus ever refused
+// (dispatch://INFRA-7343, D4).
 //
 // The wait is reached through a Retry: it opens attempt 2, so attempt 1's intent waits under D2's
 // newest rule and attempt 2's is the intent pass's, and the comment's event carries no intent

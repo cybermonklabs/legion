@@ -409,6 +409,9 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const commentOwner = documentOwnerValidation(true);
+const COMMENT_OWNER_RULE =
+  "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
 
@@ -442,21 +445,28 @@ function mentionProblem(mentions: unknown): string | undefined {
   return deliveryCount > MAX_COMMENT_MENTIONS ? COMMENT_MENTION_LIMIT_RULE : undefined;
 }
 
+export function isBareCommentReply(input: Readonly<Record<string, unknown>>): boolean {
+  return (
+    typeof input["reply_to"] === "string" &&
+    COMMENT_BARE_REPLY_EXCLUDES.every((name) => input[name] === undefined)
+  );
+}
+
 function commentProblem(value: unknown): string | undefined {
-  const input = value as {
+  const input = value as Readonly<Record<string, unknown>> & {
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
   };
   const mention = mentionProblem(input.mentions);
   return brokenParts([
-    [commentOwner.check(value), commentOwner.message],
+    [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
     [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${commentOwner.message} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -467,10 +477,12 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. Dispatch posts it as a message before closing";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
+const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
+  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -492,6 +504,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "priority",
   "assignee",
   "external_links",
+  "folded_into",
   "remove_external_link",
   "route",
   "parent",
@@ -506,7 +519,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 
 const ISSUE_UPDATE_OPTIONS_RULE =
   "Use include_children or unlink_children with status. Give reason for done. For other statuses you can give expected_sequence. Omit all other update fields.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. ${ISSUE_UPDATE_FENCE_RULE}. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold, ${ISSUE_UPDATE_FENCE_RULE}. A fold requires expected_sequence. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
@@ -553,6 +566,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
     readonly reason?: unknown;
+    readonly folded_into?: unknown;
     readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
@@ -575,7 +589,16 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
+      input.folded_into === undefined || input.status === "done",
+      "folded_into goes only with status done.",
+    ],
+    [
+      input.folded_into === undefined || input.expected_sequence !== undefined,
+      ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL,
+    ],
+    [
       input.expected_sequence === undefined ||
+        input.folded_into !== undefined ||
         (input.reason === undefined && input.status !== "done"),
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],
@@ -629,15 +652,19 @@ const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
   "Use issue, project or ref. A project alone lists its documents. To select one, add artifact.";
 const READ_MESSAGE_RULE =
-  "Use message without issue, project, artifact or ref to read a conversation.";
+  "Use message without issue, project, artifact, ref or comment to read a conversation.";
+const READ_COMMENT_RULE =
+  "Use comment without issue, project, artifact, ref or message to read a conversation.";
 const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
 const READ_VIEWS = ["plan"] as const;
 const READ_VIEW_RULE =
-  "Use view plan with issue alone. Omit project, artifact, ref, message, history, events, all_events and as_of.";
+  "Use view plan with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
   NAMED_DOCUMENT_OWNER_RULE,
+  COMMENT_OWNER_RULE,
   ARTIFACT_OWNER_RULE,
   READ_OWNER_RULE,
   MESSAGE_OWNER_RULE,
@@ -646,6 +673,7 @@ const DISPATCH_OWNER_RULES: readonly string[] = [
 function readProblem(value: unknown): string | undefined {
   const input = value as {
     readonly message?: unknown;
+    readonly comment?: unknown;
     readonly issue?: unknown;
     readonly project?: unknown;
     readonly artifact?: unknown;
@@ -664,11 +692,18 @@ function readProblem(value: unknown): string | undefined {
       input.artifact === undefined &&
       input.ref === undefined &&
       input.message === undefined &&
+      input.comment === undefined &&
       input.history === undefined &&
       input.events === undefined &&
       input.all_events === undefined &&
       input.as_of === undefined);
-  if (typeof input.message !== "string") {
+  const conversation =
+    typeof input.message === "string"
+      ? { other: input.comment, rule: READ_MESSAGE_RULE }
+      : typeof input.comment === "string"
+        ? { other: input.message, rule: READ_COMMENT_RULE }
+        : undefined;
+  if (conversation === undefined) {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
@@ -679,9 +714,10 @@ function readProblem(value: unknown): string | undefined {
     input.issue === undefined &&
     input.project === undefined &&
     input.artifact === undefined &&
-    input.ref === undefined;
+    input.ref === undefined &&
+    conversation.other === undefined;
   return brokenParts([
-    [alone, READ_MESSAGE_RULE],
+    [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
   ]);
@@ -689,10 +725,8 @@ function readProblem(value: unknown): string | undefined {
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
-  refusal: (value) =>
-    readProblem(value) ??
-    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
+  message: READ_RULE,
+  refusal: (value) => readProblem(value) ?? READ_RULE,
 };
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
@@ -743,7 +777,7 @@ const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
   "To add or change ci_check when a result already exists, write a new check with a new ID. " +
   "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
-  "Use a specific job name, not merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
+  "Use a specific job name, not ci, merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
   "Dispatch compares the check at pull request heads only in that repository. ci_repo alone does not derive a result. " +
@@ -756,14 +790,14 @@ const CHECK_BRANCHES_RULE =
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 const PLAN_ROLE_WRITE_RULE =
-  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::. ' +
+  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::; open and close with more colons than any fence in the prompt has. ' +
   "A plan_task can name the role in steps. ";
 
 const PLAN_TASK_WRITE_RULES =
   'Set plan_task size to a whole number of minutes from 1 to 10000, such as size="90". Omit signs and units. ' +
   "The plan_task issue attribute names one issue as dispatch://<KEY>. The attests attribute names plan_task blocks in the same document. " +
   "Set workspace to issue for the issue's working copy, worktree for its own working copy, or pod for its own pod. " +
-  "Omitting workspace uses issue. To add pull_request, use block schema 23 or later. To add attests or workspace, use schema 24 or later. " +
+  "Omitting workspace uses issue. To first add attests, use block schema 25 or later; to first add pull_request or workspace, use 26 or later. " +
   "Reads show attests and pull_request from schema 20, and workspace from schema 22. " +
   PLAN_ROLE_WRITE_RULE;
 
@@ -1330,8 +1364,7 @@ function configProblem(value: unknown): string | undefined {
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
-      entry.requiredStringFields !== undefined &&
-      entry.requiredStringFields.some(
+      entry.requiredStringFields?.some(
         (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
       )
     )
@@ -1620,7 +1653,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "With a session claim, a person's reply skips sessions listed only for document credit. " +
       "The command refuses comments under asks. Read the ask's followers with the API path in the refusal. " +
       "For an issue, each row gives the session ID, state, and title, most recently seen first. " +
-      "The state is live, unresponsive, or - if unknown. A missing title prints as -. " +
+      "The state is live, unresponsive, stopped, or - if unknown. A missing title prints as -. " +
+      "The mark (unsubscribe requested) after the title shows an open request to end that session's subscription. " +
       "Omit both flags in a Legion session to use its issue.",
     arguments: (z) => ({
       comment: threadCommentArgument(z),
@@ -1644,7 +1678,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "This list is not a delivery receipt. Unknown or missing does not mean nobody. " +
       "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
       "If you omit all three selectors, the command uses LEGION_ISSUE. Explicit selectors must agree. " +
-      "A reply ID selects the thread, not the owner. " +
+      "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
+      "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
       WRITE_REFUSAL_RETRY,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -1672,6 +1707,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .describe(
           "Pass a comment ID to reply in its thread. Use dispatch://KEY/comment/<id>#b-<block id> to reply to a passage. " +
+            "Give a whole ID without issue, project, artifact, quote or ref to post in that comment's conversation, including a direct conversation. " +
             "Replies can reach thread participants and the issue's routed session. Use --reply-to-ask to reply directly to an ask."
         )
         .optional(),
@@ -1706,7 +1742,10 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
             "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in code."
         )
         .optional(),
-      images: imagesArgument(z, "the issue (or the project document's project)"),
+      images: imagesArgument(
+        z,
+        "the issue (or the project document's project; for a reply_to in a direct conversation, your own conversation, dispatch://agent/<your session id>)"
+      ),
     }),
     validation: commentValidation,
   },
@@ -1937,7 +1976,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Use retype to change a paragraph or typed block to a supported typed block. " +
       "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
       "The table keeps its ID. Dispatch refuses removal of cells with open asks or unresolved comments. Resolve them first. " +
-      "Dispatch refuses removal or retyping of open ask blocks. A session also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
+      "Dispatch refuses removal or retyping of open ask blocks. A session without the person scope also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
       "Each operation sees the previous operations' changes. A block delete removes its original descendants but keeps blocks inserted or moved there earlier in the batch. " +
       "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +
       "Other missing targets get TARGET_NOT_FOUND, including anchors or text removed earlier in the batch. Nothing was written. Fix the batch before retrying.\n\n" +
@@ -2450,8 +2489,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .describe(
           "Required with issue for every pass from a run, whatever the check's when. A fail can omit it. " +
-            "Omit it with project, and with carried_from, which copies the source pass's control. Say how you broke the behavior and saw the check fail. " +
-            "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough."
+            "Omit it with project, and with carried_from, which copies the source pass's control. " +
+            "Say what the reading shows: the run of a test that failed before the code existed, or the tests this run named and how many it executed."
         )
         .optional(),
       failed: z
@@ -2867,6 +2906,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Read an issue, a document summary, an ask, a comment thread, a message conversation or a block. Use dispatch doc-read for document text and versions. " +
       "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists documents not attached to an issue. " +
       "Add artifact to project for one document. Use ref to name a specific item. " +
+      "Use comment alone to read a comment thread or a direct conversation by its root ID. " +
       "Documents lists artifacts. Progress shows completed and total spec checkboxes, including nested ones, and direct children. " +
       "Priority shows the resolved level, with (from KEY) only if inherited. No resolved priority means no line. " +
       "Coverage reports missing checks for marked requirements other than proposals. Once there is a plan, it also reports missing plan tasks. " +
@@ -2911,6 +2951,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .describe(
           "Read the first message and all replies. Give a message UUID or dispatch://KEY/message/<id> without another target selector."
+        )
+        .optional(),
+      comment: z
+        .string()
+        .describe(
+          "Read a comment and all replies, including a direct conversation by its root. Give a comment UUID without issue, project, artifact, ref or message."
         )
         .optional(),
       events: z
@@ -3433,19 +3479,18 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
       "This command sends no Idempotency-Key and follows no redirects. " +
       "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
-      "Dispatch JSON prints indented. A host configuration warning can precede JSON on standard output. " +
-      "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
+      "Dispatch JSON prints indented. Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
-      "Claude Code may write a JSON response above its output limit to the file it names. Raw bodies print in full. " +
-      "\n\nThe command retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
+      "The command never cuts a successful response. For a session move it prints the status and leaves out the body. " +
+      "\n\nThe command sends a session move once. For any other request, it retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
       "For GET, it also retries DATABASE_BUSY and REQUEST_TIMEOUT. " +
       "It uses Retry-After and makes at most three sends for these refusals, within the command deadline. " +
-      "If Dispatch says the token is no longer live, nothing ran. The command retries once if it can refresh the credential. " +
+      "If Dispatch says the token is no longer live, nothing ran. " +
       "\n\nA sent write may have taken effect after an in-flight timeout, a lost or partial response, or a Dispatch server error. " +
       "Read the affected record before retrying, even if you received a status. " +
       "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +
-      "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses. " +
+      "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses and a refused session move. " +
       "For SEARCH_BUSY or SEARCH_TIMEOUT on GET, it prints dispatch search's retry advice. Invalid usage exits 2. " +
       "\n\nWhen no session host runs the command, for example in GitHub Actions, use the Dispatch environment settings. " +
       "For broker authentication, set DISPATCH_SESSION_ID or use AGENT_SECRETS_SESSION as the fallback.",

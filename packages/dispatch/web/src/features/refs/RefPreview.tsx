@@ -11,9 +11,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
-import { heldIssueQuery } from "../../api/queries";
+import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
+import { floatLayer } from "../../components/float-layer";
 import { LabelsInline } from "../../components/list/labels";
 import { PriorityBadge } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
@@ -338,11 +339,17 @@ const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
   const queryClient = useQueryClient();
-  const { data: issue } = useQuery({
-    ...heldIssueQuery(queryClient, key),
+  const read = useMemo(() => issueQueryToFetch(queryClient, key), [queryClient, key]);
+  const { data: received } = useQuery({
+    ...read,
     ...REFERENCE_READ,
     enabled: key !== undefined,
   });
+  const { data: held } = useQuery({
+    ...heldIssueQuery(queryClient, key),
+    enabled: false,
+  });
+  const issue = held ?? received;
   const spec = primarySpec(issue);
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
@@ -395,7 +402,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <span className={`ml-2 font-normal ${textPrimaryOnSurface}`}>{issue.title}</span>
       </Heading>
       <span className="mt-2 flex flex-wrap items-center gap-2">
-        <StatusPill>{statusText(issue.status)}</StatusPill>
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
         <PriorityBadge priority={priority} />
         <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (
@@ -687,7 +694,8 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
   });
   return (
     <div
-      className={`fixed top-0 left-0 z-[60] w-80 max-w-[calc(100vw-1rem)] rounded-xl border p-3 text-sm shadow-lg ${card}`}
+      // biome-ignore lint/plugin: the preview keeps its 12 px corner; the scale has no such step
+      className={`fixed top-0 left-0 ${floatLayer("preview", target.anchor)} w-80 max-w-[calc(100vw-1rem)] rounded-xl border p-3 text-sm shadow-lg ${card}`}
       id={REF_PREVIEW_CARD_ID}
       ref={element}
       role="tooltip"

@@ -425,9 +425,9 @@ func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 		{"a database store naming no row", Store{DSNFile: dsnFile}, "names a DSN file and no session table key to resume"},
 		{"a files store naming a row", Store{SessionDir: "/state/sessions/INFRA-7", SessionFile: row}, "names the session table key " + strconv.Quote(row) + " under a files store"},
 		{"a relative session table key", Store{DSNFile: dsnFile, SessionFile: strings.TrimPrefix(row, "/")}, "the session table key " + strconv.Quote(strings.TrimPrefix(row, "/")) + " is not absolute"},
-		{"a row of another session", Store{DSNFile: dsnFile, SessionFile: folder + "/2026-11-19T22-12-27-829Z_01a22637-d184-752b-8683-7fca0ee608ae.jsonl"}, "is no row of session " + session},
-		{"a subagent's file of the session", Store{DSNFile: dsnFile, SessionFile: strings.TrimSuffix(row, ".jsonl") + "/0-scout.jsonl"}, "is no row of session " + session},
-		{"a key ending in a slash", Store{DSNFile: dsnFile, SessionFile: row + "/"}, "is no row of session " + session},
+		{"a database store naming a row the id table found under another name", Store{DSNFile: dsnFile, SessionFile: folder + "/current.jsonl"}, ""},
+		{"a key ending in a slash", Store{DSNFile: dsnFile, SessionFile: row + "/"}, "names no session file"},
+		{"a key that names no session file", Store{DSNFile: dsnFile, SessionFile: folder + "/.jsonl"}, "names no session file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{
@@ -761,9 +761,9 @@ func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := newRig(t, anthropicMessages, withDatabase(dsnFile))
-	row, found, err := ompsessions.FindByID(ctx, conn, r.session)
-	if err != nil || !found {
-		t.Fatalf("the session table's row of %s = %q, %v, %v; want the agent's session", r.session, row, found, err)
+	row, found, unlisted, err := ompsessions.FindByID(ctx, conn, r.session)
+	if err != nil || !found || unlisted {
+		t.Fatalf("the session table's row of %s = %q, %v, unlisted %v, %v; want the agent's session through its id row", r.session, row, found, unlisted, err)
 	}
 	if row != r.sessionFile {
 		t.Fatalf("the session table's row of %s is %s; want the session file the agent's Oh My Pi reports, %s", r.session, row, r.sessionFile)
@@ -830,11 +830,18 @@ func TestHostCheck(t *testing.T) {
 		})
 	}
 	t.Run("the agents' release", func(t *testing.T) {
-		host, err := CheckHost(ctx, "", env(omp), procgroup.NoReaper, "omp/18.18.6")
+		version := exec.CommandContext(testwait.Context(t), omp, "--version")
+		version.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
+		printed, err := version.Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if host.Release != "omp/18.18.6" || !strings.Contains(host.Invocation, "omp") {
+		agents := strings.TrimSpace(string(printed))
+		host, err := CheckHost(ctx, "", env(omp), procgroup.NoReaper, agents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host.Release != agents || !strings.Contains(host.Invocation, "omp") {
 			t.Errorf("host = %+v", host)
 		}
 	})

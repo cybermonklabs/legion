@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func namedIssuers(t *testing.T) boot.Settings {
@@ -71,6 +72,32 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 			requireNotListed(t, err, "service not listed: "+tokens[raw].account)
 		})
 	}
+}
+
+func TestAScopedDaemonsProjectsAreThoseOfItsTokensIssuer(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	services, err := config.ParseNATSServices("daemon/-/-="+daemonAccount+"=first,second", namedIssuers(t))
+	require.NoError(t, err)
+	deps := Deps{
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"of-first":  {account: daemonAccount, issuer: "first", issued: now, expiry: now.Add(time.Hour)},
+			"of-second": {account: daemonAccount, issuer: "second", issued: now, expiry: now.Add(time.Hour)},
+		}),
+		DaemonProjects: func(account, issuer string) ([]string, bool) {
+			return []string{"ACME"}, account == daemonAccount && issuer == "first"
+		},
+	}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("of-first"))
+	require.NoError(t, err)
+	want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, daemonAccount)
+	require.NoError(t, err)
+	require.Equal(t, want, decision.Grant)
+
+	_, err = Decide(t.Context(), deps, services, serviceRequest("of-second"))
+	var refused *Refusal
+	require.True(t, errors.As(err, &refused), "the daemon of another cluster was admitted: %v", err)
+	require.Equal(t, labelHeldToProjects, refused.Label)
 }
 
 func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
@@ -169,4 +196,45 @@ func TestCaptureReadAndJSReadGiveOneKubernetesAccountSeparateGrants(t *testing.T
 	require.Equal(t, Decision{Name: "jsread/" + account, Grant: natsgrant.JSRead(), Expires: expiry}, jsread)
 	require.Contains(t, jsread.Grant.Publish, "$JS.API.STREAM.NAMES")
 	require.NotContains(t, jsread.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
+}
+
+func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing.T) {
+	t.Parallel()
+	const reader, pods = "system:serviceaccount:example-ns:audit-reader", "system:serviceaccount:example-ns:example-worker"
+	now := time.Now()
+	expiry := now.Add(30 * time.Minute)
+	services, err := config.ParseNATSServices("audit-read/-/*="+reader+" jsread/-/*="+pods+
+		" audit-drill/-/*="+pods+" audit-drill-control/-/*="+pods, namedIssuers(t))
+	require.NoError(t, err)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"of-reader": {account: reader, issuer: "first", issued: now, expiry: expiry},
+		"of-pods":   {account: pods, issuer: "first", issued: now, expiry: expiry},
+	})}
+	as := func(user, token string) Request {
+		req := serviceRequest(token)
+		req.User = user
+		return req
+	}
+	for _, row := range []struct {
+		user, token, name string
+		grant             natsgrant.Permissions
+	}{
+		{"service", "of-reader", "audit-read/" + reader, natsgrant.AuditRead()},
+		{"service", "of-pods", "jsread/" + pods, natsgrant.JSRead()},
+		{"audit-drill", "of-pods", "audit-drill/" + pods, natsgrant.AuditDrill()},
+		{"audit-drill-control", "of-pods", "audit-drill-control/" + pods, natsgrant.AuditDrillControl()},
+	} {
+		req := as(row.user, row.token)
+		decision, err := Decide(t.Context(), deps, services, req)
+		require.NoError(t, err, "%s as %s", row.token, row.user)
+		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry}, decision)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil)
+		require.Nil(t, refused, "%s", row.name)
+		require.Equal(t, row.grant, natsgrant.Permissions{
+			Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny,
+			Subscribe: user.Sub.Allow, SubscribeDeny: user.Sub.Deny,
+		}, "the user issued to %s", row.name)
+	}
+	_, err = Decide(t.Context(), deps, services, as("audit-drill", "of-reader"))
+	requireNotListed(t, err, "service not listed: "+reader+" as user audit-drill")
 }

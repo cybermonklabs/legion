@@ -200,6 +200,7 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	})
 	service.srv.RoomIdleTimeout = time.Second
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

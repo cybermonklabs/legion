@@ -4,6 +4,7 @@ import {
   infiniteQueryOptions,
   type QueryClient,
   type QueryFunctionContext,
+  type QueryState,
   queryOptions,
   replaceEqualDeep,
   skipToken,
@@ -20,13 +21,15 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
-import { ISSUE_PAGE_ROWS } from "./issue-pages";
+import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
 import type {
+  ArtifactV2,
   DeliveryLiveView,
   InboxRow,
+  IssueCheckResults,
   IssueDetails,
   LegionIssueResponse,
   MyAgreementRow,
@@ -140,31 +143,26 @@ export const issueQuery = (key: string | undefined, full = false) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
-/** The issue read a page already holds, else the narrow one: a reader that picks the other shape
- *  sends a second read of the same issue. Where both are held, the newer answer wins, because a
- *  reader that took the page's shape over a fresher answer would draw what the issue no longer says. */
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
   if (key === undefined) return issueQuery(key);
   const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
   const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
-  // A whole-issue read already on its way is the page's read: asking for the other shape while it
-  // is in flight is the second read of one issue this accessor exists to prevent.
-  if (whole?.data === undefined) {
-    return issueQuery(key, whole?.fetchStatus === "fetching");
-  }
+  if (whole?.data === undefined) return issueQuery(key);
   if (narrow?.data === undefined) return issueQuery(key, true);
-  // The issue's own `updated_at` orders the two answers. A cache time orders writes, not answers:
-  // an act that shows its own result in both entries advances both cache times and changes neither
-  // answer, which would hand the reader the older of the two.
-  // The two moments are compared as moments: `2026-09-09T00:00:00.12Z` is later than
-  // `…00.1Z` and earlier as text. A moment either answer does not carry leaves the order to the
-  // cache times.
   const told =
     isTimestamp(whole.data.updated_at) && isTimestamp(narrow.data.updated_at)
       ? compareTimestamps(whole.data.updated_at, narrow.data.updated_at)
       : 0;
   if (told !== 0) return issueQuery(key, told > 0);
   return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
+}
+
+export function issueQueryToFetch(client: QueryClient, key: string | undefined) {
+  const pending = [issueQuery(key, true), issueQuery(key)].find(({ queryKey }) => {
+    const status = client.getQueryState(queryKey)?.fetchStatus;
+    return status === "fetching" || status === "paused";
+  });
+  return pending ?? heldIssueQuery(client, key);
 }
 
 export const issueArtifactsQuery = (key: string | undefined) =>
@@ -182,10 +180,50 @@ export const issueCoverageQuery = (key: string, trees = true) =>
     queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
   });
 
+const UNREAD_CI_FIRST_WAIT_MS = 30_000;
+const UNREAD_CI_LONGEST_WAIT_MS = 5 * 60_000;
+
+interface UnreadCIWait {
+  readonly ms: number;
+  readonly query: object;
+  readonly reads: number;
+  readonly since: number;
+}
+
+const unreadCIWaits = new WeakMap<object, UnreadCIWait>();
+
+function rereadWhileCIUnread(query: {
+  readonly observers: readonly object[];
+  readonly state: Pick<
+    QueryState<IssueCheckResults>,
+    "data" | "dataUpdateCount" | "errorUpdateCount"
+  >;
+}): number | false {
+  const { data, dataUpdateCount, errorUpdateCount } = query.state;
+  const firstView = query.observers[0];
+  if (firstView === undefined) return false;
+  if (!(data?.checks ?? []).some(({ ci_unread }) => ci_unread)) {
+    unreadCIWaits.delete(firstView);
+    return false;
+  }
+  const reads = dataUpdateCount + errorUpdateCount;
+  const held = unreadCIWaits.get(firstView);
+  const last = held?.query === query ? held : undefined;
+  if (last?.reads === reads) return last.ms;
+  const since = Date.now();
+  let ms = last?.ms ?? UNREAD_CI_FIRST_WAIT_MS;
+  if (last !== undefined && since - last.since >= last.ms) {
+    ms = Math.min(2 * last.ms, UNREAD_CI_LONGEST_WAIT_MS);
+  }
+  unreadCIWaits.set(firstView, { ms, query, reads, since });
+  return ms;
+}
+
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const standingResultsQuery = (key: string, trees: boolean) =>
@@ -197,12 +235,14 @@ export const standingResultsQuery = (key: string, trees: boolean) =>
         trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
         trees
       ),
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const checkHistoryQuery = (key: string, check: string) =>
   queryOptions({
     queryKey: ["issue", key, "results", "check", check],
     queryFn: () => api.getIssueResults(key, { check }),
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const issueCollaboratorsQuery = (key: string | undefined) =>
@@ -242,6 +282,13 @@ export const handoffsQuery = (key: string) =>
   queryOptions({
     queryKey: ["handoffs", key],
     queryFn: () => api.listHandoffs(key),
+  });
+
+export const handoffQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["handoff", id],
+    queryFn: () => api.getHandoff(id),
+    staleTime: Number.POSITIVE_INFINITY,
   });
 
 export const artifactBlocksQuery = (id: string) =>
@@ -502,6 +549,20 @@ const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
   ...(open ? { open: true } : {}),
 });
 
+export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
+  const params = advancesIssuesParams(listing, open);
+  if (
+    listing.advances === "none" ||
+    listing.advances === "any" ||
+    listing.own ||
+    listing.statuses?.length ||
+    listing.moved
+  ) {
+    return api.listIssues(params);
+  }
+  return everyIssue((page) => api.listIssuePage({ ...params, ...page }));
+}
+
 export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
   queryOptions({
     queryKey: [
@@ -513,14 +574,11 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       ...(listing.moved ? ["moved"] : []),
       ...(open ? ["open"] : []),
     ] as unknown[],
-    queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
+    queryFn: () => everyAdvancesIssue(listing, open),
   });
 
 const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
-
-export const everyAdvancesIssue = (listing: AdvancesListing) =>
-  api.listIssues(advancesIssuesParams(listing));
 
 export const issueListingQuery = (listing: IssueListing, open = false) =>
   "project" in listing
@@ -627,6 +685,33 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
         page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
       }
     },
+  });
+
+export async function listAllProjectDocuments(
+  project: string,
+  includeDeleted = false
+): Promise<ArtifactV2[]> {
+  const documents: ArtifactV2[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await api.listProjectArtifacts(project, {
+      issue: "none",
+      ...(includeDeleted ? { include_deleted: true } : {}),
+      limit: 200,
+      offset,
+    });
+    const rows = page.items ?? [];
+    documents.push(...rows);
+    const next = nextOffsetPage({ offset: page.offset, rows, total: page.total });
+    if (next === undefined || rows.length === 0) return documents;
+    offset = next;
+  }
+}
+
+export const projectDocumentsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project", project, "artifacts"],
+    queryFn: () => listAllProjectDocuments(project),
   });
 
 export const legionDaemonQuery = (project: string) =>

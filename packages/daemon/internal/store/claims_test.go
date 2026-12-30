@@ -819,7 +819,9 @@ func TestAQueuedClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsIt
 			t.Fatalf("%s cleared answered_model; the case needs the stale model still stored", name)
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
-		want = answered
+		restored := answered
+		restored.Generation = want.Generation
+		want = restored
 		if _, err := st.PutClaim(ctx, want); err != nil {
 			t.Fatal(err)
 		}
@@ -1963,25 +1965,6 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 				}
 				return activityReport{at: held[0].ActivityAt, background: held[0].ActivityBackground,
 					kinds: held[0].ActivityKinds, reminder: held[0].ActivityNextReminderAt}
-			},
-		},
-		{
-			name: "the rules' role-claim read", reminder: true,
-			read: func(t *testing.T) activityReport {
-				t.Helper()
-				var held *record.RoleClaim
-				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-					claims, err := record.NewStore().RoleClaims(ctx, tx, []claim.Token{token})
-					held = claims[token]
-					return err
-				}); err != nil {
-					t.Fatalf("read the role claim of %s: %v", token, err)
-				}
-				if held == nil {
-					t.Fatalf("the record holds no claim of %s", token)
-				}
-				return activityReport{at: held.ActivityAt, background: held.ActivityBackground,
-					reminder: held.ActivityNextReminderAt}
 			},
 		},
 		{

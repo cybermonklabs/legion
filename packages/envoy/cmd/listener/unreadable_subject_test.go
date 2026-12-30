@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -132,6 +133,38 @@ func TestATakeoverPassDoesNotFinishWhenItCannotReadTheEndOfThePreviousSubject(t 
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 
+// TestASweepRunsNoPassOfARecordThatNamesAWildcardAsTheFormerHolder holds a sweep to records that
+// name one session: a pass of any other reads the mail of every session from the middle of the log.
+func TestASweepRunsNoPassOfARecordThatNamesAWildcardAsTheFormerHolder(t *testing.T) {
+	t.Parallel()
+	r := newUnreadableTakeover(t, "wildcard-holder")
+	ctx, client := testwait.Context(t), r.harness.client
+	wild := bus.TakeoverRecord{Role: r.role, Previous: "*", ClaimedAt: time.Now().UnixMilli(), Next: r.first}
+	if err := client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(r.role, "*", id.New()), wild); err != nil {
+		t.Fatalf("write a takeover record of *: %v", err)
+	}
+	if err := client.WriteHandoverRecord(ctx, bus.HandoverSubject(r.role, "*", "ses_wildcard_successor"), wild); err != nil {
+		t.Fatalf("write a handover record of *: %v", err)
+	}
+	subject := bus.TakeoverSubject(r.role, r.previous, id.New())
+	if err := client.WriteTakeoverRecord(ctx, subject, bus.TakeoverRecord{Role: r.role, Previous: r.previous, ClaimedAt: wild.ClaimedAt, Next: r.first}); err != nil {
+		t.Fatalf("write the takeover record of %s: %v", r.previous, err)
+	}
+	before := len(r.reads.Reads())
+	sweepOnce(ctx, r.harness.config)
+	for _, read := range r.reads.Reads()[before:] {
+		if strings.HasPrefix(read.Subject, contracts.AgentTopicPrefix) && strings.ContainsAny(read.Subject, "*>") {
+			t.Errorf("the sweep read the mail of every session: %+v", read)
+		}
+	}
+	if copies := copiesOf(storedEnvelopes(t, client, bus.KeptRoleSubject(r.role)), r.eventID); copies != 1 {
+		t.Errorf("role %s's kept lane holds %d copies of message %s, want the one of %s's record", r.role, copies, r.eventID, r.previous)
+	}
+	if stored := r.record(t); stored.Subject != subject || stored.Record.Next <= r.first {
+		t.Errorf("the role's record is %+v, want that of %s, moved past message %d", stored, r.previous, r.first)
+	}
+}
+
 func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *testing.T) {
 	t.Parallel()
 	r := newUnreadableTakeover(t, "unread-since")
@@ -141,9 +174,9 @@ func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *t
 }
 
 // TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead holds a pass to the rule of the agent
-// subject on a per-session form of the former holder, which it reads by a filter that names no one
-// session's subject: the record stays unfinished, the ERROR names the former holder, and the pass
-// after the leader reads the message again copies it.
+// subject on a per-session form of the former holder, whose end it reads by a filter and whose
+// messages it reads by the form's full name: the record stays unfinished, the ERROR names the former
+// holder, and the pass after the leader reads the message again copies it.
 func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct{ name, stored, filter string }{
@@ -168,13 +201,17 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				t.Parallel()
 				reads, harness, met, logs := unreadableOwnerHarness(t)
 				r := &unreadableTakeover{reads: reads, harness: harness, role: "unread-form-role", previous: "ses_unread_form_previous"}
-				stored, filter := fmt.Sprintf(form.stored, r.previous), fmt.Sprintf(form.filter, r.previous)
+				stored := fmt.Sprintf(form.stored, r.previous)
+				unread := stored
+				if miss.kind == bustest.LastRead {
+					unread = fmt.Sprintf(form.filter, r.previous)
+				}
 				r.storeRoleMessage(t, stored, "unread-form")
 				record := r.write(t, miss.record(r.first))
-				reads.Fail(miss.kind, filter, -1)
+				reads.Fail(miss.kind, unread, -1)
 				if miss.listed {
 					mail, err := listFormMail(testwait.Context(t), harness.client)
-					if err != nil || mail.leavesOut(r.previous, filter) {
+					if err != nil || !slices.Equal(mail.forms[r.previous], []string{stored}) {
 						t.Fatalf("UNKNOWN: the list of the forms that hold a message = %+v, %v; want it to name %s", mail, err, stored)
 					}
 					r.harness.config.formMail = &formMail{last: mail.last}
@@ -188,7 +225,7 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				if len(lines) != 1 {
 					t.Fatalf("the pass logged %d persistent-miss lines, want one:\n%s", len(lines), logs.String())
 				}
-				for key, want := range map[string]any{"level": "ERROR", "subject": filter, "kind": "agent", "session_id": r.previous, "read": miss.read, "writer": "listener_session"} {
+				for key, want := range map[string]any{"level": "ERROR", "subject": unread, "kind": "agent", "session_id": r.previous, "read": miss.read, "writer": "listener_session"} {
 					if lines[0][key] != want {
 						t.Errorf("the persistent-miss ERROR has %s=%v, want %v:\n%s", key, lines[0][key], want, logs.String())
 					}
@@ -202,46 +239,46 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 func TestAHeldHandoverRaisesItsAlertWhenItsMailCheckCannotReadTheReplacedSubject(t *testing.T) {
 	t.Parallel()
 	const previous = "ses_unread_mail_previous"
-	for _, row := range []struct{ name, stored, filter string }{
-		{"the agent subject", "notifications.agent." + previous, "notifications.agent." + previous},
-		{"Dispatch's form", "notifications.dispatch.agent.INFRA." + previous, "notifications.dispatch.agent.*." + previous},
+	for _, row := range []struct{ name, stored string }{
+		{"the agent subject", "notifications.agent." + previous},
+		{"Dispatch's form", "notifications.dispatch.agent.INFRA." + previous},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			requireHeldHandoverAlertOnTheMiss(t, previous, row.stored, row.filter)
+			requireHeldHandoverAlertOnTheMiss(t, previous, row.stored)
 		})
 	}
 }
 
-func requireHeldHandoverAlertOnTheMiss(t *testing.T, previous, agent, filter string) {
+func requireHeldHandoverAlertOnTheMiss(t *testing.T, previous, stored string) {
 	t.Helper()
 	reads, harness := unreadableHarness(t)
 	countHandoversPending(&harness.config, harness.metrics)
 	const role, successor = "unread-mail-role", "ses_unread_mail_successor"
 	ctx := testwait.Context(t)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "unread-mail."+id.New())
-	if _, err := harness.client.JS().Publish(agent, marshalListenerEnvelope(t, item), natsgo.Context(ctx)); err != nil {
-		t.Fatalf("store a role message on %s: %v", agent, err)
+	if _, err := harness.client.JS().Publish(stored, marshalListenerEnvelope(t, item), natsgo.Context(ctx)); err != nil {
+		t.Fatalf("store a role message on %s: %v", stored, err)
 	}
 	now := time.Now()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: now.UnixMilli()}
-	reads.Fail(bustest.NextRead, filter, -1)
+	reads.Fail(bustest.NextRead, stored, -1)
 	if err := handoverPending(ctx, harness.config, record, successor, now, now.Add(time.Hour)); err != nil {
 		t.Fatalf("hold the handover: %v", err)
 	}
 	held := handoverPendingRecords(t, harness.logs.String())
 	if len(held) != 1 || held[0].MailCheck != mailCheckUnfinished {
-		t.Fatalf("the held handover logged %+v; want one line %q with mail_check %q, since the check could not read %s:\n%s", held, heldHandoverLine, mailCheckUnfinished, agent, harness.logs.String())
+		t.Fatalf("the held handover logged %+v; want one line %q with mail_check %q, since the check could not read %s:\n%s", held, heldHandoverLine, mailCheckUnfinished, stored, harness.logs.String())
 	}
 	if n := handoversPendingOn(t, harness); n != 1 {
 		t.Fatalf("the held handover counted %d; want 1", n)
 	}
 	reads.Heal()
 	if err := handoverPending(ctx, harness.config, record, successor, now, now.Add(time.Hour)); err != nil {
-		t.Fatalf("hold the handover once the leader reads %s again: %v", agent, err)
+		t.Fatalf("hold the handover once the leader reads %s again: %v", stored, err)
 	}
 	if held := handoverPendingRecords(t, harness.logs.String()); len(held) != 2 || held[1].MailCheck != mailFound {
-		t.Fatalf("once the leader reads %s again the held handover logged %+v; want a second line with mail_check %q", agent, held, mailFound)
+		t.Fatalf("once the leader reads %s again the held handover logged %+v; want a second line with mail_check %q", stored, held, mailFound)
 	}
 }
 
@@ -301,7 +338,7 @@ func (d *unreadableDrain) requireForwardedOnceReadable(t *testing.T) {
 func TestAKeptRoleDrainDoesNotEndDrainedOnACopyItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newUnreadableDrain(t, "unread-copy")
-	d.reads.Fail(bustest.NextRead, bus.KeptRoleSubject(d.role), -1)
+	d.reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
 	d.requireForwardedOnceReadable(t)
 }
 
@@ -314,10 +351,10 @@ func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 		t.Fatalf("readKeptLaneHead of a lane whose last copy the leader cannot read = %+v, %v; want bus.ErrUnreadableSubject, not an empty lane", head, err)
 	}
 	var hold keptSweepHold
-	walked := []walkedKeptCopy{{seq: d.kept, stored: time.Now(), window: roleKeepWindow}}
+	walked := []walkedKeptCopy{{KeptPosition: bus.KeptPosition{Sequence: d.kept, Stored: time.Now()}, window: roleKeepWindow}}
 	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, &hold)
-	if hold.kept.seq != d.kept || hold.reason != keptSweepHoldUnread {
-		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.seq, hold.reason, d.kept, keptSweepHoldUnread)
+	if hold.kept.Sequence != d.kept || hold.reason != keptSweepHoldUnread {
+		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.Sequence, hold.reason, d.kept, keptSweepHoldUnread)
 	}
 	d.requireForwardedOnceReadable(t)
 }
@@ -331,13 +368,13 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
 	lane := keptLane{role: role}
-	reads.Fail(bustest.NextRead, lane.subject(), -1)
-	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax)
+	reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wake scan of a lane whose copy the leader cannot read = %t, %v; want bus.ErrUnreadableSubject", wakes, err)
 	}
 	reads.Heal()
-	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
 		t.Fatalf("the wake scan once the leader reads the lane again = %t, %v; want the copy to wake role %s", wakes, err, role)
 	}
 }
@@ -456,8 +493,12 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				if err != nil {
 					t.Fatalf("read the walk mark's stream identity: %v", err)
 				}
+				sweep.leader, err = harness.client.StreamLeader(ctx)
+				if err != nil {
+					t.Fatalf("read the leader the walk mark was read from: %v", err)
+				}
 				sweep.from = stored.Sequence + 1
-				sweep.mark = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(bus.StoredMessage{Time: stored.Time})}
+				sweep.mark = bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
 				kind, subject = bustest.NextRead, bus.KeptTopicPrefix+">"
 			}
 			from, mark, stream := sweep.from, sweep.mark, sweep.stream
@@ -469,7 +510,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				sweepAgain(t, harness.config, sweep)
 				witnessed := false
 				for _, read := range reads.Reads()[before:] {
-					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.seq) {
+					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.Sequence) {
 						witnessed = true
 					}
 				}
@@ -577,7 +618,7 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 			t.Fatalf("subscribe the frame's receipt: %v", err)
 		}
 		t.Cleanup(func() { _ = answers.Unsubscribe() })
-		if err := publisher.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := publisher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the frame's receipt subscription: %v", err)
 		}
 		frame := &natsgo.Msg{Subject: bus.DeliverSubject(sessionID), Reply: reply, Data: data,
@@ -741,6 +782,8 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 	reply := httptest.NewRecorder()
 	met.Handler().ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := reply.Body.String()
+	client := bus.ClientUnreadableSeries("listener")
+	counts := map[string]int{"listener_session": sessions, "listener_role": roles}
 	for _, name := range []string{"envoy_unreadable_subject_total", "envoy_unreadable_subjects"} {
 		series := 0
 		for line := range strings.Lines(body) {
@@ -748,13 +791,22 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 				series++
 			}
 		}
-		if series != 2 {
-			t.Errorf("%s exports %d series; want only the two bounded stream/writer series:\n%s", name, series, body)
+		if series != len(client) {
+			t.Errorf("%s exports %d series; want only the client's %d bounded stream/writer series:\n%s", name, series, len(client), body)
 		}
-		for writer, want := range map[string]int{"listener_session": sessions, "listener_role": roles} {
+		for writer, want := range counts {
 			key := name + `{stream="ENVOY_NOTIFICATIONS",writer="` + writer + `"}`
 			if got, present := bodySeriesValue(body, key); !present || got != float64(want) {
 				t.Errorf("%s = %g (present %t); want %d:\n%s", key, got, present, want, body)
+			}
+		}
+		for _, guarded := range client {
+			if _, read := counts[guarded.Writer]; read {
+				continue
+			}
+			key := fmt.Sprintf("%s{stream=%q,writer=%q}", name, guarded.Stream, guarded.Writer)
+			if got, present := bodySeriesValue(body, key); !present || got != 0 {
+				t.Errorf("%s = %g (present %t); want 0 on a guarded write's series:\n%s", key, got, present, body)
 			}
 		}
 	}

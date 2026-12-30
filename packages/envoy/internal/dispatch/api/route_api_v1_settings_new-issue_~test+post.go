@@ -2,18 +2,22 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/settings/new-issue/_test",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightDeployment,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightDeploymentForAPI,
 	Description: "Test hook: {label, session} replaces, on the process the call lands on, the new-issue label and session GET /api/v1/settings/new-issue answers from its environment; an empty value is none.",
-	Handler:     (*server).setNewIssueSettings,
-	TestHook:    true,
-	WriteClass:  scopeDeployment,
-	Shape: routeShape{
-		Status: http.StatusOK, Response: newIssueSettings{}, Request: newIssueSettingsInput{},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).setNewIssueSettings(arg0, arg1)
+	},
+	TestHook:   true,
+	WriteClass: core.ScopeDeploymentForAPI,
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: core.NewIssueSettings{}, Request: newIssueSettingsInput{},
 	},
 })

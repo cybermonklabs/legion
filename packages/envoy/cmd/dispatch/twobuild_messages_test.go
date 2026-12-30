@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -21,44 +22,38 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/oplimit"
 )
 
 func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
-	polls := 0
-	for line := range strings.Lines(p.Output.String()[cursor:]) {
-		line = strings.TrimRight(line, "\n")
-		message, _ := horizontest.Field(line, "msg")
-		lease, _ := horizontest.Field(line, "lease")
-		if message == "dispatch duty: leased pass ran" && lease == "delivery-consumer-"+durable {
-			polls++
-		}
-	}
-	return polls
+	return len(slices.DeleteFunc(p.linesOf(p.Output.String()[cursor:]), func(line dispatchlog.Line) bool {
+		return !logLine("dispatch duty: leased pass ran", "lease", "delivery-consumer-"+durable).holds(line)
+	}))
 }
 
 func previousBuildPollsSettings(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	ctx := testwait.Context(t)
+	reading := testwait.ReadingContext(t)
 	type registry struct{ processes, beforeHolds int }
-	return testwait.Until(t, "both builds' processes registered in server_processes", func() (registry, bool) {
-		var read registry
-		if err := builds.database.Pool.QueryRow(ctx, `
+	var read registry
+	testwait.Until(t, "both builds' processes registered in server_processes", func() (string, bool) {
+		if err := builds.database.Pool.QueryRow(reading, `
 			select count(*), count(*) filter (where schema_version = 0) from server_processes
 		`).Scan(&read.processes, &read.beforeHolds); err != nil {
-			t.Fatalf("read the registered server processes: %v", err)
+			return fmt.Sprintf("read the registered server processes: %v", err), false
 		}
-		return read, read.processes >= 2
-	}).beforeHolds > 0
+		return fmt.Sprintf("%+v", read), read.processes >= 2
+	})
+	return read.beforeHolds > 0
 }
 
 const consumerGenerationKey = "dispatch.consumer-generation"
@@ -307,7 +302,7 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 }
 
 func boundLines(p *dispatchProcess, durable string) int {
-	return len(p.logLines(`msg="dispatch delivery: NATS consumer bound"`, "name="+durable))
+	return len(p.linesMatching(logLine("dispatch delivery: NATS consumer bound", "name", durable)))
 }
 
 func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int) {
@@ -356,75 +351,141 @@ func readIntakeDecision(p *dispatchProcess, cursor *int) bool {
 		if start > 0 && output[start-1] != '\n' {
 			continue
 		}
-		line := output[start : *cursor-1]
-		if name, _ := horizontest.Field(line, "name"); name != bus.DispatchDeliveryDurable {
-			continue
-		}
-		switch message, _ := horizontest.Field(line, "msg"); message {
-		case "dispatch delivery: NATS consumer held by another process; standing by",
-			"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
-			"dispatch delivery: NATS consumer bound":
-			return true
+		for _, logged := range p.linesOf(output[start:*cursor]) {
+			if name, _ := logged.Field("name"); name != bus.DispatchDeliveryDurable {
+				continue
+			}
+			switch logged.Message {
+			case "dispatch delivery: NATS consumer held by another process; standing by",
+				"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
+				"dispatch delivery: NATS consumer bound":
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, bindingChanged func() bool) {
+func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, bindingChanged func(context.Context) (bool, error)) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	var lastBindingCheck time.Time
-	testwait.Until(t, fmt.Sprintf("a terminal %s intake decision %s", bus.DispatchDeliveryDurable, when), func() (*cmdtest.LockedBuffer, bool) {
+	var bindingRead string
+	testwait.Until(t, fmt.Sprintf("a terminal %s intake decision %s", bus.DispatchDeliveryDurable, when), func() (withOutput[string], bool) {
 		if readIntakeDecision(p, &cursor) {
-			return nil, true
+			return withOutput[string]{}, true
 		}
 		if bindingChanged != nil && time.Since(lastBindingCheck) >= bindingCheckEvery {
 			lastBindingCheck = time.Now()
-			if bindingChanged() {
-				return nil, true
+			changed, err := bindingChanged(reading)
+			if changed {
+				return withOutput[string]{}, true
 			}
+			failOnAnswer(t, err)
+			bindingRead = failedBindingCheck(err)
 		}
-		return p.Output, false
+		return readWith("no terminal decision yet"+bindingRead, p.Output), false
 	})
 }
 
-func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, ttl time.Duration, bindingChanged func() bool) error {
+func failedBindingCheck(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "; the last check of the durable's binding failed: " + err.Error()
+}
+
+func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, ttl time.Duration, bindingChanged func(context.Context) (bool, error)) error {
 	t.Helper()
-	ctx := testwait.Context(t)
-	read := func() (holder, token string, expiresAt time.Time, err error) {
+	read := func(ctx context.Context) (holder, token string, expiresAt time.Time, err error) {
 		err = pool.QueryRow(ctx, `
 			select holder::text, token, expires_at from duty_holds where name = $1
 		`, "delivery-intake-"+bus.DispatchDeliveryDurable).Scan(&holder, &token, &expiresAt)
 		return
 	}
-	holder, token, expiry, err := read()
+	holder, token, expiry, err := read(testwait.Context(t))
 	if err != nil {
 		return fmt.Errorf("read the events intake's hold before its renewal: %w", err)
 	}
+	subject, _, _ := strings.Cut(token, " start=")
+	reading := testwait.ReadingContext(t)
 	var observationErr error
 	var lastBindingCheck time.Time
+	var bindingRead string
 	previousExpiry := expiry
 	renewedPast := expiry.Add(ttl)
-	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
-		nowHolder, nowToken, expiresAt, err := read()
+	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (string, bool) {
+		nowHolder, nowToken, expiresAt, err := read(reading)
 		now := time.Now()
 		if lastBindingCheck.IsZero() || !expiresAt.Equal(previousExpiry) || now.Sub(lastBindingCheck) >= bindingCheckEvery {
 			lastBindingCheck = now
-			if bindingChanged() {
-				return time.Time{}, true
+			changed, checkErr := bindingChanged(reading)
+			if changed {
+				return "", true
 			}
+			failOnAnswer(t, checkErr)
+			bindingRead = failedBindingCheck(checkErr)
 		}
 		previousExpiry = expiresAt
+		if errors.Is(err, pgx.ErrNoRows) {
+			observationErr = fmt.Errorf("the events intake's hold of holder %s token %q vanished before its renewal: %w", holder, token, err)
+			return "", true
+		}
 		if err != nil {
-			observationErr = fmt.Errorf("read the events intake's hold during its renewal: %w", err)
-			return time.Time{}, true
+			return fmt.Sprintf("read the events intake's hold during its renewal: %v%s", err, bindingRead), false
 		}
-		if nowHolder != holder || nowToken != token {
+		nowSubject, _, _ := strings.Cut(nowToken, " start=")
+		if nowHolder != holder || nowSubject != subject {
 			observationErr = fmt.Errorf("the events intake's hold changed from holder %s token %q to holder %s token %q before its renewal", holder, token, nowHolder, nowToken)
-			return time.Time{}, true
+			return "", true
 		}
-		return expiresAt, !expiresAt.Before(renewedPast)
+		return fmt.Sprintf("the hold expires at %s%s", expiresAt.Format(time.RFC3339Nano), bindingRead), !expiresAt.Before(renewedPast)
 	})
 	return observationErr
+}
+
+func TestIntakeHoldRenewalAllowsPositionChangesButRejectsANewHolderOrSubject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		token         string
+		changeHolder  bool
+		wantRejection bool
+	}{
+		{name: "the same subject with an advanced position", token: "_INBOX.held start=20"},
+		{name: "another subject", token: "_INBOX.other start=20", wantRejection: true},
+		{name: "another holder", token: "_INBOX.held start=20", changeHolder: true, wantRejection: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			const holdName = "delivery-intake-" + bus.DispatchDeliveryDurable
+			var expiry time.Time
+			if err := database.Pool.QueryRow(testwait.Context(t), `
+				insert into duty_holds (name, holder, token, expires_at)
+				values ($1, gen_random_uuid(), '_INBOX.held start=10', now() + interval '1 second')
+				returning expires_at`, holdName).Scan(&expiry); err != nil {
+				t.Fatalf("seed the intake hold: %v", err)
+			}
+			var once sync.Once
+			observe := func(ctx context.Context) (bool, error) {
+				once.Do(func() {
+					if _, err := database.Pool.Exec(ctx, `
+						update duty_holds set token = $2,
+							holder = case when $3 then gen_random_uuid() else holder end,
+							expires_at = $4 where name = $1`,
+						holdName, row.token, row.changeHolder, expiry.Add(2*time.Second)); err != nil {
+						t.Fatalf("renew the observed intake hold: %v", err)
+					}
+				})
+				return false, nil
+			}
+			err := waitForIntakeHoldRenewal(t, database.Pool, time.Second, observe)
+			if (err != nil) != row.wantRejection {
+				t.Fatalf("the renewal observer answered %v, want rejection %t", err, row.wantRejection)
+			}
+		})
+	}
 }
 
 func twoBuildsBuffers(builds *twoBuilds) func() string {
@@ -434,13 +495,12 @@ func twoBuildsBuffers(builds *twoBuilds) func() string {
 	}
 }
 
-func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) string {
-	t.Helper()
-	info, err := js.ConsumerInfo(bus.Stream, durable)
+func consumerBinding(ctx context.Context, js natsgo.JetStreamContext, durable string) (string, error) {
+	info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 	if err != nil {
-		t.Fatalf("read the durable %s: %v", durable, err)
+		return "", fmt.Errorf("read the durable %s: %w", durable, err)
 	}
-	return fmt.Sprintf("delivering to %s (bound %t)", info.Config.DeliverSubject, info.PushBound)
+	return fmt.Sprintf("delivering to %s (bound %t)", info.Config.DeliverSubject, info.PushBound), nil
 }
 
 type messagesRow struct {
@@ -501,7 +561,7 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 			bus.DispatchDeliveryDurable, strings.Join(r.durableReads, "\n"))
 		for _, started := range r.processes {
 			t.Logf("the `dispatch delivery:` lines of %s:\n%s", started.name,
-				strings.Join(started.process.logLines("dispatch delivery:"), "\n"))
+				rawLines(started.process.linesMatching(logLineStarting("dispatch delivery:"))))
 		}
 	})
 }
@@ -587,14 +647,18 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 		over.floor, over.floorRead = info.AckFloor.Stream, true
 	}
 	over.stopBegan = holder.Terminate(t)
-	holder.WaitForOutput(t, `msg="dispatch: shutting down"`)
+	holder.awaitLoggedLine(t, logLine("dispatch: shutting down"))
 	release()
 	holder.WaitExit(t, "SIGTERM")
 	over.exited = time.Now()
 	handled, _ := r.fake.handledCount(numbers)
 	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handled, len(numbers))
 	r.waitForBinds(t, standby, over.taking, standbyBound)
-	over.handedBack = handedBackNumbers(holder)
+	handedBack, err := handedBackNumbers(holder.serverLines())
+	if err != nil {
+		t.Fatalf("the %s's hand-back lines: %v", over.stopping, err)
+	}
+	over.handedBack = handedBack
 	t.Logf("the %s took the durables over; the %s had logged handing back %v",
 		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
 	testwait.UntilChanged(t, "each published pull request to be handled after the hand-over", func() (withOutput[int], bool, <-chan struct{}) {
@@ -602,36 +666,6 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 		return readWith(count, standby.Output), count == len(numbers), changed
 	})
 	return over
-}
-
-const acknowledgeCall = "acknowledge message"
-
-var handBackMessages = []string{
-	"dispatch delivery: the intake stopped before the event's handling finished; handing it back",
-	"dispatch delivery: a pull request's head row was not stored; handing the envelope back",
-	"dispatch delivery: " + acknowledgeCall,
-	"dispatch delivery: " + acknowledgeCall + ": the connection had closed",
-	"dispatch delivery: " + acknowledgeCall + ": the connection is reconnecting, so the message is left with the durable for its ack wait",
-}
-
-func handedBackNumbers(p *dispatchProcess) map[int]bool {
-	numbers := map[int]bool{}
-	for _, message := range handBackMessages {
-		for _, line := range p.logLines(`msg="` + message + `"`) {
-			_, after, found := strings.Cut(line, "subject=notifications.github.acme.deploy.pr.")
-			if !found {
-				continue
-			}
-			digits := after
-			if end := strings.IndexAny(digits, " \t\""); end >= 0 {
-				digits = digits[:end]
-			}
-			if number, err := strconv.Atoi(digits); err == nil {
-				numbers[number] = true
-			}
-		}
-	}
-	return numbers
 }
 
 func pullRequestNumbers(first, count int) []int {
@@ -693,7 +727,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		maps.DeleteFunc(events, func(id string, _ bool) bool { return lane[id] })
 		streamed := map[string]bool{}
 		for _, item := range readStreamFrom(t, js, head) {
-			if item.Source == "dispatch" && !lane[item.SourceEventID] {
+			if item.Source == "dispatch" && !strings.HasPrefix(item.Topic, contracts.GithubRateTopicPrefix) && !lane[item.SourceEventID] {
 				streamed[item.SourceEventID] = true
 			}
 		}
@@ -728,16 +762,27 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over")
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
-	binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
+	binding, err := consumerBinding(testnats.Context(t), js, bus.DispatchDeliveryDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
 	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
 	waitForIntakeDecision(t, builds.current(), 0, "after the current build restarted", nil)
-	bindingChanged := func() bool {
-		return boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 || consumerBinding(t, js, bus.DispatchDeliveryDurable) != binding
+	bindingChanged := func(ctx context.Context) (bool, error) {
+		if boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 {
+			return true, nil
+		}
+		now, err := consumerBinding(ctx, js, bus.DispatchDeliveryDurable)
+		return err == nil && now != binding, err
 	}
 	requireStandby := func() {
 		t.Helper()
-		if bindingChanged() {
-			bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable)
+		bound := boundLines(builds.current(), bus.DispatchDeliveryDurable)
+		now, err := consumerBinding(testnats.Context(t), js, bus.DispatchDeliveryDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bound > 0 || now != binding {
 			t.Fatalf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
 				builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
 		}

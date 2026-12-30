@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Tests of the message bus no longer refuse to start a wait because less than 30 s of their binary's time are left. They keep a quarter of that time for a failure's report instead, so a loaded machine fails them less often.
-time: 2026-12-27T17:45:00Z
-custom:
-    Issue: INFRA-9932

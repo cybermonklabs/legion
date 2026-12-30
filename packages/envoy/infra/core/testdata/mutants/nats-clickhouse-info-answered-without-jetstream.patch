@@ -4,7 +4,7 @@
 # must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -233,7 +233,7 @@
+@@ -212,7 +212,7 @@
  	}
  
  	info := jsAPI + "INFO"
@@ -13,8 +13,8 @@
  		b.service(JetStreamAccount, account, info, readResponse)
  	}
  
-@@ -327,7 +327,11 @@
- 	// CLICKHOUSE: its two durables' info, pull and acknowledgements alone.
+@@ -331,7 +331,11 @@
+ 
  	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
  		consumer := durable.stream + "." + durable.name
 -		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})

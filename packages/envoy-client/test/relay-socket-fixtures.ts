@@ -1,6 +1,7 @@
 import { afterEach } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until as waitUntil } from "@legion/test-fixtures/wait";
@@ -60,7 +61,7 @@ export function relaySocketFixtures(prefix: string) {
     heard: Heard = {}
   ): Promise<ListenerRelay> {
     const credential = brokerCredential(podEnvironment(server), session);
-    const relay = await connectListenerRelay(
+    const opening = connectListenerRelay(
       {
         url: server.url,
         session,
@@ -93,6 +94,9 @@ export function relaySocketFixtures(prefix: string) {
         log: (line) => heard.logs?.push(line),
       },
       AbortSignal.timeout(heard.boundMs ?? 20_000)
+    );
+    const relay = await settledInRealTime("the relay socket to open", opening, () =>
+      JSON.stringify(server.upgrades)
     );
     started.push(() => relay.close());
     return relay;

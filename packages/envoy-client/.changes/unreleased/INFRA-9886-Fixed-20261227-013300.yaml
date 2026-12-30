@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  In Bazel, the config-shape subprocess tests run the declared production CLI bundle,
-  with the same arguments, environments, output checks and isolation.
-time: 2026-12-27T01:33:00Z
-custom:
-  Issue: INFRA-9886

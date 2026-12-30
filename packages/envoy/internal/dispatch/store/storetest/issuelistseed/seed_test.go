@@ -374,6 +374,156 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	checkCorpusReads(t, database, corpus, projects)
 }
 
+// ProductionAt(n) holds Production's shape at n issues. Its scaling is checked on its layout at
+// 35,004 issues, twice production's 17,502, with no database: each of the 25 projects holds its
+// production size scaled from 17,502 to 35,004, within one, the sizes summing to 35,004 as the
+// corpus says; and the open issues, the four largest priorities' lists and the issues that
+// advance a priority are production's scaled the same way, within one. Its seed is checked at
+// 3,940 issues, the fewest whose priority-01 list holds the 869-issue subtree and its root
+// (3,940 × 3,865 / 17,502 = 870): the database holds each project's issues and open issues, the
+// open issues, each priority's list and the issues that advance one as the corpus says; the
+// 869-issue subtree and the tree 6 levels deep stand as they do at production's size; and every
+// issue's kept event columns are as the broker's append leaves them. That seed fills its derived
+// tables in batches, as Scale's does, because an issue at a time through their triggers it takes
+// most of the target's minute on a busy runner. Seed refuses
+// ProductionAt(0) and an n whose largest project would hold more issues than rank keeps in their
+// numbers' order.
+//
+// The scaling is checked on the layout because no seed smaller than 35,004 can show it. The
+// layout rounds each of the 12 lists down, so at every n from 3,940 to 35,003 but 17,502 and
+// 17,503, the issues that advance a priority fall 1 to 11 short of production's 11,106 scaled. At
+// 17,502 and 17,503 each scaled count is production's own, which an unscaled corpus holds too.
+// And the two projects of one issue scale to 2, which tells them from their production size and
+// from an empty project, only from 35,004.
+func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
+	t.Parallel()
+	const scaledTo, seedAt = 35004, 3940
+	scaled := func(size int) int { return size * scaledTo / productionIssues }
+	near := func(got, size int) bool { return got >= scaled(size) && got <= scaled(size)+1 }
+
+	laid := productionAtLayout(scaledTo)
+	laid.count()
+	if len(laid.corpus.Projects) != len(productionSizes) {
+		t.Fatalf("ProductionAt(35004)'s corpus names %d projects, want production's %d", len(laid.corpus.Projects), len(productionSizes))
+	}
+	held := make([]ProjectSize, len(laid.projects))
+	for index, p := range laid.projects {
+		held[index].Key = p.key
+	}
+	for _, node := range laid.issues {
+		held[node.project].Issues++
+		if node.open {
+			held[node.project].Open++
+		}
+	}
+	total, open := 0, 0
+	for index, size := range productionSizes {
+		got, want := held[index], laid.corpus.Projects[index]
+		if want.Key != fmt.Sprintf("P%02d", index+1) || got != want || !near(got.Issues, size) {
+			t.Errorf("ProductionAt(35004) lays out %d issues (%d open) in %s (the corpus says %+v), want production's %d scaled to %d issues, within one", got.Issues, got.Open, got.Key, want, size, scaled(size))
+		}
+		total += got.Issues
+		open += got.Open
+	}
+	if total != scaledTo || laid.corpus.Issues != scaledTo {
+		t.Errorf("ProductionAt(35004) lays out %d issues (the corpus says %d), want 35,004", total, laid.corpus.Issues)
+	}
+	if open != laid.corpus.Open || !near(open, productionOpen) {
+		t.Errorf("ProductionAt(35004) lays out %d open issues (the corpus says %d), want production's 5,012 scaled to %d, within one", open, laid.corpus.Open, scaled(productionOpen))
+	}
+	advancing := 0
+	for _, list := range laid.corpus.Priorities {
+		advancing += list.Issues
+	}
+	for k, production := range []PriorityList{{"priority-01", 3865, 1086}, {"priority-02", 2964, 1284}, {"priority-03", 1588, 677}, {"priority-04", 650, 426}} {
+		if got := laid.corpus.Priorities[k]; got.ID != production.ID || !near(got.Issues, production.Issues) || !near(got.Open, production.Open) {
+			t.Errorf("ProductionAt(35004)'s list %d is %+v, want %s: production's %d (%d open) scaled to %d (%d), within one",
+				k+1, got, production.ID, production.Issues, production.Open, scaled(production.Issues), scaled(production.Open))
+		}
+	}
+	if !near(advancing, 11106) {
+		t.Errorf("%d issues of ProductionAt(35004) advance a priority, want production's 11,106 scaled to %d, within one", advancing, scaled(11106))
+	}
+
+	ctx := context.Background()
+	database := storetest.Open(t)
+	inBatches := productionAtLayout(seedAt)
+	inBatches.derivedInBatches = true
+	started := time.Now()
+	corpus, err := seed(ctx, database.Pool, ProductionAt(seedAt), inBatches)
+	if err != nil {
+		t.Fatalf("seed %s: %v", ProductionAt(seedAt), err)
+	}
+	t.Logf("seeded %s in %s", ProductionAt(seedAt), time.Since(started).Round(time.Millisecond))
+	projects := corpus.ProjectKeys()
+	if corpus.Profile != "production-at(3940)" || corpus.LargestProject != "P01" {
+		t.Errorf("the corpus names its profile %q and its largest project %s, want production-at(3940) and P01", corpus.Profile, corpus.LargestProject)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select p.key, count(i.key), count(i.key) filter (where i.closed_at is null)
+		from projects p left join issues i on i.project_key = p.key
+		where p.key = any($1::text[]) group by p.key`, projects)
+	if err != nil {
+		t.Fatalf("count the issues by project: %v", err)
+	}
+	counted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ProjectSize])
+	if err != nil {
+		t.Fatalf("count the issues by project: %v", err)
+	}
+	byKey := map[string]ProjectSize{}
+	for _, p := range counted {
+		byKey[p.Key] = p
+	}
+	if len(corpus.Projects) != len(productionSizes) {
+		t.Fatalf("the corpus names %d projects, want production's %d", len(corpus.Projects), len(productionSizes))
+	}
+	total, open = 0, 0
+	for index, want := range corpus.Projects {
+		got := byKey[want.Key]
+		if want.Key != fmt.Sprintf("P%02d", index+1) || got != want {
+			t.Errorf("project %s holds %d issues (%d open), want %+v, as the corpus says", want.Key, got.Issues, got.Open, want)
+		}
+		total += got.Issues
+		open += got.Open
+	}
+	if total != seedAt || corpus.Issues != seedAt {
+		t.Errorf("the projects hold %d issues (the corpus says %d), want %d", total, corpus.Issues, seedAt)
+	}
+	if open != corpus.Open {
+		t.Errorf("the projects hold %d open issues, the corpus says %d", open, corpus.Open)
+	}
+
+	read := lists(t, database)
+	advancing = 0
+	for _, want := range corpus.Priorities {
+		if got := read[want.ID]; got != want {
+			t.Errorf("priority %s holds %d issues (%d open), the corpus says %+v", want.ID, got.Issues, got.Open, want)
+		}
+		advancing += want.Issues
+	}
+	if got := read[""].Issues; got != advancing {
+		t.Errorf("%d issues advance a priority, the corpus's lists hold %d", got, advancing)
+	}
+	if got, _ := below(t, database, corpus.Subtree869); got != 869 {
+		t.Errorf("the 869-issue subtree below %s holds %d issues", corpus.Subtree869, got)
+	}
+	if _, depth := below(t, database, corpus.DeepTree); depth != 6 {
+		t.Errorf("the deep tree's deepest issue is %d levels below %s, want 6", depth, corpus.DeepTree)
+	}
+	if eventless := checkEvents(t, database, projects); eventless != 0 {
+		t.Errorf("%d issues have no event, want every issue to have one", eventless)
+	}
+	checkCorpusReads(t, database, corpus, projects)
+
+	if _, err := Seed(ctx, database.Pool, ProductionAt(0)); err == nil || !strings.Contains(err.Error(), "no profile") {
+		t.Errorf("Seed of ProductionAt(0), a corpus of no issue, ended with %v, want its refusal as no profile", err)
+	}
+	tooLarge := (maxRankedNumber+1)*productionIssues/productionSizes[0] + 2
+	if _, err := Seed(ctx, database.Pool, ProductionAt(tooLarge)); err == nil || !strings.Contains(err.Error(), "the most whose ranks keep their numbers' order") {
+		t.Errorf("Seed of ProductionAt(%d) ended with %v, want its refusal of a largest project whose ranks would not keep their numbers' order", tooLarge, err)
+	}
+}
+
 // AccessTree holds its tree of 903 issues 6 levels deep under one root, part of it in the private
 // project, a visible issue under a hidden one, the two chains through the private project with
 // the priorities its corpus names, the stating child under the hidden middle with its own priority
@@ -605,14 +755,14 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// Scale's seed fills issue_resolved and priority_members in batches with their triggers off
-// (layout.fillDerived). It leaves both tables with the rows the triggers write, every trigger in
-// the state it had, and every other table with as many rows.
+// Scale's seed fills issue_resolved, priority_members and session_titles with their triggers off
+// (layout.fillDerived). It leaves the three tables with the rows the triggers write, every trigger
+// in the state it had, and every other table with as many rows.
 func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const issues = 2*derivedBatch + derivedBatch/2
 	type written struct {
-		resolved, members, triggers, counts []string
+		resolved, members, titles, triggers, counts []string
 	}
 	write := func(inBatches bool) written {
 		l := scaleLayout(issues)
@@ -642,13 +792,15 @@ func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 		return written{
 			resolved: lines(`select to_jsonb(r)::text from issue_resolved r order by issue_key`),
 			members:  lines(`select to_jsonb(m)::text from priority_members m order by priority_id, issue_key`),
+			titles:   lines(`select to_jsonb(s)::text from session_titles s order by session_id`),
 			triggers: lines(`select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`),
 			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
 		}
 	}
 	batched, triggered := write(true), write(false)
-	if len(triggered.resolved) != issues || len(triggered.members) == 0 {
-		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", len(triggered.resolved), len(triggered.members), issues)
+	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
+		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
+			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)
 	}
 	for _, kept := range []struct {
 		what      string
@@ -656,6 +808,7 @@ func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	}{
 		{"the rows of issue_resolved", batched.resolved, triggered.resolved},
 		{"the rows of priority_members", batched.members, triggered.members},
+		{"the rows of session_titles", batched.titles, triggered.titles},
 		{"the triggers' states", batched.triggers, triggered.triggers},
 		{"the tables' row counts", batched.counts, triggered.counts},
 	} {

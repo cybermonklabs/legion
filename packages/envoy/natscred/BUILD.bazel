@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/natsconn",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
@@ -30,14 +31,18 @@ go_test(
         "keeper_test.go",
         "printed_test.go",
         "probe_race_test.go",
+        "probe_test.go",
+        "refusals_shared_test.go",
         "rig_test.go",
         "seed_test.go",
         "service_test.go",
         "session_decision_test.go",
+        "session_refusal_test.go",
         "session_test.go",
         "socks5_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/natscred/natscred_test.tsv",
+    data = glob(["testdata/**"]),
     deadline = 300,  # keep
     embed = [":natscred"],
     race = "on",  # keep
@@ -63,10 +68,18 @@ go_test(
         "//packages/envoy/internal/testnats/calloutinventory",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/refusals.json"],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )

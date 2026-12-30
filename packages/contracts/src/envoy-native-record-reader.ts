@@ -2,7 +2,13 @@ import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import { isNativeSessionId } from "./envoy-native-subjects";
-import { isWellFormedText, isWholeNumber, readNativeJson, wireText } from "./envoy-native-text";
+import {
+  isWellFormedText,
+  isWholeNumber,
+  type NativeJsonSource,
+  readNativeJson,
+  wireText,
+} from "./envoy-native-text";
 
 type Fields = Record<string, unknown>;
 
@@ -18,14 +24,19 @@ export function bodyText(what: string, body: string | Uint8Array): string {
   }
 }
 
-export function readBody(what: string, body: string | Uint8Array, maxBytes?: number): unknown {
+export function readBody(
+  what: string,
+  body: string | Uint8Array,
+  maxBytes?: number,
+  sources?: WeakMap<object, NativeJsonSource>
+): unknown {
   if (maxBytes !== undefined) {
     const bytes = typeof body === "string" ? utf8Bytes(body) : body.length;
     if (bytes > maxBytes) throw new Error(`${what}: an encoding longer than ${maxBytes} bytes`);
   }
   const text = bodyText(what, body);
   try {
-    return readNativeJson(text);
+    return readNativeJson(text, sources);
   } catch (error) {
     throw new Error(`${what}: not JSON: ${(error as Error).message}`);
   }
@@ -47,8 +58,13 @@ export class RecordReader {
     private readonly fields: Fields
   ) {}
 
-  static parse(what: string, body: string | Uint8Array, maxBytes?: number): RecordReader {
-    return RecordReader.of(what, readBody(what, body, maxBytes));
+  static parse(
+    what: string,
+    body: string | Uint8Array,
+    maxBytes?: number,
+    sources?: WeakMap<object, NativeJsonSource>
+  ): RecordReader {
+    return RecordReader.of(what, readBody(what, body, maxBytes, sources));
   }
 
   static of(what: string, value: unknown): RecordReader {
@@ -69,14 +85,27 @@ export class RecordReader {
       if (unknown === undefined || precedesInUtf8(key, unknown)) unknown = key;
     }
     if (unknown !== undefined) this.fail(`unknown field ${unknown}`);
-    for (const key of required) {
+    return this.required(required);
+  }
+
+  required(keys: readonly string[]): this {
+    for (const key of keys) {
       if (!(key in this.fields)) this.fail(`missing field ${key}`);
     }
     return this;
   }
 
+  /** The names of the fields, in the order of their bytes. */
+  names(): readonly string[] {
+    return Object.keys(this.fields).sort((a, b) => (precedesInUtf8(a, b) ? -1 : 1));
+  }
+
   has(key: string): boolean {
     return key in this.fields;
+  }
+
+  value(key: string): unknown {
+    return this.fields[key];
   }
 
   isNull(key: string): boolean {
@@ -162,6 +191,14 @@ export class RecordReader {
   object(key: string): RecordReader {
     return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
   }
+}
+
+export function oneForm<T extends string>(r: RecordReader, forms: readonly T[], what: string): T {
+  const present = forms.filter((form) => r.has(form));
+  if (present.length !== 1) {
+    r.fail(`${what} of ${present.length === 0 ? "no form" : "more than one form"}`);
+  }
+  return present[0] as T;
 }
 
 export function encodeRecord(wire: Fields): string {

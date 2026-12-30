@@ -444,11 +444,8 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
 });
 
-// If this test fails because it is brittle, delete it.
 test("hovering an issue a page holds whole warms its spec from that read and refreshes that shape", async () => {
   const reads = spyReads();
-  // The refresh is held open, so a warm seen before it resolves came from the held answer and not
-  // from the refresh's own answer: both name the same spec, and only the order tells them apart.
   const refreshed = Promise.withResolvers<IssueDetails>();
   reads.getIssue.mockReturnValue(refreshed.promise as never);
   const queryClient = new QueryClient();
@@ -457,15 +454,18 @@ test("hovering an issue a page holds whole warms its spec from that read and ref
     key: "CORE-1",
     primary_artifact_id: "spec-1",
   };
-  queryClient.setQueryData(["issue", "CORE-1", "full"], held);
+  const whole = ["issue", "CORE-1", "full"];
+  queryClient.setQueryData(whole, held);
   prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
   await waitFor(() =>
     expect(reads.getArtifactText, "the warm waited for the refresh").toHaveBeenCalledWith("spec-1")
   );
-  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toStrictEqual([
-    { referenced_by_count: "none" },
-  ]);
-  refreshed.resolve(held as never);
+  expect(reads.getIssue).toHaveBeenCalledTimes(1);
+  expect(queryClient.getQueryState(whole)?.fetchStatus).toBe("fetching");
+  refreshed.resolve({ ...held, title: "Revised issue" } as never);
+  await waitFor(() =>
+    expect(queryClient.getQueryData(whole)).toMatchObject({ title: "Revised issue" })
+  );
   await expectKeys(queryClient, [
     ["issue", "CORE-1", "full"],
     ["artifact", "spec-1", "text"],
@@ -1119,8 +1119,6 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
   expect(listAgentStates).not.toHaveBeenCalled();
 });
 
-
-// If this test fails because it is brittle, delete it.
 test("hovering an issue whose held answer is old still reads it in the hover's delay", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();

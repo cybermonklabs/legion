@@ -65,7 +65,7 @@ func TestAClusteredHubsTokenListenerHasNoStaticUser(t *testing.T) {
 			s, err := gcp.ResolveClusteredNatsHub(tokenClusteredHub(placement.edit))
 			require.NoError(t, err)
 			require.NotContains(t, s.AuthConf, "    # envoy-hub\n", "auth.conf holds a user for the listener")
-			require.Contains(t, s.AuthConf, "  ]\n"+calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)+"}\n",
+			require.Contains(t, s.AuthConf, "  ]\n"+calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)+"  timeout: 2\n}\n",
 				"auth_users lists the keyed users of users alone, the auth service's among them")
 			require.Equal(t, without.AuthConf, s.AuthConf, "the token-mode listener adds nothing to the hub's authorization")
 

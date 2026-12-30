@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -70,7 +71,7 @@ func releaseResult(t *testing.T, env map[string]string, code int, want string, a
 func releaseWaitSnapshot(t *testing.T, env map[string]string, code int, want string, flags ...string) string {
 	t.Helper()
 	env = maps.Clone(env)
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_MIGRATE_WAIT_ONCE"] = "1", "1"
+	env["DISPATCH_TEST_MIGRATE_WAIT_ONCE"] = "1"
 	return releaseResult(t, env, code, want, append([]string{"migrate", "wait"}, flags...)...)
 }
 
@@ -162,7 +163,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 	t.Parallel()
 	dsn := storetest.Empty(t)
 	env := migrateEnv(t, dsn)
-	id, err := hashReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
+	id, err := identifyReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +208,7 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			db := storetest.Open(t)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
-			env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			if count > 0 {
 				migrateSQL(t, db, migrateProject+`
 					insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
@@ -227,7 +228,7 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 	db := storetest.Open(t)
 	dsn := releaseDSN(t, db.Pool.Config().ConnString(), "lock_timeout", "750ms")
 	env := migrateEnv(t, dsn)
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 	ctx := testwait.Context(t)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -241,13 +242,14 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 }
 
 var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
-	readiness.PassIssueLastEventFill: {`delete from release_pass_receipts where pass = 'issue-last-event-fill'`, "release_pass_receipts", "insert", "new.pass = 'issue-last-event-fill'", "pass issue-last-event-fill"},
-	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
-	readiness.PassTaskRunStartsFill:  {`delete from release_pass_receipts where pass = 'task-run-starts-fill'`, "release_pass_receipts", "insert", "new.pass = 'task-run-starts-fill'", "pass task-run-starts-fill"},
-	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
-	readiness.PassParentStatusRepair: {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
-	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},
-	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
+	readiness.PassIssueLastEventFill:    {`delete from release_pass_receipts where pass = 'issue-last-event-fill'`, "release_pass_receipts", "insert", "new.pass = 'issue-last-event-fill'", "pass issue-last-event-fill"},
+	readiness.PassVersionCountsFill:     {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
+	readiness.PassPersonAnswersFill:     {`delete from release_pass_receipts where pass = 'person-answers-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-answers-fill'", "pass person-answers-fill"},
+	readiness.PassWorkflowStepOrderFill: {`update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
+	readiness.PassDecisionsPhase1:       {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
+	readiness.PassParentStatusRepair:    {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
+	readiness.PassProjectOwners:         {migrateOwnerless, "projects", "update", "", "pass project-owners"},
+	readiness.PassDashboardAssets:       {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
 }
 
 func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string) {
@@ -476,6 +478,8 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			for sql, want := range map[string]bool{
 				`select count(*) = 1 from release_pass_receipts where pass = 'issue-last-event-fill'`:                true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:                  true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'person-answers-fill'`:                  true,
+				`select done from workflow_step_fill where singleton`:                                                true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:                    true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:                 seeded,
 				`select count(*) = 2 and count(*) filter (where version_count = 1) = 2 from artifact_version_counts`: seeded,
@@ -643,7 +647,7 @@ func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 	listRepairProject(t, db, env)
 	migrateSQL(t, db, repairPlant)
 	ctx := testwait.Context(t)
@@ -788,5 +792,60 @@ func TestMigrateWaitNamesEveryMissingPrerequisite(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMigrateNamesASettingItDoesNotKnowAtWarnAndGoesOn(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	const unknown, value = "DISPATCH_SET_AHEAD_OF_ITS_RELEASE", "a-value-migrate-never-prints"
+	env[unknown] = value
+	code, out, errOut := runReleaseCommand(t, env, "migrate")
+	if code != 0 {
+		t.Fatalf("migrate with %s set: exit %d, want 0:\n%s%s", unknown, code, out, errOut)
+	}
+	warned := 0
+	for _, line := range dispatchlog.ServerLines(errOut) {
+		if migrateGoesOnPast.with("setting", unknown).holds(line) {
+			warned++
+		}
+	}
+	if warned != 1 {
+		t.Errorf("migrate named %s at WARN %d times, want once:\n%s", unknown, warned, errOut)
+	}
+	if strings.Contains(out+errOut, value) {
+		t.Errorf("migrate printed the value of a setting it does not know:\n%s%s", out, errOut)
+	}
+	wait := maps.Clone(env)
+	delete(wait, unknown)
+	releaseWaitSnapshot(t, wait, 0, "")
+	requireConfigCheck(t, env, 1, unknown+": unknown")
+}
+
+func TestMigrateEndsOnARemovedOrInvalidSettingBeforeItOpensTheDatabase(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	database := "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
+	for _, row := range []struct{ name, value, class string }{
+		{removedSettings[0].Name, "a-removed-value", "removed"},
+		{"DISPATCH_MAX_LIVE_ROOMS", "not-a-count", "invalid"},
+	} {
+		t.Run(row.class, func(t *testing.T) {
+			env := migrateEnv(t, database)
+			env[row.name] = row.value
+			code, out, errOut := runReleaseCommand(t, env, "migrate")
+			if code != 1 || !strings.Contains(errOut, row.name+": "+row.class) {
+				t.Errorf("migrate with a %s setting: exit %d, stdout %q, stderr %q; want exit 1 naming %s: %s", row.class, code, out, errOut, row.name, row.class)
+			}
+			if strings.Contains(out+errOut, row.value) {
+				t.Errorf("migrate printed the value of a %s setting:\n%s%s", row.class, out, errOut)
+			}
+			requireConfigCheck(t, env, 1, row.name+": "+row.class)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("migrate with a removed or an invalid setting made %d connections to its database, want none", n)
 	}
 }

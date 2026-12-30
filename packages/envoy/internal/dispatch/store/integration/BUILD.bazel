@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "integration_test",
+    size = "small",
+    srcs = [
+        "check_constraints_test.go",
+        "misnamed_absent_test.go",
+    ],
+    deadline = 60,
+    race = "on",  # keep
+    services = ["postgres"],
+    tags = ["cpu:3"],
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/commitid",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/legionclaim",
+    ],
+)

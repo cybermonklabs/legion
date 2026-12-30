@@ -12,8 +12,12 @@ bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 ```
 
 This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
+It loads its images inside its own time, so Dispatch runs from `//packages/envoy:dispatch_proof_image`: the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
 Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
-The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range, then creates the broker's and Dispatch's databases there with the declared `psql`, passing the password in `PGPASSWORD`.
+The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range.
+The test gives the broker an empty database and clones Dispatch's prepared database from the `postgres_dispatch_client` service.
+The template already holds the checkout's migrations and search indexes, so the admitted start can use that schema directly.
+Both database commands use the declared `psql` and pass the password in `PGPASSWORD`.
 It starts its own real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
 The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network, where the broker and Dispatch reach that PostgreSQL server on the loopback.
 The test uses the production entrypoint, image user and read-only token-directory bind.
@@ -24,13 +28,17 @@ The listener-identity token is staged outside that directory.
 The live assertions require a new authenticated `dispatch/` connection and `/healthz` with `"nats": true` for the admitted start.
 The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a new broker `no_credential` refusal.
 The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
-Its overall deadline leaves time for teardown within Bazel's 60-second timeout.
+Each wait ends by the test's timeout less 13 seconds, and teardown ends by 55 seconds or the timeout less 3 seconds, whichever comes first, so teardown fits within Bazel's 60-second timeout.
+Both limits count from the start of the test's process, and the test's timeout (`TEST_TIMEOUT`) is what is left of Bazel's after PostgreSQL's start.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
 The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.
+Between the two starts, the driver stops the admitted container by its immutable identifier and requires Docker to remove it without force before starting the unset-directory service.
 Teardown removes only the run's Compose service, helper containers, volumes and staged path.
 Cleanup retains confirmed immutable container IDs when a later inspection fails, and reconciles uncertain acquisitions only when it can read their ownership labels.
 Containers are removed by ID; volumes require fresh ownership validation because their names are not immutable IDs.
+When time permits, the batch of container removals can use more than two seconds.
+It leaves time for the volume ownership check, volume removal, staging path cleanup and staging helper removal within the same teardown deadline.
 The confirmed staging helper attempts marker-checked path removal before helper removal, including when its running state is unknown.
 The staging parent is created exclusively; path removal refuses a symbolic link or a mismatched ownership marker.
 Inspection and cleanup errors remain failures even when other owned resources are removed.

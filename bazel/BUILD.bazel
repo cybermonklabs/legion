@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
@@ -47,6 +47,16 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
+filegroup(
+    name = "change_base_staging_files",
+    srcs = [
+        "change-base.sh",
+        "change-base-archive.sh",
+        "stage-change-base.py",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
 harness_test(
     name = "change_base_test",
     size = "small",
@@ -54,6 +64,37 @@ harness_test(
     data = [
         "change-base.sh",
         "//bazel/sh:test-lib.sh",
+    ],
+)
+
+harness_test(
+    name = "chromium_launcher_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "chromium_launcher_test",
+    ],
+    data = [
+        "chromium.bzl",
+        "chromium_launcher_test.py",
+    ],
+)
+
+harness_test(
+    name = "slow_tests_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "slow_tests_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "ratchet_moves.py",
+        "size_ratchet.py",
+        "slow_tests.py",
+        "slow_tests_test.py",
     ],
 )
 
@@ -100,6 +141,15 @@ harness_test(
 )
 
 # keep
+harness_test(
+    name = "configured_tags_test",
+    size = "small",
+    src = "configured-tags.test.sh",
+    args = CONFIGURED_TAGS,
+    data = ["//:.bazelrc"],
+)
+
+# keep
 tool_harness_test(
     name = "check_inventory_test",
     size = "small",
@@ -107,6 +157,7 @@ tool_harness_test(
     data = [
         "bazel_patterns.py",
         "check-inventory.sh",
+        "test-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],

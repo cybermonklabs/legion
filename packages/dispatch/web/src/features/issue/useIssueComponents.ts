@@ -47,8 +47,6 @@ export function useIssueComponents(
   issue: ArchitectureTreeIssueRef & { project: string }
 ): IssueComponentsWrite {
   const queryClient = useQueryClient();
-  // The new issue page holds its issue under the whole-issue key, so a write shown before it
-  // answers has to reach that read as well as the narrow one.
   const detailKeys: readonly IssueDetailKey[] = [
     ["issue", issue.key],
     ["issue", issue.key, "full"],

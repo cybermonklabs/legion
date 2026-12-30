@@ -23,6 +23,7 @@ type Config struct {
 	Architecture         string `json:"-"`
 	User, WorkingDir     string
 	Entrypoint, Env, Cmd []string
+	Labels               map[string]string
 }
 
 func Runfile(t testing.TB, variable string) string {

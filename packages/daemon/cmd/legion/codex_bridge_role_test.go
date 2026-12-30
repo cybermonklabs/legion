@@ -1,18 +1,25 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
 const lifecycleFixtureEvent = `{"event":"turn-started"}` + "\n"
 
-func codexLifecycleFixture(t *testing.T, script string) (io.WriteCloser, string, error) {
+func codexLifecycleFixture(t *testing.T, script string, stderr io.Writer) (io.WriteCloser, string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	entry := filepath.Join(dir, "lifecycle.sh")
@@ -30,7 +37,13 @@ exec /bin/sh "$@"
 	seen := filepath.Join(dir, "consumed")
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
-	input, err := startCodexLifecycle(ctx, nil, dir, bun, entry, seen)
+	cfg, err := codexBridgeConfig([]string{seen, "app-server"}, []string{
+		"LEGION_CODEX_ROLE_ENTRY=" + entry, "LEGION_CODEX_BUN=" + bun,
+	}, stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := cfg.Lifecycle(ctx, nil)
 	if input != nil {
 		t.Cleanup(func() { _ = input.Close() })
 	}
@@ -38,7 +51,7 @@ exec /bin/sh "$@"
 }
 
 func TestCodexLifecycleRefusesStartupWithoutReadiness(t *testing.T) {
-	input, _, err := codexLifecycleFixture(t, "exit 0\n")
+	input, _, err := codexLifecycleFixture(t, "exit 0\n", io.Discard)
 	if input != nil || !errors.Is(err, io.EOF) {
 		t.Fatalf("lifecycle startup = %v, %v, want EOF after a clean exit before readiness", input, err)
 	}
@@ -49,7 +62,7 @@ func TestCodexLifecycleRequiresAckForOneConsumedEvent(t *testing.T) {
 IFS= read -r event || exit 1
 printf '%s\n' "$event" > "$2"
 while IFS= read -r event; do :; done
-`)
+`, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +79,7 @@ func TestCodexLifecycleAcceptsAckAndObservesExit(t *testing.T) {
 IFS= read -r event || exit 1
 printf '%s\n' "$event" > "$2"
 printf 'handled\n'
-`)
+`, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,5 +97,107 @@ printf 'handled\n'
 	case <-process.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("the recording lifecycle fixture failed to exit")
+	}
+}
+
+func TestCodexLifecycleErrorOutputReachesTheBridges(t *testing.T) {
+	const cause = "legion: the role program stopped: a fixture cause\n"
+	var stderr syncBuffer
+	input, _, err := codexLifecycleFixture(t, `printf 'ready\n'
+IFS= read -r event || exit 1
+printf '`+strings.TrimSuffix(cause, "\n")+`\n' >&2
+exit 1
+`, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(input, lifecycleFixtureEvent); !errors.Is(err, io.EOF) {
+		t.Fatalf("the event that ended the role program returned %v, want EOF", err)
+	}
+	if err := input.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		t.Fatal(err)
+	}
+	if got := stderr.String(); got != cause {
+		t.Fatalf("the bridge's error output holds %q, want %q", got, cause)
+	}
+}
+
+func TestCodexBridgeReportsItsOwnStopWhenCodexEndsFirst(t *testing.T) {
+	// Not parallel: each case changes the working directory, and signal.Notify the signals, of the whole process.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+	for _, tc := range []struct {
+		name, status string
+		stopped      bool
+	}{
+		{name: "stopped", stopped: true, status: "exit status 143"},
+		{name: "not stopped", status: "exit status 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			const codex = `trap 'echo interrupted > said; read -r _ < release; exit 0' INT
+echo "$2" > said
+ticks=0
+while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
+`
+			if err := os.WriteFile("app-server", []byte(codex), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pipes := map[string]*os.File{}
+			for _, name := range []string{"said", "release"} {
+				if err := syscall.Mkfifo(name, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				pipe, err := os.OpenFile(name, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = pipe.Close() })
+				if err := pipe.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				pipes[name] = pipe
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			var diagnostic bytes.Buffer
+			cmd := newCodexBridgeCommand(io.Discard, &diagnostic)
+			cmd.SetArgs([]string{"--", "/bin/sh", "app-server"})
+			done := make(chan error, 1)
+			go func() { done <- cmd.ExecuteContext(ctx) }()
+
+			said := bufio.NewReader(pipes["said"])
+			remote, err := said.ReadString('\n')
+			if err != nil {
+				t.Fatalf("the stand-in for Codex did not start: %v", err)
+			}
+			listener, err := net.Listen("unix", strings.TrimPrefix(strings.TrimSpace(remote), "unix://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusing := &http.Server{Handler: http.NotFoundHandler()}
+			t.Cleanup(func() { _ = refusing.Close() })
+			go func() { _ = refusing.Serve(listener) }()
+
+			asked := time.Now()
+			if got, err := said.ReadString('\n'); got != "interrupted\n" || err != nil {
+				t.Fatalf("the bridge did not end Codex after the refused connection: %q, %v", got, err)
+			}
+			if tc.stopped {
+				stop()
+			}
+			held := time.Since(asked)
+			if _, err := io.WriteString(pipes["release"], "\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err == nil || err.Error() != tc.status {
+				t.Fatalf("the bridge returned %v, want %s; it kills the stand-in 3s after its interrupt, and the test let it go after at most %v: %s",
+					err, tc.status, held, &diagnostic)
+			}
+			if reported := strings.Contains(diagnostic.String(), "refused the Unix socket handshake"); reported == tc.stopped {
+				t.Fatalf("the bridge reported a failure of Codex: %v, want %v: %s", reported, !tc.stopped, &diagnostic)
+			}
+		})
 	}
 }

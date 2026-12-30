@@ -1,5 +1,6 @@
 import type { MutationKey } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   useCallback,
   useContext,
@@ -50,6 +51,7 @@ export interface AskCardProps {
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
+  showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
   takeInitialChangeFocus?: () => boolean;
@@ -60,7 +62,7 @@ export interface AskCardProps {
   threadOn?: OpenAskOwner | null;
 }
 
-export function AskCard({
+export const AskCard = memo(function AskCard({
   artifactSlug,
   ask,
   owner,
@@ -71,6 +73,7 @@ export function AskCard({
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  showHighUrgency = false,
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
@@ -95,7 +98,8 @@ export function AskCard({
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
   const referencesPanelId = useId();
-  const inBlock = frame === "block";
+  const outline = frame === "outline";
+  const inBlock = frame !== "card";
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -227,7 +231,10 @@ export function AskCard({
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
-      thread={completed === null ? threadNode : undefined}
+      showHighUrgency={showHighUrgency}
+      /** In the outline the rows under the question are the thread, so the card draws none of it:
+          open or answered, the words of a reply stand once, in their own row. */
+      thread={completed === null && !outline ? threadNode : undefined}
     />
   );
   const readNotice =
@@ -236,7 +243,12 @@ export function AskCard({
     );
 
   if (completed !== null) {
-    return (
+    return outline ? (
+      <>
+        {body}
+        {readNotice}
+      </>
+    ) : (
       <>
         {questionReads}
         {body}
@@ -253,10 +265,12 @@ export function AskCard({
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
         className={
-          inBlock
-            ? "relative mt-3"
-            : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-              `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
+          outline
+            ? "relative"
+            : inBlock
+              ? "relative mt-3"
+              : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+                `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
         }
         data-ask-card={displayedAsk.id}
         data-testid={`ask-${displayedAsk.id}`}
@@ -268,12 +282,12 @@ export function AskCard({
         {body}
         {readNotice}
         {}
-        {displayedAsk.rewrite?.state === "rewritten" ? null : (
+        {outline || displayedAsk.rewrite?.state === "rewritten" ? null : (
           <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
         )}
-        {referencedByNode}
+        {outline ? null : referencedByNode}
       </article>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
-}
+});

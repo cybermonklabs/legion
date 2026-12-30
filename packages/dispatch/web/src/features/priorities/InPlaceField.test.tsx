@@ -107,10 +107,11 @@ test.each([
 });
 
 test.each([
-  ["Use my text", ["Mine"], ["Mine"]],
-  ["Use this text", ["Mine", "Earlier mine"], ["Earlier mine"]],
-  ["Keep their text", ["Mine"], []],
-] as const)("%s hands the focus on at its press", async (name, initialKept, expected) => {
+  ["Use my text", "Use my text", ["Mine"], ["Mine"]],
+  ["Use this text", "Use this text", ["Mine", "Earlier mine"], ["Earlier mine"]],
+  ["Keep their text", "Keep their text", ["Mine"], []],
+  ["Keep their text, below several texts,", "Keep their text", ["Mine", "Earlier mine"], []],
+] as const)("%s hands the focus on at its press", async (_choice, name, initialKept, expected) => {
   const user = userEvent.setup();
   const writes: string[] = [];
   function Page() {
@@ -629,7 +630,7 @@ test("a field given a place for its notice draws it there, and names it as what 
 test("a field given no place for its notice draws it beside itself, and names it all the same", async () => {
   const { field, notice, view } = await placedField(false);
   expect(within(notice).getByText("Old name, mine")).toBeDefined();
-  expect(notice.parentElement).toBe(field.parentElement);
+  expect(notice.previousElementSibling?.contains(field)).toBe(true);
   expect(notice.id).not.toBe("");
   expect(field.getAttribute("aria-describedby")).toBe(notice.id);
   view.unmount();

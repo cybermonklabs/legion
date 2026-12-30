@@ -12,7 +12,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import { TREE_HOLDERS, TREE_PAIR_KINDS, TREE_PAIRS } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -21,6 +20,7 @@ import {
   type HarEntry,
   normalise,
   recordable,
+  recordedWrite,
 } from "../stub/recording";
 import {
   familyOf,
@@ -28,6 +28,143 @@ import {
   recordingsDirectory,
   recordingsUnder,
 } from "../stub/recordings";
+
+const SHARED_TREE_PAIRS: readonly string[] = [
+  "AcceptSuggestionResponse.body",
+  "AgentConversationMessage.body",
+  "ArchitectureComponentRead.prose",
+  "ArchitectureTreeNoneRead.reason",
+  "ArtifactApprovalWithTrees.reason",
+  "ArtifactReviewRead.reason",
+  "ArtifactVersionText.markdown",
+  "AskAnswerWithTrees.selected",
+  "AskAnswerWithTrees.text",
+  "AskEditPreviousWithTrees.question",
+  "AskOptionWithTrees.description",
+  "AskOptionWithTrees.label",
+  "AskResolutionWithTrees.reason",
+  "BlockPinRead.text",
+  "BroadcastCreated.body",
+  "BroadcastRead.body",
+  "BroadcastSummary.body",
+  "Candidate.first_line",
+  "CheckResult.observed",
+  "CommentWithTrees.body",
+  "CommentWriteResponse.body",
+  "Decision.text",
+  "GraphExcerptWithTrees.text",
+  "GraphNodeRead.text",
+  "IssueMessageResponse.body",
+  "ItemBlock.text",
+  "LensFinding.text",
+  "LensFindingRead.text",
+  "LensInvoked.verdict",
+  "LensKindRead.words",
+  "LensKindSourceRead.reference",
+  "LensKindSourceRead.standard",
+  "LensRead.verdict",
+  "LensReadKind.words",
+  "MessageReplyResult.body",
+  "MessageWithTrees.body",
+  "MyAnswerReply.body",
+  "MyAnswerRow.question",
+  "MyReplyReply.first_line",
+  "MyReplyRow.subject",
+  "PersonNode.title",
+  "Priority.description",
+  "PriorityAct.value",
+  "PriorityRow.description",
+  "ReferenceTarget.name",
+  "ReferenceTargetPin.text",
+  "ReplyBlockWithTrees.text",
+  "RequirementCoverage.text",
+  "RiskRead.early_warning",
+  "RiskRead.heading",
+  "RiskRead.prevention",
+  "SearchResult.snippet",
+  "SessionAnswer.selected",
+  "SessionAnswer.text",
+  "SessionAnswerAsk.question",
+  "TextAsk.answer",
+  "TextAsk.selected",
+  "TextWordingWithTrees.body",
+  "WriteSuggestion.snippet",
+];
+
+const V1_ONLY_TREE_PAIRS: readonly string[] = [
+  "ArtifactText.markdown",
+  "AskMentionResponse.question",
+  "AskThreadRow.question",
+  "AskWithTrees.question",
+  "CheckBlock.text",
+  "ConstraintRead.measurement",
+  "ConstraintRead.reference",
+  "ConstraintRead.standard",
+  "ConstraintRead.taken_where",
+  "ConstraintRead.value",
+  "DecisionEntry.answer",
+  "DecisionEntry.text",
+  "GraphExcerpt.text",
+  "InboxRow.question",
+  "IssueAskRow.question",
+  "IssueOpenAsk.question",
+  "MyReviewRow.reason",
+  "OpenAsk.question",
+  "PostHistoryEntry.body",
+  "PremortemLens.verdict",
+  "PremortemRisk.early_warning",
+  "PremortemRisk.heading",
+  "PremortemRisk.prevention",
+  "ReferenceLink.name",
+  "ReferencedBy.excerpt",
+  "RiskWritten.early_warning",
+  "RiskWritten.heading",
+  "RiskWritten.prevention",
+];
+
+const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentMessageV2.body",
+  "ArtifactReferenceV2.excerpt",
+  "ArtifactV2.markdown",
+  "AskV2.question",
+  "AskWriteV2.question",
+  "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "CheckV2.text",
+  "CommentReadV2.body",
+  "CommentWriteResponseWithWriteAdvice.body",
+  "GoingRequest.words",
+  "IssueMessageResponseWithWriteAdvice.body",
+  "IssueTreeAnswer.text",
+  "IssueTreeNode.text",
+  "MeInboxAsk.question",
+  "MessageReadV2.body",
+  "MessageThreadV2.body",
+  "PostCorrectionV2.body",
+  "ReferenceRowV2.name",
+  "WorkflowAskRead.question",
+  "WorkflowIssueAskRead.question",
+];
+
+const TREE_PAIRS = {
+  dispatch: [...SHARED_TREE_PAIRS, ...V1_ONLY_TREE_PAIRS].sort(),
+  "dispatch-v2": [...SHARED_TREE_PAIRS, ...V2_ONLY_TREE_PAIRS].sort(),
+};
+
+const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
+  "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
+};
+
+const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
+  answer: ["asks", "entries"],
+  description: ["options", "priorities"],
+  label: ["options"],
+  name: ["description_references", "linked_from", "links", "targets"],
+  reference: ["constraints", "sources"],
+  title: ["rows"],
+  value: ["constraints"],
+  verdict: ["lens", "lenses"],
+  words: ["kind", "lens_kinds"],
+};
 
 interface OpenApiDocument {
   components?: { schemas?: Record<string, unknown> };
@@ -429,9 +566,8 @@ function holdsContent(tree: unknown): boolean {
 const treesAsked = { name: "dispatch-trees", value: "1" };
 
 function asksForTrees({ request }: HarEntry): boolean {
-  return request.headers.some(
-    ({ name, value }) => name.toLowerCase() === treesAsked.name && value === treesAsked.value
-  );
+  const first = request.headers.find(({ name }) => name.toLowerCase() === treesAsked.name);
+  return first?.value === treesAsked.value;
 }
 
 function mayAskForNoTrees({ request }: HarEntry): boolean {
@@ -439,11 +575,8 @@ function mayAskForNoTrees({ request }: HarEntry): boolean {
   if (request.method !== "GET") return false;
   const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
   if (read === "coverage") return true;
-  return (
-    read === "results" &&
-    searchParams.get("results") === "standing" &&
-    searchParams.get("comparisons") === "none"
-  );
+  searchParams.sort();
+  return read === "results" && searchParams.toString() === "comparisons=none&results=standing";
 }
 
 function treeFields(node: unknown): string[] {
@@ -914,6 +1047,50 @@ describe("every committed recording answers what the generated contract declares
     ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
   });
 
+  test("a recorded write answers only the body it was recorded with, each body its own answer", () => {
+    const url = `${recordedOrigin}/api/v1/me/issues/CORE-1/state`;
+    const sent = (seq: number) => Buffer.from(JSON.stringify({ last_read_seq: seq }));
+    const recorded = (seq: number, status: number): HarEntry => {
+      const entry = answered("PUT", url, status, { answered: seq });
+      const postData = { mimeType: "application/json", text: sent(seq).toString("utf8") };
+      return { ...entry, request: { ...entry.request, postData } };
+    };
+    const har: Har = { log: { entries: [recorded(24, 200), recorded(25, 409)] } };
+    expect(recordedWrite(har, "PUT", url, sent(24))?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.status).toBe(409);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.body.toString("utf8")).toBe(
+      JSON.stringify({ answered: 25 })
+    );
+    expect(recordedWrite(har, "PUT", url, sent(26))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, null)).toBeUndefined();
+    expect(recordedWrite(har, "PATCH", url, sent(24))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", `${url}?again=1`, sent(24))).toBeUndefined();
+  });
+
+  test("a write recorded with no body answers only a write with none, and a base64 body matches by its bytes", () => {
+    const url = `${recordedOrigin}/api/v1/me/threads/thread-1/read`;
+    const bytes = Buffer.from([0, 255, 16]);
+    const postData = {
+      encoding: "base64",
+      mimeType: "application/octet-stream",
+      text: bytes.toString("base64"),
+    };
+    const binary = answered("PUT", url, 200, {});
+    const har: Har = {
+      log: {
+        entries: [
+          answered("DELETE", url, 204, {}),
+          { ...binary, request: { ...binary.request, postData } },
+        ],
+      },
+    };
+    expect(recordedWrite(har, "DELETE", url, null)?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.alloc(0))?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
   for (const file of files) {
     test(file, () => {
       checkContract(JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har, file);
@@ -976,10 +1153,19 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
         "a read that asks for no display trees is answered with some"
       );
     }
+    const firstSaysNo = [
+      { name: "Dispatch-Trees", value: "0" },
+      { name: "dispatch-trees", value: "1" },
+    ];
+    expect(checkTreeAnswer(directories(), standing, plain, treeChecks, firstSaysNo)).toBe(0);
+    expect(() =>
+      checkTreeAnswer(directories(), standing, plain, treeChecks, [...firstSaysNo].reverse())
+    ).toThrow("a stored text is answered without a display tree");
     for (const [query, headers] of [
       ["results=standing&comparisons=none", [treesAsked]],
       ["results=standing", []],
       ["comparisons=none", []],
+      ["results=standing&comparisons=none&at=0123456789abcdef0123456789abcdef01234567", []],
     ] as const) {
       const path = `/api/v1/issues/CORE-1/results?${query}`;
       expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(

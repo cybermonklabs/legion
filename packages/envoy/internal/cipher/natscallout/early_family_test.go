@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func TestEarlyFamilyCallout(t *testing.T) {
 	families := []string{
 		"notifications.envoy.mailbox.>", "notifications.envoy.agentinput.cut", "notifications.envoy.context.>",
-		"notifications.envoy.retire.>", "notifications.envoy.fanout.>", "notifications.envoy.authority.>",
+		"notifications.envoy.retire.>", "notifications.envoy.list.>", "notifications.envoy.fanout.>", "notifications.envoy.authority.>",
 		"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.r.*.*",
 		"notifications.envoy.catchup.witness", "notifications.envoy.catchup.visibility",
 		"notifications.envoy.control.>", "notifications.envoy.hold.barrier", "notifications.envoy.brokerwake.>",
@@ -38,12 +39,11 @@ func TestEarlyFamilyCallout(t *testing.T) {
 		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err)
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, nil)
 		require.Nil(t, refused)
 		return deniedPublishes(user)
 	}
-	require.NotEmpty(t, config.NATSServiceKinds())
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		phases := []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased}
 		if kind == config.NATSOperator {
 			phases = append(phases, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld)

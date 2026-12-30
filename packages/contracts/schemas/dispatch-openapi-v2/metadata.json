@@ -9,5 +9,6 @@
     "version": "2"
   },
   "openapi": "3.1.0",
-  "paths": {}
+  "paths": {},
+  "x-dispatch-invocations": false
 }

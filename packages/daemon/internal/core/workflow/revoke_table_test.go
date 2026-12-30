@@ -14,11 +14,11 @@ func inputsIn(aState, cState TaskState, aPull, cPull string) State {
 }
 
 func failsA() Report {
-	return attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"a"})
+	return attesterFail("t", cTester, 1, "t1", []string{"a"})
 }
 
 func failsAC() Report {
-	return attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"a", "c"})
+	return attesterFail("t", cTester, 1, "t1", []string{"a", "c"})
 }
 
 func wantRevoked(t *testing.T, got State, effects []Effect, id string) {
@@ -99,7 +99,7 @@ func TestRevokeTable_VerifyingInputHeld(t *testing.T) {
 }
 
 func TestRevokeTable_W1RevokesItsDoneInput(t *testing.T) {
-	report := attesterFail("b", cTester, 2, "b1", []Input{{Key: "a", Head: "a1"}}, []string{"a"})
+	report := attesterFail("b", cTester, 2, "b1", []string{"a"})
 	got, effects := Step(plannerThenTester(), NewReport(200, report))
 	wantRevoked(t, got, effects, "a")
 	wantWaiting(t, got, effects, "b", 2)

@@ -8,7 +8,7 @@ import (
 
 func TestAMarkedSendToAFinishedRoleThatAnotherSessionHoldsLiveIsKeptForThatHolder(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, answeredPublishes(t))
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
 	const agent, holder = "ses_finished_role_stopped", "ses_finished_role_taken_over"

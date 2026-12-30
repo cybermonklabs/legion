@@ -1,6 +1,6 @@
 import { type RefObject, useEffect } from "react";
 
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite, removalOf, type WritePress } from "../../components/focus-place";
 import { pressStillReaders } from "../writes/write-store";
 
 const CONTROLS = "a[href], button, input, select, textarea, [tabindex]";
@@ -315,19 +315,6 @@ function lossOf(
 
 function drawn(element: Element): boolean {
   return element.getClientRects().length > 0;
-}
-
-function removalOf(control: Node, records: readonly MutationRecord[]): MutationRecord | undefined {
-  let removal: MutationRecord | undefined;
-  for (const record of records) {
-    for (const removed of record.removedNodes) {
-      if (removed.contains(control)) {
-        removal = record;
-        break;
-      }
-    }
-  }
-  return removal;
 }
 
 function identityOf(control: HTMLElement, item: string | null): ControlIdentity {

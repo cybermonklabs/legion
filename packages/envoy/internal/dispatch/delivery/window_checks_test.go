@@ -13,12 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func windowBuildView(generation uint64, conclusion string) cievents.WindowChecks {
@@ -509,7 +509,7 @@ func (w *eventWindowTest) apply(e contracts.Envelope, seq uint64, published time
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	cieventstest.Apply(w.t, w.pool, cievents.Raw{Stream: bus.Stream, Subject: e.Topic, Data: data, StreamEpoch: w.epoch,
+	cieventstest.Apply(w.t, w.pool, cievents.Raw{Stream: testnatsstream.NotificationsStream, Subject: e.Topic, Data: data, StreamEpoch: w.epoch,
 		StreamSeq: seq, PublishedAt: published})
 }
 
@@ -534,11 +534,12 @@ func (w *eventWindowTest) status(sha string, seq uint64, state string, created t
 func (w *eventWindowTest) answer(boundary, seq uint64, state string, created time.Time) {
 	w.t.Helper()
 	readAt := w.at.Add(time.Duration(seq) * time.Second)
-	body := windowStatusBody(w.sha, state, 2000+seq, created)
+	body := contracts.StatusListEntry{ID: new(int64(2000 + seq)), Context: new(windowStatusName),
+		State: &state, CreatedAt: new(githubTime(created))}
 	e := contracts.GithubCIRepairEnvelope(contracts.RepairInput{Kind: contracts.GithubStatusKind,
 		Repo: "acme/widgets", ObjectName: windowStatusName, Need: "5", HeadSHA: w.sha,
 		Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: w.epoch, ReadAt: readAt,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{body})})
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{body})})
 	w.apply(e, seq, readAt.Add(time.Second))
 }
 

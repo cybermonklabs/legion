@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,26 +27,13 @@ type projectGatedStepsInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-// kept for one release: steps-write-admits
-// kept for one release: check-narrowings
-func gatedStepsWithout(steps []string) []string {
-	if !slices.Contains(steps, inboxsql.RetiredDecisionsStep) {
-		return steps
-	}
-	kept := slices.DeleteFunc(slices.Clone(steps), func(step string) bool { return step == inboxsql.RetiredDecisionsStep })
-	if len(kept) == 0 {
-		return []string{model.GatedStepSpec}
-	}
-	return kept
-}
-
 func (s *server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 	var input projectGatedStepsInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -55,32 +44,32 @@ func (s *server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 
 	project := model.Project{Key: r.PathValue("key")}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
 	event, err := s.writeProjectGatedSteps(r.Context(), tx, actor, &project, steps)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if event == nil {
-		WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: steps})
+		core.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: steps})
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
+	s.Publish(r.Context(), *event)
+	core.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
 }
 
 func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent *[]string) ([]string, bool) {
 	if sent == nil {
-		writeError(w, r, apicode.InvalidProject, fmt.Sprintf(
+		core.WriteError(w, r, apicode.InvalidProject, fmt.Sprintf(
 			"%s is required: the design-gate steps this deployment gates (%s), in the order it gates them, or [] for a deployment that gates none",
 			member, strings.Join(model.GatedStepsKnown, ", ")))
 		return nil, false
@@ -92,18 +81,18 @@ func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent
 	for index, step := range steps {
 		// kept for one release: steps-write-admits
 		if step != inboxsql.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, step) {
-			writeError(w, r, apicode.InvalidProject, fmt.Sprintf(
+			core.WriteError(w, r, apicode.InvalidProject, fmt.Sprintf(
 				"%q is not a design-gate step: %s names %s", step, member, strings.Join(model.GatedStepsKnown, ", ")))
 			return nil, false
 		}
 		if slices.Contains(steps[:index], step) {
-			writeError(w, r, apicode.InvalidProject, fmt.Sprintf(
+			core.WriteError(w, r, apicode.InvalidProject, fmt.Sprintf(
 				"%q is named twice: %s names each design-gate step once, in the order this deployment gates them", step, member))
 			return nil, false
 		}
 	}
 	// kept for one release: steps-write-admits
-	steps = gatedStepsWithout(steps)
+	steps = core.GatedStepsWithout(steps)
 	return steps, true
 }
 
@@ -111,7 +100,7 @@ func (s *server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor mo
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project.Key)); err != nil {
 		return nil, err
 	}
-	read, err := s.loadProject(ctx, tx, project.Key)
+	read, err := s.LoadProject(ctx, tx, project.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +116,7 @@ func (s *server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor mo
 		return nil, nil
 	}
 	project.GatedSteps = steps
-	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, *project))
+	event, err := s.AppendEvent(ctx, tx, core.ProjectOwner(project.Key).Event("project.updated", actor, *project))
 	if err != nil {
 		return nil, err
 	}

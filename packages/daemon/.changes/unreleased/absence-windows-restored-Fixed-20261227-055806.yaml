@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    Checks of the daemon's tests that something does not happen watch for their whole
-    time again, so a fault that comes late fails them.
-time: 2026-12-27T05:58:06Z
-custom:
-    Issue: INFRA-7828

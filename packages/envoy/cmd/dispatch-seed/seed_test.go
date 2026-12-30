@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -72,11 +73,12 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
 	outputs := make([]*os.File, len(databases))
-	for index := range databases {
-		outputs[index] = seedOutputFile(t, index+1)
+	stores := make([]*store.Store, len(databases))
+	for index, database := range databases {
+		outputs[index], stores[index] = seedOutputFile(t, index+1), seedStoreOf(t, database)
 	}
 	var seeds sync.WaitGroup
-	for index, database := range databases {
+	for index, database := range stores {
 		seeds.Go(func() {
 			started := time.Now()
 			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
@@ -104,8 +106,8 @@ const dropBeforeSearchTable = `
 	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,
 	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-	              document_search_items_queue cascade;
-	drop table search_items_queue, search_items, search_items_fill`
+	              document_search_items_queue, artifact_versions_search_items_queue cascade;
+	drop table search_items_queue, search_items`
 
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
 // seeds and the document service's cleanup do not share time with other tests
@@ -226,14 +228,14 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertKeywordFillCaughtUp(t, runs[1])
 	})
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
-		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
+		assertSettleRefusesAnAskWithNoNode(t, runs[1])
 	})
 }
 
 func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
 	document := drawnDocument{
 		title: "Example",
-		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []model.ArtifactBlock{
+		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []pmdoc.BlockOffset{
 			{ID: "heading", Type: "heading", From: 0, To: 6},
 			{ID: "heading", Type: "heading", From: 6, To: 12},
 		}}},
@@ -610,7 +612,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
-		t.Fatalf("drop what 20261201082431, 20261201082432 and 20261213152844 made: %v", err)
+		t.Fatalf("drop what 20261201082431, 20261201082432, 20261213152844 and 20261224203453 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var issues int
@@ -717,7 +719,7 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, row.drop); err != nil {
 				t.Fatalf("make the schema: %v", err)
 			}
-			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Out: io.Discard}); err != nil {
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(oldSchemaScale), Out: io.Discard}); err != nil {
 				t.Fatalf("Seed without migrating: %v", err)
 			}
 			var issues int
@@ -953,7 +955,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Fatalf("the database carries schema_migrations %v before the seed was pointed at it", before)
 		}
 
-		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: testScale,
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(testScale),
 			Migrate: true, Out: io.Discard})
 		assertFilledDatabaseRefusal(t, err, "1 projects rows")
 
@@ -983,7 +985,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Fatal("the test database records no migration, so its before and after compare nothing")
 		}
 
-		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: testScale,
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(testScale),
 			Migrate: true, Out: io.Discard})
 		assertFilledDatabaseRefusal(t, err, "1 projects rows")
 
@@ -1007,6 +1009,16 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Errorf("a database carrying no table at all was refused: %v", err)
 		}
 	})
+}
+
+func seedStoreOf(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	opened, err := openSeedStore(context.Background(), databaseURLOf(t, database))
+	if err != nil {
+		t.Fatalf("open the store the way the seed does: %v", err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	return opened
 }
 
 func databaseURLOf(t *testing.T, database *store.Store) string {
@@ -1226,20 +1238,19 @@ func checksumsOf(database *store.Store) ([]string, error) {
 }
 
 const documentSearchOwed = `
-	select (select count(*) from document_search_backfill where not done),
-	       (select count(*) from (select artifact_id, max(number) as number from artifact_versions
-	                               where markdown is not null group by 1) latest
-	          left join document_search held using (artifact_id)
-	         where held.number is distinct from latest.number)`
+	select count(*) from (select artifact_id, max(number) as number from artifact_versions
+	                       where markdown is not null group by 1) latest
+	  left join document_search held using (artifact_id)
+	 where held.number is distinct from latest.number`
 
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, documentSearchFills, documentSearchRows, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
 		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
-	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchFills, &documentSearchRows); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchRows); err != nil {
 		t.Fatalf("count the document_search work owed: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
@@ -1256,7 +1267,6 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
-		{"document_search fills not marked done", documentSearchFills},
 		{"documents whose document_search row is missing or behind their latest version", documentSearchRows},
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
@@ -1373,7 +1383,7 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	run, err := seed(ctx, database, newSizes(minScale), io.Discard)
+	run, err := seed(ctx, seedStoreOf(t, database), newSizes(minScale), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1398,11 +1408,7 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 		}
 	}
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	seedStore, err := openSeedStore(ctx, databaseURLOf(t, database))
-	if err != nil {
-		t.Fatalf("open the store the way the seed does: %v", err)
-	}
-	t.Cleanup(seedStore.Pool.Close)
+	seedStore := seedStoreOf(t, database)
 	requireNoStatementTimeout(t, seedStore)
 	if got := statementTimeoutOn(t, storetest.SingleConnection(t, database)); got != storetest.LockWaitRoleDefault.String() {
 		t.Fatalf("a connection opened without the seed's parameter runs at statement_timeout %s, want the role's %s, so this test proves nothing", got, storetest.LockWaitRoleDefault)

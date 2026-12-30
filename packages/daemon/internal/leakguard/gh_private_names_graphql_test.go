@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -99,6 +100,7 @@ query Y { user(login: """ ]) { id } } query A { viewer { login } } query Z { use
 					t.Fatal(err)
 				}
 				req.Args = append(req.Args, "--input", file)
+				req.FileArguments = []GhFileArgument{{Index: len(req.Args) - 1, Path: file}}
 			}
 			calls := 0
 			lookup := func(_ context.Context, raw []byte) ([]byte, error) {
@@ -148,6 +150,7 @@ query Y { user(login: """ ]) { id } } query A { viewer { login } } query Z { use
 			req.PrivateNamesGraphQL = true
 			req.QueryPrivateNodes = lookup
 			answer, err := guard.GhCall(bound(t), req)
+			t.Cleanup(answer.Close)
 			switch {
 			case tt.refuse:
 				refusal(t, err)
@@ -164,8 +167,13 @@ query Y { user(login: """ ]) { id } } query A { viewer { login } } query Z { use
 			if calls > 1 || (calls == 1) != tt.lookup {
 				t.Fatalf("node lookup calls = %d, want a lookup: %t", calls, tt.lookup)
 			}
-			if tt.file && err == nil && answer.Files[file] != tt.payload {
-				t.Fatal("cleared file was not retained for replay")
+			if tt.file && err == nil {
+				if len(answer.Files) != 1 || answer.Args[len(answer.Args)-1] != "/dev/fd/3" {
+					t.Fatalf("the answer sends %q with %d kept files, want --input /dev/fd/3 and one", answer.Args, len(answer.Files))
+				}
+				if kept, readErr := io.ReadAll(answer.Files[0]); readErr != nil || string(kept) != tt.payload {
+					t.Fatalf("the kept file holds %q (%v), want the cleared payload, to replay", kept, readErr)
+				}
 			}
 		})
 	}

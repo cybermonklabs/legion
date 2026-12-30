@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -533,7 +535,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil, nil, nil)
+		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blockOffsetsOf(blocks), nil, nil, nil)
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

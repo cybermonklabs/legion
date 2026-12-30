@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/me", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight:        sightOwn,
-		Read:         declaredRead(asOfCallerRow),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/me", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:        core.SightOwnForAPI,
+		Read:         s.DeclaredRead(asOfCallerRow),
 		DeploysScope: true,
 		Description: "Who the server takes the caller for. " +
 			"kind is user for a person at a browser and agent for every " +
@@ -51,9 +52,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +
 			"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
 			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
-		Handler:  s.getMeV2,
-		Resource: "me", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Handler:  (&server{Server: s}).getMeV2,
+		Resource: "me", Kind: core.KindSingletonForAPI,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: meV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

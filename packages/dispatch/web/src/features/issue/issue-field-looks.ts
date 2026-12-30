@@ -169,9 +169,6 @@ export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
-  // The shape the page holds, by the same rule the hover card uses: taking the narrow entry first
-  // would save and restore an answer the issue has moved past, so a refused edit would put an older
-  // field back on a page that holds a newer one.
   const issue =
     client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey) ??
     listedIssue(client, issueKey);
@@ -182,12 +179,6 @@ export function cachedLook(
   );
 }
 
-/**
- * When an issue's answer was written, by the issue's own clock, for each issue an answer names.
- * Two reads of one issue can land in an order of their own, and the later request can carry the
- * older answer: a rollback that ranks them by request order would put back what the issue has
- * moved past.
- */
 export function answeredMoments(queryKey: QueryKey, data: unknown): Map<string, string> {
   const moments = new Map<string, string>();
   const cache = cacheOf(queryKey);
@@ -205,13 +196,6 @@ export function answeredMoments(queryKey: QueryKey, data: unknown): Map<string, 
       if (typeof at === "string" && !moments.has(row.key)) moments.set(row.key, at);
     }
     return moments;
-  }
-  if (cache === "inbox" && Array.isArray(data)) {
-    for (const row of data as InboxRow[]) {
-      const key = row.issue_key;
-      const at = (row.issue as { updated_at?: unknown } | null)?.updated_at;
-      if (key !== null && typeof at === "string" && !moments.has(key)) moments.set(key, at);
-    }
   }
   return moments;
 }
@@ -298,8 +282,6 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
 
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
   const [head, second] = queryKey;
-  // The new issue page holds its issue under the whole-issue key, so a field shown before its
-  // write answers has to reach that read as well as the narrow one.
   if (head === "issue" && (queryKey.length === 2 || queryKey[2] === "full")) return "detail";
   if (head === "issues" && issueLists.includes(second)) return "list";
   return head === inboxKey[0] ? "inbox" : undefined;

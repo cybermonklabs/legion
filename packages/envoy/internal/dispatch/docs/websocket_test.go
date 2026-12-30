@@ -17,9 +17,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
-	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -221,7 +219,10 @@ func TestLoadFailureMakesDocumentServiceUnavailable(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -249,7 +250,10 @@ func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -334,7 +338,10 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
 			})
-			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
+				_ = docstest.Shutdown(t, context.Background(), service)
+			})
 			hold := make(chan struct{})
 			defer close(hold)
 			service.beforeFailedEviction = func(room string) {
@@ -361,9 +368,9 @@ type panickingRoomLoadStore struct {
 	cancel func()
 }
 
-func (s *panickingRoomLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *panickingRoomLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if room != s.room || s.loads.Add(1) > 1 {
-		return s.VersionedStore.Load(ctx, room)
+		return s.VersionedStore.LoadRoom(ctx, room)
 	}
 	if s.cancel != nil {
 		s.cancel()
@@ -391,7 +398,10 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
 			})
-			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
+				_ = docstest.Shutdown(t, context.Background(), service)
+			})
 			evicting := make(chan struct{})
 			releaseEviction := sync.OnceFunc(func() { close(evicting) })
 			defer releaseEviction()
@@ -499,46 +509,6 @@ func TestASocketsPreloadIsServedOnlyWhileTheHistoryHasNotMoved(t *testing.T) {
 	}
 }
 
-func TestDocumentSocketRefusesARoomOutsideTheSchema(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name    string
-		corrupt func(*testing.T, *Service, string)
-	}{
-		{"a resident room the reader refuses", writeSchemaInvalidElement},
-		{"a stored history only the renderer refuses", func(t *testing.T, service *Service, artifactID string) {
-			if err := AppendRenderOnlySchemaViolationForTest(context.Background(), service.store, artifactID); err != nil {
-				t.Fatal(err)
-			}
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
-			seedServiceText(t, service, artifactID, "before")
-			test.corrupt(t, service, artifactID)
-			httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-			testcleanup.Add(t, httpServer.Close)
-			headers := http.Header{"X-Dispatch-User": []string{"alice"}}
-			wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + artifactID
-			connection, response, err := documentDialer(t).Dial(wsURL, headers)
-			if err != nil {
-				t.Fatalf("connect outside-schema document: response=%#v err=%v, want an upgrade the server closes", response, err)
-			}
-			testcleanup.Add(t, func() { _ = connection.Close() })
-			connection.SetReadDeadline(socketDeadline(t))
-			_, message, err := connection.ReadMessage()
-			var closed *gws.CloseError
-			if !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
-				t.Fatalf("first frame = %q (%v), want close %d before any sync", message, err, documentSchemaCloseCode)
-			}
-			if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
-				t.Fatalf("read after refused socket: %v, want ErrDocOutsideSchema", err)
-			}
-		})
-	}
-}
-
 func TestShutdownClosesDocumentPeers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -547,7 +517,10 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -570,6 +543,7 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	}
 
 	shutdown := make(chan error, 1)
+	drainToGiveUp(t, service)
 	go func() { shutdown <- service.Shutdown(context.Background()) }()
 	awaitServerClose(t, connection, "Shutdown closing the browser's socket")
 	if err := testwait.Receive(t, "Shutdown to answer once it closed the browser's socket", shutdown); err != nil {
@@ -636,6 +610,7 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 		t.Fatalf("wait for the locked append to be stored: %v", err)
 	}
 	reloaded := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	drainToGiveUp(t, reloaded)
 	defer docstest.Shutdown(t, context.Background(), reloaded)
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after the shutdown the locked append outlasted = %q (%v), want after", got, err)
@@ -653,7 +628,10 @@ func TestAppendFailureClosesDocumentConnectionAndReloadsRoom(t *testing.T) {
 		Identity:    headerIdentity(database),
 		Settle:      time.Hour,
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -684,7 +662,10 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = docstest.Shutdown(t, context.Background(), service)
+	})
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)

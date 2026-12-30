@@ -65,7 +65,8 @@ var (
 	gitReadOnlyColumns = map[string][]string{
 		"code_repository_list": {"project", "repository", "former_names", "start_at"},
 		"review_app_list":      {"repo", "login", "kind"},
-		"github_pull_items":    {"repository", "number", "kind", "action", "state", "merged", "review_id", "review_state", "commit_id", "author", "submitted_at", "received_at"},
+		"github_pull_items": {"repository", "number", "kind", "action", "state", "merged",
+			"review_id", "review_state", "commit_id", "author", "submitted_at", "received_at"},
 	}
 	gitReadTables = []string{
 		"code_repository_list", "git_approvals", "git_conflicts", "git_merges", "git_pr_runs", "git_return_fixes", "git_runs",
@@ -200,7 +201,7 @@ func parseBackfillPRs(value string) (map[string][]uint64, error) {
 	for entry := range strings.FieldsFuncSeq(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
 		repository, number, ok := strings.Cut(entry, "#")
 		n, err := strconv.ParseUint(number, 10, 64)
-		if _, pathErr := repositoryPath(repository); !ok || err != nil || n == 0 || pathErr != nil {
+		if _, _, pathErr := splitRepository(repository); !ok || err != nil || n == 0 || pathErr != nil {
 			return nil, fmt.Errorf("EVENT_JOBS_GIT_BACKFILL_PRS: %q is not owner/name#number", entry)
 		}
 		repository = strings.ToLower(repository)

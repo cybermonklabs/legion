@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,28 @@ const OwnerLockNamespace int32 = 0x4F574E52
 const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
+
+const deploymentDeliveryEvidenceLock = `hashtext('dispatch-delivery-evidence-deployment'), 0`
+
+// LockDeliveryEvidenceForAdmission excludes concurrent evidence writes through the admission
+// commit. Acquire it after the existing graph lock and before taking issue owner locks.
+func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
+		return fmt.Errorf("lock delivery evidence for checked admission: %w", err)
+	}
+	return nil
+}
+
+// LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
+// their writes commit. Take it before repository, pull request or owner locks, and before the
+// transaction's first write, so that the wait itself adds no transaction id. A transaction
+// that already takes the graph lock exclusively has the required hold.
+func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
+		return fmt.Errorf("lock delivery evidence for write: %w", err)
+	}
+	return nil
+}
 
 type OwnerKind string
 
@@ -162,6 +185,46 @@ func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, k
 	return held, nil
 }
 
+// OwnerLock says that a transaction holds an owner's lock, alone and until it ends. HoldOwner and
+// HoldOwnerAndRead give one out. The zero value covers no owner.
+type OwnerLock struct {
+	tx    pgx.Tx
+	owner Owner
+}
+
+// ErrOwnerNotLocked answers a write whose OwnerLock is not of the written row's owner in the
+// write's own transaction.
+var ErrOwnerNotLocked = errors.New("store: the write needs its owner's lock, taken in its own transaction")
+
+// Covers returns nil where l is the lock of owner in tx. A lock taken in a savepoint covers
+// that savepoint alone, since Postgres gives the lock up when the savepoint is rolled back. A
+// savepoint that is sent as SQL, and not opened with tx.Begin, is not noticed.
+func (l OwnerLock) Covers(tx pgx.Tx, owner Owner) error {
+	if l.tx == nil || l.tx != tx || l.owner != owner {
+		return ErrOwnerNotLocked
+	}
+	return nil
+}
+
+// HoldOwner takes the owner's lock in tx. A transaction that has the lock already waits for
+// nothing, and gets the proof of it.
+func HoldOwner(ctx context.Context, tx pgx.Tx, owner Owner) (OwnerLock, error) {
+	if err := LockOwner(ctx, tx, owner); err != nil {
+		return OwnerLock{}, err
+	}
+	return OwnerLock{tx: tx, owner: owner}, nil
+}
+
+// HoldOwnerAndRead is HoldOwner with a read in the same round trip, which sees what the lock
+// waited for. A read that finds no row returns its error beside the lock.
+func HoldOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) (OwnerLock, error) {
+	err := LockOwnerAndRead(ctx, tx, owner, read, args, dest...)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return OwnerLock{}, err
+	}
+	return OwnerLock{tx: tx, owner: owner}, err
+}
+
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {
 	return LockOwnersAndRead(ctx, tx, []Owner{owner}, read, args, dest...)
 }
@@ -185,6 +248,8 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 	return err
 }
 
+// QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
+// because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }

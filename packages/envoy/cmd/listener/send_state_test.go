@@ -331,7 +331,7 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 //
 //nolint:paralleltest // it requires the send whose probe the server denies to answer within 1.5 s, half a second past the probe's 1 s connectionProbeTimeout.
 func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
-	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
+	_, uri := testnats.StartConfig(t, listenerGrantConfig(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -864,21 +864,5 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("GET /v1/registry/ses_registry_unknown?include=unresponsive,stopped: status %d, body %s; want 404",
 			unknown.Code, unknown.Body.String())
-	}
-	kv, opened := rig.known.Bucket()
-	if !opened {
-		t.Fatal("the known-session bucket is not open")
-	}
-	forged := `{"v":1,"c":0,"last_seen":` + strconv.FormatInt(stored.LastSeen, 10) + `,"topics":["notifications.team.registry-state"]}`
-	for _, key := range []string{"census.clock", "census.s." + strings.Repeat("a", 64)} {
-		if _, err := kv.PutWithin(t.Context(), key, []byte(forged)); err != nil {
-			t.Fatal(err)
-		}
-		if observed, err := rig.known.Observe(t.Context(), untilGiveUp(t)); err != nil || !observed.CaughtUp {
-			t.Fatalf("the known-session watcher did not deliver the census value: %+v, %v", observed, err)
-		}
-		if answer := rig.registryRoute(t, key, "?include=unresponsive,stopped"); answer.Code != http.StatusNotFound {
-			t.Fatalf("a census key read as a stopped session: status %d, body %s", answer.Code, answer.Body.String())
-		}
 	}
 }

@@ -1,0 +1,20 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/outside-task-grants", Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI, Read: core.ReadNoHistory, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
+		Description: "Read original tasks held by this project's teams outside their own issue. The project's proven daemon reads current grants, including grants whose release is still closing, for source projects its credential can read.",
+		Handler:     (&server{Server: s}).listOutsideTaskGrants, Resource: "outside-task-grants", Kind: core.KindCollectionForAPI,
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: outsideTaskGrants{}},
+		NoCommand: "program-only:task-workflow",
+		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, runReportForbiddenRefusal},
+	}
+})

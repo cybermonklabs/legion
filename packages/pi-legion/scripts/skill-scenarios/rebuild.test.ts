@@ -15,7 +15,12 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostGate } from "@legion/test-fixtures/host-gate";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
-import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
+import {
+  fileLimit,
+  spawnWithin,
+  spawnWithinAsync,
+  type Wait,
+} from "@legion/test-fixtures/row-clock";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -41,18 +46,18 @@ import { parseInstant } from "./production-dispatch";
 import { type Environment, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import type { WorldGate } from "./scored-runs-contracts";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { SCRIPT_RUN } from "./test-limit";
 
 const parser = repositoryParser();
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
-fileRowLimit(agentStandIn);
+fileLimit(60_000);
 setDefaultTimeout(60_000);
 
 const fresh = temporaryDirectories("rebuild");
 const servers: Server<undefined>[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
-}, 185_000);
+}, 60_000);
 
 function listen(fetch: (request: Request) => Response | Promise<Response>): string {
   const server = Bun.serve({ hostname: loopbackHost(), port: 0, fetch });
@@ -1248,7 +1253,7 @@ test.each([
       { case: input.id, event: "scan", result: "refused" },
     ]);
   },
-  185_000
+  60_000
 );
 
 test("rebuild sends the decoded first value of a duplicate key to the scanner", async () => {
@@ -1417,6 +1422,7 @@ test.each(["stage", "run"] as const)(
     const dir = fresh();
     const checkoutDir = path.join(dir, "repo");
     await mkdir(path.join(checkoutDir, ".git"), { recursive: true });
+    await writeFile(path.join(checkoutDir, ".git", "HEAD"), "ref: refs/heads/main\n");
     const outDir = path.join(checkoutDir, "records");
     const script = path.join(import.meta.dir, "rebuild.ts");
     const proc = spawnWithin(
@@ -1428,7 +1434,7 @@ test.each(["stage", "run"] as const)(
     expect(proc.stderr.toString()).toContain("is inside the checkout");
     expect(await stat(outDir).catch(() => undefined)).toBeUndefined();
   },
-  185_000
+  60_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -2672,7 +2678,7 @@ test.each(PRESENT_FAILURES)(
       reason,
     });
   },
-  185_000
+  60_000
 );
 
 const reparented = (phase: string): Observed[] => [
@@ -2748,7 +2754,7 @@ test.each(RECORDED_GATES)(
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.gates).toEqual(gates);
   },
-  185_000
+  60_000
 );
 
 const ownerCall = (name: string, args: Readonly<Record<string, unknown>>) =>
@@ -2761,6 +2767,22 @@ const ownerCall = (name: string, args: Readonly<Record<string, unknown>>) =>
       content: [{ type: "toolCall", id: "toolu-1", name, arguments: args }],
     },
   });
+
+const ownerCommand = (tool: string, args: Readonly<Record<string, unknown>>) => [
+  ownerCall("bash", { command: `${tool} --json "$call"` }),
+  JSON.stringify({
+    type: "message",
+    id: "result-1",
+    timestamp: "2026-11-30T23:30:01.000Z",
+    message: {
+      role: "toolResult",
+      toolName: "bash",
+      toolCallId: "toolu-1",
+      details: { toolCommands: [{ tool, mode: "execute", exitCode: 0, args }] },
+      content: [{ type: "text", text: "Done." }],
+    },
+  }),
+];
 
 const REGISTER_GATE_ARGS = {
   op: "register_gate",
@@ -2778,8 +2800,8 @@ const pythonKeywords = (args: Readonly<Record<string, unknown>>) =>
     .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
     .join(", ");
 
-const registerGateRefusal = (form: string) =>
-  `the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
+const registerGateRefusal = (form: string, at = "2026-11-30T23:30:00.000Z") =>
+  `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${at} ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
 
 const relaunch = (state: string): Observed => [
   "DEMO-20",
@@ -2916,6 +2938,12 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       ],
     },
     registerGateRefusal("through a write to xd://legion"),
+  ],
+  [
+    "the owner's register_gate call through a bash command after its last catch-up",
+    "DEMO-20",
+    { session: [...OWNER_SESSION, ...ownerCommand("legion", REGISTER_GATE_ARGS)] },
+    registerGateRefusal("through the legion tool", "2026-11-30T23:30:01.000Z"),
   ],
   [
     "the owner's register_gate call in eval code after its last catch-up",
@@ -3644,7 +3672,7 @@ test.each(CATCH_UP_REFUSALS)(
       reason: expect.stringContaining(reason),
     });
   },
-  185_000
+  60_000
 );
 
 const OTHER_OP_ARGS = { op: "register_plan", issue: "DEMO-21", artifactId: "plan-md", version: 1 };
@@ -3694,7 +3722,7 @@ test.each(OTHER_OP_CALLS)(
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.generation).toBe(3);
   },
-  185_000
+  60_000
 );
 
 test("rebuild stages a catch-up case whose owner's ready Dispatch recorded after its last catch-up, before the claim settled", async () => {
@@ -3732,7 +3760,7 @@ test.each([
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.generation).toBe(3);
   },
-  185_000
+  60_000
 );
 
 const PEER_SESSION = "0190d6a2-4b4c-7c3e-9a1b-2c3d4e5f6a7b";
@@ -3856,7 +3884,7 @@ test.each([
       "/api/v1/issues/DEMO-20/events?after=0&limit=200"
     );
   },
-  185_000
+  60_000
 );
 
 test("rebuild's walk of a catch-up case takes one read at the cut for each round, of every issue and log page the round before reached", async () => {
@@ -4002,7 +4030,7 @@ test.each([
       body: expect.objectContaining({ code: "REBUILD_NOT_CAPTURED" }),
     });
   },
-  185_000
+  60_000
 );
 
 test("rebuild refuses a planning case whose fixed read Dispatch refuses 400 or 403 with another code", async () => {
@@ -4803,6 +4831,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
     `/api/v1/asks/open?author_session=${who}`,
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
     `/api/v1/agents/${who}/answers?since=${encodeURIComponent(since)}&max_chars=8000`,
+    `/api/v1/agents/${who}/answers?since=${encodeURIComponent(since)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
     `/api/v1/agents/${who}/answers?max_chars=8000&${atTheCut}`,
   ];
   let session = "";
@@ -4845,11 +4874,11 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       body: { ...noAsk, as_of: expect.stringMatching(goTimeForm), ...none },
     },
     { status: 200, asOf: planningKase.at, body: { ...noAsk, as_of: planningKase.at, ...none } },
-    {
+    ...[0, 1].map(() => ({
       status: 200,
       asOf: null,
       body: { session_id: session, since: "2025-12-31T23:00:00.12Z", total: 0, items: [] },
-    },
+    })),
     {
       status: 200,
       asOf: planningKase.at,

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The listener's startup process tests accept `-startwatch=60s` to observe a durable-create
+    refusal or unavailable JetStream for a full minute without lengthening their default CI run.
+    The grant fixture test checks both listener and host fixtures against their rendered grants;
+    the listener fixture includes the CI-copy read and direct-send subjects already in its grant.
+time: 2026-12-26T22:28:00Z
+custom:
+    Issue: pr2404

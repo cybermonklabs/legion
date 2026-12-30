@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -16,6 +17,8 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
+	operator := args.Users[1].Permissions
+	operator.Publish.Deny = append(operator.Publish.Deny, bus.CatchupSessionSubjects)
 	return args
 }
 
@@ -31,6 +34,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	require.NotContains(t, unset.AuthConf, "accounts {")
 	require.NotContains(t, unset.AuthConf, natslayout.StepTagPrefix)
 
+	require.NotContains(t, unset.PodAnnotations, natslayout.StepAnnotation)
 	args := accountLayoutArgs()
 	args.AccountLayout = string(natslayout.StepFirstHold)
 	step, err := gcp.ResolveClusteredNatsHub(args)
@@ -45,7 +49,8 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	for _, u := range users {
 		require.Equal(t, natslayout.ClientsAccount, u.Account, "%s sits outside CLIENTS", u.Name)
 	}
-	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change rolls no pod")
+	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change must change the callout pod-roll digest, so the pods roll")
+	require.Equal(t, string(natslayout.StepFirstHold), step.PodAnnotations[natslayout.StepAnnotation])
 
 	for _, row := range []struct {
 		name, input, message string

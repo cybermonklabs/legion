@@ -321,7 +321,7 @@ func TestARepairWritesNoLostBaseMoveOverAPushAppliedDuringItsRead(t *testing.T) 
 			ctx := t.Context()
 			routed := false
 			fake.mu.Lock()
-			fake.base = "after"
+			fake.base, fake.comparison = "after", "diverged"
 			fake.beforeQueue = func() {
 				if routed {
 					return

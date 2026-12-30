@@ -5,6 +5,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
+import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
@@ -443,6 +444,19 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
       targets.push(itemBlockReads("comment", id));
     }
   }
+  const found =
+    event.type === "comment.delivery"
+      ? event.payload.session_id
+      : event.type === "comment.answered" && event.actor.kind === "session"
+        ? event.actor.id
+        : null;
+  if (found !== null) {
+    targets.push({
+      exact: true,
+      queryKey: knownSessionQuery(found).queryKey,
+      when: (data) => field(data, "known") !== true,
+    });
+  }
   const root = payloadString(event, "reply_to");
   if (root !== undefined) {
     targets.push({ queryKey: ["comment", root] });
@@ -565,7 +579,7 @@ function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): vo
   }
 }
 
-function isAskEvent(event: DispatchEvent): boolean {
+function isAskEvent(event: DispatchEvent) {
   return (
     event.type === "ask.opened" ||
     event.type === "ask.anchor_refreshed" ||
@@ -591,7 +605,7 @@ function movesOpenAsks(event: DispatchEvent): boolean {
   );
 }
 
-function isCommentLikeEvent(event: DispatchEvent): boolean {
+function isCommentLikeEvent(event: DispatchEvent) {
   return (
     event.type === "comment.created" ||
     event.type === "comment.delivery" ||
@@ -679,7 +693,7 @@ function appendWithdrawalConversations(
   );
 }
 
-function isMessageEvent(event: DispatchEvent): boolean {
+function isMessageEvent(event: DispatchEvent) {
   return (
     event.type === "message.created" ||
     event.type === "message.delivery" ||
@@ -810,7 +824,7 @@ function issueWriteTargets(
   if (created || closed || titleOrStatus) {
     targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
   }
-  if (!created && titleOrStatus) {
+  if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
   }
   if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
@@ -881,6 +895,8 @@ function issueWriteTargets(
 
   if (moved("advances") || moved("status") || moved("parent")) {
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
+  } else if (moved("rank")) {
+    targets.push({ queryKey: ["issues", "advances"] });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -982,10 +998,12 @@ export const QUESTION_MAP_RULES: Record<
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
+  "issue.eligibility_changed": "none",
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
+  "issue.stopped": "none",
   "issue.updated": "none",
   "merge_bot.group_recorded": "none",
   "merge_window.stack_lending_changed": "none",
@@ -1002,9 +1020,11 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
+  "result.superseded": "none",
   "role.undelivered": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
@@ -1021,6 +1041,10 @@ export const QUESTION_MAP_RULES: Record<
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
   "workflow.report.accepted": "none",
+  "workflow.task.changed": "none",
+  "workflow.task.github_readiness.changed": "none",
+  "workflow.wait.acknowledged": "none",
+  "workflow.wait.declared": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1114,6 +1138,8 @@ function changesSteps(event: DispatchEvent): boolean {
     case "issue.claimed":
     case "issue.closed":
     case "issue.released":
+    case "workflow.report.accepted":
+    case "workflow.task.changed":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
@@ -1198,13 +1224,21 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   appendMyAnswers(targets, event);
   appendPersonPages(targets, event);
   appendDocumentPanel(targets, event);
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
 }
 
+function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }>): boolean {
+  const changed = event.payload.changed;
+  return changed?.length === 1 && changed[0] === "rank_order";
+}
+
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
+  if (event.type === "project.updated" && rankOrderOnly(event)) {
+    return [{ queryKey: projectsKey }];
+  }
   if (event.type === "project.created" || event.type === "project.updated") {
     if (event.project === undefined) {
       throw new Error("project event is missing its project");
@@ -1322,9 +1356,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ) {
     return [];
   }
-  if (event.type === "subscription.remove_requested") {
-    return [];
-  }
   if (
     event.type === "role.undelivered" &&
     event.issue_key === null &&
@@ -1399,6 +1430,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.claimed" ||
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
+    event.type === "issue.stopped" ||
     event.type === "issue.role_holders_changed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
@@ -1493,11 +1525,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed") {
+  if (event.type === "check.state_changed" || event.type === "result.superseded") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
-  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
+  if (
+    event.type === "issue.pull_request_attribution_changed" ||
+    event.type === "pull_request.finalized" ||
+    event.type === "deploy.recorded"
+  ) {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
@@ -1578,7 +1614,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
     return targets;
   }
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", key] });
     return targets;
   }
@@ -1586,11 +1622,18 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status" || event.type === "workflow.report.accepted") {
+  if (
+    event.type === "child.status" ||
+    event.type === "workflow.report.accepted" ||
+    event.type === "issue.eligibility_changed" ||
+    event.type === "workflow.task.changed" ||
+    event.type === "workflow.task.github_readiness.changed" ||
+    event.type === "workflow.wait.declared" ||
+    event.type === "workflow.wait.acknowledged"
+  ) {
     return targets;
   }
-  targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
-  return targets;
+  return event satisfies never;
 }
 
 function changedReferences(event: DispatchEvent): readonly ChangedReference[] {

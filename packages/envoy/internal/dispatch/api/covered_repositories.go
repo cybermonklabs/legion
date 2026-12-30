@@ -6,13 +6,11 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type coveredRepositoriesQuery struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type coveredRepository struct {
@@ -24,29 +22,17 @@ const coveredRepositoriesStatement = `
 	union
 	select lower(default_repo) from projects where default_repo <> ''`
 
-var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}
-
 func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request) {
 	repos, err := s.coveredRepositories(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(repos, v2Query[coveredRepositoriesQuery](r).pageQuery))
-}
-
-func provesServiceAlone(caller model.Actor) bool {
-	if caller.Service == nil || *caller.Service == "" || caller.Owner != nil || caller.Credential == nil {
-		return false
-	}
-	if caller.Credential.ServiceAccount {
-		return true
-	}
-	return caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
+	core.WriteJSON(w, http.StatusOK, core.PageOf(repos, core.V2Query[coveredRepositoriesQuery](r).PageQuery))
 }
 
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {
-	names, err := specFormStrings(ctx, s.deps.Store.Pool, coveredRepositoriesStatement)
+	names, err := core.SpecFormStrings(ctx, s.Deps.Store.Pool, coveredRepositoriesStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the covered repositories: %w", err)
 	}

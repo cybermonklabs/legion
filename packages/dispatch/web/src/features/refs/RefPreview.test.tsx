@@ -18,6 +18,7 @@ import {
 import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type {
   AskRead,
   BlockPin,
@@ -285,9 +286,12 @@ test("the issue preview draws and reads references from the excerpt, not the who
   }
 });
 
-test.each([true, false])(
-  "a preview with stored tree=%s keeps a short link and the reference after its long URL",
-  async (stored) => {
+test.each([
+  ["a", true],
+  ["no", false],
+] as const)(
+  "a preview with %s stored tree keeps a short link and the reference after its long URL",
+  async (_tree, stored) => {
     const markdown =
       `[brief](https://example.invalid/${"a".repeat(600)}) see CORE-2.\n\n` +
       `${"padding ".repeat(128)} Only outside the excerpt: CORE-9.`;
@@ -2021,12 +2025,11 @@ test("a reference to a block a standing post never held reads as the words writt
 });
 
 test("the hover card of an issue the page holds whole draws its title at once, in that shape", async () => {
-  // The read is held open through the assertions below, so a title drawn here came from the cache
-  // and not from an answer that arrived first.
   const answered = Promise.withResolvers<IssueDetails>();
   const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue", "CORE-1", "full"], issues["CORE-1"]);
+  const whole = issueQuery("CORE-1", true);
+  client.setQueryData(whole.queryKey, issues["CORE-1"]);
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -2045,16 +2048,12 @@ test("the hover card of an issue the page holds whole draws its title at once, i
     expect(card, "the card drew its title from the read the page holds").toHaveTextContent(
       "Design decision"
     );
-    await act(async () => {});
-    // Exactly one refresh, of the shape the page holds: an expected list built from the calls
-    // themselves would accept none, or several.
-    await act(async () => {});
-    expect(
-      getIssue.mock.calls.map(([, query]) => query),
-      "the card did not refresh the shape the page holds exactly once"
-    ).toStrictEqual([{ referenced_by_count: "none" }]);
+    await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
+    expect(client.getQueryState(whole.queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(issueQuery("CORE-1").queryKey)).toBeUndefined();
   } finally {
     view.unmount();
+    answered.resolve(issues["CORE-1"] as IssueDetails);
     getIssue.mockRestore();
   }
 });
@@ -2103,8 +2102,10 @@ test("the hover card keeps the newer answer after an act writes both cached shap
   const newer = { ...older, title: "Renamed since", updated_at: "2026-09-09T00:05:00Z" };
   client.setQueryData(["issue", "CORE-1", "full"], older, { updatedAt: Date.now() - 60_000 });
   client.setQueryData(["issue", "CORE-1"], newer, { updatedAt: Date.now() - 30_000 });
-  // What a Components press writes: each entry keeps its own answer and both cache times advance.
-  for (const key of [["issue", "CORE-1"], ["issue", "CORE-1", "full"]]) {
+  for (const key of [
+    ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
+  ]) {
     client.setQueryData<IssueDetails>(key, (current) =>
       current === undefined ? undefined : { ...current, components: older.components }
     );
@@ -2139,7 +2140,6 @@ test("the hover card takes the later of two answers whose moments differ only in
   const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const base = issues["CORE-1"] as IssueDetails;
-  // As text ".12Z" sorts before ".1Z"; as a moment it is later.
   const whole = { ...base, title: "Renamed since", updated_at: "2026-09-09T00:00:00.12Z" };
   const narrow = { ...base, updated_at: "2026-09-09T00:00:00.1Z" };
   client.setQueryData(["issue", "CORE-1", "full"], whole, { updatedAt: Date.now() - 60_000 });
@@ -2170,8 +2170,6 @@ test("the hover card takes the later of two answers whose moments differ only in
 });
 
 test("the hover card of an issue whose whole read is still in flight sends no second read", async () => {
-  // Task 29's count: with the page's whole-issue read pending and nothing cached, the card must
-  // follow that read, not start the other shape beside it.
   const answered = Promise.withResolvers<IssueDetails>();
   const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -2204,6 +2202,95 @@ test("the hover card of an issue whose whole read is still in flight sends no se
     });
   } finally {
     view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card draws the newer held title while joining the whole issue refresh", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const whole = issueQuery("CORE-1", true);
+  const older = issues["CORE-1"] as IssueDetails;
+  client.setQueryData(whole.queryKey, older);
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    ...older,
+    title: "Renamed since",
+    updated_at: "2026-09-09T00:05:00Z",
+  });
+  const pending = client.fetchQuery(whole);
+  const newest = { ...older, title: "Newest title", updated_at: "2026-09-09T00:10:00Z" };
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(client.getQueryState(whole.queryKey)?.fetchStatus).toBe("fetching");
+    expect(getIssue).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Renamed since");
+    expect(getIssue).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      answered.resolve(newest);
+      await pending;
+    });
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Newest title"));
+    expect(getIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    answered.resolve(newest);
+    await pending;
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card reuses a pending narrow issue read while drawing the held title", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const held = issues["CORE-1"] as IssueDetails;
+  const whole = issueQuery("CORE-1", true);
+  client.setQueryData(whole.queryKey, held, { updatedAt: Date.now() - 60_000 });
+  const pending = client.fetchQuery(issueQuery("CORE-1"));
+  const newest = { ...held, title: "Renamed in Inbox", updated_at: "2026-09-09T00:05:00Z" };
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(getIssue).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Design decision");
+    expect(getIssue).toHaveBeenCalledTimes(1);
+    expect(client.getQueryState(whole.queryKey)?.fetchStatus).toBe("idle");
+
+    await act(async () => {
+      answered.resolve(newest);
+      await pending;
+    });
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Renamed in Inbox"));
+    expect(getIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    answered.resolve(newest);
+    await pending;
     getIssue.mockRestore();
   }
 });

@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -53,27 +56,43 @@ func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 	return schema, nil
 }
 
-func holdRoutes(cfg config.Config, st *store.Store, schema string, services []config.NATSService, tokens natscallout.PlatformTokens, floor *signedrecord.Floor) api.NATSHold {
-	hold := api.NATSHold{Pool: st.Pool, Schema: schema, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor}
+func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
+	hold := api.NATSHold{
+		Store: natshold.Store{Pool: login.Pool, Schema: login.Schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
+		Readers: cfg.NATSHoldReaders, HoldRead: cfg.NATS.HoldRead,
+	}
+	if len(cfg.NATSHoldReaders) > 0 {
+		hold.ReaderToken = natscallout.PlatformTokens{Verifiers: apiCallers}.Verify
+	}
 	if operator, listed := operatorEntry(services); listed && len(tokens.Verifiers) > 0 {
 		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}
 	return hold
 }
 
-func openHoldPool(st *store.Store, size int) (*pgxpool.Pool, error) {
-	cfg := st.Pool.Config().Copy()
-	cfg.MaxConns = int32(size)
-	cfg.MinConns, cfg.MinIdleConns = 0, 0
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		return nil, fmt.Errorf("open the hold read's connection pool: %w", err)
-	}
-	return pool, nil
-}
-
 func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {
 	return func(ctx context.Context) (natshold.Reading, bool, error) {
 		return natshold.Read(ctx, pool, schema)
+	}
+}
+
+// hubHolds is true while a process that has yet to make its policy generation current must not: until it
+// is healthy, and while the hub refuses a process that an earlier silence of the hub had let pass.
+func hubHolds(callout *atomic.Pointer[natscallout.Service]) func() bool {
+	ready := loginReady(callout)
+	return func() bool { return ready() != nil || callout.Load().LoginState().Refused }
+}
+
+func loginReady(callout *atomic.Pointer[natscallout.Service]) func() error {
+	return func() error {
+		service := callout.Load()
+		if service == nil {
+			return natscallout.ErrLoginPending
+		}
+		err := service.LoginReady()
+		if errors.Is(err, natscallout.ErrLoginRefused) {
+			return api.ErrLoginRefused
+		}
+		return err
 	}
 }

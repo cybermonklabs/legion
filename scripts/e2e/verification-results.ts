@@ -6,7 +6,9 @@ import type {
   CheckResultRecorded,
   IssuePullRequestAttributionEventPayload,
 } from "@legion/contracts";
-import { connect } from "nats";
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -49,6 +51,20 @@ const session = "verification-results-e2e";
 const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
+const repositoryIds: Readonly<Record<string, number>> = {
+  [hiddenRepo]: 257_001,
+  [repo]: 256_001,
+  [sweepRepo]: 258_001,
+};
+
+function withBaseSHAs(pulls: Record<string, FakePullRequest>): Record<string, FakePullRequest> {
+  return Object.fromEntries(
+    Object.entries(pulls).map(([number, pull]) => [
+      number,
+      { ...pull, base_sha: pull.base_sha ?? baseSHAs[pull.base_ref ?? "main"] },
+    ])
+  );
+}
 
 const heldCommits = {
   comparedHeadA: "a1".repeat(20),
@@ -74,6 +90,12 @@ const commits = {
   ...heldCommits,
   mainHead: "7".repeat(40),
   hidden: "8".repeat(40),
+  releaseOldBase: "9".repeat(40),
+};
+
+const baseSHAs: Readonly<Record<string, string>> = {
+  main: commits.mainHead,
+  "release/old": commits.releaseOldBase,
 };
 
 const nats = await connect({ name: "verification-results", servers: natsUrl });
@@ -161,16 +183,34 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
-async function publishPullRequest(
-  payload: Record<string, string>,
-  eventID?: string
-): Promise<string> {
+function repositoryId(repository: string): number {
+  const id = repositoryIds[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
+
+function pullRequestEnvelope(payload: Record<string, string>): Record<string, string> {
+  const repository = payload.repo ?? repo;
+  const number = payload.number;
+  if (number === undefined || !/^[1-9][0-9]*$/.test(number))
+    throw new Error(`the fixture names no pull request number: ${JSON.stringify(number)}`);
+  const id = repositoryId(repository);
+  const base = baseSHAs[payload.base_ref ?? "main"];
+  return {
+    ...(base === undefined ? {} : { base_sha: base }),
+    ...payload,
+    pull_repository_id: String(id),
+    pull_request_id: String(pullRequestIdOf(id, Number(number))),
+  };
+}
+
+async function publishPullRequest(payload: Record<string, string>): Promise<string> {
+  const envelope = pullRequestEnvelope(payload);
   return publishPullRequestEnvelope(
     nats,
-    payload.repo ?? repo,
-    payload,
-    "verification-results-pr",
-    eventID
+    envelope.repo ?? repo,
+    envelope,
+    "verification-results-pr"
   );
 }
 
@@ -331,6 +371,7 @@ interface FakePullRequest {
   readonly state: string;
   readonly title: string;
   readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly head_ref?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
@@ -359,30 +400,34 @@ async function seedRepositories(
       [repo]: {
         actions: "read",
         branch_commits: {
-          main: [
-            commits.comparedOnMain,
-            commits.mainHead,
-            commits.comparedLandingMerge,
-          ],
+          main: [commits.comparedOnMain, commits.mainHead, commits.comparedLandingMerge],
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },
-        commits: Object.values(heldCommits),
+        commits: [...Object.values(heldCommits), commits.releaseOldBase],
         commit_pulls: githubCommitPulls,
         contents: "read",
+        database_id: repositoryId(repo),
         default_branch: "main",
         installation_id: 256,
         pull_requests: "read",
-        pulls: githubPulls,
+        pulls: withBaseSHAs(githubPulls),
       },
-      [hiddenRepo]: { contents: "read", installation_id: 257, installation_missing: true },
+      [hiddenRepo]: {
+        contents: "read",
+        database_id: repositoryId(hiddenRepo),
+        installation_id: 257,
+        installation_missing: true,
+      },
       [sweepRepo]: {
         actions: "read",
+        commits: [commits.mainHead],
         contents: "read",
+        database_id: repositoryId(sweepRepo),
         default_branch: "main",
         installation_id: 258,
         pull_requests: "read",
-        pulls: sweepGithubPulls,
+        pulls: withBaseSHAs(sweepGithubPulls),
         workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),
@@ -536,6 +581,10 @@ A default-branch result is compared with the default branch alone.
       surface: "api",
     });
   }
+  await awaitSQL(
+    `select count(*) from pull_request_heads where repo = ${sqlText(repo)} and number between 21 and 24`,
+    (stored) => stored === "4"
+  );
   const atOwnHead = await awaitCommitStands(
     basesIssue,
     "before",
@@ -1089,6 +1138,8 @@ async function awaitSQL(statement: string, holds: (value: string) => boolean): P
   return value;
 }
 
+const takeDeliveryLease = "pg_advisory_lock(1280266064, hashtext('delivery-reconcile'))";
+
 async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void> {
   const { url, env } = psqlTarget(databaseUrl);
   const child = Bun.spawn(["psql", url, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
@@ -1102,7 +1153,7 @@ async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void
   const reader = child.stdout.getReader();
   try {
     child.stdin.write(
-      `set statement_timeout = '30s'; select pg_advisory_lock(1280266064, hashtext('delivery-reconcile')); select 'proof-lease-held';\n`
+      `set statement_timeout = '30s'; select ${takeDeliveryLease}; select 'proof-lease-held';\n`
     );
     let answer = "";
     while (!answer.includes("proof-lease-held")) {
@@ -1195,9 +1246,9 @@ async function deliverProof(
   action = "edited",
   repository = repo
 ): Promise<void> {
-  const envelope = proofEnvelope(number, pull, action, repository);
+  const envelope = pullRequestEnvelope(proofEnvelope(number, pull, action, repository));
   note(`envelope ${id}: ${JSON.stringify(envelope)}`);
-  await publishPullRequest(envelope, id);
+  await publishPullRequestEnvelope(nats, repository, envelope, "verification-results-pr", id);
   await awaitSQL(
     `select count(*) from applied_deliveries where delivery_id = ${sqlText(id)} and effect = 'pull_request_head'`,
     (value) => value === "1"
@@ -1431,12 +1482,14 @@ async function deliveryProof(
     }
   };
   await observe(MERGED_ENVELOPE_PATH, async () => {
-    await deliverProof(number, merged, `proof-${number}-merge`, "closed");
-    await awaitSQL(
-      `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
-      (value) => value === "1"
-    );
-    await assertDelivery();
+    await withoutDeliveryReconcile(async () => {
+      await deliverProof(number, merged, `proof-${number}-merge`, "closed");
+      await awaitSQL(
+        `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
+        (value) => value === "1"
+      );
+      await assertDelivery();
+    });
   });
   for (const path of [
     "partial completion",
@@ -1453,7 +1506,8 @@ async function deliveryProof(
             `${column} = ${path === "bulk stored inputs" ? sqlTexts(values) : "null"}`
         )
         .join(", ");
-      await sql(`update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
+      await sql(`select ${takeDeliveryLease};
+        update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
         ${assignments}, partial = ${path === "partial completion"}, attribution_inputs_stale = false,
         attribution_checked_at = null
         where repo = ${sqlText(repo)} and number = ${number}`);
@@ -1575,7 +1629,7 @@ await runCase("k-explicit-trailer-ownership", async () => {
             note(`failed merge GitHub ${response.status} ${await response.text()}`);
           },
           async () => {
-            const manager = await nats.jetstreamManager();
+            const manager = await jetstreamManager(nats);
             const consumer = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
             note(
               `failed merge consumer ${JSON.stringify({

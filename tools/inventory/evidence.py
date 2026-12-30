@@ -23,8 +23,8 @@ LABEL = re.compile(r"//[A-Za-z0-9_@./+-]*:[A-Za-z0-9_@./+-]+")
 ROLES = ("reference", "under-test", "decision", "control")
 # A run's own command line is read by one rule: a word is known, or it is UNKNOWN and named. A
 # reader that keeps the options it knows and drops the rest is blind to every option nobody
-# thought of. `tools/testkeys/ci.go` reads the same command line by the same rule. A word can
-# carry a credential, so an UNKNOWN never shows a value, and no value that could hold one is kept.
+# thought of. A word can carry a credential, so an UNKNOWN never shows a value, and no value that
+# could hold one is kept.
 #
 # The options that say how often, how long and in how many shards a test runs. They are recorded,
 # since a reader of the run needs them, and none of them leaves a test out by name.
@@ -56,6 +56,11 @@ LEAVES_TESTS_ALONE = re.compile(
 SETTINGS_LEAVE_TESTS_ALONE = re.compile(
     r"^--(@@?(rules_itest\+?//:allow_configuring_tmpdir|rules_go\+?//go/config:gc_linkopts)|"
     r"(@@?)?//bazel/go:record)(=|$)")
+GO_TAG_ACTION_REUSE_OPTIONS = {
+    "--define=share_go_tag_actions=1",
+    "--experimental_output_paths=strip",
+    "--modify_execution_info=^(?!(GoCompilePkg(External)?|RunNogo)$).+=-supports-path-mapping",
+}
 # An option that sets a variable is judged by the variable. `--action_env` reaches a test action
 # as `--test_env` does; `--repo_env` reaches repository rules alone, so any variable of it is known.
 ENV_OPTIONS = ("--test_env", "--action_env", "--repo_env")
@@ -253,7 +258,8 @@ def _judge_option(word):
     flag, _, value = word.partition("=")
     if HOW_OFTEN.match(word) or flag == "--test_filter":
         return word, None
-    if LEAVES_TESTS_ALONE.match(word) or SETTINGS_LEAVE_TESTS_ALONE.match(word):
+    if (word in GO_TAG_ACTION_REUSE_OPTIONS or LEAVES_TESTS_ALONE.match(word) or
+            SETTINGS_LEAVE_TESTS_ALONE.match(word)):
         return None, None
     if flag in ENV_OPTIONS:
         variable = value.partition("=")[0]

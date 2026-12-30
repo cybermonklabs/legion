@@ -1,0 +1,300 @@
+//go:build testhooks
+
+package apitest
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func StateCheckBlock(id, ciCheck string, results ...displaymodel.CheckResult) displaymodel.CheckBlock {
+	return displaymodel.CheckBlock{BlockID: id, IssueKey: "ACME-1", ArtifactID: "verification", Text: "The unit tests pass.",
+		When: docs.CheckWhenBeforeMerge, NegativeControl: "Break a unit test.", CICheck: ciCheck, Version: 1, Results: results}
+}
+
+func PlacedResult(id, role, verdict, sha string) displaymodel.CheckResult {
+	moved := false
+	return displaymodel.CheckResult{ID: "result-" + id + "-" + role, IssueKey: "ACME-1", CheckIssueKey: "ACME-1", CheckArtifactID: "verification",
+		CheckBlockID: id, CheckVersion: 1, Role: role, CommitSHA: sha, Verdict: verdict, CreatedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}, CheckWordsMoved: &moved}
+}
+
+type ListenerCIRig struct {
+	T      *testing.T
+	Uri    string
+	Conn   *natsgo.Conn
+	Store  *cistore.Store
+	Reader *cistore.Reader
+	Ttl    time.Duration
+}
+
+func NewListenerCIRig(t *testing.T) *ListenerCIRig {
+	t.Helper()
+	return NewListenerCIRigOf(t, false)
+}
+
+func NewListenerCIRigOf(t *testing.T, verify bool) *ListenerCIRig {
+	t.Helper()
+	const ttl = time.Hour
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	testcleanup.Add(t, conn.Close)
+	store, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(ttl), cistore.WithVerify(verify), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("open the listener's CI store: %v", err)
+	}
+	testcleanup.Add(t, store.StopWatch)
+	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("the listener's CI cache is not ready: %v", err)
+	}
+	rig := &ListenerCIRig{T: t, Uri: uri, Conn: conn, Store: store, Ttl: ttl}
+	rig.Reader = rig.Open(conn)
+	return rig
+}
+
+func (r *ListenerCIRig) Open(conn *natsgo.Conn) *cistore.Reader {
+	r.T.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(r.T))
+	if err != nil {
+		r.T.Fatalf("jetstream: %v", err)
+	}
+	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.T, clock.Real())))
+	if err != nil {
+		r.T.Fatalf("open the settler's CI reader: %v", err)
+	}
+	return reader
+}
+
+func (r *ListenerCIRig) Webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
+	r.T.Helper()
+	r.RunWebhook(owner, repo, number, sha, name, id, status, conclusion, observedAt)
+	if status == "completed" {
+		r.SuiteEnds(owner, repo, number, sha, id, conclusion, observedAt)
+	}
+}
+
+func (r *ListenerCIRig) RunWebhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
+	r.T.Helper()
+	completedAt := ""
+	if status == "completed" {
+		completedAt = observedAt
+	}
+	r.RecordRun(contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+		Status: status, Conclusion: conclusion, ObservedAt: observedAt, CompletedAt: completedAt,
+		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)})
+	r.WorkflowRun(owner, repo, number, sha, id, CiWorkflowPath, "pull_request", id, 1, CiAttemptStartedAt)
+}
+
+func (r *ListenerCIRig) SuiteEnds(owner, repo string, number int, sha string, suite uint64, conclusion, observedAt string) {
+	r.T.Helper()
+	if _, err := r.Store.RecordSuite(testnats.Context(r.T), CiSuiteCompleted(owner, repo, number, sha, suite, conclusion, observedAt)); err != nil {
+		r.T.Fatalf("fold %s/%s#%d's check suite %d: %v", owner, repo, number, suite, err)
+	}
+}
+
+func CiSuiteCompleted(owner, repo string, number int, sha string, suite uint64, conclusion, observedAt string) contracts.CIObservation {
+	return contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10), Status: "completed", Conclusion: conclusion,
+		ObservedAt: observedAt, SuiteLatestRuns: 1}
+}
+
+func (r *ListenerCIRig) ActionsRun(owner, repo string, number int, sha, name string, id, suite uint64, status, conclusion, startedAt, completedAt string) {
+	r.T.Helper()
+	r.RecordRun(contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+		Status: status, Conclusion: conclusion, ObservedAt: cmp.Or(completedAt, startedAt), StartedAt: startedAt, CompletedAt: completedAt,
+		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10)})
+}
+
+func (r *ListenerCIRig) RecordRun(observation contracts.CIObservation) {
+	r.T.Helper()
+	if _, err := r.Store.Record(testnats.Context(r.T), observation); err != nil {
+		r.T.Fatalf("record %s/%s#%s's run %d: %v", observation.Owner, observation.Repo, observation.Number, observation.CheckRunID, err)
+	}
+}
+
+func (r *ListenerCIRig) WorkflowRun(owner, repo string, number int, sha string, suite uint64, path, event string, runID uint64, attempt int, runStartedAt string) {
+	r.T.Helper()
+	if _, err := r.Store.RecordSuiteEvent(testnats.Context(r.T), contracts.SuiteEventObservation{Owner: owner, Repo: repo,
+		Number: strconv.Itoa(number), SHA: sha, SuiteID: strconv.FormatUint(suite, 10), Event: event, Path: path,
+		RunID: strconv.FormatUint(runID, 10), Attempt: attempt, RunStartedAt: runStartedAt}); err != nil {
+		r.T.Fatalf("fold %s/%s#%d's workflow run %d: %v", owner, repo, number, runID, err)
+	}
+}
+
+func (r *ListenerCIRig) Overflow(owner, repo string, number int, sha string) {
+	r.T.Helper()
+	for i := range 200 {
+		_, err := r.Store.Record(testnats.Context(r.T), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
+			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
+		if errors.Is(err, bus.ErrTooLarge) {
+			return
+		}
+		if err != nil {
+			r.T.Fatalf("record a run of %s/%s#%d: %v", owner, repo, number, err)
+		}
+	}
+	r.T.Fatalf("200 runs of %s/%s#%d fit the record, want one refused past its bound", owner, repo, number)
+}
+
+func (r *ListenerCIRig) Bucket() jetstream.KeyValue {
+	r.T.Helper()
+	js, err := jetstream.New(r.Conn)
+	if err != nil {
+		r.T.Fatalf("jetstream: %v", err)
+	}
+	kv, err := js.KeyValue(testnats.Context(r.T), bus.CIStateBucket)
+	if err != nil {
+		r.T.Fatalf("bind the CI bucket: %v", err)
+	}
+	return kv
+}
+
+func (r *ListenerCIRig) Put(owner, repo string, number int, sha, value string) {
+	r.T.Helper()
+	if _, err := r.Bucket().Put(testnats.Context(r.T), cistore.Key(owner, repo, strconv.Itoa(number), sha), []byte(value)); err != nil {
+		r.T.Fatalf("put a record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+}
+
+func (r *ListenerCIRig) ExpiresAt(owner, repo string, number int, sha string) time.Time {
+	r.T.Helper()
+	entry, err := r.Bucket().Get(testnats.Context(r.T), cistore.Key(owner, repo, strconv.Itoa(number), sha))
+	if err != nil {
+		r.T.Fatalf("read the record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+	return entry.Created().Add(r.Ttl)
+}
+
+func (r *ListenerCIRig) Expire(owner, repo string, number int, sha string) {
+	r.T.Helper()
+	js, err := jetstream.New(r.Conn)
+	if err != nil {
+		r.T.Fatalf("jetstream: %v", err)
+	}
+	stream, err := js.Stream(testnats.Context(r.T), "KV_"+bus.CIStateBucket)
+	if err != nil {
+		r.T.Fatalf("bind the CI bucket's stream: %v", err)
+	}
+	subject := "$KV." + bus.CIStateBucket + "." + cistore.Key(owner, repo, strconv.Itoa(number), sha)
+	if err := stream.Purge(testnats.Context(r.T), jetstream.WithPurgeSubject(subject)); err != nil {
+		r.T.Fatalf("expire the record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+}
+
+var CiSettlementOwner, CiSettlementName, _ = strings.Cut(CiJobRepository, "/")
+
+func (r *ListenerCIRig) Writer() *cistore.Writer {
+	r.T.Helper()
+	js, err := r.Conn.JetStream(testnats.MaxWait(r.T))
+	if err != nil {
+		r.T.Fatalf("jetstream: %v", err)
+	}
+	logger := logging.New("reconcile")
+	requests := cistore.NewVerifyWatch(logger)
+	testcleanup.Add(r.T, func() { requests.End(testwait.Context(r.T)) })
+	writer, err := cistore.OpenWriter(r.Conn, js, logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(r.T, clock.Real())))
+	if err != nil {
+		r.T.Fatalf("open the reconcile's writer: %v", err)
+	}
+	return writer
+}
+
+func (r *ListenerCIRig) Unmarked(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
+	r.T.Helper()
+	observed := ""
+	if status == "completed" {
+		observed = CiRunCompletedAt
+	}
+	head := contracts.CIHead{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha}
+	suite := strconv.FormatUint(id, 10)
+	writer := r.Writer()
+	if _, err := writer.RecordHeadRuns(testnats.Context(r.T), head, []contracts.CIObservation{{Owner: owner, Repo: repo,
+		Number: head.Number, SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+		Status: status, Conclusion: conclusion, ObservedAt: observed, CompletedAt: observed,
+		AppID: contracts.GithubActionsAppID, SuiteID: suite}}); err != nil {
+		r.T.Fatalf("write the unmarked record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+	if _, err := writer.RecordWorkflowRuns(testnats.Context(r.T), head, []contracts.SuiteEventObservation{{Owner: owner, Repo: repo,
+		Number: head.Number, SHA: sha, SuiteID: suite, Event: "pull_request", Path: CiWorkflowPath, RunID: suite, Attempt: 1,
+		RunStartedAt: CiAttemptStartedAt}}, []string{suite}); err != nil {
+		r.T.Fatalf("write the unmarked record's suite of %s/%s#%d: %v", owner, repo, number, err)
+	}
+	if status == "completed" {
+		if _, err := writer.RecordSuite(testnats.Context(r.T), CiSuiteCompleted(owner, repo, number, sha, id, conclusion, observed)); err != nil {
+			r.T.Fatalf("write the unmarked record's check suite of %s/%s#%d: %v", owner, repo, number, err)
+		}
+	}
+}
+
+func (r *ListenerCIRig) Status(owner, repo string, number int, sha, context, state string) {
+	r.T.Helper()
+	if _, err := r.Writer().RecordStatus(testnats.Context(r.T), contracts.StatusObservation{Owner: owner, Repo: repo,
+		Number: strconv.Itoa(number), SHA: sha, Context: context, State: state, CreatedAt: CiRunCompletedAt,
+		URL: "https://example.test/status"}); err != nil {
+		r.T.Fatalf("write the status of %s/%s#%d: %v", owner, repo, number, err)
+	}
+}
+
+func (r *ListenerCIRig) State(owner, repo string, number int, sha string) cistore.State {
+	r.T.Helper()
+	entry, err := r.Bucket().Get(testnats.Context(r.T), cistore.Key(owner, repo, strconv.Itoa(number), sha))
+	if err != nil {
+		r.T.Fatalf("read the record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+	var st cistore.State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		r.T.Fatalf("decode the record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+	return st
+}
+
+func (r *ListenerCIRig) SettleRecord(owner, repo string, number int, sha string) {
+	r.T.Helper()
+	key := cistore.Key(owner, repo, strconv.Itoa(number), sha)
+	st := r.State(owner, repo, number, sha)
+	claimed, ok, err := r.Store.ClaimSettlement(key, st.Hash(), st.Generation, time.Now().Add(time.Hour).UnixMilli(), 0)
+	if err != nil || !ok {
+		r.T.Fatalf("claim the settlement of %s/%s#%d = %t, %v; want it claimed", owner, repo, number, ok, err)
+	}
+	if marked, err := r.Store.MarkSettled(key, claimed); err != nil || !marked {
+		r.T.Fatalf("mark the settlement of %s/%s#%d = %t, %v; want it marked", owner, repo, number, marked, err)
+	}
+}
+
+func (r *ListenerCIRig) Holds(key string) bool {
+	r.T.Helper()
+	_, err := r.Bucket().Get(testnats.Context(r.T), key)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return false
+	}
+	if err != nil {
+		r.T.Fatalf("read %s: %v", key, err)
+	}
+	return true
+}
