@@ -48,11 +48,7 @@ func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	if caller.Credential.Holds(model.ScopePerson) {
 		return nil
 	}
-	var q core.Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	return s.RefuseNamedConversationSession(ctx, q, caller, session)
+	return s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {

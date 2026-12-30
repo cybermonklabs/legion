@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -400,6 +401,29 @@ func seedAskComment(t *testing.T, database *store.Store, issueKey, askID string,
 	return id
 }
 
+var declaredPayloads = map[string]any{
+	"access_group.changed":                      model.AccessGroupEventPayload{},
+	"architecture.sync_failed":                  model.ArchitectureSyncFailedEventPayload{},
+	"architecture.synced":                       model.ArchitectureSyncedEventPayload{},
+	"deploy.recorded":                           model.DeployRecordedEventPayload{},
+	"deploy.written":                            model.Deploy{},
+	"github_repository.invalidated":             wireevents.GitHubRepositoryInvalidatedEventPayload{},
+	"merge_bot.group_recorded":                  model.GroupRecordedPayload{},
+	"merge_window.stack_lending_changed":        model.StackLendingChangedPayload{},
+	"priority.updated":                          model.PriorityEventPayload{},
+	"project.access_changed":                    model.ProjectAccessEventPayload{},
+	"project.controller_changed":                model.ProjectControllerEventPayload{},
+	"project.created":                           model.ProjectCreatedPayload{},
+	"project.updated":                           model.ProjectUpdatedEventPayload{},
+	"settings.architecture_source.updated":      model.ArchitectureSourceEventPayload{},
+	"settings.project_default_assignee.updated": model.ProjectDefaultAssigneeEventPayload{},
+	"settings.repo_project.updated":             model.RepoProjectEventPayload{},
+	"settings.spec_source.updated":              model.SpecSourceEventPayload{},
+	"user_agent_state.updated":                  model.UserAgentStateEventPayload{},
+	"user_state.updated":                        model.UserStateEventPayload{},
+	"user_thread_state.updated":                 model.UserThreadStateEventPayload{},
+}
+
 func worldPayloads(eventType string, w worldIssue) []namedPayload {
 	inTheAsk := map[string]any{"id": w.askComment, "ask_id": w.ask}
 	switch eventType {
@@ -441,10 +465,12 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 		}}}
 	case "artifact.human_edited":
 		return []namedPayload{{"the notes", map[string]any{"artifact_id": w.notes}}}
-	case "deploy.recorded":
-		return []namedPayload{{"no key a route reads", model.DeployRecordedEventPayload{}}}
 	}
-	return []namedPayload{{"no key a route reads", map[string]any{}}}
+	payload, declared := declaredPayloads[eventType]
+	if !declared {
+		payload = map[string]any{}
+	}
+	return []namedPayload{{"no key a route reads", payload}}
 }
 
 var worldActors = []model.Actor{
