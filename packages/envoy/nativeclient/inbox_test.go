@@ -66,7 +66,7 @@ type mailWorld struct {
 	lastRead       uint64
 	words          map[uint64]uint64
 	wordsElsewhere map[uint64]uint64
-	told           map[uint64]bool
+	told           map[uint64]uint64
 	shown          map[uint64]bool
 	wrong          string
 
@@ -80,12 +80,22 @@ type mailWorld struct {
 	pausedFor     map[string]time.Time
 	more          bool
 	handing       []boxGive
+	hasSpoken     bool
+	went          map[string][]time.Time
+	causes        []time.Time
+	had           map[string]bool
+	shownAs       map[string]uint64
+	droppedAs     map[string]uint64
+	hadLeast      uint64
+	here          map[uint64]bool
+	pageEnds      map[uint64]bool
+	counted       map[uint64]bool
 	store         string
 	log           string
 	rights        int
 	dialling      bool
 	oldReceipt    *airCall
-	answeredAt    map[string]uint64
+	elsewhere     map[string]bool
 	low           uint64
 	left          map[string]bool
 	sign          uint64
@@ -140,9 +150,9 @@ func newMailWorld() *mailWorld {
 		handled: map[string]bool{}, refused: map[string]bool{}, saved: map[string]bool{}, shown: map[uint64]bool{},
 		given: map[string]int{}, needPage: map[string]bool{},
 		store: storeOne, log: logOne,
-		answeredAt: map[string]uint64{}, left: map[string]bool{}, words: map[uint64]uint64{}, wordsElsewhere: map[uint64]uint64{}, told: map[uint64]bool{}, pausedFor: map[string]time.Time{},
+		elsewhere: map[string]bool{}, left: map[string]bool{}, words: map[uint64]uint64{}, wordsElsewhere: map[uint64]uint64{}, told: map[uint64]uint64{}, pausedFor: map[string]time.Time{},
 		sign: 1, met: map[string]bool{}, checks: true,
-		unread: map[string]bool{}, savedOnce: map[string]bool{}, heard: map[string]uint64{}, ended: map[string]bool{}, numbers: map[string]uint64{},
+		unread: map[string]bool{}, savedOnce: map[string]bool{}, had: map[string]bool{}, went: map[string][]time.Time{}, here: map[uint64]bool{}, pageEnds: map[uint64]bool{}, counted: map[uint64]bool{}, shownAs: map[string]uint64{}, droppedAs: map[string]uint64{}, heard: map[string]uint64{}, ended: map[string]bool{}, numbers: map[string]uint64{},
 	}
 	w.box.limits.spread = mostSpread
 	w.connects()
@@ -187,12 +197,18 @@ func (w *mailWorld) changesStore() {
 	}
 	if w.boxStore != "" {
 		w.proven, w.named, w.first, w.stood, w.past, w.dropped, w.readBy = false, 0, 0, 0, 0, 0, time.Time{}
+		for id := range w.heard {
+			w.elsewhere[id] = true
+		}
+		clear(w.heard)
+		clear(w.told)
+		clear(w.here)
+		for seq, read := range w.wordsElsewhere {
+			id := w.id(seq)
+			w.told[seq], w.here[seq], w.heard[id] = read, false, max(w.heard[id], seq)
+		}
 		w.words, w.wordsElsewhere = w.wordsElsewhere, map[uint64]uint64{}
 		maps.DeleteFunc(w.words, func(seq, _ uint64) bool { return !w.isUnread(w.id(seq)) })
-		clear(w.told)
-		for seq := range w.words {
-			w.told[seq] = true
-		}
 		clear(w.numbers)
 		for _, i := range w.box.items {
 			w.left[i.key] = i.copy != nil
@@ -200,26 +216,21 @@ func (w *mailWorld) changesStore() {
 		for key := range w.given {
 			w.given[key] = 0
 		}
-		for id, seq := range w.heard {
-			if w.heard[id] = 1; w.answeredAt[id] >= seq {
-				w.heard[id] = 0
-			}
-			w.answeredAt[id] = 0
-		}
 	}
-	w.boxStore = w.box.store
+	clear(w.shownAs)
+	clear(w.droppedAs)
+	clear(w.pageEnds)
+	w.hadLeast, w.boxStore = 0, w.box.store
 }
 
 func (w *mailWorld) isGivenAgain(i *boxItem) {
-	if w.isKnown(i.key) {
-		w.fails("%s has ended and is taken again as %d: it was heard of as %d, and the answered place has passed %d", i.key, i.copy.Seq, w.heard[i.key], w.answeredAt[i.key])
+	if w.ended[i.key] {
+		w.fails("%s has ended and is taken again as %d: it was heard of as %d, and the answered place is %d", i.key, i.copy.Seq, w.heard[i.key], w.stood)
 	}
 	w.heard[i.key] = max(w.heard[i.key], i.copy.Seq)
 	delete(w.ended, i.key)
 	maps.DeleteFunc(w.words, func(seq, _ uint64) bool { return w.id(seq) == i.key })
 }
-
-func (w *mailWorld) isKnown(id string) bool { return w.ended[id] && w.answeredAt[id] < w.heard[id] }
 
 func (w *mailWorld) joins() {
 	w.box.slept, w.box.answerGaps = w.mark, nil
@@ -251,6 +262,14 @@ func (w *mailWorld) startsAgain() {
 	w.box = newInbox(me, w.box.limits)
 	w.air, w.mail, w.receipt, w.refusal, w.beat, w.earlier, w.oldReceipt = nil, nil, nil, nil, nil, nil, nil
 	w.order, w.handing, w.answerGap, w.toldHandled, w.answeredBeat = nil, nil, nil, nil, nil
+	w.hasSpoken, w.hadLeast = false, 0
+	clear(w.had)
+	clear(w.went)
+	clear(w.here)
+	clear(w.pageEnds)
+	clear(w.counted)
+	clear(w.shownAs)
+	clear(w.droppedAs)
 	maps.Copy(w.savedOnce, w.saved)
 	clear(w.left)
 	clear(w.pausedFor)
@@ -264,6 +283,7 @@ func (w *mailWorld) startsAgain() {
 	w.word, w.answeredRead, w.named, w.first, w.stood, w.past, w.lastRead, w.dropped, w.low = 0, 0, 0, 0, 0, 0, 0, 0, 0
 	clear(w.words)
 	clear(w.wordsElsewhere)
+	clear(w.elsewhere)
 	clear(w.told)
 	w.quiet, w.readBy, w.receiptAfter, w.pageWaitStore, w.boxStore = time.Time{}, time.Time{}, time.Time{}, "", ""
 	w.shut, w.storeIsOut = false, false
@@ -306,7 +326,7 @@ func (w *mailWorld) id(seq uint64) string {
 
 func (w *mailWorld) holdsUpTo(seq uint64) bool {
 	return slices.ContainsFunc(w.stored, func(c storedCopy) bool {
-		return c.seq <= seq && w.told[c.seq] && !(w.ended[w.id(c.seq)] && w.isEnded(c.seq))
+		return c.seq <= seq && w.holds(c.seq)
 	})
 }
 
@@ -341,9 +361,31 @@ func (w *mailWorld) keepsOnlyWhatIsOpen(when string) {
 	}
 }
 
+var searchAnswers = []string{
+	"the page comes", "the receipt is answered", "the refusal is answered", "time passes", "the host call succeeds", "the host call fails",
+	"the read's answer is lost", "the receipt's answer is lost", "the refusal's answer is lost", "the service makes the page",
+}
+
+func lastMinute(times []time.Time, now time.Time) []time.Time {
+	return slices.DeleteFunc(slices.Clone(times), func(at time.Time) bool { return now.Sub(at) >= time.Minute })
+}
+
+func (w *mailWorld) mayGo() int {
+	unanswered := 0
+	for pause, at := w.box.limits.repeat, time.Duration(0); at < time.Minute; pause = min(2*pause, w.box.limits.repeatMost) {
+		unanswered++
+		at += pause
+	}
+	return unanswered + len(w.stored) + int(w.losses) + len(lastMinute(w.causes, w.now))
+}
+
 func (w *mailWorld) sends(what string, was *airCall, c *airCall) *airCall {
 	c.at = w.now
-	if was != nil && w.now.Sub(was.at) < w.box.limits.repeat {
+	w.went[what+c.ofID] = append(lastMinute(w.went[what+c.ofID], w.now), w.now)
+	if n, most := len(w.went[what+c.ofID]), w.mayGo(); n > most {
+		w.fails("a %s goes %d times in a minute, and at most %d have a reason", what, n, most)
+	}
+	if was != nil && was.sign == c.sign && w.now.Sub(was.at) < w.box.limits.repeat {
 		w.fails("a second %s goes %s after the first, which has no answer", what, w.now.Sub(was.at))
 	}
 	return c
@@ -369,7 +411,11 @@ func (w *mailWorld) isUnread(id string) bool {
 }
 
 func (w *mailWorld) hearsOf(id string, seq uint64) {
-	w.told[seq] = true
+	w.told[seq] = w.lastRead
+	delete(w.pageEnds, seq)
+	if _, isHere := w.here[seq]; !isHere {
+		w.here[seq] = false
+	}
 	if seq > w.stood && w.isUnread(id) {
 		w.words[seq] = w.lastRead
 	}
@@ -399,7 +445,15 @@ func (w *mailWorld) readsWhatIsLeft() {
 }
 
 func (w *mailWorld) pump() {
-	defer w.waitsForNothingLost()
+	defer func() {
+		w.waitsForNothingLost()
+		w.changesStore()
+		w.namesWhatTheHostHas()
+		w.keepsARecordOfEach()
+		if at := w.box.answered.Seq; at != w.stood {
+			w.fails("the answered place is %d, want %d", at, w.stood)
+		}
+	}()
 	defer w.readsWhatIsLeft()
 	defer w.hearsOfAnotherStore()
 	w.changesStore()
@@ -534,8 +588,11 @@ func (w *mailWorld) checksReceipt(r *native.SessionReceiptRequest) {
 			w.fails("a receipt names a gap that the host has not saved")
 		}
 	}
-	if h := r.Handled; h != nil && !w.handled[h.MessageID] {
-		w.fails("a receipt names %s as handled by the host", h.MessageID)
+	if h := r.Handled; h != nil && (!w.handled[h.MessageID] || !w.counted[h.LogSeq/100] || w.id(h.LogSeq/100) != h.MessageID) {
+		w.fails("a receipt names %s at log place %d as handled by the host", h.MessageID, h.LogSeq)
+	}
+	if at.Seq != 0 && at.Seq != w.past && !w.isPlace(at.Seq) {
+		w.fails("a receipt names %d, where neither a page ends nor the library has finished a copy", at.Seq)
 	}
 }
 
@@ -553,6 +610,7 @@ func (w *mailWorld) gives(g boxGive) {
 	if i.copy == nil {
 		return
 	}
+	w.had[i.key], w.hadLeast = true, max(w.hadLeast, w.shownAs[i.key])
 	for _, c := range w.stored {
 		seenID := slices.ContainsFunc(w.stored, func(other storedCopy) bool { return w.id(other.seq) == w.id(c.seq) && w.shown[other.seq] })
 		if c.seq < i.copy.Seq && !c.hidden && !c.late && !c.elsewhere && !seenID && !w.handled[w.id(c.seq)] && !w.refused[w.id(c.seq)] && w.id(c.seq) != i.key {
@@ -605,11 +663,13 @@ func (w *mailWorld) answersPage() native.SessionMailPage {
 }
 
 var searchEvents = []string{
-	"a copy is stored", "a hidden copy is stored", "the live copy arrives", "the live copy is lost", "the page comes",
+	"a copy is stored", "a hidden copy is stored", "the live copy arrives", "the live copy arrives damaged", "the live copy is lost", "the page comes",
 	"the read is told to wait", "the read's answer is lost", "an earlier read is answered", "the page ends before a copy that cannot be judged", "the host handles the oldest", "the host handles the newest", "the host puts off the oldest",
 	"the host refuses the oldest", "the receipt is answered", "the receipt's answer is lost", "the refusal is answered",
 	"the connection changes", "time passes", "a gap is told", "a heartbeat", "a heartbeat goes out", "that heartbeat is answered", "the hidden copies come to light",
-	"the host call succeeds", "the host call fails", "the rights grow", "the rights shrink", "the new connection stands",
+	"the host call succeeds", "the host call fails",
+	"the host handles it before its call returns", "the host puts it off before its call returns", "the host refuses it before its call returns",
+	"the rights grow", "the rights shrink", "the new connection stands",
 	"the mailbox store is restored", "the log is restored", "a message gets a second number", "the host changes a topic",
 	"the receipt is told to wait", "the refusal is told to wait", "the refusal's answer is lost", "an earlier receipt is answered",
 	"the list gate shuts", "the list gate opens", "a list answer brings a gap", "the answer gap is saved",
@@ -620,6 +680,11 @@ var searchEvents = []string{
 }
 
 func (w *mailWorld) happens(event string) (happened bool) {
+	defer func() {
+		if happened && !slices.Contains(searchAnswers, event) {
+			w.causes = append(lastMinute(w.causes, w.now), w.now)
+		}
+	}()
 	w.joins()
 	waitMs, wait := w.namesWait()
 	switch event {
@@ -793,14 +858,27 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		}
 		g := w.handing[0]
 		w.handing = w.handing[1:]
-		if event == "the host call succeeds" {
+		failed, hasSpoken := event == "the host call fails", w.hasSpoken
+		w.hasSpoken = false
+		if !failed && !hasSpoken {
 			w.gives(g)
 		}
 		needsPage := w.needsPage(g.key)
-		w.box.gave(g.key, g.given, event == "the host call fails", w.now)
-		if event == "the host call fails" {
+		w.box.gave(g.key, g.given, failed, w.now)
+		if failed && !hasSpoken {
 			w.isPutOff(g.key, needsPage)
 		}
+	case "the host handles it before its call returns", "the host puts it off before its call returns", "the host refuses it before its call returns":
+		if len(w.handing) == 0 || w.hasSpoken {
+			return false
+		}
+		w.gives(w.handing[0])
+		w.hasSpoken = true
+		w.speaks(w.handing[0].key, map[string]boxWord{
+			"the host handles it before its call returns":  boxHandled,
+			"the host puts it off before its call returns": boxNotNow,
+			"the host refuses it before its call returns":  boxNever,
+		}[event])
 	case "the rights grow", "the rights shrink":
 		if w.dialling {
 			return false
@@ -895,6 +973,15 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		}
 		r := w.oldReceipt
 		w.oldReceipt = nil
+		if r.store != w.store {
+			w.box.receipted(r.number, &native.SessionCallAnswer[native.SessionPlaces]{Refusal: &native.SessionCallRefusal{
+				Code: native.SessionCallRefusalOtherMailbox, MailboxID: w.store,
+			}}, w.now)
+			if w.receipt != nil && w.receipt.number == r.number {
+				w.receipt = nil
+			}
+			break
+		}
 		if r.number == w.box.receipt.number {
 			w.counts(r.place)
 		}
@@ -908,6 +995,15 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		if event == "a copy is stored" {
 			w.air = append(w.air, liveCopy{seenCopy: seenCopy{spotOf(before + 1), nameOf(before + 1)}, store: w.store, before: before, list: listNumber{w.log, 1}})
 		}
+	case "the live copy arrives damaged":
+		if len(w.air) == 0 {
+			return false
+		}
+		c := w.air[0]
+		w.air = w.air[1:]
+		w.box.live(liveCopy{seenCopy: seenCopy{spot: spot{Seq: c.Seq}}, store: c.store}, native.SessionMailCopy{}, w.now)
+		w.changesStore()
+		w.storeIsOut = w.storeIsOut || w.box.online
 	case "the live copy arrives", "the live copy is lost":
 		if len(w.air) == 0 {
 			return false
@@ -920,7 +1016,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 			if c.store == w.box.store {
 				delete(w.left, c.id)
 			}
-			items := len(w.box.items)
+			items, number := len(w.box.items), w.box.number.Seq
 			w.box.live(c, whole, w.now)
 			w.changesStore()
 			w.storeIsOut = w.storeIsOut || w.box.online
@@ -929,11 +1025,17 @@ func (w *mailWorld) happens(event string) (happened bool) {
 				w.wordsElsewhere[c.Seq] = w.lastRead
 			case len(w.box.items) > items:
 				w.isGivenAgain(w.box.items[items])
-				w.past, w.told[c.Seq] = c.Seq, true
+				w.past, w.told[c.Seq] = c.Seq, w.lastRead
+				w.hasShown(c.id, c.Seq)
 			case c.store == w.box.store && w.box.online:
+				isTaken := w.box.number.Seq == c.Seq && number != c.Seq
+				if !isTaken && c.Seq <= w.stood {
+					break
+				}
 				w.heard[c.id] = max(w.heard[c.id], c.Seq)
-				if w.box.number.Seq == c.Seq {
+				if isTaken {
 					w.past = max(w.past, c.Seq)
+					w.hasShown(c.id, c.Seq)
 				}
 				w.hearsOf(c.id, c.Seq)
 			}
@@ -1123,6 +1225,10 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 	answered, stands, saved, places := b.answered, b.stands, slices.Clone(b.saved), slices.Clone(b.places)
 	before, items := reading(), len(b.items)
 	number, store := b.number.Seq, b.store
+	inRow := map[string]bool{}
+	for _, i := range b.items {
+		inRow[i.key] = true
+	}
 	counts, err := b.paged(asked.number, &native.SessionCallAnswer[native.SessionMailPage]{Result: &p}, w.now)
 	if err != nil {
 		w.fails("the page is not read: %v", err)
@@ -1166,6 +1272,11 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 		for _, c := range p.Copies {
 			if p.MailboxID == b.store {
 				w.hearsOf(c.MessageID, c.Seq)
+				w.droppedAs[c.MessageID] = max(w.droppedAs[c.MessageID], c.Seq)
+			} else if p.MailboxID == storeTwo {
+				w.wordsElsewhere[c.Seq] = w.lastRead
+			} else {
+				w.elsewhere[c.MessageID] = true
 			}
 		}
 		if dropped && len(p.Gaps) > 0 {
@@ -1182,15 +1293,19 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 		w.past = 0
 	}
 	w.past = max(w.past, p.Through[me].Seq)
-	for seq, word := range w.words {
-		if from < seq && seq <= p.Through[me].Seq && word < asked.number {
+	for seq, read := range w.told {
+		if id := w.id(seq); from < seq && seq <= p.Through[me].Seq && read < asked.number && !w.ended[id] && !inRow[id] {
 			delete(w.words, seq)
 			delete(w.told, seq)
 		}
 	}
+	if at := p.Through[me].Seq; at != 0 {
+		w.pageEnds[at] = true
+	}
 	for _, c := range p.Copies {
 		delete(w.words, c.Seq)
-		w.told[c.Seq] = true
+		w.told[c.Seq] = asked.number
+		w.hasShown(c.MessageID, c.Seq)
 	}
 	for _, i := range b.items[min(items, len(b.items)):] {
 		if i.copy != nil {
@@ -1230,23 +1345,62 @@ func (w *mailWorld) takesReceipt() {
 
 func (w *mailWorld) counts(place uint64) {
 	if w.low != 0 && w.low <= place {
-		place = w.low - 1
+		place = w.placeBelow(w.low)
 	}
-	at := min(place, w.named)
-	if !w.holdsUpTo(at) {
-		w.stood = max(w.stood, at)
-	}
-	for _, c := range w.stored {
-		if id := w.id(c.seq); c.seq <= place && w.isEnded(c.seq) {
-			w.answeredAt[id] = max(w.answeredAt[id], c.seq)
-		}
-	}
+	w.stood = min(place, w.ownPlace())
 	w.forgets()
 }
 
+func (w *mailWorld) holds(seq uint64) bool {
+	_, isTold := w.told[seq]
+	return isTold && !(w.ended[w.id(seq)] && w.isEnded(seq))
+}
+
+func (w *mailWorld) ownPlace() uint64 {
+	for _, c := range w.stored {
+		if c.seq <= w.past && w.holds(c.seq) {
+			return w.placeBelow(c.seq)
+		}
+	}
+	return w.past
+}
+
+func (w *mailWorld) isPlace(seq uint64) bool {
+	isShown, isHere := w.here[seq]
+	return w.pageEnds[seq] || isHere && !w.holds(seq) && (isShown && w.handled[w.id(seq)] || w.refused[w.id(seq)])
+}
+
+func (w *mailWorld) placeBelow(seq uint64) uint64 {
+	for at := seq; at > 1; at-- {
+		if w.isPlace(at - 1) {
+			return at - 1
+		}
+	}
+	return 0
+}
+
+func (w *mailWorld) hasShown(id string, seq uint64) {
+	w.shownAs[id] = max(w.shownAs[id], seq)
+	w.here[seq], w.counted[seq] = true, true
+	delete(w.pageEnds, seq)
+}
+
 func (w *mailWorld) forgets() {
-	if w.mail == nil && w.box.reading == readingStands {
-		maps.DeleteFunc(w.ended, func(id string, _ bool) bool { return w.answeredAt[id] >= w.heard[id] })
+	if w.mail != nil || w.box.reading != readingStands {
+		return
+	}
+	for id, seq := range w.heard {
+		isElsewhere := w.elsewhere[id]
+		for other := range w.wordsElsewhere {
+			isElsewhere = isElsewhere || w.id(other) == id
+		}
+		isHandled := w.ended[id] && w.handled[id] && !w.refused[id]
+		if isElsewhere || seq > w.stood || !isHandled && !w.isUnread(id) {
+			continue
+		}
+		delete(w.heard, id)
+		delete(w.ended, id)
+		maps.DeleteFunc(w.told, func(seq, _ uint64) bool { return w.id(seq) == id })
 	}
 }
 
@@ -1269,10 +1423,9 @@ func (w *mailWorld) shows(p native.SessionMailPage, after *uint64) {
 	if w.low == 0 || low < w.low {
 		w.low = low
 	}
-	for id, at := range w.answeredAt {
-		w.answeredAt[id] = min(at, low-1)
+	if low <= w.stood {
+		w.stood = w.placeBelow(low)
 	}
-	w.stood = min(w.stood, low-1)
 	if b := w.box; b.answered.Seq >= low || b.stands.Seq >= low {
 		w.fails("a page from the start shows a place below %d, and %d and %d stay as answered", low, b.answered.Seq, b.stands.Seq)
 	}
@@ -1346,6 +1499,13 @@ func (w *mailWorld) host(event string) bool {
 	case "the host refuses the oldest":
 		word = boxNever
 	}
+	w.speaks(key, word)
+	w.pump()
+	w.meets(event)
+	return true
+}
+
+func (w *mailWorld) speaks(key string, word boxWord) {
 	given := w.open[key]
 	delete(w.open, key)
 	isGap := strings.HasPrefix(key, "gap ")
@@ -1361,9 +1521,32 @@ func (w *mailWorld) host(event string) bool {
 	if putOff {
 		w.isPutOff(key, needsPage)
 	}
-	w.pump()
-	w.meets(event)
-	return true
+}
+
+func (w *mailWorld) namesWhatTheHostHas() {
+	most := w.hadLeast
+	for id := range w.had {
+		if _, isOpen := w.open[id]; isOpen || w.ended[id] {
+			w.hadLeast = max(w.hadLeast, w.shownAs[id])
+		}
+		most = max(most, w.shownAs[id], w.droppedAs[id])
+	}
+	if at := w.box.atHost(); at < w.hadLeast || at > most {
+		w.fails("at_host names %d, and the mailbox has shown what the host has as %d, at most as %d", at, w.hadLeast, most)
+	}
+}
+
+func (w *mailWorld) keepsARecordOfEach() {
+	for _, i := range w.box.items {
+		if k := w.box.known[i.key]; i.copy != nil && (k == nil || k.end != endNone) {
+			w.fails("%s stands in the row, and its record is %+v", i.key, k)
+		}
+	}
+	for id := range w.box.refusals {
+		if k := w.box.known[id]; k == nil || k.end != endNone {
+			w.fails("the refusal of %s has no answer, and its record is %+v", id, k)
+		}
+	}
 }
 
 func (w *mailWorld) heals() string {
@@ -1422,10 +1605,13 @@ func (w *mailWorld) key() string {
 	}
 	b := w.box
 	var s strings.Builder
-	fmt.Fprint(&s, b.reading, b.number.Seq, b.places, b.shown, b.answered.Seq, b.hostHas, b.reach, b.readReach, b.readWanted, b.readForOther, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), b.gapHeard, b.saved, "|")
+	fmt.Fprint(&s, b.reading, b.number.Seq, b.places, b.shown, b.answered.Seq, b.hostHad, b.reach, b.readReach, b.readWanted, b.readForOther, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), b.gapHeard, b.saved, "|")
 	fmt.Fprint(&s, b.reads, w.shut, b.pastGaps, b.placeFell, b.sentMost, b.readStore == b.store, b.stands, w.mark, w.answerGap, w.answeredRead != 0, later(w.receiptAfter), w.placesSentTo, w.highestSent, w.pageWaitStore, "|")
 	fmt.Fprint(&s, w.answeredBeat != nil, w.proven, w.word != 0, w.word == w.recovery, slices.Sorted(maps.Keys(w.unread)), slices.Sorted(maps.Keys(w.savedOnce)),
-		w.storeIsOut, w.named, w.first, w.stood, w.dropped, w.low, w.left, w.long, w.past, slices.Sorted(maps.Keys(w.told)), "|")
+		w.storeIsOut, w.named, w.first, w.stood, w.dropped, w.low, w.left, w.long, w.past, "|")
+	for _, seq := range slices.Sorted(maps.Keys(w.told)) {
+		fmt.Fprint(&s, seq, w.told[seq] < b.read.number)
+	}
 	for _, words := range []map[uint64]uint64{w.words, w.wordsElsewhere} {
 		for _, seq := range slices.Sorted(maps.Keys(words)) {
 			fmt.Fprint(&s, seq, w.mail != nil && words[seq] < w.mail.number)
@@ -1445,13 +1631,13 @@ func (w *mailWorld) key() string {
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.known)) {
 		k := b.known[id]
-		fmt.Fprint(&s, ";", id, k.state, k.wasHad)
+		fmt.Fprint(&s, ";", id, k.end, k.isHad)
 		for _, c := range k.copies {
-			fmt.Fprint(&s, c.store, c.Seq, c.isPassed, c.heardWith < b.read.number)
+			fmt.Fprint(&s, c.store, c.Seq, c.isPassed, c.isShown, c.heardWith < b.read.number)
 		}
 	}
 	for _, i := range b.items {
-		fmt.Fprint(&s, ";", i.key, i.page, i.state, i.old, i.slept, i.saved)
+		fmt.Fprint(&s, ";", i.key, i.page, i.state, i.old, i.slept)
 		if i.copy != nil {
 			fmt.Fprint(&s, i.copy.Seq)
 		}
@@ -1459,9 +1645,16 @@ func (w *mailWorld) key() string {
 	for _, id := range slices.Sorted(maps.Keys(b.refusals)) {
 		fmt.Fprint(&s, ";", id, b.refusals[id].store, call(b.refusals[id].boxCall))
 	}
-	fmt.Fprint(&s, w.store, w.log, b.log, w.rights, w.dialling, w.handing, slices.Sorted(maps.Keys(w.needPage)))
+	fmt.Fprint(&s, w.here, w.pageEnds, w.counted)
+	for _, what := range slices.Sorted(maps.Keys(w.went)) {
+		if left := w.mayGo() - len(lastMinute(w.went[what], w.now)); left < 4 {
+			fmt.Fprint(&s, what, left)
+		}
+	}
+	fmt.Fprint(&s, w.hasSpoken, w.had, w.shownAs, w.droppedAs, w.hadLeast)
+	fmt.Fprint(&s, w.store, w.log, b.log, w.rights, w.dialling, len(w.handing), slices.Sorted(maps.Keys(w.needPage)))
 	if i := b.handing; i != nil {
-		fmt.Fprint(&s, i.key, i.given, b.handingIn == b.run)
+		fmt.Fprint(&s, i.key, b.handingIn == b.run)
 	}
 	fmt.Fprint(&s, "|", call(b.read), call(b.receipt), sameHandled(b.handled, b.toldHandled), "|", w.stored, w.place, w.gaps, w.losses, w.air, later(w.quiet), later(w.readBy), w.readBy.IsZero(), w.more, w.refusal, w.last, "|")
 	fmt.Fprint(&s, slices.Sorted(maps.Keys(b.knownGaps)), b.sent.Gaps)
@@ -1495,9 +1688,7 @@ func (w *mailWorld) key() string {
 		fmt.Fprint(&s, "/", w.receipt.place, len(w.receipt.gaps))
 	}
 	fmt.Fprint(&s, slices.Sorted(maps.Keys(w.open)), slices.Sorted(maps.Keys(w.handled)), slices.Sorted(maps.Keys(w.refused)), slices.Sorted(maps.Keys(w.saved)), len(w.shown))
-	for _, id := range slices.Sorted(maps.Keys(w.answeredAt)) {
-		fmt.Fprint(&s, id, w.answeredAt[id])
-	}
+	fmt.Fprint(&s, w.elsewhere)
 	return s.String()
 }
 
@@ -1507,14 +1698,14 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		of     any
 		fields string
 	}{
-		{inbox{}, "mailbox ending limits slept answerGaps online reads listDue sign first items run handing handingIn restUntil pauses gapHeard saved knownGaps refusals calls read readAfter readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt nothingMissing came readsGone oldsPutOff"},
-		{boxItem{}, "key copy gap fault state old given page slept saved"},
+		{inbox{}, "mailbox ending limits slept answerGaps online reads listDue sign first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals calls read readAfter readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt nothingMissing came readsGone oldsPutOff"},
+		{boxItem{}, "key copy gap fault state old given page slept"},
 		{boxCall{}, "number tries at beat until stale isLeft"},
 		{boxRefusal{}, "boxCall store reason"},
 		{mailbox{}, "messages session otherStore reading number shown answered stands reach more until pastGaps sentMost"},
-		{messages{}, "store log known places handled hostHas"},
-		{message{}, "state wasHad copies"},
-		{messageCopy{}, "spot store heardWith isPassed"},
+		{messages{}, "store log known places handled hostHad"},
+		{message{}, "end isHad copies"},
+		{messageCopy{}, "spot store heardWith isPassed isShown"},
 	} {
 		var has []string
 		of := reflect.TypeOf(part.of)
@@ -1563,7 +1754,10 @@ func (w *mailWorld) clone() *mailWorld {
 	v.stored, v.gaps, v.air, v.refusal = slices.Clone(v.stored), slices.Clone(v.gaps), slices.Clone(v.air), slices.Clone(v.refusal)
 	v.order, v.handing = slices.Clone(v.order), slices.Clone(v.handing)
 	v.open, v.handled, v.refused, v.saved = maps.Clone(v.open), maps.Clone(v.handled), maps.Clone(v.refused), maps.Clone(v.saved)
-	v.given, v.needPage, v.shown, v.answeredAt = maps.Clone(v.given), maps.Clone(v.needPage), maps.Clone(v.shown), maps.Clone(v.answeredAt)
+	v.here, v.pageEnds, v.counted = maps.Clone(v.here), maps.Clone(v.pageEnds), maps.Clone(v.counted)
+	v.causes, v.went = slices.Clone(v.causes), maps.Clone(v.went)
+	v.had, v.shownAs, v.droppedAs = maps.Clone(v.had), maps.Clone(v.shownAs), maps.Clone(v.droppedAs)
+	v.given, v.needPage, v.shown, v.elsewhere = maps.Clone(v.given), maps.Clone(v.needPage), maps.Clone(v.shown), maps.Clone(v.elsewhere)
 	v.words, v.wordsElsewhere, v.told = maps.Clone(v.words), maps.Clone(v.wordsElsewhere), maps.Clone(v.told)
 	v.left, v.pausedFor, b.pauses = maps.Clone(v.left), maps.Clone(v.pausedFor), maps.Clone(b.pauses)
 	v.unread, v.savedOnce, v.heard, v.ended, v.numbers = maps.Clone(v.unread), maps.Clone(v.savedOnce), maps.Clone(v.heard), maps.Clone(v.ended), maps.Clone(v.numbers)
@@ -1779,7 +1973,7 @@ func boxState(b *inbox) string {
 	var s strings.Builder
 	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.pauses, b.gapHeard,
 		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.readForOther, b.receipt, b.sent, b.toldHandled,
-		b.receipts, b.hostHas, b.beatAt, b.nothingMissing)
+		b.receipts, b.hostHad, b.beatAt, b.nothingMissing)
 	if b.readAfter != nil {
 		fmt.Fprint(&s, *b.readAfter)
 	}
@@ -1789,7 +1983,7 @@ func boxState(b *inbox) string {
 	}
 	fmt.Fprint(&s, slices.Sorted(maps.Keys(b.knownGaps)))
 	for _, i := range b.items {
-		fmt.Fprint(&s, i.key, i.copy, i.gap, i.fault, i.state, i.old, i.given, i.page, i.slept, i.saved, i == b.handing)
+		fmt.Fprint(&s, i.key, i.copy, i.gap, i.fault, i.state, i.old, i.given, i.page, i.slept, i == b.handing)
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.refusals)) {
 		fmt.Fprint(&s, id, *b.refusals[id])

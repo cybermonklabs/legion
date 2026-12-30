@@ -102,13 +102,13 @@ func (m *mailbox) again() {
 
 func (m *mailbox) rests() bool { return m.more || !m.until.IsZero() }
 
-func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64) fate {
+func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, isHeld func(string) bool) fate {
 	if m.store == "" {
 		m.enters(c.store)
 	}
 	if c.store != m.store {
 		m.otherStore = true
-		if !c.isGap {
+		if !c.isGap && c.id != "" {
 			m.isTold(c.id, c.store, c.spot, read)
 		}
 		return dropped
@@ -116,7 +116,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64) 
 	fits := m.reading == readingStands && !m.rests() && !c.isGap && c.before == m.number.Seq && c.Seq > m.number.Seq &&
 		c.list.logID == first.logID && c.list.seq >= first.seq
 	if fits && free {
-		isNew := m.isNew(c.id)
+		isNew := m.isNew(c.id, isHeld)
 		m.shows(c.id, c.spot, read)
 		m.number = c.spot
 		if isNew {
@@ -125,13 +125,13 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64) 
 		return alreadyKnown
 	}
 	m.hears(c.Seq)
-	if !c.isGap && c.Seq > m.answered.Seq {
+	if !c.isGap && c.id != "" && c.Seq > m.answered.Seq {
 		m.isTold(c.id, m.store, c.spot, read)
 	}
 	return dropped
 }
 
-func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read uint64) (fresh []native.SessionMailCopy, err error) {
+func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read uint64, isHeld func(string) bool) (fresh []native.SessionMailCopy, err error) {
 	through, named := p.Through[m.session]
 	switch {
 	case !named && !p.More && p.RetryAfterMs == 0:
@@ -151,7 +151,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 		m.number = through
 	}
 	if named {
-		m.passes(through.Seq, read)
+		m.passes(through.Seq, read, isHeld)
 		m.pastGaps = after != nil && (m.pastGaps || through.Seq > *after) || !p.More && p.RetryAfterMs == 0 ||
 			slices.ContainsFunc(p.Copies, func(c native.SessionMailCopy) bool { return c.Session == m.session })
 	}
@@ -162,7 +162,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 		if c.Session != m.session {
 			continue
 		}
-		if m.isNew(c.MessageID) && !slices.ContainsFunc(fresh, func(f native.SessionMailCopy) bool { return f.MessageID == c.MessageID }) {
+		if m.isNew(c.MessageID, isHeld) && !slices.ContainsFunc(fresh, func(f native.SessionMailCopy) bool { return f.MessageID == c.MessageID }) {
 			fresh = append(fresh, c)
 		}
 		m.shows(c.MessageID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
@@ -221,7 +221,5 @@ func (m *mailbox) confirmed(at spot) {
 	if own, _ := m.place(); own.Seq < at.Seq {
 		at = own
 	}
-	if at.Seq > m.answered.Seq {
-		m.answered = at
-	}
+	m.answered = at
 }

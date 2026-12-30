@@ -509,6 +509,18 @@ func TestMailCore_HB2_BothHalvesTakeTheSameAnswers(t *testing.T) {
 	w.isConfirmedAt(at("10:04:00"))
 }
 
+func TestMailCore_EN3_ASaveThatSucceedsAfterTheEndLeavesTheEndAlone(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.follows(topicB)
+	w.answer(coreList(native.SessionListStatusChanged, 120))
+	w.c.list.end(w.now.Add(10 * time.Second))
+	w.persist()
+	if w.save != nil || w.list == nil || w.list.End != "list-120" {
+		t.Fatalf("after the end the host is to save %+v and the call is %+v, want the end of list-120 alone", w.save, w.list)
+	}
+}
+
 func TestMailCore_EN3_AFailedSaveDoesNotComeAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	w := signedCore(t)

@@ -9,29 +9,25 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-type messageState int
+type messageEnd int
 
 const (
-	messageHeardOf messageState = iota
-	messageWaits
-	messageIsWithHost
-	messageIsRefusing
-	messageIsRefused
-	messageIsHandled
+	endNone messageEnd = iota
+	endRefused
+	endHandled
 )
-
-func (s messageState) hasEnded() bool { return s == messageIsRefused || s == messageIsHandled }
 
 type messageCopy struct {
 	spot
 	store     string
 	heardWith uint64
 	isPassed  bool
+	isShown   bool
 }
 
 type message struct {
-	state  messageState
-	wasHad bool
+	end    messageEnd
+	isHad  bool
 	copies []messageCopy
 }
 
@@ -43,23 +39,21 @@ type messages struct {
 	known   map[string]*message
 	places  []spot
 	handled *native.SessionHandled
-	hostHas uint64
+	hostHad uint64
 }
 
 func newMessages() *messages { return &messages{known: map[string]*message{}} }
 
 func bySeq(have spot, seq uint64) int { return cmp.Compare(have.Seq, seq) }
 
-func (m *messages) enters(store string) { m.store, m.places, m.hostHas = store, nil, 0 }
+func (m *messages) enters(store string) { m.store, m.places, m.hostHad = store, nil, 0 }
 
-func (m *messages) isNew(id string) bool {
+func (m *messages) isNew(id string, isHeld func(string) bool) bool {
 	k := m.known[id]
-	return k == nil || k.state == messageHeardOf
+	return (k == nil || k.end == endNone) && !isHeld(id)
 }
 
-func (m *messages) becomes(id string, state messageState) { m.known[id].state = state }
-
-func (m *messages) isTold(id, store string, at spot, read uint64) {
+func (m *messages) isTold(id, store string, at spot, read uint64) *messageCopy {
 	k := m.known[id]
 	if k == nil {
 		k = &message{}
@@ -70,27 +64,43 @@ func (m *messages) isTold(id, store string, at spot, read uint64) {
 	}
 	heard := messageCopy{spot: at, store: store, heardWith: read}
 	if i := slices.IndexFunc(k.copies, func(c messageCopy) bool { return c.store == store && c.Seq == at.Seq }); i >= 0 {
+		if k.copies[i].isShown {
+			heard.spot, heard.isShown = k.copies[i].spot, true
+		}
 		k.copies[i] = heard
-		return
+		return &k.copies[i]
 	}
 	k.copies = append(k.copies, heard)
+	return &k.copies[len(k.copies)-1]
 }
 
 func (m *messages) shows(id string, at spot, read uint64) {
-	m.isTold(id, m.store, at, read)
-	if k := m.known[id]; k.wasHad && k.state >= messageIsWithHost {
-		m.hostHas = max(m.hostHas, at.Seq)
-	}
+	c := m.isTold(id, m.store, at, read)
+	c.spot, c.isShown = at, true
 }
 
-func (m *messages) isHad(id string) {
-	m.known[id].wasHad = true
-	m.hostHas = max(m.hostHas, m.numberOf(id))
-}
+func (m *messages) isHad(id string) { m.known[id].isHad = true }
 
-func (m *messages) passes(through, read uint64) {
+func (m *messages) atHost() uint64 {
+	highest := m.hostHad
 	for _, k := range m.known {
-		if k.state != messageHeardOf {
+		highest = max(highest, m.atHostAs(k))
+	}
+	return highest
+}
+
+func (m *messages) atHostAs(k *message) (highest uint64) {
+	for _, c := range k.copies {
+		if k.isHad && c.store == m.store && c.isShown {
+			highest = max(highest, c.Seq)
+		}
+	}
+	return highest
+}
+
+func (m *messages) passes(through, read uint64, isHeld func(string) bool) {
+	for id, k := range m.known {
+		if !m.isNew(id, isHeld) {
 			continue
 		}
 		for i, c := range k.copies {
@@ -112,7 +122,7 @@ func (k *message) numberIn(store string) (lowest uint64) {
 
 func (m *messages) hold() (lowest uint64) {
 	for _, k := range m.known {
-		if k.state.hasEnded() {
+		if k.end != endNone {
 			continue
 		}
 		if seq := k.numberIn(m.store); seq != 0 && (lowest == 0 || seq < lowest) {
@@ -129,12 +139,9 @@ func (m *messages) ownEnd() uint64 {
 	return math.MaxUint64
 }
 
-func (m *messages) isOwedARead(number uint64) bool {
-	for _, k := range m.known {
-		if k.state != messageHeardOf {
-			continue
-		}
-		if seq := k.numberIn(m.store); seq != 0 && seq <= number {
+func (m *messages) isOwedARead(number uint64, isHeld func(string) bool) bool {
+	for id, k := range m.known {
+		if seq := k.numberIn(m.store); seq != 0 && seq <= number && m.isNew(id, isHeld) {
 			return true
 		}
 	}
@@ -154,16 +161,17 @@ func (m *messages) placeWithin(number spot) spot {
 	return number
 }
 
+func (m *messages) isPlace(k *message, c messageCopy) bool {
+	return c.store == m.store && (k.end == endHandled && c.isShown || k.end == endRefused)
+}
+
 func (m *messages) placeBelow(seq uint64) (at spot) {
 	if i, _ := slices.BinarySearchFunc(m.places, seq, bySeq); i > 0 {
 		at = m.places[i-1]
 	}
 	for _, k := range m.known {
-		if !k.state.hasEnded() {
-			continue
-		}
 		for _, c := range k.copies {
-			if c.store == m.store && at.Seq < c.Seq && c.Seq < seq {
+			if m.isPlace(k, c) && at.Seq < c.Seq && c.Seq < seq {
 				at = c.spot
 			}
 		}
@@ -176,34 +184,40 @@ func (m *messages) hasPlace(at spot) bool {
 		return true
 	}
 	for _, k := range m.known {
-		if k.state.hasEnded() && slices.ContainsFunc(k.copies, func(c messageCopy) bool { return c.store == m.store && c.spot == at }) {
+		if slices.ContainsFunc(k.copies, func(c messageCopy) bool { return m.isPlace(k, c) && c.spot == at }) {
 			return true
 		}
 	}
 	return false
 }
 
+func (m *messages) isRefused(id string) { m.known[id].end = endRefused }
+
 func (m *messages) isHandled(id string) {
 	k := m.known[id]
-	k.state = messageIsHandled
+	k.end = endHandled
 	for _, c := range k.copies {
+		if !c.isShown {
+			continue
+		}
 		if h := m.handled; h == nil || h.LogID == c.LogID && c.LogSeq > h.LogSeq || h.LogID != c.LogID && c.LogID == m.log {
 			m.handled = &native.SessionHandled{LogID: c.LogID, LogSeq: c.LogSeq, MessageID: id}
 		}
 	}
 }
 
-func (m *messages) forgets(answered uint64) {
-	maps.DeleteFunc(m.known, func(_ string, k *message) bool {
-		if k.state != messageHeardOf && k.state != messageIsHandled ||
+func (m *messages) forgets(answered uint64, isHeld func(string) bool) {
+	maps.DeleteFunc(m.known, func(id string, k *message) bool {
+		if k.end != endHandled && !m.isNew(id, isHeld) ||
 			slices.ContainsFunc(k.copies, func(c messageCopy) bool { return c.store != m.store || c.Seq > answered }) {
 			return false
 		}
-		if k.state == messageIsHandled {
-			for _, c := range k.copies {
+		for _, c := range k.copies {
+			if k.end == endHandled && c.isShown {
 				m.takesPlace(c.spot)
 			}
 		}
+		m.hostHad = max(m.hostHad, m.atHostAs(k))
 		return true
 	})
 	settled, _ := slices.BinarySearchFunc(m.places, answered+1, bySeq)

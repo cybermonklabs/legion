@@ -60,7 +60,7 @@ func (b *box) takesPage(p native.SessionMailPage, after *uint64) {
 		until = boxStart.Add(waitOf(p.RetryAfterMs).wait)
 	}
 	b.reads++
-	fresh, err := b.page(p, after, until, b.reads)
+	fresh, err := b.page(p, after, until, b.reads, b.isHeld)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -69,9 +69,10 @@ func (b *box) takesPage(p native.SessionMailPage, after *uint64) {
 	}
 }
 
+func (b *box) isHeld(id string) bool { return b.open[id] }
+
 func (b *box) gives(id string) {
 	b.open[id] = true
-	b.becomes(id, messageIsWithHost)
 	b.given = append(b.given, id)
 }
 
@@ -85,7 +86,7 @@ func (b *box) live(before, seq uint64) fate {
 }
 
 func (b *box) liveAs(c liveCopy) fate {
-	f := b.arrives(c, b.first, len(b.open) < mostOpen, b.reads)
+	f := b.arrives(c, b.first, len(b.open) < mostOpen, b.reads, b.isHeld)
 	if f == nextInLine {
 		b.gives(c.id)
 	}
@@ -102,7 +103,7 @@ func (b *box) handles(seqs ...uint64) {
 func (b *box) isConfirmed(at spot, reads bool) {
 	b.confirmed(at)
 	if !reads {
-		b.forgets(b.answered.Seq)
+		b.forgets(b.answered.Seq, b.isHeld)
 	}
 }
 
@@ -164,8 +165,8 @@ func TestBox_LV_ALiveCopyGoesOnOnlyInItsPlace(t *testing.T) {
 		{name: "an older list made it", copy: func(c *liveCopy) { c.list.seq = 8 }, reach: 41},
 		{name: "a list of another log made it", copy: func(c *liveCopy) { c.list = listNumber{logTwo, 99} }, reach: 41},
 		{name: "it is the entry of a gap", copy: func(c *liveCopy) { c.isGap = true }, reach: 41},
-		{name: "the host has its message", set: func(b *box) { b.known[nameOf(41)] = &message{state: messageIsWithHost} }, want: alreadyKnown},
-		{name: "the host has handled its message", set: func(b *box) { b.known[nameOf(41)] = &message{state: messageIsHandled} }, want: alreadyKnown},
+		{name: "the host has its message", set: func(b *box) { b.known[nameOf(41)], b.open[nameOf(41)] = &message{}, true }, want: alreadyKnown},
+		{name: "the host has handled its message", set: func(b *box) { b.known[nameOf(41)] = &message{end: endHandled} }, want: alreadyKnown},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			b := newBox(t)
@@ -252,7 +253,7 @@ func TestBox_RD3_APageWithoutProgress(t *testing.T) {
 		b := newBox(t)
 		b.start(40)
 		number, places := b.number, slices.Clone(b.places)
-		if _, err := b.page(run.page, &after, time.Time{}, 2); !errors.Is(err, run.want) {
+		if _, err := b.page(run.page, &after, time.Time{}, 2, b.isHeld); !errors.Is(err, run.want) {
 			t.Errorf("the page is read with %v, want %v", err, run.want)
 		}
 		if b.number != number || !slices.Equal(b.places, places) {
@@ -272,7 +273,6 @@ func TestBox_RD5_ACopyThatWasPutOffHoldsThePlace(t *testing.T) {
 	b.handles(1)
 	for _, seq := range []uint64{2, 3, 4, 5} {
 		delete(b.open, nameOf(seq))
-		b.becomes(nameOf(seq), messageHeardOf)
 	}
 	b.again()
 	b.wantPlace(1)
@@ -325,7 +325,7 @@ func TestBox_RD11_AnOlderPageTakesNoNumberBack(t *testing.T) {
 	b.handles(11)
 	b.isConfirmed(spotOf(11), true)
 	b.takesPage(pageOf(10), &after)
-	b.forgets(b.answered.Seq)
+	b.forgets(b.answered.Seq, b.isHeld)
 	if got := b.live(11, 12); got != nextInLine {
 		t.Errorf("the next live copy does not go on: %d", got)
 	}
@@ -393,7 +393,7 @@ func TestBox_RC12_HandledNamesOnlyWhatTheHostHandled(t *testing.T) {
 	b := newBox(t)
 	b.start(7, 5, 6, 7)
 	b.handles(5)
-	b.becomes(nameOf(6), messageIsRefused)
+	b.isRefused(nameOf(6))
 	if h := b.mailbox.handled; h == nil || h.MessageID != nameOf(5) || h.LogSeq != 500 {
 		t.Errorf("the receipt names %+v as handled, want the fifth", h)
 	}
@@ -493,7 +493,7 @@ func TestBox_ReadsForgetNothingThatAPageCanBring(t *testing.T) {
 	b.isConfirmed(spotOf(5), true)
 	b.takesPage(pageOf(5, 5), &after)
 	b.wantGiven(5)
-	b.forgets(b.answered.Seq)
+	b.forgets(b.answered.Seq, b.isHeld)
 	if len(b.known) != 0 {
 		t.Errorf("%d messages are kept with no read open", len(b.known))
 	}
