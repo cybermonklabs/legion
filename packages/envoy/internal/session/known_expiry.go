@@ -58,12 +58,14 @@ type ExpiryAccessFacts struct {
 	EdgeRules        []ExpiryAccessRule `json:"edge_rules,omitempty"`
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
+	OriginFamily     string             `json:"origin_family,omitempty"`
 }
 
 func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread &&
 		slices.Equal(f.EdgeRules, other.EdgeRules) &&
-		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread
+		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
+		f.OriginFamily == other.OriginFamily
 }
 
 type ExpiryCandidate struct {

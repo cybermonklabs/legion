@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -452,15 +451,21 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	return true, nil
 }
 
-func messageToSession(frame roleframe.Frame, subject, session string) bool {
-	if named, underForm := formSession(subject); underForm {
+func messageToSession(frame copyrules.StoredFrame, session string) bool {
+	if frame.Refusal() != "" {
+		return false
+	}
+	if named, underForm := formSession(frame.Subject()); underForm {
 		return named == session
 	}
-	topic, err := roleframe.FieldText("topic", frame.Topic)
-	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
+	raw, err := frame.RoleFrame()
+	return err == nil && raw.TopicText != "" && slices.Contains(contracts.TopicForms(raw.TopicText), contracts.LegacyAgentSubject(session))
 }
 
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, message bus.StoredMessage) error {
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame copyrules.StoredFrame, message bus.StoredMessage) error {
+	if refusal := frame.Refusal(); refusal != "" {
+		return fmt.Errorf("handover frame: %s", refusal)
+	}
 	item := frame.Envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)

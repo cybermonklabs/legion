@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/relay_socket_notice.go
++++ b/packages/envoy/cmd/listener/relay_socket_notice.go
+@@ -40,7 +40,7 @@
+ 	if relayNoticeClaimed(msg.Data) {
+ 		return socket.noticeVerdict(msg, subject)
+ 	}
+-	checked, refusal := copyrules.ReadStoredFrame(subject, msg.Data)
++	checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
+ 	if refusal != "" {
+ 		return frameEnds(refusal), nil
+ 	}
