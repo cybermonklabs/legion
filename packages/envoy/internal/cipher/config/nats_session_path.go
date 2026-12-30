@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -29,11 +28,6 @@ const maxNATSNativeInstall = 512
 type NATSSessionPaths struct {
 	Rules   sessionpath.Rules
 	Install string
-}
-
-func sessionPathsSet(getenv func(string) string) bool {
-	return slices.ContainsFunc([]string{NATSSessionProfilesVariable, NATSNativeSessionsVariable, NATSNewSessionPathVariable, NATSNativeInstallVariable},
-		func(name string) bool { return strings.TrimSpace(getenv(name)) != "" })
 }
 
 func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) {

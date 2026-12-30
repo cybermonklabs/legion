@@ -325,9 +325,9 @@ const SettlementApplicationName = "dispatch-settlement"
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
 // queued that version, past its last check of the room's generation and before its write phase
 // (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
-// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
-// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
-// abandons the settlement.
+// Tests in api/tests/legion hold a close's settlement there while they raise the Legion fence, so
+// the fence refuses the settlement at its step. It is set before the service settles anything,
+// since a settlement reads it unlocked; an error it returns abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
@@ -339,6 +339,29 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 // reads it unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
+}
+
+// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
+// has ended, admitted or refused, and before AcquireConditionalEdit returns to the
+// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
+// api/tests/legion raise the Legion fence there. It is set before the service admits any edit,
+// since an admission reads it unlocked.
+func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
+	s.afterConditionalEditAdmission = hook
+}
+
+// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
+// edits (conditionalEditGate.queued), or 0 where no edit holds the document's gate. Tests in
+// api/tests/legion read it to see that a refused edit's release sets it back.
+func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
+	value, held := s.conditionalGates.Load(artifactID)
+	if !held {
+		return 0
+	}
+	gate := value.(*conditionalEditGate)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	return gate.queued
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption

@@ -15,6 +15,9 @@ type conditionalEditGate struct {
 
 func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error) {
 	gate, err := s.joinConditionalGate(artifactID)
+	if s.afterConditionalEditAdmission != nil {
+		s.afterConditionalEditAdmission(artifactID)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -546,6 +546,9 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	}
 	if call.CloseRead != nil && call.CloseRead.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if s.AfterCloseSettlement != nil {
+			s.AfterCloseSettlement(ctx, call.Key)
+		}
 	}
 	return nil, nil
 }
