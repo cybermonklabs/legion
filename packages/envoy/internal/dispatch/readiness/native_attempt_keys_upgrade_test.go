@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -229,7 +230,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 					return nil, false
 				}
 			})
-			if refusal.Code != "55P03" || !strings.HasPrefix(refusal.Message, "could not obtain lock") {
+			if refusal.Code != pgerrcode.LockNotAvailable || !strings.HasPrefix(refusal.Message, "could not obtain lock") {
 				t.Fatalf("the batch rolled back after %s: %s, want immediate 55P03 refusal", refusal.Code, refusal.Message)
 			}
 			t.Logf("fill rolled back after %s: %s", refusal.Code, refusal.Message)
@@ -240,7 +241,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			commitAttemptKeyTx(t, ctx, writer)
 			t.Logf("legacy writer %d committed", writerPID)
 			awaitAttemptKeyCall(t, ctx, "backfill", filled)
-			if slices.Contains(trace.states, "40P01") {
+			if slices.Contains(trace.states, pgerrcode.DeadlockDetected) {
 				t.Fatalf("unexpected 40P01 from the fill: SQLSTATEs %v", trace.states)
 			}
 			if test.remaining {
@@ -273,7 +274,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 					return null;
 				end if;
 				if nextval('public.attempt_keys_injected_deadlocks') = 1 then
-					raise exception 'fixture rejected the first projection write' using errcode = '40P01';
+					raise exception 'fixture rejected the first projection write' using errcode = 'deadlock_detected';
 				end if;
 				return null;
 			end $$;
@@ -292,7 +293,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			config.ConnConfig.Tracer = trace
 		})
 		fillAttemptKeys(t, ctx, traced)
-		if !rekeyed || !slices.Equal(trace.states, []string{"40001", "40P01"}) {
+		if !rekeyed || !slices.Equal(trace.states, []string{pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected}) {
 			t.Fatalf("rekeyed=%t, fill SQLSTATEs=%v, want the snapshot retry followed by the injected deadlock retry", rekeyed, trace.states)
 		}
 		t.Logf("fill retried after SQLSTATEs %v", trace.states)
@@ -461,8 +462,7 @@ func (r *attemptKeyRefusals) TraceQueryStart(ctx context.Context, conn *pgx.Conn
 }
 
 func (r *attemptKeyRefusals) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	var pgErr *pgconn.PgError
-	if errors.As(data.Err, &pgErr) {
+	if pgErr := store.ReadSQLState(data.Err).PgError(); pgErr != nil {
 		r.states = append(r.states, pgErr.Code)
 		r.last = pgErr
 	}
