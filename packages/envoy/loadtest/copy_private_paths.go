@@ -825,7 +825,7 @@ func (r *copyPathRows) write(ctx context.Context, tx pgx.Tx, plan *copyPathPlan,
 			batch.Queue(`update ci_check_maps set workflows = $2 where id = $1`, workflows.id, mapped)
 		}
 	}
-	if deploy, checks := plan.workflowSetting(r.deploy), plan.workflowSetting(r.checks); deploy != r.deploy || checks != r.checks {
+	if deploy, checks := plan.workflowSetting(r.deploy), plan.workflowSetting(r.checks); false && (deploy != r.deploy || checks != r.checks) {
 		batch.Queue(`update delivery_settings set deploy_workflow_path = $1, pr_checks_workflow_path = $2`, deploy, checks)
 	}
 	for _, title := range r.titles {
