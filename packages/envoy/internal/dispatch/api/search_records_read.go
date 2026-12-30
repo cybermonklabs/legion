@@ -39,6 +39,9 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
 		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
+	seen := func(key string) string {
+		return access.ProjectClause(key, viewerParam) + ` or (` + open + ` and not ` + access.HiddenPrivateProjectClause(key, viewerParam) + `)`
+	}
 	everyProject := access.EveryProjectClause(viewerParam)
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
@@ -46,10 +49,11 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(core.ServiceLoginPrefix) + `)`
 	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
-		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
-		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
+		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
 		else ` + open + ` end)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) or ` + everyProject + `)
+	and (` + alias + `.shape <> ` + store.QuoteLiteral(core.SearchShapeIssueKey) + ` or exists (
+		select from public.projects of_key where of_key.key in ` + core.SearchKeyProjectsSQL(alias+".words") + ` and (` + seen("of_key.key") + `)))
 	and (case
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
 			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
