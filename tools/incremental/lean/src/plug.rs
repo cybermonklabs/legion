@@ -256,7 +256,7 @@ impl Shared {
             }
             if paths == native::Paths::FromRoot {
                 let names: Vec<String> = linked.given.iter().chain(&record.read).cloned().collect();
-                match native::holds_a_path(&step_of.output, &names) {
+                match native::holds_a_path(&step_of.output, record.bytes.take(), &names) {
                     Ok(false) => {}
                     Ok(true) => {
                         paths = native::Paths::Whole;
