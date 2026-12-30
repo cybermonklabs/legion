@@ -339,8 +339,8 @@ func (r *leftIssueRig) keptTheFailedTester(attempt dispatch.WorkflowAttempt) {
 	tester, found, err := r.st.ReadClaim(r.t.Context(), token)
 	if err != nil || !found || tester.State != supervise.StateFailed || tester.Session != r.sessions[claim.RoleTester] ||
 		tester.Budgets.LaunchFailures != 3 || len(attempt.Launches) != 0 {
-		r.t.Fatalf("the upgrade did not keep the tester's exhausted claim and unlaunched attempt: claim %+v, found %t, error %v, launches %+v",
-			tester, found, err, attempt.Launches)
+		r.t.Fatalf("the upgraded tester claim %s is %s in session %s with %d launch failures (found %t, error %v). Its attempt has launches %+v",
+			token, tester.State, tester.Session, tester.Budgets.LaunchFailures, found, err, attempt.Launches)
 	}
 	for _, call := range r.rt.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role == claim.RoleTester {

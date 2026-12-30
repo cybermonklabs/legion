@@ -280,8 +280,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	var queued store.LegacyTaskDelivery
 	if issue == snapshot.Issue {
-		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
-		if err != nil {
+		var failed bool
+		queued, failed, err = w.importedTaskStart(ctx, snapshot.Issue, attempt.ID, !found)
+		if err != nil || failed {
 			return err
 		}
 	}
@@ -470,12 +471,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if role == claim.RoleMerger && issue == snapshot.Issue {
 		if exists && m.View().State == supervise.StateWorking {
 			return nil
-		}
-		if !found {
-			failed, err := w.importedMergerFailed(ctx, snapshot.Issue, attempt.ID)
-			if err != nil || failed {
-				return err
-			}
 		}
 		if err := w.taskMergerGate(ctx, snapshot.Issue); err != nil {
 			return err
@@ -940,25 +935,6 @@ func (w *workflowRuntime) taskMergerGate(ctx context.Context, issue string) erro
 	return w.outbox.mergerWaitsForTheDesignGate(ctx, recorded, claim.RoleMerger)
 }
 
-// importedMergerFailed reads the import through the launch path's store, as importedQueuedTaskDelivery does.
-func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attempt string) (bool, error) {
-	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
-	if err != nil || !stage.Imported {
-		return false, err
-	}
-	var source store.LegacyTaskSource
-	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-		return false, err
-	}
-	for _, run := range source.Runs {
-		if run.Kind == "merge" && run.State == "open" && run.ID(issue) == attempt {
-			c, found, err := w.bootStore.ReadClaim(ctx, claim.Token(run.Claim))
-			return found && c.Issue == issue && c.State == supervise.StateFailed, err
-		}
-	}
-	return false, nil
-}
-
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
 	if launch.Outside && w.defaultBranches != nil {
@@ -1087,29 +1063,48 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	return b
 }
 
-// importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its
-// takes and launches from. In the daemon w.pool is that store's pool (workflow.go: w.pool = st.Pool();
-// workflow_boot.go: w.bootStore = st), so the read is the same; a runtime built without w.pool no
-// longer dereferences nil here.
-func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
+// importedTaskStart keeps the predecessor's queued delivery or exhausted claim with its exact
+// attempt. Failed claims have no imported live launch, so the first roster pass must check the
+// original claim before it allocates a new worker.
+func (w *workflowRuntime) importedTaskStart(ctx context.Context, issue, attempt string, firstLaunch bool) (store.LegacyTaskDelivery, bool, error) {
 	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
 	if err != nil || !stage.Imported {
-		return store.LegacyTaskDelivery{}, err
+		return store.LegacyTaskDelivery{}, false, err
 	}
 	var input dispatch.TaskWorkflowImport
 	if err := json.Unmarshal(stage.Payload, &input); err != nil {
-		return store.LegacyTaskDelivery{}, err
+		return store.LegacyTaskDelivery{}, false, err
 	}
 	imported := findImportAttempt(input.Attempts, attempt)
-	if imported == nil || !imported.Current || len(imported.Launches) != 0 {
-		return store.LegacyTaskDelivery{}, nil
+	if imported == nil || !imported.Current {
+		return store.LegacyTaskDelivery{}, false, nil
 	}
 	var source store.LegacyTaskSource
 	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-		return store.LegacyTaskDelivery{}, err
+		return store.LegacyTaskDelivery{}, false, err
+	}
+	if firstLaunch {
+		retained, err := source.WithUncountedRuns(issue, stage.Generation, stage.Tasks)
+		if err != nil {
+			return store.LegacyTaskDelivery{}, false, err
+		}
+		for _, run := range retained.Runs {
+			if run.State != "open" || run.ID(issue) != attempt || run.Claim == "" {
+				continue
+			}
+			c, found, err := w.bootStore.ReadClaim(ctx, claim.Token(run.Claim))
+			failed := found && c.Issue == issue && c.State == supervise.StateFailed
+			if err != nil || failed {
+				return store.LegacyTaskDelivery{}, failed, err
+			}
+			break
+		}
+	}
+	if len(imported.Launches) != 0 {
+		return store.LegacyTaskDelivery{}, false, nil
 	}
 	queued, err := source.QueuedTaskRuns(issue)
-	return queued[attempt], err
+	return queued[attempt], false, err
 }
 
 func outsideTaskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunch, team string) bool {
