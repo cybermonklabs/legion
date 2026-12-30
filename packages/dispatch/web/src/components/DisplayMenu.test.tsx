@@ -29,11 +29,9 @@ const SHOW: DisplayMenuSection = {
 };
 
 function Host({
-  optionClassName,
   sections,
   triggerClassName,
 }: {
-  optionClassName?: string;
   sections: readonly DisplayMenuSection[];
   triggerClassName?: string;
 }) {
@@ -43,7 +41,6 @@ function Host({
       label="View"
       onOpenChange={setOpen}
       open={open}
-      optionClassName={optionClassName}
       sections={sections}
       triggerClassName={triggerClassName}
     />
@@ -56,11 +53,11 @@ test("each section is a group of radios whose checked one is the section's value
   try {
     await user.click(screen.getByRole("button", { name: "View" }));
 
-    const sort = within(screen.getByRole("group", { name: "Sort by" }));
+    const sort = within(screen.getByRole("radiogroup", { name: "Sort by" }));
     expect(sort.getByRole("radio", { name: "Urgency" })).toBeChecked();
     expect(sort.getByRole("radio", { name: "Newest first" })).not.toBeChecked();
 
-    const show = within(screen.getByRole("group", { name: "Show" }));
+    const show = within(screen.getByRole("radiogroup", { name: "Show" }));
     expect(show.getByRole("radio", { name: "Inbox" })).toBeChecked();
     expect(show.getByRole("radio", { name: "Dismissed" })).not.toBeChecked();
 

@@ -214,21 +214,10 @@ func (r *markBoot) handOver(key string, priority *liveDispatchPriority) {
 
 func (r *markBoot) waitRecorded(key string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the state records "+key, func() bool {
-		state, read := r.readState()
-		_, recorded := state.Issues[key]
-		return read && recorded
-	})
-}
-
-func (r *markBoot) readState() (api.State, bool) {
-	r.t.Helper()
-	return r.d.readState(true)
-}
-
-func (r *markBoot) state() api.State {
-	r.t.Helper()
-	return testwait.Until(r.t, "a read of the state that no change cut short", r.readState)
+	testwait.Eventually(r.t, "the state records "+key, r.d.stateMeets(func(s api.State) bool {
+		_, recorded := s.Issues[key]
+		return recorded
+	}))
 }
 
 func (r *markBoot) pinnedWrites(what, key string, since time.Time) int {
@@ -262,11 +251,10 @@ func (r *markBoot) pinnedWrites(what, key string, since time.Time) int {
 
 func (r *markBoot) requireResolved(key, own, resolved string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("the state gives %s own %s and resolved %s", key, own, resolved), func() bool {
-		state, read := r.readState()
-		issue := state.Issues[key]
-		return read && priorityText(issue.Priority) == own && priorityText(issue.ResolvedPriority) == resolved
-	})
+	testwait.Eventually(r.t, fmt.Sprintf("the state gives %s own %s and resolved %s", key, own, resolved), r.d.stateMeets(func(s api.State) bool {
+		issue := s.Issues[key]
+		return priorityText(issue.Priority) == own && priorityText(issue.ResolvedPriority) == resolved
+	}))
 }
 
 func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
@@ -456,11 +444,11 @@ func TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority(t *testing.T) 
 	testwait.Eventually(t, "the daemon to read the older event "+eventID+" again", func() bool {
 		return len(r.board.idReadsOf(id)) > reads
 	})
-	testwait.Holds(liveSettle, testwait.Poll, func() bool {
-		state, read := r.readState()
-		return read && priorityText(state.Issues[running].Priority) != "P2"
-	})
-	if issue := r.state().Issues[running]; priorityText(issue.Priority) != "P2" || priorityText(issue.ResolvedPriority) != "P2" {
+	var issue api.Issue
+	if testwait.Holds(liveSettle, testwait.Poll, func() bool {
+		issue = r.d.state().Issues[running]
+		return priorityText(issue.Priority) != "P2" || priorityText(issue.ResolvedPriority) != "P2"
+	}) {
 		t.Fatalf("the state gives %s own %s and resolved %s after its older event came again, want the newer P2",
 			running, priorityText(issue.Priority), priorityText(issue.ResolvedPriority))
 	}
@@ -618,14 +606,14 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		}) {
 			controller, pinned := landed()
 			t.Fatalf("the restart's writes did not all come by %s, two minutes after its first /readyz 200 at %s: the controller's at its boot id %t, %s's pinned write %t; the state gives %s %s",
-				bound, ready, controller, own, pinned, own, priorityText(r.state().Issues[own].Priority))
+				bound, ready, controller, own, pinned, own, priorityText(r.d.state().Issues[own].Priority))
 		}
 		r.requireResolved(own, "P0", "P0")
 		for _, write := range r.rt.writesOf(own, false)[before:] {
 			r.note("restart: %s's write %+v asked %s after the restart began, %s from its first /readyz 200", own, write.target,
 				write.at.Sub(since), write.at.Sub(ready))
 		}
-		state := r.state()
+		state := r.d.state()
 		if issue := state.Issues[own]; priorityText(issue.Priority) != "P0" {
 			t.Fatalf("the state gives %s %s after the restart, want P0", own, priorityText(issue.Priority))
 		}

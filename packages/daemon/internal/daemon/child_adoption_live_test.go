@@ -265,7 +265,7 @@ func (r *childAdoptionLive) state() api.State {
 	var state api.State
 	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, "a state snapshot without concurrent changes", func() bool {
 		var read bool
-		state, read = r.d.readState(true)
+		state, read = r.d.readState()
 		return read
 	})
 	return state
@@ -334,7 +334,7 @@ func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool)
 		}
 	}()
 	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, what, func() bool {
-		state, read := r.d.readState(true)
+		state, read := r.d.readState()
 		if !read {
 			return false
 		}
