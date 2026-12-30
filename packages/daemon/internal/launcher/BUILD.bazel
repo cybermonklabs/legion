@@ -334,8 +334,8 @@ go_test_part(
     ],
     deadline = 60,
     env = {},
+    race = "on",
     services = [],
-    shared = True,
     tags = ["x86_64"],
     tools = [
         "git",
