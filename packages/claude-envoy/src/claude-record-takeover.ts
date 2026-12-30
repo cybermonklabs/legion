@@ -241,7 +241,7 @@ export async function takeOverClaudeRecords(options: {
     if (!missing && !needsLegacyTakeover(view, checkpoint)) {
       const cards = await records.listCards?.(olderPosts)
       if (cards?.kind === "unavailable") return cards
-      const completions = await completionsOf(cards?.kind === "found" ? cards.value : [])
+      const completions = await completionsOf([])
       if (completions.kind !== "found") return completions
       const imports = completions.value
       if (imports.length > 0) {
