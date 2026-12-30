@@ -94,7 +94,7 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 	t.Run("a metadata server that does not answer for a moment: the send for a role fails as ErrAccountToken, never as no identity, and is not made on the shared token", func(t *testing.T) {
 		t.Setenv(googleidentity.MetadataHostVar, testport.Refused(t))
 		var logs logtest.Buffer
-		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"), WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"), withLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
 		_, err := client.Send(context.Background(), marked)
 		if !errors.Is(err, ErrAccountToken) || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoListenerIdentity) {
 			t.Fatalf("a send for a role while the metadata server does not answer = %v, want ErrAccountToken (retried), not ErrNoListenerIdentity", err)

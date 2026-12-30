@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const MethodVersion = 1
@@ -268,8 +270,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
 
-var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
-
 func CheckRepo(repo string) error {
 	_, err := ParseRepo(repo)
 	return err
@@ -283,8 +283,8 @@ func ParseRepo(repo string) (string, error) {
 }
 
 func parseCommit(field, sha string) (string, error) {
-	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
+	if !commitid.Valid(sha) {
+		return "", fmt.Errorf("%s is not a whole commit id (%s)", field, commitid.Words)
 	}
 	return sha, nil
 }

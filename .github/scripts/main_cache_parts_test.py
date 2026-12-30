@@ -677,7 +677,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
             ("pull_request", 3, 0, 3, ("exited", 3), ("exited", 0)),
             ("pull_request", 0, 1, 1, ("exited", 0), ("exited", 1)),
             ("pull_request", 3, 1, 3, ("exited", 3), ("exited", 1)),
-            ("pull_request", 3, 124, 3, ("exited", 3), ("timed_out", 124)),
+            # ci_bazel_exit ends the step with 124 when the budget ended a command, after an earlier failure too.
+            ("pull_request", 3, 124, 124, ("exited", 3), ("timed_out", 124)),
             ("pull_request", 0, 124, 124, ("exited", 0), ("timed_out", 124)),
             ("pull_request", 3, "killed", -9, ("exited", 3), ("interrupted", None)),
             ("pull_request", 0, "killed", -9, ("exited", 0), ("interrupted", None)),
