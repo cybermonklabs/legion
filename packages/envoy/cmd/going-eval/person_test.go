@@ -16,6 +16,8 @@ type fakeDispatch struct {
 	line     string
 	start    int
 	never    bool
+	ends     bool
+	tokens   int
 	reviewed bool
 	stopped  bool
 	polls    int
@@ -48,6 +50,8 @@ func (f *fakeDispatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case f.stopped:
 			reply(http.StatusOK, map[string]any{"id": "run-1", "state": "stopped"})
+		case f.ends:
+			reply(http.StatusOK, map[string]any{"id": "run-1", "state": "done", "used": map[string]int{"tokens": f.tokens}})
 		case f.never || f.polls == 1:
 			reply(http.StatusOK, map[string]any{"id": "run-1", "state": "working"})
 		case !f.reviewed:
@@ -118,18 +122,56 @@ func TestThePersonRejectsAPlanTheTaskDoesNotWant(t *testing.T) {
 }
 
 func TestThePersonStartsTheRunOnTheLineOnTop(t *testing.T) {
-	for _, row := range []struct{ line, want string }{{"do", "do"}, {"ask", "ask"}, {"file", "file"}, {"search", ""}} {
+	for _, row := range []struct{ line, want, kind string }{{"do", "do", ""}, {"ask", "ask", ""}, {"file", "file", "new_issue"}, {"search", "", ""}} {
 		f, p := newFakeDispatch(t, row.line)
-		d := p.drive(t.Context(), asked(true))
+		request := asked(true)
+		request.level = "standard"
+		d := p.drive(t.Context(), request)
 		start := f.bodies["POST /api/v2/going-runs"][0]
 		line, _ := start["line"].(string)
 		if line != row.want || d.Line != row.line {
 			t.Errorf("on the line %s the run started with line %q (recorded %q), want %q", row.line, line, d.Line, row.want)
 		}
+		kind, _ := start["kind"].(string)
+		level := map[bool]string{true: "fast", false: "standard"}[row.kind != ""]
+		if kind != row.kind || start["level"] != level {
+			t.Errorf("on the line %s the run started as kind %q at level %v, want kind %q at level %s", row.line, kind, start["level"], row.kind, level)
+		}
 		context, _ := start["context"].(map[string]any)
-		if start["words"] != "close DEMO-3" || start["level"] != "fast" || start["mode"] != "ask" || context["issue"] != "DEMO-3" {
+		if start["words"] != "close DEMO-3" || start["mode"] != "ask" || context["issue"] != "DEMO-3" {
 			t.Errorf("the run started with %v", start)
 		}
+	}
+}
+
+func TestABuildFilesOnlyWhenANewIssueRunGoesPastItsFirstReply(t *testing.T) {
+	f, p := newFakeDispatch(t, "file")
+	files, why, err := p.files(t.Context(), "file a bug: the export times out", "/projects/DEMO", time.Minute)
+	start := f.bodies["POST /api/v2/going-runs"]
+	if err != nil || !files || why != "" || len(start) != 1 || start[0]["kind"] != "new_issue" || start[0]["line"] != "file" {
+		t.Fatalf("a run that shows a plan: files %v (%q, %v), started with %v", files, why, err, start)
+	}
+	f, p = newFakeDispatch(t, "file")
+	f.ends = true
+	files, why, err = p.files(t.Context(), "file a bug: the export times out", "/projects/DEMO", time.Minute)
+	if err != nil || files || !strings.Contains(why, "no plan") {
+		t.Fatalf("a run that ends at once with no plan: files %v (%q, %v)", files, why, err)
+	}
+	f, p = newFakeDispatch(t, "file")
+	f.ends, f.tokens = true, 812
+	if files, why, err = p.files(t.Context(), "file a bug: the export times out", "/projects/DEMO", time.Minute); err != nil || !files {
+		t.Fatalf("a run that called a model and ended with no plan: files %v (%q, %v)", files, why, err)
+	}
+	f, p = newFakeDispatch(t, "file")
+	f.never = true
+	files, _, err = p.files(t.Context(), "file a bug: the export times out", "/projects/DEMO", time.Second)
+	if err != nil || !files || !f.stopped {
+		t.Fatalf("a run that still works at the deadline: files %v (%v), stopped %v", files, err, f.stopped)
+	}
+	f, p = newFakeDispatch(t, "file")
+	f.start = http.StatusBadRequest
+	if files, why, err = p.files(t.Context(), "file a bug", "/projects/DEMO", time.Minute); err != nil || files || !strings.Contains(why, "HTTP 400") {
+		t.Fatalf("a build that refuses a new-issue run: files %v (%q, %v)", files, why, err)
 	}
 }
 

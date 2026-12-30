@@ -106,6 +106,45 @@ func (p person) can(ctx context.Context, path string) (bool, error) {
 	return false, fmt.Errorf("GET %s answered HTTP %d", path, status)
 }
 
+func (p person) files(ctx context.Context, words, page string, timeout time.Duration) (bool, string, error) {
+	start := map[string]any{"words": words, "context": pageContext(page), "kind": newIssueKind, "line": "file", "mode": "ask"}
+	var run goingrun.Run
+	status, err := p.call(ctx, http.MethodPost, "/api/v2/going-runs", start, &run)
+	if err != nil {
+		return false, "", err
+	}
+	if status != http.StatusCreated {
+		return false, fmt.Sprintf("POST /api/v2/going-runs answered HTTP %d to a new-issue run", status), nil
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		var view runView
+		status, err := p.call(ctx, http.MethodGet, "/api/v2/going-runs/"+run.ID, nil, &view)
+		if err != nil {
+			return false, "", err
+		}
+		if status != http.StatusOK {
+			return false, "", fmt.Errorf("read the new-issue run: HTTP %d", status)
+		}
+		switch {
+		case view.Plan != nil || view.Used.Tokens > 0:
+			return true, "", nil
+		case goingrun.Ended(view.State):
+			return false, fmt.Sprintf("a new-issue run ended %s with no plan and no model call", view.State), nil
+		case time.Now().After(deadline):
+			p.stopRun(ctx, run.ID, view.State)
+			return true, "", nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, "", ctx.Err()
+		case <-time.After(pollEvery):
+		}
+	}
+}
+
+const newIssueKind = "new_issue"
+
 type runRequest struct {
 	words, page, level, mode string
 	approve                  bool
@@ -124,6 +163,9 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 	start := map[string]any{"words": asked.words, "context": context, "level": asked.level, "mode": asked.mode}
 	if line != "search" {
 		start["line"] = line
+	}
+	if line == "file" {
+		start["kind"], start["level"] = newIssueKind, "fast"
 	}
 	var run goingrun.Run
 	status, err := p.call(ctx, http.MethodPost, "/api/v2/going-runs", start, &run)

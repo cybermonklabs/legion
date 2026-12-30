@@ -44,13 +44,16 @@ type runOptions struct {
 }
 
 type capabilities struct {
-	Filing     bool `json:"filing"`
-	AutoReview bool `json:"auto_review"`
-	Messages   bool `json:"messages"`
-	Comments   bool `json:"comments"`
+	Filing     bool   `json:"filing"`
+	Unfiled    string `json:"unfiled,omitempty"`
+	AutoReview bool   `json:"auto_review"`
+	Messages   bool   `json:"messages"`
+	Comments   bool   `json:"comments"`
 }
 
 const planRoute, openAPIPath = "/api/v2/going-runs/{id}/plan", "/api/v2/openapi"
+
+const filingProbeTime = 2 * time.Minute
 
 func planCapabilities(document map[string]any) (capabilities, error) {
 	schemas, _ := walk(document, "components", "schemas").(map[string]any)
@@ -348,8 +351,12 @@ func (e *evalRun) runTries(ctx context.Context) error {
 		if e.caps, err = e.probe(ctx); err != nil {
 			return err
 		}
-		e.say("this build: files new issues %v, has Auto-review %v, plans messages %v, plans comments %v",
-			e.caps.Filing, e.caps.AutoReview, e.caps.Messages, e.caps.Comments)
+		unfiled := ""
+		if e.caps.Unfiled != "" {
+			unfiled = " (" + e.caps.Unfiled + ")"
+		}
+		e.say("this build: files new issues %v%s, has Auto-review %v, plans messages %v, plans comments %v",
+			e.caps.Filing, unfiled, e.caps.AutoReview, e.caps.Messages, e.caps.Comments)
 	}
 	next := make(chan tryJob)
 	var group sync.WaitGroup
@@ -421,9 +428,6 @@ func (e *evalRun) probe(ctx context.Context) (capabilities, error) {
 	}
 	defer server.stop()
 	p := person{origin: server.origin, login: defaultPerson, client: e.client}
-	if caps.Filing, err = p.can(ctx, "/api/v2/settings/new-issue"); err != nil {
-		return caps, err
-	}
 	if caps.AutoReview, err = p.can(ctx, "/api/v2/me/approval-mode"); err != nil {
 		return caps, err
 	}
@@ -440,13 +444,20 @@ func (e *evalRun) probe(ctx context.Context) (capabilities, error) {
 		return caps, err
 	}
 	caps.Messages, caps.Comments = planned.Messages, planned.Comments
-	return caps, nil
+	at := slices.IndexFunc(e.tasks, func(task eval.Task) bool { return task.Kind == eval.KindNewIssue })
+	if at < 0 {
+		caps.Unfiled = "not probed, since the run holds no new-issue task"
+		return caps, nil
+	}
+	filing := e.tasks[at]
+	caps.Filing, caps.Unfiled, err = p.files(ctx, typedWords(filing, e.checks[filing.ID]), filing.Page, filingProbeTime)
+	return caps, err
 }
 
 func notOnBuild(task eval.Task, caps capabilities) string {
 	switch {
 	case task.Kind == eval.KindNewIssue && !caps.Filing:
-		return "this build files no new issue (GET /api/v2/settings/new-issue answers 404)"
+		return "this build files no new issue: " + caps.Unfiled
 	case task.Mode == eval.ModeAutoReview && !caps.AutoReview:
 		return "this build has no Auto-review (GET /api/v2/me/approval-mode answers 404)"
 	case needs(task, eval.FieldMessage) && !caps.Messages:
