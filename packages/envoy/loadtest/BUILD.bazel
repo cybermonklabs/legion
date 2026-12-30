@@ -1257,6 +1257,35 @@ go_test(
     tags = ["manual"],
 )
 
+# gazelle:exclude copy_fill_fixture_test.go
+# gazelle:exclude copy_rule_declarations_test.go
+# keep
+go_test(
+    name = "loadtest_copy_rule_declarations_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_newer_schema_test.go",
+        "copy_rule_declarations_test.go",
+        "copy_rule_inventory_test.go",
+        "testmain_test.go",
+    ],
+    data = glob([
+        "testdata/newer-schema/*",
+        "testdata/person-answers/*",
+    ]) + ["testdata/fillcompat/f860341/database.sql.gz"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # gazelle:exclude copy_event_ids_test.go
 # gazelle:exclude copy_event_payloads_test.go
 # gazelle:exclude copy_payload_keys_test.go
