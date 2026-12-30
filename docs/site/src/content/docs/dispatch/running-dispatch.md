@@ -656,6 +656,7 @@ For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task 
 At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
 The process waits up to five seconds for that answer at its start.
 Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
+So after you set `service`, read `role_service_replies` in `/healthz`, and go on only once it is `confirmed`.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
 Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
 
