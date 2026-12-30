@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -193,15 +194,96 @@ func TestAScopeTokenConfirmStopsAtItsDeadlineWhileItsFenceWaits(t *testing.T) {
 	}
 }
 
+// TestAScopeTokenConfirmWhoseFencePassesAfterItsDeadlineSendsNothing: two managed grants of one
+// scope carry the scope's one token, and GitHub ends it. GitHub answers 401 to the first grant's
+// call, and the broker asks GitHub whether the scope's token still works under the bound of a
+// grant's read. The proxy's check of the handoff once the confirm's dial goes on passes, but
+// answers only once the confirm's deadline has passed. The confirm must send GitHub nothing and
+// say nothing of the token, so the second grant's call, refused 401 next, has its confirm ask
+// GitHub at once and drop the token: GitHub is sent the token once in all, and the check counter
+// counts that confirm alone.
+//
+// The named revert: end the confirm at its check of the handoff only when that check refuses, and
+// the first confirm goes on past its deadline to an error the broker counts and quiets the token
+// for, so the second grant's confirm waits ConfirmAgainAfter.
+// If this test fails because it is brittle, delete it.
+func TestAScopeTokenConfirmWhoseFencePassesAfterItsDeadlineSendsNothing(t *testing.T) {
+	p := newScopeProbe(t)
+	p.rig.proxy.grantReadBound = 4 * time.Second
+	caller, other := p.grantFor(t, true), p.grantFor(t, true)
+	token := p.warmThenEnd(t, caller, other)
+	before := len(p.minting.Requests())
+	dialing, release := p.holdConfirmDial(t)
+	p.refused(t, caller)
+	p.awaitDial(t, dialing)
+	p.source.passLate.Store(true)
+	release()
+	if dropped := testwait.Receive(t, "the first grant's confirm to finish", p.source.done); p.source.passLate.Load() || len(dropped) != 0 {
+		t.Fatalf("the first grant's confirm dropped %q, having checked its handoff once it dialed: %t; want that check passed after the confirm's deadline, and nothing dropped", dropped, !p.source.passLate.Load())
+	}
+	p.refused(t, other)
+	dropped := testwait.Receive(t, "the second grant's confirm to finish", p.source.done)
+	want := []string{`broker_scope_token_checks_total{result="ended"} 1`}
+	if sent, counted := p.sent(token, before), p.checked(); sent != 1 || len(dropped) == 0 || !slices.Equal(counted, want) {
+		t.Fatalf("after a first confirm whose check of its handoff passed after its deadline, GitHub was sent the token %d time(s) in all, the second grant's confirm dropped %q, and the check counter serves %q; want once, a drop, and %q", sent, dropped, counted, want)
+	}
+}
+
+// TestAScopeTokenConfirmSentBeforeItsRetryIsRefusedCounts: two managed grants of one scope carry
+// the scope's one token, and GitHub ends it. The broker's transport to GitHub holds a connection
+// kept alive from an earlier check of the token, which GitHub hangs up once it has read the next
+// request on it. GitHub answers 401 to the first grant's call, and the broker's confirm of the
+// token goes out on that connection: the proxy's check of the handoff passes and GitHub is sent
+// the token, and the transport makes the confirm again on a new connection, whose dial replaces
+// the first grant's Pod, so the check of the handoff there refuses it. GitHub was sent the token,
+// so the broker counts the confirm as an error and starts the token's quiet period: the second
+// grant's call, refused 401 next, has its confirm ask GitHub nothing.
+//
+// The named revert: tell the broker that the confirm ended in the check of its handoff whenever
+// the check of its latest connection refused it, and the check counter counts nothing, and the
+// second grant's confirm sends GitHub the token again.
+// If this test fails because it is brittle, delete it.
+func TestAScopeTokenConfirmSentBeforeItsRetryIsRefusedCounts(t *testing.T) {
+	p := newScopeProbe(t)
+	caller, other := p.grantFor(t, true), p.grantFor(t, true)
+	token := p.warmThenEnd(t, caller, other)
+	p.hangUp.Store(true)
+	if alive, err := p.grants.machine.Load().ScopeTokenCheck(t.Context(), token, 0); alive || err != nil {
+		t.Fatalf("the check that leaves the broker a connection to GitHub kept alive answered %t, %v; want the ended token refused", alive, err)
+	}
+	before, dials := len(p.minting.Requests()), p.confirmDials.Load()
+	replace := func() error {
+		p.source.replaced.Store(caller.grantID, true)
+		return nil
+	}
+	p.atDial.Store(&replace)
+	p.refused(t, caller)
+	dropped := testwait.Receive(t, "the first grant's confirm to finish", p.source.done)
+	if sent, redials := p.sent(token, before), p.confirmDials.Load()-dials; sent != 1 || redials != 1 {
+		t.Fatalf("the confirm sent GitHub the token %d time(s) and dialed %d time(s); want it sent once on the kept-alive connection, and made again on one new dial", sent, redials)
+	}
+	want := []string{`broker_scope_token_checks_total{result="error"} 1`}
+	if counted := p.checked(); len(dropped) != 0 || !slices.Equal(counted, want) {
+		t.Fatalf("the confirm sent on its first connection and refused on its second dropped %q, and the check counter serves %q; want nothing dropped, and %q", dropped, counted, want)
+	}
+	p.refused(t, other)
+	dropped = testwait.Receive(t, "the second grant's confirm to finish", p.source.done)
+	if sent, counted := p.sent(token, before), p.checked(); sent != 1 || len(dropped) != 0 || !slices.Equal(counted, want) {
+		t.Fatalf("the second grant's refusal within the quiet period sent GitHub the token %d time(s) in all and dropped %q, and the check counter serves %q; want once in all, nothing dropped, and %q", sent, dropped, counted, want)
+	}
+}
+
 // probeGrants is the rig's grant source with each grant's recipient as the test sets it: a managed
 // grant asks for the fixture's Pod proof and fails once its Pod is replaced, and a legacy grant's
-// owner holds it until until. It counts the handoff checks it is asked, keeps the deadline of the
-// latest confirm of a scope's token, and sends what each confirm dropped to done.
+// owner holds it until until. It counts the handoff checks it is asked, answers the next one only
+// once that check's context has ended while passLate is set, which that check clears, keeps the
+// deadline of the latest confirm of a scope's token, and sends what each confirm dropped to done.
 type probeGrants struct {
 	*rolledGrants
 	managed, replaced, legacy sync.Map
 	until                     time.Time
 	handoffs                  atomic.Int64
+	passLate                  atomic.Bool
 	deadline                  atomic.Pointer[time.Time]
 	done                      chan []string
 }
@@ -229,7 +311,11 @@ func (g *probeGrants) AirlockConnection(ctx context.Context, password string) (r
 
 func (g *probeGrants) AirlockHandoffLive(ctx context.Context, grants map[string]string, verify func(context.Context) error) error {
 	g.handoffs.Add(1)
-	return g.rolledGrants.AirlockHandoffLive(ctx, grants, verify)
+	err := g.rolledGrants.AirlockHandoffLive(ctx, grants, verify)
+	if g.passLate.CompareAndSwap(true, false) {
+		<-ctx.Done()
+	}
+	return err
 }
 
 func (g *probeGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
@@ -242,8 +328,8 @@ func (g *probeGrants) ScopeTokenRefused(ctx context.Context, token string) []str
 }
 
 // scopeProbe is a profile rig whose broker confirms a scope's token GitHub refused at the rig's
-// GitHub stand-in, through a transport whose next dial runs atDial first, and counts each confirm
-// in checks.
+// GitHub stand-in, through a transport whose next dial runs atDial first and, while hangUp is set,
+// which that dial clears, makes its connection a hungUpConn, and counts each confirm in checks.
 type scopeProbe struct {
 	*profileRig
 	source                 *probeGrants
@@ -251,8 +337,36 @@ type scopeProbe struct {
 	proxyClock, scopeClock *clocktest.Fake
 	checks                 *metrics.Registry
 	atDial                 atomic.Pointer[func() error]
+	hangUp                 atomic.Bool
 	confirmDials           atomic.Int32
 	callers                int
+}
+
+// hungUpConn is a connection to the rig's GitHub stand-in that GitHub hangs up once it has read a
+// request it does not answer: from its first write after it read an answer, each read closes the
+// connection and answers io.EOF, and what the stand-in answered is never read.
+type hungUpConn struct {
+	net.Conn
+	answered, hungUp atomic.Bool
+}
+
+func (c *hungUpConn) Write(b []byte) (int, error) {
+	if c.answered.Load() {
+		c.hungUp.Store(true)
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *hungUpConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if c.hungUp.Load() {
+		_ = c.Conn.Close()
+		return 0, io.EOF
+	}
+	if n > 0 {
+		c.answered.Store(true)
+	}
+	return n, err
 }
 
 type scopeCaller struct {
@@ -284,7 +398,11 @@ func newScopeProbe(t *testing.T) *scopeProbe {
 				return nil, err
 			}
 		}
-		return (&net.Dialer{}).DialContext(ctx, network, address)
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		if err == nil && p.hangUp.Swap(false) {
+			conn = &hungUpConn{Conn: conn}
+		}
+		return conn, err
 	}}
 	t.Cleanup(toGitHub.CloseIdleConnections)
 	machine := p.grants.machine.Load()
