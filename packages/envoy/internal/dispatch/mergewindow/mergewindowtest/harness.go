@@ -741,6 +741,7 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 		},
 	}
 	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, merge_queue) values ($1, 'main', $2, $3, now(), false)`, Repo, origin.SHA("main"), gh.requiredChecks)
+	h.seedRulesCopy()
 	h.ReadGitHubSweep()
 	return h
 }
@@ -754,6 +755,22 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 		h.t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
 	}
 	return tag
+}
+
+// seedRulesCopy writes Dispatch's copy of the rulesets as the read at an earlier server start wrote
+// it: the fake GitHub's one ruleset, and row 0, whose boundary is that ruleset's revision. The read
+// at a reconcile's start then finds the copy as GitHub has it and leaves the readiness of the pull
+// requests as it is, as on a Dispatch that ran before.
+func (h *Harness) seedRulesCopy() {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	witness := h.GitHub.ruleset()
+	h.GitHub.mu.Unlock()
+	witness["action"] = "read"
+	h.Exec(`insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
+		values ($1, 1, clock_timestamp(), $2),
+			($1, 0, clock_timestamp(), jsonb_build_object('action', 'read', 'updated_at', $3::text, 'listed_until', $3::text))`,
+		Repo, witness, witness["updated_at"])
 }
 
 // RequireChecks sets the repository's required checks in the fake GitHub's ruleset, and in
