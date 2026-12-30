@@ -403,6 +403,25 @@ struct Settled {
     with_made: usize,
 }
 
+/// For what the plug-in holds the claims of units that are decided once more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    For(Use),
+    /// They came back as they were about to run ([`Ended::Again`]). To put back asks for more than that.
+    ToRun,
+}
+
+impl Held {
+    /// Whether what this verdict asks for is claimed already.
+    fn covers(self, verdict: &Verdict) -> bool {
+        match (self, verdict) {
+            (Self::For(Use::PutBack), _) | (_, Verdict::Keep { .. }) => true,
+            (Self::For(Use::Keep), _) => false,
+            (Self::ToRun, verdict) => matches!(verdict, Verdict::Run(_)),
+        }
+    }
+}
+
 struct Drive<'a, 'b> {
     engine: &'a mut Engine<'b>,
     wanted: &'a [String],
@@ -757,8 +776,9 @@ impl<'a, 'b> Drive<'a, 'b> {
         Ok(true)
     }
 
-    /// Decides these units again, whose claims the plug-in holds for this use. A unit that has to run now keeps its claim.
-    fn decide_again(&mut self, units: Vec<Listed>, claimed: Use) -> Result<()> {
+    /// Decides these units again, whose claims the plug-in holds for this. A unit that has to run now keeps its claim, and is
+    /// the next to start.
+    fn decide_again(&mut self, units: Vec<Listed>, claimed: Held) -> Result<()> {
         if units.is_empty() {
             return Ok(());
         }
@@ -789,7 +809,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             for ((unit, what), claim) in units.into_iter().zip(claims) {
                 if claim == Claim::Busy { self.busy.push((unit, what)) } else { free.push(unit) }
             }
-            self.decide_again(free, what)?;
+            self.decide_again(free, Held::For(what))?;
         }
         self.ask_at = Instant::now() + ASKS_AGAIN;
         Ok(())
@@ -797,16 +817,14 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     /// Does what was decided. A result is given out only while no other run works on what it reads or makes. `claimed` says
     /// for what the plug-in holds the claims of these units already, and then they were decided under them.
-    fn take(&mut self, units: Vec<(Listed, Verdict)>, claimed: Option<Use>) -> Result<()> {
+    fn take(&mut self, units: Vec<(Listed, Verdict)>, claimed: Option<Held>) -> Result<()> {
         let use_of = |verdict: &Verdict| match verdict {
             Verdict::Run(_) => None,
             Verdict::Keep { .. } => Some(Use::Keep),
             Verdict::Restore { .. } => Some(Use::PutBack),
         };
         // To put back asks for more than to keep. Whoever holds only the less gives it back first, and asks as anybody.
-        let is_held = |verdict: &Verdict| {
-            claimed == Some(Use::PutBack) || claimed.is_some() && use_of(verdict) == Some(Use::Keep)
-        };
+        let is_held = |verdict: &Verdict| claimed.is_some_and(|held| held.covers(verdict));
         if claimed.is_some() {
             let less: Vec<&str> =
                 units.iter().filter(|(_, is)| !is_held(is)).map(|(unit, _)| unit.unit.as_str()).collect();
@@ -841,11 +859,13 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             taken.push((unit, verdict));
         }
-        let asked: Vec<String> =
-            taken.iter().filter(|(_, is)| use_of(is).is_some()).map(|(unit, _)| unit.unit.clone()).collect();
-        let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+        let asked: Vec<(String, Use)> =
+            taken.iter().filter_map(|(unit, is)| use_of(is).map(|what| (unit.unit.clone(), what))).collect();
+        let asked: Vec<(&str, Use)> = asked.iter().map(|(unit, what)| (unit.as_str(), *what)).collect();
+        let mut held = Vec::new();
         let (mut given, mut done) = (self.engine.give_all(&asked)?.into_iter(), Vec::with_capacity(asked.len()));
         for (unit, verdict) in taken {
+            let is_claimed = is_held(&verdict);
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
             let has_made = before.is_some_and(End::did_something);
             let was_good = before.is_some_and(End::is_good);
@@ -854,12 +874,17 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             let (kept, what) = match verdict {
                 Verdict::Run(_) if self.engine.stays_failed(&unit.unit) && self.failed.contains_key(&unit.unit) => {
+                    done.push(unit.unit.clone());
                     self.end(&unit, self.failed[&unit.unit].clone())?;
                     continue;
                 }
                 Verdict::Run(why) => {
                     self.engine.note_raced(&unit.unit);
-                    self.queue.push((unit, why));
+                    if is_claimed {
+                        held.push((unit, why));
+                    } else {
+                        self.queue.push((unit, why));
+                    }
                     continue;
                 }
                 Verdict::Keep { observed_by, .. } => (End::Kept(observed_by), Use::Keep),
@@ -897,9 +922,35 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
         }
         self.engine.let_go(&done.iter().map(String::as_str).collect::<Vec<_>>())?;
+        self.start_next(held)?;
         self.engine.tell_ended(ended)?;
-        self.decide_again(again.0, Use::Keep)?;
-        self.decide_again(again.1, Use::PutBack)
+        self.decide_again(again.0, Held::For(Use::Keep))?;
+        self.decide_again(again.1, Held::For(Use::PutBack))
+    }
+
+    /// Puts units whose claims the plug-in holds before all others that have to run. What is open can wait for another run, and
+    /// that one for these claims. So a unit that can't start beside what is open gives its claims back, and asks again.
+    fn start_next(&mut self, held: Vec<(Listed, Why)>) -> Result<()> {
+        if held.is_empty() {
+            return Ok(());
+        }
+        let running = self.running();
+        let can_start: Vec<bool> = held.iter().map(|(unit, _)| running.can_have(self.engine, &unit.unit)).collect();
+        let (mut now, mut later) = (Vec::new(), Vec::new());
+        for (one, can_start) in held.into_iter().zip(can_start) {
+            if can_start { now.push(one) } else { later.push(one) }
+        }
+        self.engine.let_go(&later.iter().map(|(unit, _)| unit.unit.as_str()).collect::<Vec<_>>())?;
+        self.queue.splice(..0, now);
+        self.queue.extend(later);
+        Ok(())
+    }
+
+    /// The units that run now.
+    fn running(&self) -> Beside<'_> {
+        let mut running = Beside::default();
+        self.open.values().flat_map(|open| &open.units).for_each(|(unit, _)| running.add(self.engine, &unit.unit));
+        running
     }
 
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
@@ -936,8 +987,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// in an earlier run ([`crate::reason::Gap::Raced`]), and for nothing else: what does not run holds nobody back, so where
     /// nothing runs there is always a group. Of two in one group that raced, the second one waits for a later request.
     fn group(&self, fits: impl Fn(usize) -> bool) -> Option<BTreeSet<usize>> {
-        let mut running = Beside::default();
-        self.open.values().flat_map(|open| &open.units).for_each(|(unit, _)| running.add(self.engine, &unit.unit));
+        let running = self.running();
         let mut seen = BTreeSet::new();
         for (place, (unit, _)) in self.queue.iter().enumerate() {
             if !running.can_have(self.engine, &unit.unit) {
@@ -1020,7 +1070,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             self.hear(heard)?;
         }
         let again = std::mem::take(&mut self.ended_again);
-        self.decide_again(again, Use::PutBack)
+        self.decide_again(again, Held::ToRun)
     }
 
     fn hear(&mut self, heard: Heard) -> Result<()> {
