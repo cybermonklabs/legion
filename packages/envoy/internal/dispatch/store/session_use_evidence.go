@@ -368,7 +368,7 @@ func usedBeforeRecordsSQL(alias string) string {
 }
 
 var historicalSessionEvidenceSQL = `exists(select from public.agent_sessions s where s.id=$1 and ` + usedBeforeRecordsSQL("s") + `)
-	or not exists(select from public.agent_sessions s where s.id=$1 and not ` + onlyEdgeReportedSQL("s") + `) and (
+	or not exists(select from public.agent_sessions s where s.id=$1) and (
 		exists(select from public.events where actor->>'kind'='session' and actor->>'id'=$1)
 		or exists(select from public.events where actor->'act'->>'session'=$1)
 		or exists(select from public.session_owners where session_id=$1))`

@@ -48,10 +48,10 @@ $$;
 revoke all on function public.session_use_account_projects(text) from public;
 
 create function public.session_use_own_facts(named_session text, out entered boolean, out sealed boolean,
-  out projects_unknown boolean, out origin_known boolean, out closed_at timestamptz, out project_times jsonb)
+  out projects_unknown boolean, out origin_known boolean, out closed_at timestamptz, out project_times jsonb, out used_projects text[])
 language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
   with held as materialized (
-    select s.*, a.id is not null and a.session_use_times is null as unrecorded,
+    select s.*, a.id is not null and (a.session_use_times is null and not (a.placed_by_edge and not a.seen_before)) as unrecorded,
       coalesce(a.target_project_keys, '{}') || array[a.project_key] as stored_projects
     from (values (named_session)) named(id)
     left join public.session_use_sessions s on s.session_id = named.id
@@ -84,20 +84,20 @@ language sql stable security definer set search_path = pg_catalog, public, pg_te
     union all
     select projects, null::timestamptz from own
   ), lines as (
-    select named.project, uses.line from uses
+    select named.project, uses.line, true as used from uses
       cross join lateral jsonb_array_elements_text(case when jsonb_typeof(uses.projects) = 'array' then uses.projects else '[]'::jsonb end) named(project)
     union all
-    select unnest(held.historical_project_keys), null::timestamptz from held
+    select unnest(held.historical_project_keys), null::timestamptz, true from held
     union all
-    select named.project, null::timestamptz from held cross join lateral unnest(held.stored_projects) named(project)
+    select named.project, null::timestamptz, true from held cross join lateral unnest(held.stored_projects) named(project)
       where held.unrecorded and named.project <> ''
     union all
-    select unnest(accounts.projects), null::timestamptz from accounts
+    select unnest(accounts.projects), null::timestamptz, false from accounts
     union all
-    select unnest(closure.project_keys), null::timestamptz from closure
+    select unnest(closure.project_keys), null::timestamptz, false from closure
   ), merged as (
     select lines.project, case when bool_or(lines.line is null) or bool_or(history.before_records) or exists(select from closure)
-      then null::timestamptz else min(lines.line) end as line
+      then null::timestamptz else min(lines.line) end as line, bool_or(lines.used) as used
     from lines cross join history group by lines.project
   )
   select held.session_id is not null,
@@ -109,13 +109,15 @@ language sql stable security definer set search_path = pg_catalog, public, pg_te
       else named_session !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
         and (exists(select from broker) or exists(select from own)) end,
     (select closure.closed_at from closure),
-    coalesce((select jsonb_object_agg(merged.project, merged.line) from merged), '{}'::jsonb)
+    coalesce((select jsonb_object_agg(merged.project, merged.line) from merged), '{}'::jsonb),
+    array(select merged.project from merged where merged.used)
   from held
 $$;
 revoke all on function public.session_use_own_facts(text) from public;
 
 create function public.session_use_facts(named_session text, out entered boolean, out sealed boolean,
-  out projects_unknown boolean, out origin_known boolean, out closed_at timestamptz, out project_times jsonb)
+  out projects_unknown boolean, out origin_known boolean, out closed_at timestamptz, out project_times jsonb, out counted_times jsonb,
+  out used_projects text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   reached text[] := array[named_session];
@@ -144,13 +146,14 @@ begin
   ), origins as materialized (
     select whole and bool_and(facts.origin_known) as known from facts
   ), lines as (
-    select line.key as project, case when bool_or(line.value = 'null'::jsonb) or not bool_and(origins.known) then null::timestamptz
+    select line.key as project, case when bool_or(line.value = 'null'::jsonb) then null::timestamptz
       else min((line.value #>> '{}')::timestamptz) end as line
-    from facts cross join origins cross join lateral jsonb_each(facts.project_times) line group by line.key
+    from facts cross join lateral jsonb_each(facts.project_times) line group by line.key
   )
   select bool_and(facts.entered), bool_and(facts.sealed), bool_or(facts.projects_unknown), (select origins.known from origins),
-    max(facts.closed_at), coalesce((select jsonb_object_agg(lines.project, lines.line) from lines), '{}'::jsonb)
-    into entered, sealed, projects_unknown, origin_known, closed_at, project_times from facts;
+    max(facts.closed_at), coalesce((select jsonb_object_agg(lines.project, case when origins.known then lines.line end) from lines cross join origins), '{}'::jsonb),
+    coalesce((select jsonb_object_agg(lines.project, lines.line) from lines), '{}'::jsonb), array(select distinct unnest(facts.used_projects) from facts)
+    into entered, sealed, projects_unknown, origin_known, closed_at, project_times, counted_times, used_projects from facts;
 end
 $$;
 revoke all on function public.session_use_facts(text) from public;

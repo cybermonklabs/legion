@@ -485,6 +485,9 @@ func TestARestoreThatClosesASessionEndsTheItemsThatStillWaitForIt(t *testing.T) 
 	}
 	requireListed(t, database, cookie(carol), "messages", messages[0], false)
 	requireListed(t, database, cookie(olga), "messages", messages[0], true)
+
+	later := waitMessage(t, database, waitProven(waitUnknownWriter), "session:"+waitReader)
+	requireRecipientReads(t, database, reader, "messages", later, "", waitRefused)
 }
 
 func TestARestoreLeavesTheItemsOfASessionThatItDidNotClose(t *testing.T) {

@@ -74,7 +74,7 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.asks, given_row) t where 'asks:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'asks:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
+    select 'asks:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
     from given_rows t where (t.issue_key is null and exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)) and (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
@@ -98,7 +98,7 @@ begin
     union all
     select above.*
     from given_rows t join public.messages p on (p.broadcast_id = t.id)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('broadcasts:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('broadcasts:' || jsonb_build_object('id', t.id)::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -117,7 +117,7 @@ begin
     union all
     select above.*
     from given_rows t join public.comments p on (p.id = t.comment_id)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('comment_deliveries:' || jsonb_build_object('comment_id', t.comment_id, 'target', t.target, 'attempt', t.attempt)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('comment_deliveries:' || jsonb_build_object('comment_id', t.comment_id, 'target', t.target, 'attempt', t.attempt)::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -131,7 +131,7 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.comments, given_row) t where 'comments:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'comments:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
+    select 'comments:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
     from given_rows t where (t.issue_key is null and exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)) and (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
@@ -184,7 +184,7 @@ begin
     union all
     select above.*
     from given_rows t join public.asks p on (p.id = t.ask_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('definitions:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('definitions:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -204,11 +204,11 @@ begin
   select origin.* from (
     select above.*
     from given_rows t join public.comments p on (t.post_kind = 'comment' and p.id = t.post_id)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('delivery_intents:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('delivery_intents:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.messages p on (t.post_kind in ('message', 'broadcast') and p.id = t.post_id)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('delivery_intents:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('delivery_intents:' || jsonb_build_object('id', t.id)::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -313,7 +313,7 @@ begin
     union all
     select above.*
     from given_rows t join public.messages p on (t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id'))
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.message_deliveries p on (t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.message_id = (case when (t.payload ->> 'message_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'message_id')::uuid end) and p.attempt::text = t.payload ->> 'attempt')
@@ -325,11 +325,11 @@ begin
     union all
     select above.*
     from given_rows t join public.asks p on (t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id'))
-    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.comments p on (t.type like 'comment.%' and p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id'))
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null)
@@ -369,11 +369,11 @@ begin
   select origin.* from (
     select above.*
     from given_rows t join public.messages p on (p.id = t.message_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('going_request_posts:' || jsonb_build_object()::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('going_request_posts:' || jsonb_build_object()::text)) above
     union all
     select above.*
     from given_rows t join public.comments p on (p.id = t.comment_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('going_request_posts:' || jsonb_build_object()::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('going_request_posts:' || jsonb_build_object()::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -460,27 +460,27 @@ begin
     union all
     select above.*
     from given_rows t join public.comments p on (t.kind = 'comment' and p.id::text = t.id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.comments p on (t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'comment/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.asks p on (t.kind = 'ask' and p.id::text = t.id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
+    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.asks p on (t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'ask/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
+    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.messages p on (t.kind = 'message' and p.id::text = t.id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.messages p on (t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -504,27 +504,27 @@ begin
     union all
     select above.*
     from given_rows t join public.comments p on (t.to_kind = 'comment' and p.id::text = t.to_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.comments p on (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.asks p on (t.to_kind = 'ask' and p.id::text = t.to_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.asks p on (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.messages p on (t.to_kind = 'message' and p.id::text = t.to_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.messages p on (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.graph_nodes p on (t.to_kind <> 'value' and not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -559,7 +559,7 @@ begin
     union all
     select above.*
     from given_rows t join public.messages p on (p.id = t.message_id)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('message_deliveries:' || jsonb_build_object('message_id', t.message_id, 'attempt', t.attempt)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('message_deliveries:' || jsonb_build_object('message_id', t.message_id, 'attempt', t.attempt)::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -576,10 +576,10 @@ begin
     where 'messages:' || jsonb_build_object('id', p.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'messages:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
+    select 'messages:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
     from given_rows t where (t.issue_key is null) and (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
     union all
-    select 'messages:' || jsonb_build_object('id', t.id)::text as entry, (substring(t.target from 9))::text as session, (t.created_at)::timestamptz as written_at, 'recipient'::text as kind, public.session_use_writer(t.author) as writer
+    select 'messages:' || jsonb_build_object('id', t.id)::text as entry, (substring(t.target from 9))::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'recipient'::text as kind, public.session_use_writer(t.author) as writer
     from given_rows t where t.issue_key is null and t.target like 'session:%' and coalesce(t.recipient_decided, 'seen') = 'seen'
     union all
     select above.*
@@ -588,7 +588,7 @@ begin
     union all
     select above.*
     from given_rows t join public.asks p on (t.author ->> 'kind' = 'system' and t.author ->> 'id' = 'dispatch-reviewer' and p.id = substring(t.body from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) again, so that')::uuid)
-    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('messages:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('messages:' || jsonb_build_object('id', t.id)::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -624,11 +624,11 @@ begin
   select origin.* from (
     select above.*
     from given_rows t join public.comments p on (p.id = t.comment_id)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('post_body_history:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('post_body_history:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.messages p on (p.id = t.message_id)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('post_body_history:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('post_body_history:' || jsonb_build_object('id', t.id)::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -644,11 +644,11 @@ begin
   select origin.* from (
     select above.*
     from given_rows t join public.messages p on (p.id::text = t.recovery ->> 'message_id')
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
     union all
     select above.*
     from given_rows t join public.comments p on (p.id::text = t.recovery ->> 'comment_id')
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
     union all
     select above.*
     from given_rows t join public.broadcasts p on (p.id::text = t.recovery ->> 'broadcast_id' and p.id = (case when (t.recovery ->> 'broadcast_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.recovery ->> 'broadcast_id')::uuid end))
@@ -672,7 +672,7 @@ begin
     union all
     select above.*
     from given_rows t join public.asks p on (t.source_relation = 'asks' and p.id::text = t.source_id)
-    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
+    cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
     union all
     select above.*
     from given_rows t join public.broadcasts p on (t.source_relation = 'broadcasts' and p.id::text = t.source_id and p.id = (case when (t.source_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.source_id)::uuid end))
@@ -680,7 +680,7 @@ begin
     union all
     select above.*
     from given_rows t join public.comments p on (t.source_relation = 'comments' and p.id::text = t.source_id)
-    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
+    cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
     union all
     select above.*
     from given_rows t join public.definitions p on (t.source_relation = 'definitions' and p.id::text = t.source_id and p.id = (case when (t.source_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.source_id)::uuid end))
@@ -696,7 +696,7 @@ begin
     union all
     select above.*
     from given_rows t join public.messages p on (t.source_relation = 'messages' and p.id::text = t.source_id)
-    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
+    cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
   ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
 end
 $$;
@@ -2045,12 +2045,12 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
 end if;
 t := new;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.artifact_id is distinct from old.artifact_id or new.author is distinct from old.author or new.created_at is distinct from old.created_at or new.issue_key is distinct from old.issue_key or new.options is distinct from old.options or new.question is distinct from old.question));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.artifact_id is distinct from old.artifact_id or new.author is distinct from old.author or new.created_at is distinct from old.created_at or new.edited_at is distinct from old.edited_at or new.issue_key is distinct from old.issue_key or new.options is distinct from old.options or new.question is distinct from old.question));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('asks', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.asks_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'author', t.author, 'created_at', t.created_at, 'id', t.id, 'issue_key', t.issue_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.asks_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'author', t.author, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'issue_key', t.issue_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
 end if;
 t := new;
 select * into k from (select home.project as key_project_key, array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
@@ -3782,12 +3782,12 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
 end if;
 t := new;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.artifact_id is distinct from old.artifact_id or new.author is distinct from old.author or new.body is distinct from old.body or new.created_at is distinct from old.created_at or new.issue_key is distinct from old.issue_key or new.suggestion is distinct from old.suggestion));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.artifact_id is distinct from old.artifact_id or new.author is distinct from old.author or new.body is distinct from old.body or new.created_at is distinct from old.created_at or new.edited_at is distinct from old.edited_at or new.issue_key is distinct from old.issue_key or new.suggestion is distinct from old.suggestion));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('comments', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.comments_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'author', t.author, 'created_at', t.created_at, 'id', t.id, 'issue_key', t.issue_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.comments_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'author', t.author, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'issue_key', t.issue_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
 end if;
 t := new;
 select * into k from (select home.project as key_project_key, array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
@@ -8638,13 +8638,13 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
 end if;
 t := new;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.author is distinct from old.author or new.created_at is distinct from old.created_at or new.issue_key is distinct from old.issue_key or new.target is distinct from old.target));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.author is distinct from old.author or new.created_at is distinct from old.created_at or new.edited_at is distinct from old.edited_at or new.issue_key is distinct from old.issue_key or new.target is distinct from old.target));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('messages', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.messages_session_origins(jsonb_build_object('author', t.author, 'body', t.body, 'created_at', t.created_at, 'id', t.id, 'in_reply_to', t.in_reply_to, 'issue_key', t.issue_key, 'recipient_decided', t.recipient_decided, 'replies_to_block', t.replies_to_block, 'replies_to_quote', t.replies_to_quote, 'target', t.target, 'undelivered_event_ids', t.undelivered_event_ids, 'undelivered_role', t.undelivered_role), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.messages_session_origins(jsonb_build_object('author', t.author, 'body', t.body, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'in_reply_to', t.in_reply_to, 'issue_key', t.issue_key, 'recipient_decided', t.recipient_decided, 'replies_to_block', t.replies_to_block, 'replies_to_quote', t.replies_to_quote, 'target', t.target, 'undelivered_event_ids', t.undelivered_event_ids, 'undelivered_role', t.undelivered_role), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then

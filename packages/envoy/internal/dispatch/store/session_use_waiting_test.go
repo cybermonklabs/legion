@@ -543,9 +543,9 @@ func TestAnEditedMessageTakesTheProjectsUsedBeforeItsEdit(t *testing.T) {
 	database := waitingWorkStore(t)
 	waitingMessage(t, database, 1, "timed")
 	waitingMessage(t, database, 2, "timed")
-	issued := evidenceRow(2, oauthwire.IssuedWithYes, "timed")
-	issued.UseNumber = new(int64(1))
-	for _, row := range []oauthwire.NumberedUse{evidenceUse(1, "timed", "PA"), issued} {
+	use, issued := evidenceUse(1, "timed", "PA"), evidenceRow(2, oauthwire.IssuedWithYes, "timed")
+	use.ProjectScope, issued.UseNumber = new("person"), new(int64(1))
+	for _, row := range []oauthwire.NumberedUse{use, issued} {
 		evidenceBatch(t, database, oauthwire.NumberedUses{After: row.Number - 1, Uses: []oauthwire.NumberedUse{row}, BrokerNewest: row.Number,
 			KnewRowRulesSince: new(workActivation), KnewEffectiveOn: new(true)})
 	}
