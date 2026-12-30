@@ -170,35 +170,20 @@ func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crd
 }
 
 func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, rows []storedRow, above []int64) (catchUpOutcome, error) {
-	versions := make([]int64, 0, len(rows))
-	updates := make([][]byte, 0, len(rows))
-	var guardedParts [][]byte
-	var guarded []byte
-	for _, row := range rows {
-		if _, held := slices.BinarySearch(above, row.version); held {
-			continue
-		}
-		versions = append(versions, row.version)
-		kept, cut, err := splitGuardedBlob(row.update, row.markers)
-		if err != nil {
-			err = fmt.Errorf("cut the guarded part of a stored update: %w", err)
-			s.failRoom(room, err)
-			return 0, err
-		}
-		updates = append(updates, kept)
-		if len(cut) > 0 {
-			guardedParts = append(guardedParts, cut)
-		}
-	}
-	if len(updates) == 0 {
+	rows = slices.DeleteFunc(rows, func(row storedRow) bool {
+		_, held := slices.BinarySearch(above, row.version)
+		return held
+	})
+	if len(rows) == 0 {
 		return catchUpCurrent, nil
 	}
-	batch, err := mergeUpdates(updates)
-	if err == nil && len(guardedParts) > 0 {
-		guarded, err = mergeUpdates(guardedParts)
+	versions := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		versions = append(versions, row.version)
 	}
+	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
-		err = fmt.Errorf("merge the stored updates: %w", err)
+		err = fmt.Errorf("prepare the stored updates a catch-up applies: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
