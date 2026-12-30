@@ -64,19 +64,24 @@ func In(st *store.Store, schema string) *Database {
 	return &Database{Pool: st.Pool, Schema: schema, store: st, migrations: Migrations()}
 }
 
+// copiesMigration makes the table that AnotherServes reads.
+const copiesMigration = "0004_login_copies.up.sql"
+
 // MigrationDue says whether Migrate has something to do or to refuse. It waits for no lock of a broker
-// that is migrating.
-func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
+// that is migrating. Where askable is false, no answer of AnotherServes counts until Migrate has ended: it
+// refuses this database, or it makes the table of the copies, in which a copy of an older release never writes.
+func (d *Database) MigrationDue(ctx context.Context) (due, askable bool, err error) {
 	migrations, err := pgmigrate.LoadBuilt(d.migrations.Files, "migrations")
 	if err != nil {
-		return false, fmt.Errorf("the migrations of the NATS login: %w", err)
+		return false, false, fmt.Errorf("the migrations of the NATS login: %w", err)
 	}
 	recorded, err := pgmigrate.ReadRecorded(ctx, d.Pool, versionTable)
 	if err != nil {
-		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
+		return false, false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
 	}
 	check := pgmigrate.CheckRecorded(migrations, recorded)
-	return len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0, nil
+	due = len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0
+	return due, len(check.Refusals) == 0 && !slices.Contains(check.Pending, copiesMigration), nil
 }
 
 // Migrate makes the login's tables, and takes the ones that are there as they are. Each migration is
