@@ -411,8 +411,42 @@ esac
 		t.Fatalf("want both versions certain in their own environment: %s", rows[1].Files)
 	}
 	task3WantLog(t, log, "first_pin", "second_pin")
-	unreviewed := task3ReadRows(t, h, task3CLIConfig{registry: task3Registry(t, oldEntry)}, pairs[1])[0]
+	unreviewed := task3ReadRows(t, h, task3CLIConfig{registry: task3Registry(t, oldEntry)}, task3Pair{h.base, next})[0]
 	task3RequireUncertain(t, unreviewed, task3FindFile(t, unreviewed, task3Witness), "after", "lean_environment_unavailable")
+}
+
+func TestEnvironmentKeyReadOncePerCommit(t *testing.T) {
+	h := task3History(t, nil)
+	t.Setenv("EVENT_JOBS_LEAN_WORK", t.TempDir())
+	t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", task3Registry(t, task3EnvironmentAt(h, h.base)))
+	env, err := newLeanEnvFromSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := env.close(); err != nil {
+			t.Error(err)
+		}
+	})
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "git.log")
+	env.git.git = task3Script(t, "printf '%s\\n' \"$*\" >> "+task3ShellQuote(log)+"\nexec "+task3ShellQuote(git)+" \"$@\"\n")
+	read := &repoRead{dir: h.remote.work, repo: codeRepository{name: h.remote.work}}
+	for range 2 {
+		if got := env.resolve(t.Context(), read, h.base); got.reason != "" || got.entry == nil {
+			t.Fatalf("the registered start commit must resolve to its environment, got reason %q", got.reason)
+		}
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(calls), "ls-tree"); n != 1 {
+		t.Fatalf("read the environment files of one commit %d times, want once:\n%s", n, calls)
+	}
 }
 
 type task3Package struct {
@@ -441,13 +475,13 @@ type task3Environment struct {
 
 func task3EnvironmentAt(h *proofHistory, commit string) task3Environment {
 	r := h.remote
-	blob := func(path string) string {
-		line := r.git(r.work, nil, "ls-tree", commit, "--", path)
-		if line == "" {
-			return ""
-		}
-		return strings.Fields(line)[2]
+	paths := []string{"lake-manifest.json", "lakefile.lean", "lakefile.toml", "vendor/fetch-packages.sh", "Kernel.lean", "Batteries/Tactic/Lemma.lean"}
+	blobs := map[string]string{}
+	for line := range strings.Lines(r.git(r.work, nil, append([]string{"ls-tree", commit, "--"}, paths...)...)) {
+		meta, path, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		blobs[path] = strings.Fields(meta)[2]
 	}
+	blob := func(path string) string { return blobs[path] }
 	entry := task3Environment{
 		Repository: r.work, Toolchain: strings.TrimSpace(r.git(r.work, nil, "show", commit+":lean-toolchain")),
 		LakefileBlobs: []string{}, ManifestBlob: blob("lake-manifest.json"), StartCommit: commit,
