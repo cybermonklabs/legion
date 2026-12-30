@@ -236,6 +236,7 @@ func TestSeedFinishOnlyMeaningVectorsReturnsOnceTheirWorkSettlesWhileEventsStayU
 		return n
 	}
 	held := unpublished()
+	endFirstCount(t, database)
 
 	whole, _ := fakeFinisher(10*time.Second, &logtest.Buffer{})
 	if err := whole.finish(ctx, database.Pool); err == nil || !strings.Contains(err.Error(), "unpublished events") {
@@ -289,6 +290,8 @@ func TestSeedFinishOnlyVectorsWaitsUntilEachWindowHasItsVector(t *testing.T) {
 	}
 	exec(`insert into embedding_queue (kind, id, text_snapshot, content_hash) values ('comment_block', 'owed#1', 'one', 'h1'), ('comment_block', 'owed#2', 'two', 'h2')`)
 	exec(`insert into embedding_queue (kind, id, text_snapshot, content_hash, dead) values ('comment_block', 'dead#1', 'three', 'h3', true)`)
+	endFirstCount(t, database)
+	exec(`delete from search_upkeep_marks`)
 	var logged logtest.Buffer
 	f, clock := fakeFinisher(10*time.Second, &logged)
 	f.only = seedFinishVectors
