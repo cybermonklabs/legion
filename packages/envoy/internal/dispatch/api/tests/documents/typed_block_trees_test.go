@@ -642,7 +642,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	if len(ask.Options) == 0 || ask.Options[0].ID == "" {
 		t.Fatalf("the ask answers options %#v, want a part id on its first", ask.Options)
 	}
-	part := apitest.AskPartText(t, database, ask.ID, ask.Options[0].ID, ask.Revision)
+	part := askPartText(t, database, ask.ID, ask.Options[0].ID, ask.Revision)
 	if part == nil || !strings.Contains(*part, "Ship at the start of the week.") {
 		t.Fatalf("the ask's first option part holds %v, want its label and description", part)
 	}

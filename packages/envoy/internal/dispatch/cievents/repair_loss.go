@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -538,6 +539,14 @@ func readReceiptCoverage(ctx context.Context, q store.Queryer, b *bus.Client) (r
 	return r, err
 }
 
+type missingReceiptStreamError struct{ error }
+
+func (e missingReceiptStreamError) Unwrap() error { return e.error }
+
+func (missingReceiptStreamError) RefusalLogFields() []any {
+	return []any{"stream", cievidence.ReceiptsStream, "reason", "stream not found"}
+}
+
 // NewServingReader reads only heads covered by the broker's receipt stream and the durable
 // receipt consumer's committed position. It keeps unprocessed receipts visible as a gap.
 func NewServingReader(q store.Queryer, broker *bus.Client) StoreReader {
@@ -548,6 +557,9 @@ func NewServingReader(q store.Queryer, broker *bus.Client) StoreReader {
 		ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 		defer cancel()
 		coverage, err := readReceiptCoverage(ctx, q, broker)
+		if errors.Is(err, jetstream.ErrStreamNotFound) {
+			err = missingReceiptStreamError{err}
+		}
 		return coverage.caughtUp && coverage.fromLeader, err
 	}}
 }
