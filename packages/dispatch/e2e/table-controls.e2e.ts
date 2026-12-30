@@ -2403,8 +2403,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.setViewportSize({ height: 900, width: 720 });
   await expect(
     control(controlRow(peek), CONTROL.displayMenu),
-    "View in the bar's line"
-  ).toBeVisible();
+    "View in More where the drawer is 720 px wide"
+  ).toHaveCount(0);
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -2414,7 +2414,11 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     await displayChoice(menu, section, value).click();
   }
   await shutDisplay(peek);
-  await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  await more.click();
+  await page
+    .getByRole("menu", { name: "More" })
+    .getByRole("menuitem", { exact: true, name: "Clear filters" })
+    .click();
   await expect(lineChips, "Clear filters left a narrowing on").toHaveCount(0);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");

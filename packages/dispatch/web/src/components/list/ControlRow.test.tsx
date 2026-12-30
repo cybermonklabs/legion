@@ -305,6 +305,29 @@ test("with the narrow display rule, the display menu is an item of More at 639 p
   }
 });
 
+test("a bar with filters and no search box takes the narrow form at 733 px, and with one the wide form", async () => {
+  const restore = layOutBar({ width: 733 });
+  const bar = {
+    actions: [pressAction("Mark all read", { more: true })],
+    narrowDisplayInMore: true,
+  };
+  const view = render(<Bar {...bar} search={undefined} />);
+  try {
+    const inRow = within(row());
+    expect(lineChips()).toEqual([]);
+    expect(inRow.queryByRole("button", { name: /more filter/ })).toBeNull();
+    expect(inRow.queryByRole("button", { name: "View" })).toBeNull();
+    expect((await openMore(userEvent.setup())).items).toEqual(["View", "Mark all read"]);
+
+    view.rerender(<Bar {...bar} />);
+    expect(lineChips()).toEqual(["Type: Question"]);
+    expect(inRow.getByRole("button", { name: "View" })).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("with the narrow display rule, an open display menu closes as the window narrows the bar and hands the focus to More", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -1209,6 +1232,7 @@ test("Delete on a chip's link beside its remove control takes nothing off and fo
             remove,
           },
         ]}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
         trigger={{
           children: () => null,
           count: 1,
@@ -1679,6 +1703,7 @@ test("a chip given a link is one chip of the line with its link, as the Inbox's 
           { label: "Type: Question", remove: () => undefined },
           { label: "Urgency: High", remove: () => undefined },
         ]}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
       />
     </MemoryRouter>
   );

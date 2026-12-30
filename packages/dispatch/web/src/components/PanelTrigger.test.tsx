@@ -589,6 +589,7 @@ function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
         label: `Project: ${project}`,
         remove: () => pick(picked.filter((other) => other !== project)),
       }))}
+      search={{ label: "Search", onChange: () => undefined, value: "" }}
       trigger={{
         children: () => (
           <>

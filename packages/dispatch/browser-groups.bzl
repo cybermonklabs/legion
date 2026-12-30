@@ -572,6 +572,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/inbox-approval-message.e2e.ts",
+            "e2e/inbox-drawer-bar.e2e.ts",
             "e2e/inbox-reading-pane.e2e.ts",
         ],
     },

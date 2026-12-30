@@ -720,10 +720,10 @@ Inbox page. The actions are the same: answer, ask back, snooze, read a thread or
 without losing your place. The page underneath keeps its state, a half-typed message included,
 so a reply you were drafting is still there when you close the drawer.
 
-The drawer carries the same bar. Its header holds the title, the search box, **Done** and
-**Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**, **More** with
-**View**, **Mark all read** and, while a filter is on, **Clear filters**, and **New message** as
-its ✎ alone. It opens on your saved view,
+The drawer carries the same bar, in its narrow form at every width: the switch, **Filter**,
+**More** with **View**, **Mark all read** and, while a filter is on, **Clear filters**, and
+**New message** as its ✎ alone. The drawer's header holds the title, the search box, **Done** and
+**Close**. The drawer opens on your saved view,
 and the filters, sort and grouping you pick there are saved for the Inbox page too. The address of
 the page underneath never moves. The **Search asks** box is the drawer's own: the drawer keeps what
 you type there, and it narrows the drawer alone. The thread order and the bands you folded are

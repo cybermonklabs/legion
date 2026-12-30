@@ -331,7 +331,8 @@ export function ControlRow<TData = unknown>({
   const focusedDisplay = useRef<Element | null>(null);
   const layoutBefore = useRef(layout);
 
-  const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
+  const [narrowWidth, narrowedByReader, byReader] = useNarrowBar(rowRef);
+  const narrowBar = narrowWidth || (chips !== undefined && search === undefined);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
