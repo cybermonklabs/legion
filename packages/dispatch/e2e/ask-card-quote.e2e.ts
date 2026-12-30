@@ -540,7 +540,7 @@ const RECOVERY_QUESTION = "Does the ledger recover without moving the reader?";
 const RECOVERY_WORDS = "ledger recover";
 const RECOVERY_QUOTE = "> ledger recover\n\n";
 const CACHED_REPLY = "This settled reply is cached before the background read fails.";
-const RECOVERY_RETRY = "Replies unavailable — retry";
+const RECOVERY_RETRY = /^Replies unavailable — (?:retry|retrying…)$/u;
 
 interface QuoteRecoverySeed {
   readonly askId: string;
@@ -616,7 +616,7 @@ async function deferAskQuote(
   const turn = page.locator(`[data-turn="ask:${seed.askId}"]`);
   const record = turn.locator(`[data-ask-record="${seed.askId}"]`);
   const reply = turn.getByRole("textbox", { exact: true, includeHidden: true, name: "Reply" });
-  const retry = turn.getByRole("button", { exact: true, name: RECOVERY_RETRY });
+  const retry = turn.getByRole("button", { name: RECOVERY_RETRY });
   await expect(record, "SETUP: the answered ask's settled record must be visible").toBeVisible();
   await expect(
     record,

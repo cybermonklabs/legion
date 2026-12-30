@@ -219,7 +219,7 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
     "the margin's first read of the issue failed"
   ).toBeVisible();
   await page.unroute(read, refuse);
-  const retry = sheet.getByRole("button", { exact: true, name: "Retry" });
+  const retry = sheet.getByRole("button", { name: /^Retry(?:ing…)?$/u });
   const pressed = await captureControl(retry, "Margin issue Retry");
   const held = await holdRequests(page, "GET", read);
   try {
@@ -227,6 +227,9 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
     await expect(retry).toBeFocused();
     await page.keyboard.press("Enter");
     await expect.poll(held.count, { message: "Retry sends one read" }).toBe(1);
+    await expect(retry, "Retry says that its read is out").toHaveText("Retrying…");
+    await expect(retry, "Retry keeps the focus while its read is out").toBeFocused();
+    await held.release();
     await expect(retry, "the read Retry starts takes the error away").toHaveCount(0);
     await afterPress(page);
     const focused = await page.evaluate(() => {
