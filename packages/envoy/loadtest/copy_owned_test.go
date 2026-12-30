@@ -26,11 +26,16 @@ type ownedColumn struct {
 	Name, DataType, UDTName string
 	Nullable, HasDefault    bool
 	Generated               bool
+	Shape                   *copyJSONShape
 }
 
 type schemaFK struct {
 	Table, Ref string
 	Cols, Refs []string
+}
+
+var unenforcedKeys = []schemaFK{
+	{Table: "workflow_merge_inclusions", Ref: "workflow_run_reports", Cols: []string{"accepted_report"}, Refs: []string{"id"}},
 }
 
 type ownedSchema struct {
@@ -92,9 +97,13 @@ func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *
 		if err := rows.Scan(&table, &c.Name, &c.DataType, &c.UDTName, &c.Nullable, &c.HasDefault, &c.Generated); err != nil {
 			t.Fatalf("scan column: %v", err)
 		}
+		if slices.Contains(copyEmptyOf(table), c.Name) {
+			continue
+		}
 		if _, ok := s.cols[table]; !ok {
 			s.tables = append(s.tables, table)
 		}
+		c.Shape = copyJSONShapes[table][c.Name]
 		s.cols[table] = append(s.cols[table], c)
 	}
 	rows.Close()
@@ -125,6 +134,9 @@ func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		t.Fatalf("list foreign keys: %v", err)
+	}
+	for _, f := range unenforcedKeys {
+		s.fks[f.Table] = append(s.fks[f.Table], f)
 	}
 
 	rows, err = database.Pool.Query(ctx, `
@@ -407,6 +419,16 @@ func plantPrivateNativeRows(t *testing.T, ctx context.Context, database *store.S
 			select $1::uuid, coalesce(max(attempt), 0) + 1, 'steer', $2, 'pending', now(),
 				'{"kind":"user","id":"alice"}'::jsonb, $2, $2
 			from message_deliveries where message_id = $1::uuid`, []any{message, markerCandidates(marker, "session_id")[0]}},
+		{"broadcasts", `with hidden_copy as (
+				insert into messages (author, body, target, broadcast_id)
+				values ('{"kind":"user","id":"alice"}'::jsonb, $1, 'session:' || $2::text, gen_random_uuid())
+				returning id, author, body, target, broadcast_id
+			), hidden_node as (
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+				select 'message', id::text, 'message', 'project', 'live', now(), author, 0, array['person:alice', target] from hidden_copy
+			)
+			insert into broadcasts as t (id, author, body, delivery)
+			select broadcast_id, author, body, 'steer' from hidden_copy`, []any{markerCandidates(marker, "body")[0], markerCandidates(marker, "session_id")[0]}},
 	} {
 		if err := insertPrivateNativeRow(ctx, database, s, row.table, row.statement, row.args, private); err != nil {
 			t.Errorf("plant a complete native row of %s: %v", row.table, err)
@@ -1157,6 +1179,9 @@ func shapedMarkers(ctx context.Context, database *store.Store, table string, c o
 
 func addedValue(c ownedColumn, current string) string {
 	text := "(' planted ' || $2::text || ' ' || left(md5(t.ctid::text), 8))"
+	if c.Shape != nil {
+		return shapedValue(c, text)
+	}
 	udt := strings.ToLower(c.UDTName)
 	switch strings.TrimPrefix(udt, "_") {
 	case "json", "jsonb":
@@ -1177,6 +1202,9 @@ func addedValue(c ownedColumn, current string) string {
 
 func typedValue(c ownedColumn, param string) string {
 	text := param + "::text"
+	if c.Shape != nil {
+		return shapedValue(c, text)
+	}
 	udt := strings.ToLower(c.UDTName)
 	switch strings.TrimPrefix(udt, "_") {
 	case "json", "jsonb":
@@ -1193,6 +1221,48 @@ func typedValue(c ownedColumn, param string) string {
 		return fmt.Sprintf("array[%s]::%s", text, sqlType(c))
 	}
 	return fmt.Sprintf("%s::%s", text, sqlType(c))
+}
+
+func shapedValue(c ownedColumn, text string) string {
+	for _, kind := range []string{copyJSONProse, copyJSONIdentity, copyJSONSession} {
+		document := documentHolding(c.Shape, kind, text)
+		switch {
+		case document == "":
+		case strings.EqualFold(c.UDTName, "bytea"):
+			return "convert_to(" + document + "::text, 'UTF8')"
+		default:
+			return document + "::" + sqlType(c)
+		}
+	}
+	return "null::" + sqlType(c)
+}
+
+func documentHolding(shape *copyJSONShape, kind, text string) string {
+	switch shape.Kind {
+	case kind:
+		return "to_jsonb(" + text + ")"
+	case copyJSONObject:
+		for _, name := range slices.Sorted(maps.Keys(shape.Fields)) {
+			if held := documentHolding(shape.Fields[name], kind, text); held != "" {
+				return "jsonb_build_object(" + sqlLiteral(name) + ", " + held + ")"
+			}
+		}
+	case copyJSONMap:
+		if held := documentHolding(shape.Element, kind, text); held != "" {
+			return "jsonb_build_object('1', " + held + ")"
+		}
+	case copyJSONArray:
+		if held := documentHolding(shape.Element, kind, text); held != "" {
+			return "jsonb_build_array(" + held + ")"
+		}
+	case copyJSONTuple:
+		for i, element := range shape.Tuple {
+			if held := documentHolding(element, kind, text); held != "" {
+				return "jsonb_build_array(" + strings.Repeat("null, ", i) + held + ")"
+			}
+		}
+	}
+	return ""
 }
 
 func sqlType(c ownedColumn) string {
@@ -1230,6 +1300,29 @@ type ownedControlSeed struct {
 
 func insertPrivateRow(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, _ string, marker, repo string, n int) error {
 	return insertPrivateControls(ctx, database, s, table, plain, private, marker, repo, n, nil)
+}
+
+func insertPrivateParents(ctx context.Context, database *store.Store, s *ownedSchema, table string, private []string, marker, repo string, n int) error {
+	for _, f := range s.fks[table] {
+		required := slices.ContainsFunc(f.Cols, func(name string) bool { return !s.column(table, name).Nullable })
+		if f.Ref == table || !s.owned(f.Ref) || !required {
+			continue
+		}
+		var held bool
+		if err := database.Pool.QueryRow(ctx, fmt.Sprintf("select exists (select 1 from %s t where %s)", quoteIdent(f.Ref), s.privateWhere(f.Ref, "t", 0)), private).Scan(&held); err != nil {
+			return fmt.Errorf("find the private rows of %s: %w", f.Ref, err)
+		}
+		if held {
+			continue
+		}
+		if err := insertPrivateParents(ctx, database, s, f.Ref, private, marker, repo, n); err != nil {
+			return err
+		}
+		if err := insertPrivateRow(ctx, database, s, f.Ref, map[string]bool{}, private, "", marker, repo, n); err != nil {
+			return fmt.Errorf("add a private row to %s: %w", f.Ref, err)
+		}
+	}
+	return nil
 }
 
 func insertPrivateControls(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, marker, repo string, n int, missing []plantedColumn) error {
@@ -1664,9 +1757,17 @@ func (s *ownedSchema) requiredValue(ctx context.Context, database *store.Store, 
 		}
 		return "", false
 	case "json", "jsonb":
+		if c.Shape != nil {
+			return typedValue(c, "'plain'"), true
+		}
 		return fmt.Sprintf(`'{"kind":"user","id":"alice"}'::%s`, udt), true
 	case "int2", "int4", "int8":
-		return strconv.Itoa(1000 + n), true
+		for _, candidate := range []string{strconv.Itoa(1000 + n), strconv.Itoa(400 + n%100)} {
+			if s.allows(ctx, database, table, c, typedValue(c, "$1"), candidate) {
+				return candidate, true
+			}
+		}
+		return "", false
 	case "numeric", "float4", "float8":
 		return "1", true
 	case "bool":
