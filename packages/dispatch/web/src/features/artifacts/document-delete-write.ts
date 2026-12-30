@@ -27,6 +27,8 @@ import {
 
 export const DELETE_MODE_UNAVAILABLE = "Could not check whether the document can be deleted.";
 export const DELETE_NOT_KEPT = "Could not keep the Delete in this tab.";
+export const DELETE_CHANGE_NOT_SAVED =
+  "Could not save the latest change to the Delete in this tab. After a reload, the Delete continues from its last saved step.";
 
 export class DocumentDeleteUnconfirmed extends WriteUnconfirmedError {
   constructor(message: string, cause?: unknown) {

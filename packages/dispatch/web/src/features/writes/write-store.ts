@@ -43,6 +43,7 @@ import {
   transitionDelete,
 } from "../artifacts/document-delete-kind";
 import {
+  DELETE_CHANGE_NOT_SAVED,
   DELETE_NOT_KEPT,
   deleteRefusal,
   driveDocumentDelete,
@@ -1450,7 +1451,7 @@ export class Writes {
     managed.awaitingReply = false;
     this.#kept.managedInactive(entry.write.key);
     entry.stop.abort();
-    this.#endDelete(entry, managed, DELETE_NOT_KEPT);
+    this.#endDelete(entry, managed, DELETE_CHANGE_NOT_SAVED);
   }
 
   #revokeDelete(entry: Entry, action: "cancel" | "stop"): boolean {
@@ -1526,7 +1527,11 @@ export class Writes {
     entry.stop.abort();
     this.#show(
       entry,
-      this.#deleteProjection(entry, managed, saved === undefined ? DELETE_NOT_KEPT : undefined)
+      this.#deleteProjection(
+        entry,
+        managed,
+        saved === undefined ? DELETE_CHANGE_NOT_SAVED : undefined
+      )
     );
     if (
       saved === undefined ||

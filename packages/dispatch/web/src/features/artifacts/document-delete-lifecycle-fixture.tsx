@@ -14,6 +14,7 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { type WriteOutcome, writesOf } from "../writes/write-store";
 import { RemoveDocument } from "./DocumentWayBack";
+import { DELETE_CHANGE_NOT_SAVED, DELETE_NOT_KEPT } from "./document-delete-write";
 
 export const doc: Artifact = {
   id: "test-notes",
@@ -649,7 +650,8 @@ export function expectRouteReceipt(
 export function expectStorageWarning(h: Harness, id: number | undefined) {
   const notice = pendingRow(id);
   if (notice === null) throw new Error("The failed save lost its pending row");
-  expect(notice).toHaveTextContent(/could not keep.*in this tab/i);
+  expect(notice).toHaveTextContent(DELETE_CHANGE_NOT_SAVED);
+  expect(notice).not.toHaveTextContent(DELETE_NOT_KEPT);
   expect(within(notice).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   expect(within(notice).queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
   expect(h.hasWireReply()).toBe(false);

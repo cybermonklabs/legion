@@ -9,6 +9,7 @@ import {
   expectSavedRows,
   expectStorageWarning,
   harness,
+  header,
   mode,
   pending,
   prepare,
@@ -18,6 +19,7 @@ import {
   target,
   text,
 } from "./document-delete-lifecycle-fixture";
+import { DELETE_CHANGE_NOT_SAVED, DELETE_NOT_KEPT } from "./document-delete-write";
 
 const queuedLegacyDeletes = ["v1", "v2"].flatMap((version) =>
   (["write", "document-delete"] as const).flatMap((kind) =>
@@ -173,8 +175,12 @@ test.each([...terminalSaveFaults])(
         const before = h.deletes();
         const refreshes = h.refreshes.length;
         h.denySave((name, raw) => name === `dispatch.write:${key}` && slotPhase(raw) === to);
-        if (to === "A") await h.close();
-        else await h.answer(new Response(null, { status: 204 }));
+        if (to === "A") {
+          await h.close();
+          expect(within(screen.getByTestId(header)).getByRole("alert")).toHaveTextContent(
+            DELETE_CHANGE_NOT_SAVED
+          );
+        } else await h.answer(new Response(null, { status: 204 }));
         h.show(false);
         expect(h.saves.filter((save) => save.denied).map(({ raw }) => slotPhase(raw))).toEqual([
           to,
@@ -213,9 +219,9 @@ test("a failed first confirmation save starts neither a queue nor a comparison",
       expect(h.queued).toEqual([]);
       expect(h.requestCount()).toBe(1);
       expectSavedRows(h);
-      expect(within(screen.getByRole("dialog")).getByRole("alert")).toHaveTextContent(
-        /could not keep.*in this tab/i
-      );
+      const alert = within(screen.getByRole("dialog")).getByRole("alert");
+      expect(alert).toHaveTextContent(DELETE_NOT_KEPT);
+      expect(alert).not.toHaveTextContent(DELETE_CHANGE_NOT_SAVED);
       await h.coldLoad([]);
       expect(h.deletes()).toEqual([]);
       expectSavedRows(h);

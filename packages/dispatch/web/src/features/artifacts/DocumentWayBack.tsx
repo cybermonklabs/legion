@@ -22,6 +22,7 @@ import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { canRetryWrite, type ManagedDeletePress, useWrites } from "../writes/write-store";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import {
+  DELETE_CHANGE_NOT_SAVED,
   DELETE_MODE_UNAVAILABLE,
   DELETE_NOT_KEPT,
   DeleteModeRefused,
@@ -319,7 +320,10 @@ export function RemoveDocument({
             const problem =
               error instanceof Error ? error.message : "Could not delete the document.";
             if (!shown.open) {
-              if (problem.startsWith(DELETE_NOT_KEPT)) setPrompt({ kind: "refused", problem });
+              if (
+                [DELETE_NOT_KEPT, DELETE_CHANGE_NOT_SAVED].some((text) => problem.startsWith(text))
+              )
+                setPrompt({ kind: "refused", problem });
               return;
             }
             if (shown.id !== 0) notice.current = shown.id;

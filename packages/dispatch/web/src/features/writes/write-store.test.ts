@@ -24,6 +24,7 @@ import {
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
+import { DELETE_CHANGE_NOT_SAVED } from "../artifacts/document-delete-write";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -1840,6 +1841,7 @@ test("a Delete's row stays kept when the tab cannot save its next step, and a ne
       denied.mockRestore();
     }
     expect(row(writes)).toMatchObject({ status: "refused", stored: true });
+    await expect(press.settled).rejects.toThrow(DELETE_CHANGE_NOT_SAVED);
     const raw = tab.storage.getItem(name);
     if (raw === null) throw new Error("The Delete's last saved step is missing.");
     const saved: unknown = JSON.parse(raw);
