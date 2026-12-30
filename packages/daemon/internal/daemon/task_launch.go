@@ -979,6 +979,10 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	if b.PullRequest != 0 {
 		return b
 	}
+	if joined := taskJoinedInputRevision(snapshot, attempt.Inputs); joined != "" {
+		b.Revision = joined
+		return b
+	}
 	for _, input := range slices.Backward(attempt.Inputs) {
 		if a, found := taskAttemptOf(snapshot, input.Attempt); found && a.Report != nil && input.Attests {
 			b.Revision = a.Report.Commit
@@ -986,6 +990,32 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 	}
 	return b
+}
+
+func taskJoinedInputRevision(snapshot dispatch.WorkflowSnapshot, inputs []dispatch.WorkflowInput) string {
+	var revision string
+	for _, input := range inputs {
+		if !input.Attests {
+			continue
+		}
+		join, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found || join.Definition.Role != "joiner" && join.Definition.Type != "joining" ||
+			join.Report == nil || !preparedCommit(join.Report.Commit) {
+			continue
+		}
+		coversInputs := !slices.ContainsFunc(inputs, func(other dispatch.WorkflowInput) bool {
+			return other.Attests && other.Attempt != join.ID && !slices.ContainsFunc(join.Inputs, func(source dispatch.WorkflowInput) bool {
+				return source.Attempt == other.Attempt
+			})
+		})
+		if coversInputs {
+			if revision != "" && revision != join.Report.Commit {
+				return ""
+			}
+			revision = join.Report.Commit
+		}
+	}
+	return revision
 }
 
 // importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its

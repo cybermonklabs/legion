@@ -272,6 +272,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 	}
+	if err := q.work.replayTaskReturns(ctx, q.client, snapshot.Issue); err != nil {
+		return err
+	}
 	outside, err := q.rememberOutsideTeams(ctx, snapshot)
 	if err != nil {
 		return err
@@ -515,6 +518,7 @@ func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dis
 	filtered := source
 	filtered.PlanTask, filtered.Tasks, filtered.Attempts = nil, nil, nil
 	needed := make(map[string]bool)
+	neededReports := make(map[string]bool)
 	var keepAttempt func(string)
 	keepAttempt = func(id string) {
 		if id == "" || needed[id] {
@@ -522,6 +526,9 @@ func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dis
 		}
 		needed[id] = true
 		if attempt, found := taskAttemptOf(source, id); found {
+			for _, receipt := range attempt.Findings {
+				neededReports[receipt] = true
+			}
 			keepAttempt(attempt.Previous)
 			for _, input := range attempt.Inputs {
 				keepAttempt(input.Attempt)
@@ -540,6 +547,27 @@ func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dis
 			filtered.Tasks = append(filtered.Tasks, slot)
 		}
 	}
+	filtered.FailureRounds = nil
+	for _, round := range source.FailureRounds {
+		if !slices.ContainsFunc(round.Failed, func(id string) bool { return needed[id] }) {
+			continue
+		}
+		filtered.FailureRounds = append(filtered.FailureRounds, round)
+		for _, id := range round.Members {
+			keepAttempt(id)
+		}
+		for _, id := range round.Inputs {
+			keepAttempt(id)
+		}
+	}
+	for _, attempt := range source.Attempts {
+		if attempt.Report != nil && neededReports[attempt.Report.ID] {
+			keepAttempt(attempt.ID)
+		}
+	}
+	filtered.CIFailures = slices.DeleteFunc(slices.Clone(source.CIFailures), func(failure dispatch.WorkflowCIFailure) bool {
+		return !needed[failure.Source] && !needed[failure.Fix]
+	})
 	for _, attempt := range source.Attempts {
 		if needed[attempt.ID] {
 			filtered.Attempts = append(filtered.Attempts, attempt)
@@ -1900,6 +1928,16 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 		for _, take := range pending {
 			q.trackOutsideIssue(take.Source, take.Team)
 		}
+		returns, err := q.work.pendingTaskReturns(ctx, "")
+		if err != nil {
+			return err
+		}
+		for _, take := range returns {
+			if _, exists := kept[take.Issue]; !exists {
+				listed = append(listed, dispatch.IssueSummary{Key: take.Issue})
+				kept[take.Issue] = 0
+			}
+		}
 	}
 	grants, err := q.outsideGrants(ctx)
 	for _, grant := range grants {
@@ -2076,6 +2114,8 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
 		case taskgraph.Launch:
 			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
+		case taskgraph.Return:
+			err = w.returnSelectedTask(ctx, snapshot, slots[action.Task], action)
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.RequestClose:
@@ -2283,7 +2323,195 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		})
 		slots[slot.Key] = slot
 	}
+	fillTaskReturnFacts(snapshot, &facts)
 	return facts, slots, waitingOn
+}
+
+func fillTaskReturnFacts(snapshot dispatch.WorkflowSnapshot, facts *taskgraph.Issue) {
+	if len(snapshot.FailureRounds) == 0 {
+		return
+	}
+	facts.FailureAttempts = make(map[string]taskgraph.FailureAttempt, len(snapshot.Attempts))
+	for _, attempt := range snapshot.Attempts {
+		result := taskgraph.FailureAttempt{Current: attempt.Current, Delivered: attempt.Delivered, Decision: attempt.Decision}
+		if attempt.Report != nil {
+			result.Receipt = attempt.Report.ID
+		}
+		if state := attempt.RoundState; state != nil {
+			result.Selected, result.Excused, result.LeftHead, result.Failed = state.Selected, state.Excused, state.LeftHead, state.Failed
+			result.InputsChanged = state.InputsChanged
+		}
+		facts.FailureAttempts[attempt.ID] = result
+	}
+	for _, round := range snapshot.FailureRounds {
+		facts.FailureRounds = append(facts.FailureRounds, taskgraph.FailureRound{
+			ID: round.ID, Members: round.Members, Failed: round.Failed, Reports: round.Reports, Released: round.Released,
+			Superseded: round.Superseded,
+		})
+	}
+	facts.CIFailures = make(map[string][]string)
+	for _, failure := range snapshot.CIFailures {
+		if failure.Current != nil {
+			facts.CIFailures[failure.Source] = append(facts.CIFailures[failure.Source], failure.Current.Check)
+		}
+	}
+}
+
+func (w *workflowRuntime) returnSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot,
+	slot dispatch.WorkflowTaskSlot, action taskgraph.Action,
+) error {
+	attempt, found := taskAttemptOf(snapshot, action.Attempt)
+	if !found || attempt.Report == nil || attempt.TeamProject != w.dispatchProject {
+		return store.ErrTaskCustodyChanged
+	}
+	teamIssue := cmp.Or(attempt.TeamIssue, snapshot.Issue)
+	if allowed, err := w.taskLaunchAllowed(ctx, teamIssue); !allowed || err != nil {
+		return err
+	}
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return errors.New("the daemon cannot return a task in Dispatch")
+	}
+	retry := &report.TaskRetry{Attempt: attempt.ID, Receipt: attempt.Report.ID,
+		Inputs: append([]report.AttemptInput{}, attempt.Inputs...), Findings: append([]string{}, action.Retry.Findings...)}
+	for _, round := range snapshot.FailureRounds {
+		if round.ID == action.Retry.Round {
+			retry.Round = &round
+			break
+		}
+	}
+	for _, failure := range snapshot.CIFailures {
+		if failure.Source == attempt.ID && failure.Current != nil && slices.Contains(action.Retry.CI, failure.Current.Check) {
+			retry.CI = append(retry.CI, *failure.Current)
+		}
+	}
+	slices.SortFunc(retry.CI, func(a, b report.TaskCIResult) int { return strings.Compare(a.Check, b.Check) })
+	architect, err := w.taskReturnArchitect(ctx, teamIssue)
+	if err != nil {
+		return err
+	}
+	if teamIssue != snapshot.Issue && architect == "" {
+		return fmt.Errorf("the architect of %s has no proven session for returning task %s", teamIssue, slot.ID)
+	}
+	input := dispatch.TaskTake{TeamIssue: attempt.TeamIssue, ArchitectSession: architect, DependencyInputs: slot.DependencyInputs, Retry: retry}
+	encoded, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	var saved store.SavedTaskTake
+	if teamIssue == snapshot.Issue {
+		saved, err = w.bootStore.ReserveTaskTakeWithBasis(ctx, snapshot.Issue, slot.Key, slot.ReadinessRevision, string(encoded))
+	} else {
+		saved, err = w.bootStore.ReserveOutsideTaskTake(ctx, teamIssue, attempt.TeamRun, snapshot.Issue, slot.Key, slot.ReadinessRevision, string(encoded))
+	}
+	if errors.Is(err, store.ErrTaskCustodyChanged) || err == nil && saved.Attempt != "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return w.submitTaskReturn(ctx, client, saved)
+}
+
+func (w *workflowRuntime) taskReturnArchitect(ctx context.Context, issue string) (string, error) {
+	return store.ReadOnly(ctx, w.pool, "read the task return's current architect", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		holders, err := w.records.RoleHolders(ctx, tx, issue)
+		if err != nil {
+			return "", err
+		}
+		for _, holder := range holders {
+			if holder.Role == claim.RoleArchitect {
+				return holder.Session, nil
+			}
+		}
+		return "", nil
+	})
+}
+
+func (w *workflowRuntime) pendingTaskReturns(ctx context.Context, issue string) ([]store.SavedTaskTake, error) {
+	return store.ReadOnly(ctx, w.pool, "read unanswered task returns", func(ctx context.Context, tx pgx.Tx) ([]store.SavedTaskTake, error) {
+		rows, err := tx.Query(ctx, `select r.issue, r.task_key, r.team_run::text, r.request_id::text, r.readiness_revision, r.take_basis::text
+			from task_take_requests r join issues i on i.key = coalesce(nullif(r.take_basis->>'team_issue', ''), r.issue)
+			where i.project = $1 and ($2 = '' or r.issue = $2)
+			  and r.attempt is null and not r.refused and r.take_basis ? 'retry'
+			order by r.issue, r.task_key`, w.dispatchProject, issue)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.SavedTaskTake, error) {
+			var saved store.SavedTaskTake
+			err := row.Scan(&saved.Issue, &saved.Task, &saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis)
+			return saved, err
+		})
+	})
+}
+
+func (w *workflowRuntime) replayTaskReturns(ctx context.Context, client dispatch.TaskWorkflowClient, issue string) error {
+	if w.bootStore == nil {
+		return nil
+	}
+	pending, err := w.pendingTaskReturns(ctx, issue)
+	if err != nil {
+		return err
+	}
+	for _, saved := range pending {
+		if err := w.submitTaskReturn(ctx, client, saved); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.TaskWorkflowClient, saved store.SavedTaskTake) error {
+	var input dispatch.TaskTake
+	if err := json.Unmarshal([]byte(saved.TakeBasis), &input); err != nil {
+		return err
+	}
+	if input.Retry == nil {
+		return fmt.Errorf("the pending take of task %s in %s has no return evidence", saved.Task, saved.Issue)
+	}
+	input.TeamRun, input.RequestID, input.ReadinessRevision = saved.TeamRun, saved.RequestID, saved.ReadinessRevision
+	grant, err := client.TakeTask(ctx, saved.Issue, saved.Task, input)
+	if err == nil {
+		err = w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt)
+	} else {
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || (refusal.Status != http.StatusConflict && refusal.Status != http.StatusForbidden &&
+			refusal.Status != http.StatusNotFound && refusal.Status != http.StatusBadRequest) {
+			return err
+		}
+		if err := w.tellTaskReturnRefused(ctx, saved, cmp.Or(input.TeamIssue, saved.Issue), refusal.Message); err != nil {
+			return err
+		}
+		err = w.bootStore.RefuseTaskTake(ctx, saved)
+	}
+	if err == nil && w.life != nil {
+		go w.wakeTaskObservation(w.life, saved.Issue)
+	}
+	return err
+}
+
+func (w *workflowRuntime) tellTaskReturnRefused(ctx context.Context, saved store.SavedTaskTake, teamIssue, reason string) error {
+	worker, err := claim.NewToken(w.projectID, teamIssue, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		first, err := w.records.MarkProcessed(ctx, tx, "task-return-refused", saved.RequestID)
+		if err != nil || !first {
+			return err
+		}
+		row, err := record.NewOutboxRow(teamIssue, record.RoleMessage{Role: string(worker),
+			Body: fmt.Sprintf("Dispatch refused the return of task %s in %s. %s", saved.Task, saved.Issue, reason)}, w.clockNow())
+		if err != nil {
+			return err
+		}
+		return w.records.Enqueue(ctx, tx, row)
+	})
+	if err == nil {
+		w.wakeOutbox(teamIssue, record.OutboxKindRoleMessage)
+	}
+	return err
 }
 
 func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
@@ -2298,7 +2526,7 @@ func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispat
 	local.admitted = true
 	facts, _, _ := taskGraphInputs(snapshot, local, team, w.clockNow())
 	return slices.ContainsFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool {
-		return action.Kind == taskgraph.Launch
+		return action.Kind == taskgraph.Launch || action.Kind == taskgraph.Return
 	}), nil
 }
 

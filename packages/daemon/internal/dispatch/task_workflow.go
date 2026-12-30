@@ -263,6 +263,8 @@ type WorkflowAttempt struct {
 	Report            *report.Receipt   `json:"report,omitempty"`
 	Decision          string            `json:"decision,omitempty"`
 	CheckSerial       int64             `json:"check_serial,omitempty"`
+	FailureRound      string                 `json:"failure_round,omitempty"`
+	RoundState        *report.TaskRoundState `json:"round_state,omitempty"`
 	Current           bool              `json:"current"`
 	PassStands        bool              `json:"pass_stands"`
 	Delivered         bool              `json:"delivered"`
@@ -270,10 +272,7 @@ type WorkflowAttempt struct {
 	Findings          []string          `json:"findings"`
 }
 
-type WorkflowInput struct {
-	Attempt string `json:"attempt"`
-	Attests bool   `json:"attests"`
-}
+type WorkflowInput = report.AttemptInput
 
 type WorkflowLaunch struct {
 	Number           uint64            `json:"number"`
@@ -288,14 +287,7 @@ type WorkflowLaunch struct {
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }
 
-type WorkflowFailureRound struct {
-	ID       string   `json:"id"`
-	Inputs   []string `json:"inputs"`
-	Members  []string `json:"members"`
-	Failed   []string `json:"failed"`
-	Reports  []string `json:"reports"`
-	Released []string `json:"released"`
-}
+type WorkflowFailureRound = report.TaskFailureRound
 
 type WorkflowCheckSet struct {
 	Repository string          `json:"repository"`
@@ -363,17 +355,7 @@ type WorkflowDefect struct {
 	Receipt string `json:"receipt"`
 }
 
-type WorkflowCIFailure struct {
-	Source     string  `json:"source"`
-	Fix        string  `json:"fix"`
-	Round      string  `json:"round"`
-	Repository string  `json:"repository"`
-	Head       string  `json:"head"`
-	Check      string  `json:"check"`
-	JobName    *string `json:"job_name"`
-	LogURL     *string `json:"log_url"`
-	Serial     int64   `json:"serial"`
-}
+type WorkflowCIFailure = report.TaskCIFailure
 
 type WorkflowPeople struct {
 	Status    WorkflowStatus     `json:"status"`
@@ -486,6 +468,7 @@ type TaskTake struct {
 	HeldAttempt       string                    `json:"held_attempt,omitempty"`
 	Capability        *TaskCapability           `json:"capability,omitempty"`
 	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
+	Retry             *report.TaskRetry         `json:"retry,omitempty"`
 }
 
 type TaskCapability struct {

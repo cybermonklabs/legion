@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,6 +85,9 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
+	if reader.ProvesProjectDaemon(project) {
+		answer.TaskWorkflow.ProjectFailureRoundFacts()
+	}
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
@@ -263,6 +269,15 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		if result, ok := answer.(taskReturnDecision); ok {
+			result.EventID = event.ID
+			if _, err := tx.Exec(ctx, `update workflow_task_return_answers
+				set decision = $3 where issue_key = $1 and request_id = $2`,
+				key, result.requestID, result); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		}
 		appending = append(appending, event)
 	}
 	if take, ok := answer.(taskGrantWithNativePlan); ok {
@@ -278,6 +293,22 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if result, ok := answer.(taskReturnDecision); ok {
+		if result.Code != "" {
+			code, ok := apicode.ByName(result.Code)
+			if !ok {
+				s.WriteHandlerError(w, r, fmt.Errorf("unknown task return refusal code %q", result.Code))
+				return
+			}
+			s.WriteHandlerError(w, r, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
+				StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope})
+			return
+		}
+		if !changed {
+			events.ObserveCommittedID(ctx, result.EventID)
+		}
+		answer = result.Grant
 	}
 	s.Publish(ctx, appending...)
 	core.WriteJSON(w, http.StatusOK, answer)
@@ -296,6 +327,9 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.ReadinessRevision < 1 {
 			return nil, false, core.Errorf(apicode.RunReportInput, "readiness_revision must be positive")
+		}
+		if input.Retry != nil {
+			return retryHeldTask(ctx, tx, writer, workflow, task, input)
 		}
 		slot, definition := workflow.MatchTask(task)
 		if slot == nil || definition == nil || slot.Key != definition.TaskKey() {
@@ -344,6 +378,85 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		return grant, changed, err
 	})
+}
+
+type taskReturnDecision struct {
+	Digest     string           `json:"digest"`
+	Grant      report.TaskGrant `json:"grant"`
+	Code       string           `json:"code,omitempty"`
+	Reason     string           `json:"reason,omitempty"`
+	Input      string           `json:"input,omitempty"`
+	Status     int              `json:"status,omitempty"`
+	RetryAfter int              `json:"retry_after,omitempty"`
+	Scope      string           `json:"scope,omitempty"`
+	EventID    int64            `json:"event_id,omitempty"`
+	requestID  string
+}
+
+func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow,
+	task string, input report.TaskTake,
+) (any, bool, error) {
+	encoded, err := json.Marshal(input)
+	if err != nil {
+		return nil, false, err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	var saved *taskReturnDecision
+	var matches bool
+	err = tx.QueryRow(ctx, `select decision, task_key = $3 and team_project = $4
+		from workflow_task_return_answers where issue_key = $1 and request_id = $2
+		union all
+		select null::jsonb, false from workflow_task_take_requests where issue_key = $1 and request_id = $2`,
+		workflow.Issue, input.RequestID, task, writer.CallerProject).Scan(&saved, &matches)
+	if err == nil {
+		if !matches || saved == nil || saved.Digest != digest {
+			return nil, false, core.Errorf(apicode.RunReportConflict, "the request identifier already names another take")
+		}
+		return *saved, false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, err
+	}
+	answer := taskReturnDecision{Digest: digest, requestID: input.RequestID}
+	if input.HeldAttempt != "" || input.Capability != nil || input.Retry.Attempt == "" || input.Retry.Receipt == "" {
+		err = core.Errorf(apicode.RunReportInput, "retry requires a failed attempt and receipt and cannot observe or take another team's grant")
+	} else {
+		answer.Grant, err = workflow.RetryTask(ctx, tx, task, writer.CallerProject, input, func(attempt *workflowstore.TaskAttempt, definition workflowstore.PlanTask) error {
+			if slices.Contains(model.IssueStatusesParked, workflow.Status) {
+				return core.Errorf(apicode.RunReportConflict, "the source issue is stopped")
+			}
+			if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+				return err
+			}
+			teamIssue := attempt.TeamIssue
+			if teamIssue == "" {
+				teamIssue = workflow.Issue
+			}
+			current, err := core.CurrentTaskArchitect(ctx, tx, teamIssue)
+			if err != nil {
+				return err
+			}
+			if current != input.ArchitectSession || current == "" && teamIssue != workflow.Issue {
+				return core.Errorf(apicode.RunReportForbidden, "the return needs the executing team's current architect")
+			}
+			if err := requireTaskSourceApproval(ctx, tx, workflow, definition); err != nil {
+				return err
+			}
+			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, definition)
+		})
+	}
+	if err != nil {
+		var refusal *apicode.Refused
+		if err = taskWriteError(err); !errors.As(err, &refusal) {
+			return nil, false, err
+		}
+		answer.Code, answer.Reason, answer.Input = refusal.Code.Name(), refusal.Message, refusal.Input
+		answer.Status, answer.RetryAfter, answer.Scope = refusal.StatusOverride, refusal.RetryAfter, refusal.Scope
+	}
+	_, err = tx.Exec(ctx, `insert into workflow_task_return_answers
+		(issue_key, request_id, task_key, team_project, decision) values ($1, $2, $3, $4, $5)`,
+		workflow.Issue, input.RequestID, task, writer.CallerProject, answer)
+	return answer, answer.Code == "", err
 }
 
 func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession bool) (workflowstore.TaskGrant, error) {
@@ -899,6 +1012,11 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.reviewComparison, write.reviewComparisonSupported)
 	if err != nil {
 		return nil, taskWriteError(err)
+	}
+	if input.Session != "" && !hasBoundTaskSession(a, number) && workflow.StandaloneTestingBasis(a, placement) {
+		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
+			return nil, err
+		}
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, taskWriteError(err)

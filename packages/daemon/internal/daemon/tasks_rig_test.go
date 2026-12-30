@@ -545,13 +545,16 @@ func (r *tasksRig) copyFor(branch string) toldCopy {
 	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
-func (r *tasksRig) attach() {
+func (r *tasksRig) attach(roles ...claim.Role) {
 	r.t.Helper()
 	calls := r.rt.Calls()
 	last := map[claim.Token]runtime.SpawnSpec{}
 	var order []claim.Token
 	for _, call := range calls {
 		if call.Method != "Spawn" && call.Method != "Resume" {
+			continue
+		}
+		if len(roles) != 0 && !slices.Contains(roles, call.Spec.Role) {
 			continue
 		}
 		if _, seen := last[call.Spec.Claim]; !seen {
@@ -562,10 +565,21 @@ func (r *tasksRig) attach() {
 	for _, token := range order {
 		spec := last[token]
 		c, ok := r.claims[token]
+		if ok && c.bootToken == spec.BootToken {
+			continue
+		}
+		saved, found, err := r.st.ReadClaim(r.t.Context(), token)
+		if err != nil {
+			r.t.Fatalf("read the saved process for %s: %v", token, err)
+		}
+		// Spawn is visible before the daemon has saved the process and registration authority.
+		if !found || saved.Locator == nil || saved.Generation != spec.Generation ||
+			!bytes.Equal(saved.BootTokenHash, supervise.HashBootToken(spec.BootToken)) {
+			continue
+		}
 		switch {
 		case !ok:
 			r.agentOf(spec)
-		case c.bootToken == spec.BootToken:
 		case r.ended[token]:
 			delete(r.ended, token)
 			c.closeConn()

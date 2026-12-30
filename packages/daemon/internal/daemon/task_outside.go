@@ -372,11 +372,14 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 			LaunchReady: attempt.Report == nil && (slot.LaunchReady || unselectedPlan),
 		}},
 	}
+	fillTaskReturnFacts(source, &facts)
 	for _, action := range taskgraph.Decide(facts) {
 		switch action.Kind {
 		case taskgraph.Release:
 			id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
 			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun, id)
+		case taskgraph.Return:
+			return w.returnSelectedTask(ctx, source, slot, action)
 		case taskgraph.Launch:
 			allowed, err := w.taskLaunchAllowed(ctx, attempt.TeamIssue)
 			if err != nil || !allowed {

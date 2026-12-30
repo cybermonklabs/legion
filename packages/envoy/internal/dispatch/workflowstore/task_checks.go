@@ -174,7 +174,7 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, del
 	if !known {
 		return false
 	}
-	waiting, failed := testingCheckVerdicts(set, ids)
+	waiting, failed := testingCheckVerdicts(set.Checks, ids)
 	return !waiting && !failed
 }
 
@@ -269,6 +269,11 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			continue
 		}
 		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, outcome.decision, outcome.serial, outcome.failed); err != nil {
+			return nil, err
+		}
+	}
+	if len(changed) != 0 {
+		if err := w.FinishFailureRounds(ctx, tx); err != nil {
 			return nil, err
 		}
 	}
@@ -564,8 +569,8 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 	if slot == nil || slot.Cancelled || slot.ClosedAt != nil {
 		return nil
 	}
-	pull := w.ReportedPull(source)
-	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head {
+	pull := w.currentCIPull(source)
+	if pull == nil {
 		return nil
 	}
 	set, ids, known := w.producerCIChecks(pull)
@@ -599,14 +604,23 @@ func failedTaskCI(check TaskCheck) bool {
 }
 
 func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check TaskCheck, ci taskCIObservation, serial int64) error {
-	for _, failure := range w.CIFailures {
-		if failure.Head == pull.Head && strings.EqualFold(failure.Repository, pull.Repository) && failure.Check == check.ID &&
-			w.Attempt(failure.Source).TaskKey == source.TaskKey {
+	index := -1
+	for i, failure := range w.CIFailures {
+		if failure.Head != pull.Head || !strings.EqualFold(failure.Repository, pull.Repository) || failure.Check != check.ID {
+			continue
+		}
+		if prior := w.Attempt(failure.Source); prior != nil && prior.TaskKey == source.TaskKey && failure.Fix != "" {
 			return nil
+		}
+		if failure.Source == source.ID {
+			index = i
 		}
 	}
 	var fix, round string
 	for _, active := range w.FailureRounds {
+		if !w.roundInputsCurrent(active) {
+			continue
+		}
 		if !slices.Contains(active.Failed, source.ID) && !slices.ContainsFunc(w.CIFailures, func(previous TaskCIFailure) bool {
 			return previous.Round == active.ID && (previous.Source == source.ID || previous.Fix == source.ID)
 		}) {
@@ -627,42 +641,111 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		if task == nil || task.TaskKey() != slot.Key {
 			return nil
 		}
-		if round == "" {
-			if err := w.captureFailureRound(ctx, tx, source, source.Report.ID, []string{source.ID}); err != nil {
-				return err
-			}
-			round = w.FailureRounds[len(w.FailureRounds)-1].ID
-		}
-		var err error
-		fix, err = w.newTaskAttempt(ctx, tx, slot, *task, source.TeamRun, source.TeamProject, source.Inputs, check.ID)
-		if err != nil {
+		if err := w.captureFailureRound(ctx, tx, source, source.Report.ID, []string{source.ID}); err != nil {
 			return err
 		}
-		if err := w.linkRound(ctx, tx, fix, round); err != nil {
-			return err
-		}
-		slot.Attempt, source.Current = fix, false
-		w.addAttempt(TaskAttempt{ID: fix, Task: source.Task, TaskKey: source.TaskKey, TeamRun: source.TeamRun,
-			TeamProject: source.TeamProject, Definition: report.AttemptPlanTask(*task), Previous: source.ID, FixCheck: check.ID, Current: true})
-		for i := range w.FailureRounds {
-			active := &w.FailureRounds[i]
-			if active.ID == round {
-				active.Members = append(active.Members, fix)
-				active.Reports = unionTaskIDs(active.Reports, []string{source.Report.ID})
-				if err := w.saveFailureRound(ctx, tx, *active); err != nil {
-					return err
-				}
-				break
-			}
-		}
+		round = w.FailureRounds[len(w.FailureRounds)-1].ID
 	}
 	failure := TaskCIFailure{Source: source.ID, Fix: fix, Round: round, Repository: pull.Repository,
-		Head: pull.Head, Check: check.ID, Serial: serial, LogURL: ci.logURL, JobName: ci.jobName}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_ci_failures (issue_key, source, fix, round, repo, head, check_id, serial, ci_result_id, log_url, job_name)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, w.Issue, failure.Source, failure.Fix, failure.Round,
-		failure.Repository, failure.Head, failure.Check, failure.Serial, ci.resultID, failure.LogURL, failure.JobName); err != nil {
-		return err
+		Head: pull.Head, Check: check.ID, Serial: serial, LogURL: ci.logURL, JobName: ci.jobName,
+		EventCursor: check.Cursor, ResultID: ci.result()}
+	if fix == "" {
+		if _, err := tx.Exec(ctx, `insert into workflow_task_pending_ci_failures
+			(issue_key, source, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			on conflict (issue_key, source, repo, head, check_id) do update
+			set round = excluded.round, serial = excluded.serial, ci_result_id = excluded.ci_result_id,
+			    log_url = excluded.log_url, job_name = excluded.job_name, event_cursor = excluded.event_cursor`,
+			w.Issue, failure.Source, failure.Round, failure.Repository, failure.Head, failure.Check,
+			failure.Serial, ci.resultID, failure.LogURL, failure.JobName, failure.EventCursor); err != nil {
+			return err
+		}
+	} else {
+		if index >= 0 {
+			if _, err := tx.Exec(ctx, `delete from workflow_task_pending_ci_failures
+				where issue_key = $1 and source = $2 and lower(repo) = lower($3) and head = $4 and check_id = $5`,
+				w.Issue, failure.Source, failure.Repository, failure.Head, failure.Check); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `insert into workflow_task_ci_failures
+			(issue_key, source, fix, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			on conflict (issue_key, source, repo, head, check_id) do nothing`,
+			w.Issue, failure.Source, failure.Fix, failure.Round, failure.Repository, failure.Head,
+			failure.Check, failure.Serial, ci.resultID, failure.LogURL, failure.JobName, failure.EventCursor); err != nil {
+			return err
+		}
 	}
-	w.CIFailures = append(w.CIFailures, failure)
+	if index >= 0 {
+		w.CIFailures[index] = failure
+	} else {
+		w.CIFailures = append(w.CIFailures, failure)
+	}
+	if index >= 0 || fix != "" {
+		return nil
+	}
+	return TaskReadinessChanged(ctx, tx, w.Plan, []string{slot.ID})
+}
+
+func (w *TaskWorkflow) currentCIPull(source *TaskAttempt) *TaskPull {
+	pull := w.ReportedPull(source)
+	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head {
+		return nil
+	}
+	state := w.byAttempt[source.ID]
+	if state.pullRepositoryID != 0 && state.pullRepositoryID != pull.RepositoryID ||
+		state.pullRequestID != 0 && state.pullRequestID != pull.PullID {
+		return nil
+	}
+	return pull
+}
+
+func (ci taskCIObservation) result() string {
+	if ci.resultID == nil {
+		return ""
+	}
+	return *ci.resultID
+}
+
+func ciReturnResult(pull *TaskPull, check TaskCheck, result string, serial int64) *report.TaskCIResult {
+	return &report.TaskCIResult{Repository: pull.Repository, Number: pull.Number, RepositoryID: pull.RepositoryID,
+		PullID: pull.PullID, Head: pull.Head, Check: check.ID, Serial: serial, Cursor: check.Cursor, Result: result}
+}
+
+func (w *TaskWorkflow) currentCIResult(source *TaskAttempt, failure TaskCIFailure) *report.TaskCIResult {
+	if failure.Fix != "" || failure.EventCursor == 0 || !w.returnableAttempt(source) || w.mergerHolds(source) {
+		return nil
+	}
+	pull := w.currentCIPull(source)
+	if pull == nil || !strings.EqualFold(failure.Repository, pull.Repository) || pull.Head != failure.Head {
+		return nil
+	}
+	set, ids, known := w.producerCIChecks(pull)
+	if !known || ids != nil && !slices.Contains(ids, failure.Check) {
+		return nil
+	}
+	for _, check := range set.Checks {
+		if check.ID != failure.Check || !failedTaskCI(check) || check.Cursor != failure.EventCursor {
+			continue
+		}
+		result := w.checkFacts(set).ci[check.ID].result()
+		if result == failure.ResultID {
+			return ciReturnResult(pull, check, result, set.Serial)
+		}
+	}
 	return nil
+}
+
+func (w *TaskWorkflow) currentCIReturns(source *TaskAttempt) []report.TaskCIResult {
+	var results []report.TaskCIResult
+	for _, failure := range w.CIFailures {
+		if failure.Source == source.ID {
+			if result := w.currentCIResult(source, failure); result != nil {
+				results = append(results, *result)
+			}
+		}
+	}
+	slices.SortFunc(results, func(a, b report.TaskCIResult) int { return strings.Compare(a.Check, b.Check) })
+	return results
 }

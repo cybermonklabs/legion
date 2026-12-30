@@ -827,23 +827,25 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 	work := f.Take(t, "work", f.Team)
 	worker := f.Worker(t, "session-ci-findings-implementer")
-	f.ReportFor(t, work, f.ConfirmAt(t, work, worker, apitest.TaskWorkflowHead), worker,
+	workReceipt := f.ReportFor(t, work, f.ConfirmAt(t, work, worker, apitest.TaskWorkflowHead), worker,
 		report.Facts{Summary: "Implemented work", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	test, review := f.Take(t, "test", f.Team), f.Take(t, "review", f.Team)
 	tester, reviewer := f.Worker(t, "session-ci-findings-tester"), f.Worker(t, "session-ci-findings-reviewer")
 	testBinding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 	reviewBinding := f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-	view := f.Workflow(t)
-	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || len(view.FailureRounds) != 1 {
-		t.Fatalf("UNKNOWN: no current CI fix for %s: %+v", work, view.CIFailures)
+	before := f.Workflow(t)
+	if len(before.CIFailures) != 1 || before.CIFailures[0].Source != work || before.CIFailures[0].Fix != "" || len(before.FailureRounds) != 1 {
+		t.Fatalf("CI did not record exactly one pending return for the held implementation %s: %+v", work, before.CIFailures)
 	}
-	fix := view.CIFailures[0].Fix
+	fix := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", workReceipt, nil, "build")
 	fixer := f.Worker(t, apitest.TourRecipient)
 	fixBinding := f.ConfirmAt(t, fix, fixer, apitest.TaskWorkflowHead)
-	held := apitest.TaskAttemptIn(t, f.Workflow(t), fix)
+	view := f.Workflow(t)
+	held := apitest.TaskAttemptIn(t, view, fix)
 	launch := held.LatestLaunch()
-	if !held.Current || held.Report != nil || launch == nil || launch.Session != fixer.Token {
+	if !held.Current || held.Report != nil || launch == nil || launch.Session != fixer.Token || held.Previous != work ||
+		len(view.CIFailures) != 1 || view.CIFailures[0].Fix != fix {
 		t.Fatalf("UNKNOWN: the known recipient does not hold the live fix: %+v", held)
 	}
 	initialNotices := len(taskCIFailureDeliveries(t, f))

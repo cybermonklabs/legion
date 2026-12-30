@@ -84,6 +84,32 @@ func TestAnOrdinaryReviewWithACustomProductionTypeUsesThePullHead(t *testing.T) 
 	}
 }
 
+func TestTaskLaunchBindsTheJoinThatConsumedItsAttestedInputs(t *testing.T) {
+	t.Parallel()
+	const headA = "1111111111111111111111111111111111111111"
+	const headB = "2222222222222222222222222222222222222222"
+	const joined = "3333333333333333333333333333333333333333"
+	repo := "example/widgets"
+	inputs := dispatch.WorkflowSnapshot{Repository: &repo, Attempts: []dispatch.WorkflowAttempt{
+		{ID: "a", Definition: dispatch.WorkflowTask{Role: "implementer"}, Report: &report.Receipt{Facts: report.Facts{Commit: headA}}},
+		{ID: "b", Definition: dispatch.WorkflowTask{Role: "implementer"}, Report: &report.Receipt{Facts: report.Facts{Commit: headB}}},
+		{ID: "join", Definition: dispatch.WorkflowTask{Role: "joiner"}, Report: &report.Receipt{Facts: report.Facts{Commit: joined}},
+			Inputs: []dispatch.WorkflowInput{{Attempt: "a"}, {Attempt: "b"}}},
+	}}
+	for _, role := range []string{"tester", "reviewer"} {
+		for _, order := range [][]string{{"join", "a", "b"}, {"b", "join", "a"}, {"a", "b", "join"}} {
+			check := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{Role: role}}
+			for _, id := range order {
+				check.Inputs = append(check.Inputs, dispatch.WorkflowInput{Attempt: id, Attests: true})
+			}
+			got := taskLaunchBinding(inputs, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, role)
+			if got.Repository != repo || got.Revision != joined {
+				t.Errorf("%s with attested inputs %v binds %s at %s, want %s at the joined revision %s", role, order, got.Repository, got.Revision, repo, joined)
+			}
+		}
+	}
+}
+
 func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

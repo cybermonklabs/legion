@@ -77,12 +77,21 @@ type taskCheckState struct {
 	scopeStampMismatch bool
 }
 
-// PublishedPullChecks records which published states belong to each pull.
+// PublishedPullChecks records the check scopes at one repository and revision.
 // The event cursor binds the projection to the containing check state set.
 type PublishedPullChecks struct {
-	EventSeq            int64            `json:"event_seq"`
-	VerificationVersion int              `json:"verification_version"`
-	Pulls               []PullCheckScope `json:"pulls"`
+	EventSeq            int64                `json:"event_seq"`
+	VerificationVersion int                  `json:"verification_version"`
+	Pulls               []PullCheckScope     `json:"pulls"`
+	RevisionChecks      []RevisionCheckScope `json:"revision_checks"`
+}
+
+// RevisionCheckScope records an ordinary check at the standalone revision.
+type RevisionCheckScope struct {
+	Check   string   `json:"check"`
+	State   string   `json:"state"`
+	Reason  string   `json:"reason"`
+	Results []string `json:"results"`
 }
 
 type PullCheckScope struct {
@@ -727,7 +736,9 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 	if err := readTaskRows(ctx, q, issue, `
 		select a.id::text, a.task_id, a.task_key, a.team_run::text, a.team_project, a.plan_id, a.plan_version, a.task,
 		       coalesce(a.previous_attempt::text, ''), a.started_at, coalesce(a.fix_check, ''), coalesce(a.failure_round::text, ''),
-		       coalesce(round.reports::text[], '{}') || array(
+		       case when a.task ? 'return_findings'
+		            then array(select jsonb_array_elements_text(a.task->'return_findings'))
+		            else coalesce(round.reports::text[], '{}') end || array(
 		          select r.id::text from workflow_run_reports r
 		          where r.issue_key = a.issue_key and r.run_id = a.previous_attempt and r.state = 'historical'
 		          order by r.seq
@@ -746,6 +757,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased); err != nil {
 			return err
 		}
+		a.FailureRound = round
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold}
@@ -789,11 +801,21 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		return err
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select f.source::text, f.fix::text, f.round::text, f.repo, f.head, f.check_id, f.serial, f.log_url, f.job_name
-		from workflow_task_ci_failures f where f.issue_key = $1 order by f.serial, f.check_id`, func(row pgx.Rows) error {
+		select source::text, fix, round::text, repo, head, check_id,
+		       serial, log_url, job_name, coalesce(event_cursor, 0), coalesce(ci_result_id, '')
+		from (
+			select source, fix::text, round, repo, head, check_id, serial, log_url, job_name, event_cursor, ci_result_id
+			from workflow_task_ci_failures where issue_key = $1
+			union all
+			select p.source, '', p.round, p.repo, p.head, p.check_id, p.serial, p.log_url, p.job_name, p.event_cursor, p.ci_result_id
+			from workflow_task_pending_ci_failures p where p.issue_key = $1 and not exists (
+				select from workflow_task_ci_failures a where a.issue_key = $1 and a.source = p.source
+				and lower(a.repo) = lower(p.repo) and a.head = p.head and a.check_id = p.check_id
+			)
+		) failures order by serial, check_id`, func(row pgx.Rows) error {
 		var failure TaskCIFailure
 		if err := row.Scan(&failure.Source, &failure.Fix, &failure.Round, &failure.Repository, &failure.Head,
-			&failure.Check, &failure.Serial, &failure.LogURL, &failure.JobName); err != nil {
+			&failure.Check, &failure.Serial, &failure.LogURL, &failure.JobName, &failure.EventCursor, &failure.ResultID); err != nil {
 			return err
 		}
 		w.CIFailures = append(w.CIFailures, failure)
@@ -1196,6 +1218,37 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 	return matched && known
 }
 
+// StandaloneTestingBasis identifies a confirmed revision with no pull or attested producer.
+func (w *TaskWorkflow) StandaloneTestingBasis(a *TaskAttempt, placement *report.Placement) bool {
+	if !PlanTask(a.Definition).Testing() || placement.Repository == "" || placement.PullRequest != 0 ||
+		!commitid.Valid(placement.Revision) || commitid.Zero(placement.Revision) {
+		return false
+	}
+	standalone := false
+	bound := w.visitTestingCheckTargets(a, placement, placement.Revision, func(_ string, _ *TaskPull, number int) {
+		standalone = number == 0
+	})
+	return bound && standalone
+}
+
+// StandaloneTestingPlacements returns the bound check bases of selected testing attempts.
+func (w *TaskWorkflow) StandaloneTestingPlacements() []report.Placement {
+	var placements []report.Placement
+	for i := range w.Tasks {
+		a := w.TaskResultAttempt(&w.Tasks[i])
+		if a == nil || w.RevokedByFold(a) {
+			continue
+		}
+		launch := a.LatestLaunch()
+		if launch == nil || launch.Placement == nil || launch.Session == "" || launch.Retired ||
+			!w.StandaloneTestingBasis(a, launch.Placement) {
+			continue
+		}
+		placements = append(placements, *launch.Placement)
+	}
+	return placements
+}
+
 // ReviewInputPull finds the current pull named by the review's attested producer results.
 // A pull number can narrow the selection to an attested producer's launch-bound result.
 func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Placement) *TaskPull {
@@ -1322,16 +1375,27 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 			scopeKnown = false
 			return
 		}
-		var ids []string
-		if number > 0 {
-			var known bool
-			ids, known = w.taskPullChecks(set, facts, pull, number)
-			if !known {
+		if number == 0 {
+			scope := facts.pullChecks
+			if head != placement.Revision || scope == nil || scope.RevisionChecks == nil ||
+				facts.checkArtifact != w.verificationArtifact || scope.VerificationVersion != w.verificationVersion {
 				scopeKnown = false
 				return
 			}
+			checks := make([]TaskCheck, 0, len(scope.RevisionChecks))
+			for _, check := range scope.RevisionChecks {
+				checks = append(checks, TaskCheck{ID: check.Check, State: check.State, Reason: check.Reason, Cursor: scope.EventSeq})
+			}
+			pending, failure := testingCheckVerdicts(checks, nil)
+			waiting, failed = pending, failure && !pending
+			return
 		}
-		pending, failure := testingCheckVerdicts(set, ids)
+		ids, known := w.taskPullChecks(set, facts, pull, number)
+		if !known {
+			scopeKnown = false
+			return
+		}
+		pending, failure := testingCheckVerdicts(set.Checks, ids)
 		waiting, failed = waiting || pending, failed || failure
 	})
 	if !bound || !scopeKnown {
@@ -1346,9 +1410,9 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 	return report.TaskPass, serial
 }
 
-func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool) {
+func testingCheckVerdicts(checks []TaskCheck, ids []string) (waiting, failed bool) {
 	matched := 0
-	for _, check := range set.Checks {
+	for _, check := range checks {
 		if ids != nil && !slices.Contains(ids, check.ID) {
 			continue
 		}
@@ -2091,6 +2155,9 @@ func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
 
 func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bool {
 	for _, round := range w.FailureRounds {
+		if !w.roundInputsCurrent(round) {
+			continue
+		}
 		shares := slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(round.Inputs, in.Attempt) })
 		if !shares || slices.Contains(round.Members, attempt) && !slices.Contains(round.Released, attempt) {
 			continue
@@ -2104,4 +2171,38 @@ func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bo
 		return true
 	}
 	return false
+}
+
+// ProjectFailureRoundFacts exposes individual check results and the currently applicable pending CI failures.
+func (w *TaskWorkflow) ProjectFailureRoundFacts() {
+	for i := range w.FailureRounds {
+		round := &w.FailureRounds[i]
+		round.Superseded = !w.roundInputsCurrent(*round)
+		for _, id := range unionTaskIDs(slices.Clone(round.Members), round.Failed) {
+			if a := w.Attempt(id); a != nil {
+				state := w.roundMemberState(a)
+				if a.Report != nil && slices.Contains(round.Reports, a.Report.ID) {
+					state.Failed = w.roundFailureTargets(*round, a)
+				}
+				if a.RoundState != nil {
+					state.Failed = unionTaskIDs(state.Failed, a.RoundState.Failed)
+				}
+				state.InputsChanged = a.Current && a.Report != nil && !w.returnableAttempt(a)
+				a.RoundState = &state
+			}
+		}
+		for _, id := range round.Members {
+			a := w.Attempt(id)
+			if a == nil || a.FixCheck == "" || a.Report != nil || a.FailureRound != round.ID {
+				continue
+			}
+			if launch := a.LatestLaunch(); launch == nil || launch.Session == "" {
+				a.Findings = unionTaskIDs(a.Findings, w.roundFindings(*round, a.Previous))
+			}
+		}
+	}
+	for i := range w.CIFailures {
+		failure := &w.CIFailures[i]
+		failure.Current = w.currentCIResult(w.Attempt(failure.Source), *failure)
+	}
 }

@@ -80,6 +80,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
+	if taskNeedsRoundCoordination(snapshot, attempt) {
+		text.WriteString("\n\nPlan the fix together before starting the next correction. Review the recorded findings with the agents who checked the work.")
+	}
 	for _, failure := range snapshot.CIFailures {
 		if failure.Fix != attempt.ID {
 			continue
@@ -154,6 +157,37 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 			fmt.Fprintf(text, "\n\n%s", r.Body)
 		}
 	}
+}
+
+func taskNeedsRoundCoordination(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) bool {
+	seen := make(map[string]bool)
+	var needsCoordination func(dispatch.WorkflowAttempt) bool
+	needsCoordination = func(current dispatch.WorkflowAttempt) bool {
+		if seen[current.ID] {
+			return false
+		}
+		seen[current.ID] = true
+		rounds := make(map[string]bool)
+		for prior := current; prior.ID != ""; prior, _ = taskAttemptOf(snapshot, prior.Previous) {
+			if prior.FailureRound != "" && len(prior.Findings) != 0 {
+				rounds[prior.FailureRound] = true
+				if len(rounds) >= 3 {
+					return true
+				}
+			}
+		}
+		if current.ID == attempt.ID && !taskUsesReviewRange(current.Definition) &&
+			current.Definition.Role != "tester" && current.Definition.Type != "testing" {
+			return false
+		}
+		for _, input := range current.Inputs {
+			if prior, found := taskAttemptOf(snapshot, input.Attempt); found && needsCoordination(prior) {
+				return true
+			}
+		}
+		return false
+	}
+	return needsCoordination(attempt)
 }
 
 func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, confirmed report.Confirmation) {

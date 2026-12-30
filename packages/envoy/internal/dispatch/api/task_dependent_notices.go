@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -48,6 +49,21 @@ func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	messages := make([]taskNoticeMessage, 0, len(notices))
 	for _, notice := range notices {
 		messages = append(messages, taskNoticeMessage{session: notice.Session, body: taskDependentNoticeBody(notice)})
+	}
+	if len(findings) == 0 {
+		for _, receipt := range workflow.NewCIFixFindings(before) {
+			finding := taskFixNoticeSource{receipt: receipt}
+			err := tx.QueryRow(ctx, `select id, seq from events
+				where issue_key = $1 and type = $2 and payload @> jsonb_build_object('run', $3::text, 'receipt', $4::text)
+				order by seq limit 1`, issue, report.Event, receipt.Run, receipt.ID).Scan(&finding.event.ID, &finding.event.Seq)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			findings = append(findings, finding)
+		}
 	}
 	for _, finding := range findings {
 		receipt := finding.receipt

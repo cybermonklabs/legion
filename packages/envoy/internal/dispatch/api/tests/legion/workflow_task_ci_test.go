@@ -19,6 +19,7 @@ import (
 
 func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
+	fixture := testserver.TaskSettlementFixture{TaskWorkflowRig: rig}
 	const repo, number = "acme/widgets", 70
 	rig.ServeTaskPullIdentity(repo, number)
 	rig.SetPlan(t, map[string]any{"id": "join", "role": "joiner", "merges": true},
@@ -32,8 +33,8 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 		"repository": repo, "pull_request": number, "revision": apitest.TaskWorkflowHead,
 		"readiness_revision": rig.LaunchRevision(t, source),
 	}), http.StatusOK)
-	apitest.WantStatus(t, "record the joined revision", rig.Submit(t, source, binding, joining,
-		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: apitest.TaskWorkflowHead}), http.StatusOK)
+	joined := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record the joined revision", rig.Submit(t, source, binding, joining,
+		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: apitest.TaskWorkflowHead}), http.StatusOK))
 	apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	review := rig.Take(t, "review", team)
 	reviewer := rig.Worker(t, "session-reviewer")
@@ -47,12 +48,13 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 		}
 		// Publish the issue's owed pull-scope marks with the states, as publishAt does: a
 		// publication that leaves a mark owed keeps producer CI intake waiting (c988f7e0).
-		scope := testserver.TaskSettlementFixture{TaskWorkflowRig: rig}.ScopeMarks(t)
+		scope := fixture.ScopeMarks(t)
 		if _, err := api.CheckStatesSettlerPublishForTest(settler, t.Context(), rig.Issue.Key, nil, 0, *api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &rig.Issue.Document, PullScopeOwed: scope, Heads: []api.HeadStatesForTest{head}})); err != nil {
 			t.Fatal(err)
 		}
 	}
 	publish("first")
+	fix := takeReturnedTask(t, rig, "join", "", joined, nil, "first")
 	publish("first", "second")
 	publish("first", "second")
 	read := apitest.DecodeBody[struct {
@@ -61,16 +63,15 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 		Rounds     []workflowstore.TaskFailureRound `json:"failure_rounds"`
 	}](t, apitest.WantStatus(t, "read the pending joint fix", rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if len(read.CIFailures) != 2 || len(read.Rounds) != 1 || read.CIFailures[0].Source != source || read.CIFailures[1].Source != source ||
-		read.CIFailures[0].Fix == "" || read.CIFailures[0].Fix != read.CIFailures[1].Fix || read.CIFailures[0].Round != read.CIFailures[1].Round {
+		read.CIFailures[0].Fix != fix || read.CIFailures[1].Fix != fix || read.CIFailures[0].Round != read.CIFailures[1].Round {
 		t.Fatalf("CI failures did not share one active join fix: %+v", read)
 	}
-	fix := read.CIFailures[0].Fix
 	if len(read.Attempts) != 3 || !slices.Contains(read.Rounds[0].Members, review) || !slices.Contains(read.Rounds[0].Members, fix) {
 		t.Fatalf("the round lost the join fix or running review: %+v", read)
 	}
 	apitest.WantStatus(t, "the owed review can finish during the fix", rig.Submit(t, review, reviewBinding, reviewer,
 		report.Facts{Summary: "Changes requested", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
-	if after := rig.Snapshot(t); len(after.Rounds) != 1 || len(after.Attempts) != 3 {
+	if after := fixture.Workflow(t); len(after.FailureRounds) != 1 || len(after.Attempts) != 3 || after.FailureRounds[0].ID != read.Rounds[0].ID {
 		t.Fatalf("the review started a second fix or closed the live round: %+v", after)
 	}
 }

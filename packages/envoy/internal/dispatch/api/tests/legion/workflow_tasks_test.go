@@ -94,32 +94,189 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	work := rig.Take(t, "work", team)
 	worker := rig.Worker(t, "session-0123456789abcdef")
 	workBinding := rig.Confirm(t, work, team, worker)
-	apitest.WantStatus(t, "record finished work", rig.Submit(t, work, workBinding, worker, report.Facts{Summary: "Finished", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
+	original := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record finished work",
+		rig.Submit(t, work, workBinding, worker, report.Facts{Summary: "Finished", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK))
 	failed, owed, held := rig.Take(t, "failed", team), rig.Take(t, "owed", team), rig.Take(t, "held", team)
 	failureBinding, owedBinding := rig.Confirm(t, failed, team, worker), rig.Confirm(t, owed, team, worker)
-	apitest.WantStatus(t, "report a failure with no daemon serving", rig.Submit(t, failed, failureBinding, worker, report.Facts{Summary: "Needs a fix", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
+	firstFacts := report.Facts{Summary: "Needs a fix", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}", FailedTasks: []string{"work"}}
+	first := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report a failure with no daemon serving",
+		rig.Submit(t, failed, failureBinding, worker, firstFacts), http.StatusOK))
 	opened := rig.Snapshot(t)
 	if len(opened.Rounds) != 1 || len(opened.Rounds[0].Members) != 2 ||
-		!strings.Contains(strings.Join(opened.Rounds[0].Members, ","), failed) || !strings.Contains(strings.Join(opened.Rounds[0].Members, ","), owed) {
+		!slices.Contains(opened.Rounds[0].Members, failed) || !slices.Contains(opened.Rounds[0].Members, owed) {
 		t.Fatalf("open rounds = %+v, want only the two confirmed launches %s and %s; not %s", opened.Rounds, failed, owed, held)
+	}
+	slotKey, premature := readTaskRetry(t, rig, "work", "", original, []string{first.ID})
+	path := "/tasks/" + url.PathEscape(slotKey) + "/take"
+	refused := rig.Call(t, http.MethodPost, path, rig.Daemon, premature)
+	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if _, reason := testserver.RefusalOf(t, refused); !strings.Contains(reason, "confirmed checks have not settled") {
+		t.Fatalf("the premature retry was refused for the wrong reason: %s", refused.Body)
 	}
 	apitest.WantStatus(t, "an unconfirmed check cannot begin on held work", rig.Call(t, http.MethodPut, "/runs/"+held+"/launches/1", rig.Daemon, map[string]any{
 		"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
 		"readiness_revision": rig.LaunchRevision(t, held),
 	}), http.StatusConflict)
-	facts := report.Facts{Summary: "The second review also fails", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"}
-	for range 2 {
-		apitest.WantStatus(t, "record the owed review", rig.Submit(t, owed, owedBinding, worker, facts), http.StatusOK)
-	}
-	var workAttempts int
-	for _, row := range rig.Snapshot(t).Tasks {
-		if row.ID == "work" && (row.Attempt == "" || row.Attempt == work || row.TeamRun != team) {
-			t.Fatalf("work did not reopen for its team: %+v", row)
+	lastFacts := report.Facts{Summary: "The second review also fails", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}", FailedTasks: []string{"work"}}
+	last := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record the last review with no daemon serving",
+		rig.Submit(t, owed, owedBinding, worker, lastFacts), http.StatusOK))
+	after := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read both recorded reviews",
+		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	for _, review := range []struct {
+		run     string
+		receipt report.Receipt
+		facts   report.Facts
+	}{
+		{failed, first, firstFacts},
+		{owed, last, lastFacts},
+	} {
+		attempt := apitest.TaskAttemptIn(t, after, review.run)
+		if got := attempt.Report; got == nil || got.ID != review.receipt.ID || !got.ForLaunch(rig.Issue.Key, review.run, 1, worker.Token) ||
+			got.Status != report.Accepted || !got.Facts.SameAs(review.facts) || attempt.Decision != report.TaskFail {
+			t.Fatalf("review attempt %s has report %+v and decision %q, want accepted failed report %s naming work", review.run, got, attempt.Decision, review.receipt.ID)
 		}
 	}
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_task_attempts where issue_key = $1 and task_id = 'work'`, rig.Issue.Key).Scan(&workAttempts); err != nil || workAttempts != 2 {
-		t.Fatalf("stored work attempts = %d, err=%v; want original and one reopening", workAttempts, err)
+	replayed := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "repeat the last review under a fresh request key",
+		rig.Submit(t, owed, owedBinding, worker, lastFacts), http.StatusOK))
+	if !reflect.DeepEqual(replayed, last) {
+		t.Fatalf("repeated review = %+v, want original receipt %+v", replayed, last)
 	}
+	var workAttempts int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_task_attempts where issue_key = $1 and task_id = 'work'`, rig.Issue.Key).Scan(&workAttempts); err != nil || workAttempts != 1 {
+		t.Fatalf("stored work attempts before a daemon return request = %d, err=%v; want only the original", workAttempts, err)
+	}
+	if slot := apitest.TaskSlotIn(t, after, "work"); slot.Attempt != work || slot.TeamRun != team {
+		t.Fatalf("work after the last review = %+v, want the original attempt %s for team %s", slot, work, team)
+	}
+	repeated := rig.Call(t, http.MethodPost, path, rig.Daemon, premature)
+	if repeated.Code != refused.Code || repeated.Body.String() != refused.Body.String() {
+		t.Fatalf("after the second report, replay returned %d %s, want the original %d %s",
+			repeated.Code, repeated.Body, refused.Code, refused.Body)
+	}
+	findings := []string{first.ID, last.ID}
+	slices.Sort(findings)
+	_, request := readTaskRetry(t, rig, "work", "", original, findings)
+	reused := request
+	reused.RequestID = premature.RequestID
+	changed := rig.Call(t, http.MethodPost, path, rig.Daemon, reused)
+	apitest.RequireRefused(t, changed, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if _, reason := testserver.RefusalOf(t, changed); !strings.Contains(reason, "already names another take") {
+		t.Fatalf("changed evidence was credited to a refused request: %s", changed.Body)
+	}
+	granted := apitest.WantStatus(t, "return the work with a fresh decision after both reports",
+		rig.Call(t, http.MethodPost, path, rig.Daemon, request), http.StatusOK)
+	grant := apitest.DecodeBody[report.TaskGrant](t, granted)
+	if grant.Attempt == "" || grant.Attempt == work || grant.TeamRun != team {
+		t.Fatalf("the fresh decision did not return the original team's work: %+v", grant)
+	}
+	successReplay := rig.Call(t, http.MethodPost, path, rig.Daemon, request)
+	refusalReplay := rig.Call(t, http.MethodPost, path, rig.Daemon, premature)
+	if successReplay.Code != granted.Code || successReplay.Body.String() != granted.Body.String() ||
+		refusalReplay.Code != refused.Code || refusalReplay.Body.String() != refused.Body.String() {
+		t.Fatalf("replay after return changed a saved answer: success %d %s, refusal %d %s",
+			successReplay.Code, successReplay.Body, refusalReplay.Code, refusalReplay.Body)
+	}
+	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_return_answers
+		where issue_key = $1 and request_id in ($2, $3)`,
+		rig.Issue.Key, premature.RequestID, request.RequestID); count != 2 {
+		t.Fatalf("want one saved answer for each of the refused and granted retries, got %d", count)
+	}
+	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_attempts where issue_key = $1 and task_id = 'work'`,
+		rig.Issue.Key); count != 2 {
+		t.Fatalf("want exactly one replacement for the original work, got %d attempts total", count)
+	}
+}
+
+func TestTaskCIFailureRecordsEvidenceBeforeADaemonRequestsAFix(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
+	const head = apitest.TaskWorkflowHead
+	join := f.Take(t, "join", f.Team)
+	f.ReportJoin(t, join, head, head)
+	owed := f.Take(t, "owed", f.Team)
+	f.ConfirmAt(t, owed, f.Worker(t, "session-reviewer"), head)
+
+	f.PublishAt(t, head, nil, testserver.FailedBuild())
+	snapshot := f.Workflow(t)
+	if !slices.ContainsFunc(snapshot.Checks, func(set report.TaskCheckSet) bool {
+		return set.Current && set.Repository == apitest.SettlementRepo && set.Head == head && set.Serial > 0 &&
+			slices.ContainsFunc(set.Checks, func(check report.TaskCheck) bool {
+				return check.ID == "build" && check.State == "no" && check.Reason == "fail" && check.CI == "failure"
+			})
+	}) {
+		t.Fatalf("current CI failure on %s at %s was not recorded: %+v", apitest.SettlementRepo, head, snapshot.Checks)
+	}
+	var attempts []string
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Task == "join" {
+			attempts = append(attempts, attempt.ID)
+		}
+	}
+	if !slices.Equal(attempts, []string{join}) {
+		t.Fatalf("recording the failed job changed the join attempts before a daemon request: got %v, want only %s", attempts, join)
+	}
+}
+
+func takeReturnedTask(t *testing.T, rig testserver.TaskWorkflowRig, task, architect string, original report.Receipt, findings []string, checks ...string) string {
+	t.Helper()
+	slotKey, input := readTaskRetry(t, rig, task, architect, original, findings, checks...)
+	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "return "+slotKey,
+		rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slotKey)+"/take", rig.Daemon, input), http.StatusOK))
+	if grant.Task != slotKey || grant.TeamRun != input.TeamRun || grant.Attempt == "" || grant.Attempt == original.Run {
+		t.Fatalf("return of %s for %s gave %+v, want a new attempt for the same slot and team", task, original.Run, grant)
+	}
+	return grant.Attempt
+}
+
+func readTaskRetry(t *testing.T, rig testserver.TaskWorkflowRig, task, architect string, original report.Receipt, findings []string, checks ...string) (string, report.TaskTake) {
+	t.Helper()
+	view := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the daemon's return evidence",
+		rig.Call(t, http.MethodGet, "/workflow", rig.Daemon, nil), http.StatusOK))
+	slot := apitest.TaskSlotIn(t, view, task)
+	source := apitest.TaskAttemptIn(t, view, original.Run)
+	if slot.Attempt != source.ID || slot.TeamRun == "" || slot.TeamRun != source.TeamRun ||
+		!source.Current || source.Report == nil || source.Report.ID != original.ID {
+		t.Fatalf("before retry, %s must still hold attempt %s and receipt %s: slot=%+v source=%+v", task, original.Run, original.ID, slot, source)
+	}
+	if state := source.RoundState; state == nil || state.Selected != source.ID || state.InputsChanged {
+		t.Fatalf("the daemon cannot return the exact selected attempt %s: %+v", source.ID, state)
+	}
+	i := slices.IndexFunc(view.FailureRounds, func(round report.TaskFailureRound) bool {
+		return !round.Superseded && slices.Contains(round.Failed, source.ID)
+	})
+	if i < 0 {
+		t.Fatalf("no current round names %s as failed: %+v", source.ID, view.FailureRounds)
+	}
+	round := view.FailureRounds[i]
+	for _, finding := range findings {
+		if !slices.Contains(round.Reports, finding) {
+			t.Fatalf("round %s omitted the exact finding receipt %s: %+v", round.ID, finding, round)
+		}
+	}
+	var ci []report.TaskCIResult
+	for _, failure := range view.CIFailures {
+		if failure.Source != source.ID || failure.Round != round.ID {
+			continue
+		}
+		if failure.Fix != "" {
+			t.Fatalf("CI assigned a fix before the daemon requested one: %+v", failure)
+		}
+		if failure.Current != nil {
+			ci = append(ci, *failure.Current)
+		}
+	}
+	slices.SortFunc(ci, func(a, b report.TaskCIResult) int { return strings.Compare(a.Check, b.Check) })
+	if !slices.EqualFunc(ci, checks, func(got report.TaskCIResult, want string) bool {
+		return got.Check == want && got.Head == original.Commit && got.Serial > 0 && got.Cursor > 0
+	}) {
+		t.Fatalf("daemon evidence for %s has current CI %+v, want checks %v at %s", source.ID, ci, checks, original.Commit)
+	}
+	input := report.TaskTake{
+		TeamRun: slot.TeamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+		TeamIssue: source.TeamIssue, ArchitectSession: architect, DependencyInputs: slot.DependencyInputs,
+		Retry: &report.TaskRetry{Attempt: source.ID, Receipt: original.ID, Round: &round, CI: ci,
+			Inputs: append([]report.AttemptInput{}, source.Inputs...), Findings: append([]string{}, findings...)},
+	}
+	return slot.Key, input
 }
 
 func TestClosedTaskRetainsItsBoundReportAsHistory(t *testing.T) {

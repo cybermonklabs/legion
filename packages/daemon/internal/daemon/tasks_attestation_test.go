@@ -338,13 +338,13 @@ type attestationTask struct {
 	message   string
 }
 
-func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pull int) attestationTask {
+func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pulls ...int) attestationTask {
 	t := r.t
 	t.Helper()
 	var task attestationTask
 	var received shimwire.Prompt
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
-		r.attach()
+		r.attach(role)
 		for _, c := range r.claims {
 			if c.issue != r.key || c.role != role {
 				continue
@@ -374,13 +374,14 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Number != identity.Launch {
 						continue
 					}
-					if launch.Retired || launch.BindingID != identity.BindingID || launch.Session != c.session ||
+					if launch.Retired || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
-						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
-						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: %+v", id, liveRepo, pull, head, launch)
+						launch.Placement.Revision != head || !slices.Contains(pulls, launch.Placement.PullRequest) {
+						t.Fatalf("the %s prompt lacks the exact durable binding for %s at %s, pulls %v: launch %+v, placement %+v", id, liveRepo, head, pulls, launch, launch.Placement)
 					}
 					task.placement = *launch.Placement
+					requireAttestationDispatchBinding(r, identity, c.session)
 					break
 				}
 				if task.placement.Repository == "" {
@@ -404,6 +405,25 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 		task.worker.startTurn(received)
 	}
 	return task
+}
+
+func requireAttestationDispatchBinding(r *tasksRig, identity reportTaskIdentity, session string) {
+	t := r.t
+	t.Helper()
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatalf("read the isolated Dispatch launch: %v", err)
+	}
+	defer db.Close(t.Context())
+	var held string
+	err = db.QueryRow(t.Context(), `select binding_id::text from workflow_run_launches
+		where issue_key = $1 and run_id = $2::uuid and launch = $3 and session = $4
+			and durable_reports and not retired`,
+		r.key, identity.Run, identity.Launch, session).Scan(&held)
+	if err != nil || held != identity.BindingID {
+		t.Fatalf("Dispatch launch %s/%d for %s holds binding %s, want %s: %v",
+			identity.Run, identity.Launch, session, held, identity.BindingID, err)
+	}
 }
 
 func (a attestationTask) send(t *testing.T, client *dispatch.HTTPClient, facts report.Facts) (report.Receipt, error) {
@@ -517,7 +537,7 @@ func mergeAttestationInput(r *tasksRig, target, input string) string {
 	return merge.SHA
 }
 
-func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
+func newAttestationRig(t *testing.T, dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
@@ -551,7 +571,7 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: dispatchEnv})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""

@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -68,6 +69,66 @@ func TestTaskTesterReportRequiresAnApplicableCheckSet(t *testing.T) {
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 }
 
+func TestStandaloneTesterUsesOrdinaryChecksBesideAPullAtTheSameRevision(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	apitest.SeedExec(t, f.Database, "give the unrelated pull its own check scope", `
+		update pull_request_heads set head_ref = 'pull-only'
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+		apitest.CheckStatesBlock("ordinary", apitest.CiCheckOrdinary, "Exercise the exact standalone revision.")+"\n"+
+			apitest.CheckStatesBlock("pull-proof", apitest.CiCheckOrdinary+` branches="pull-only"`, "Exercise the unrelated pull."))
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-standalone-tester")
+	binding := f.ConfirmRevision(t, attempt, worker, apitest.TaskWorkflowHead)
+
+	callers, err := f.Database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open settlement lease pool: %v", err)
+	}
+	leases, err := callers.For("standalone testing settlement")
+	if err != nil {
+		t.Fatalf("reserve settlement lease: %v", err)
+	}
+	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(f.Served)), leases,
+		testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	published := testserver.SettleOwedBy(t, f.Database, settler)
+	if !slices.ContainsFunc(published, func(event apitest.CheckStatesEvent) bool {
+		p := event.Payload
+		return p.Repo == apitest.SettlementRepo && p.Head == apitest.TaskWorkflowHead &&
+			event.Check() == "pull-proof" && event.State() == "no" && p.Reason == "no_result" &&
+			slices.Equal(p.PullRequests, []int{apitest.SettlementPull})
+	}) {
+		t.Fatalf("the fixture's pull did not publish its own branch-scoped check at the shared revision: %+v", published)
+	}
+	view := f.Workflow(t)
+	if !slices.ContainsFunc(view.Checks, func(set report.TaskCheckSet) bool {
+		return set.Repository == apitest.SettlementRepo && set.Head == apitest.TaskWorkflowHead && set.Current &&
+			slices.ContainsFunc(set.Checks, func(check report.TaskCheck) bool {
+				return check.ID == "ordinary" && check.State == "no" && check.Reason == "no_result" && check.Cursor > 0
+			})
+	}) {
+		t.Fatalf("the confirmed standalone revision has no published ordinary check waiting for a result: %+v", view.Checks)
+	}
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{
+		Summary: "Checked the standalone revision", Commit: apitest.TaskWorkflowHead, Body: "{}",
+	})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+
+	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "post an ordinary pass",
+		apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue.Key+"/results",
+			apitest.ResultBody("ordinary", "pass", apitest.TaskWorkflowHead, map[string]any{"role": ""}), "alice"),
+		http.StatusCreated))
+	events := testserver.SettleOwedBy(t, f.Database, settler)
+	if result.Result.ID == "" || !slices.ContainsFunc(events, func(event apitest.CheckStatesEvent) bool {
+		p := event.Payload
+		return p.Repo == apitest.SettlementRepo && p.Head == apitest.TaskWorkflowHead &&
+			p.Check != nil && *p.Check == "ordinary" && slices.Equal(p.Results, []string{result.Result.ID})
+	}) {
+		t.Fatalf("the exact ordinary result %s was not published at the standalone revision: %+v", result.Result.ID, events)
+	}
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+}
+
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer"},
@@ -84,7 +145,7 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 			apitest.CheckStatesBlock("sibling-proof", apitest.CiCheckOrdinary+` branches="sibling"`, "Exercise the sibling work."))
 	work := f.Take(t, "work", f.Team)
 	producer := f.Worker(t, "session-attested-producer")
-	f.ReportFor(t, work, f.ConfirmAt(t, work, producer, apitest.TaskWorkflowHead), producer, report.Facts{
+	originalReceipt := f.ReportFor(t, work, f.ConfirmAt(t, work, producer, apitest.TaskWorkflowHead), producer, report.Facts{
 		Summary: "Produced the original work", Commit: apitest.TaskWorkflowHead, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
 	})
@@ -142,13 +203,26 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	(*api.CheckStateAtStateForTest(&other)), (*api.CheckStateAtReasonForTest(&other)) = "yes", ""
 	publish(original, other, true)
 	f.RequireStoredDecision(t, receipt.ID, "fail")
+	pending := f.Workflow(t)
+	if apitest.TaskSlotIn(t, pending, "work").Attempt != work || len(pending.FailureRounds) != 1 {
+		t.Fatalf("Dispatch must retain the original work and one settled round before the daemon returns it: %+v", pending)
+	}
+	round := pending.FailureRounds[0]
+	if !slices.Equal(round.Failed, []string{work}) || !slices.Equal(round.Members, []string{test}) ||
+		!slices.Equal(round.Reports, []string{receipt.ID}) {
+		t.Fatalf("the tester round did not retain its exact producer and report: %+v", round)
+	}
+	key, retry := readTaskRetry(t, f.TaskWorkflowRig, "work", "", originalReceipt, []string{receipt.ID})
+	path := "/tasks/" + url.PathEscape(key) + "/take"
+	granted := apitest.WantStatus(t, "return the attested producer from the settled round",
+		f.Call(t, http.MethodPost, path, f.Daemon, retry), http.StatusOK)
+	replayed := f.Call(t, http.MethodPost, path, f.Daemon, retry)
+	if replayed.Code != granted.Code || replayed.Body.String() != granted.Body.String() {
+		t.Fatalf("the retry did not replay the original return grant: %d %s", replayed.Code, replayed.Body)
+	}
 	after := f.Workflow(t)
 	next := apitest.TaskSlotIn(t, after, "work").Attempt
 	returned := apitest.TaskAttemptIn(t, after, next)
-	// R25: a failure round waits only for running checks that attest the same attempts. The tester
-	// is the only one, so its failure finishes the round at once (FinishFailureRounds), and the
-	// snapshot, which lists open rounds alone, holds none. The work's next attempt carries the
-	// round's report as its findings, and the tester's own slot is not returned.
 	if next == work || returned.Previous != work || !slices.Equal(returned.Findings, []string{receipt.ID}) ||
 		len(after.FailureRounds) != 0 || apitest.TaskSlotIn(t, after, "test").Attempt != test {
 		t.Fatalf("the original check did not return exactly the attested attempt %s: %+v", work, after)
@@ -389,7 +463,7 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
 	producer := f.Worker(t, "session-implementer")
 	left := f.Take(t, "left", f.Team)
-	f.ReportFor(t, left, f.ConfirmAt(t, left, producer, apitest.TaskWorkflowHead), producer,
+	leftReceipt := f.ReportFor(t, left, f.ConfirmAt(t, left, producer, apitest.TaskWorkflowHead), producer,
 		report.Facts{Summary: "Left input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	right := f.Take(t, "right", f.Team)
 	f.ReportFor(t, right, f.ConfirmAt(t, right, producer, apitest.TaskWorkflowHead), producer,
@@ -409,10 +483,19 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 	(*api.CheckStateAtReasonForTest(&proof)) = "fail"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	f.RequireStoredDecision(t, first.ID, "fail")
+	if held := f.Workflow(t); apitest.TaskSlotIn(t, held, "left").Attempt != left ||
+		apitest.TaskSlotIn(t, held, "right").Attempt != right || len(held.FailureRounds) != 1 ||
+		!slices.Equal(held.FailureRounds[0].Failed, []string{left}) {
+		t.Fatalf("the settled test must record only the named input and leave both attempts held: %+v", held)
+	}
+	returned := takeReturnedTask(t, f.TaskWorkflowRig, "left", "", leftReceipt, []string{first.ID})
 	after := f.Workflow(t)
 	next := apitest.TaskSlotIn(t, after, "left").Attempt
-	if next == left || apitest.TaskAttemptIn(t, after, next).Previous != left || apitest.TaskSlotIn(t, after, "right").Attempt != right || len(after.Defects) != 0 {
+	if next != returned || next == left || apitest.TaskAttemptIn(t, after, next).Previous != left || apitest.TaskSlotIn(t, after, "right").Attempt != right || len(after.Defects) != 0 {
 		t.Fatalf("failure did not reopen only the named input %s: %+v", left, after)
+	}
+	if replacement := apitest.TaskAttemptIn(t, after, next); !slices.Equal(replacement.Findings, []string{first.ID}) {
+		t.Fatalf("the returned input must have the exact settled test receipt %s: %+v", first.ID, replacement)
 	}
 	if replay := f.ReportFor(t, attempt, binding, tester, facts); replay.ID != first.ID ||
 		apitest.TaskSlotIn(t, f.Workflow(t), "left").Attempt != next {

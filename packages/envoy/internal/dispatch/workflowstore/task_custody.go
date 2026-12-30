@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -79,7 +80,10 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
 	err := tx.QueryRow(ctx, `select task_key, team_run::text, team_project, readiness_revision, attempt::text
-		from workflow_task_take_requests where issue_key = $1 and request_id = $2`, w.Issue, take.RequestID).
+		from workflow_task_take_requests where issue_key = $1 and request_id = $2
+		union all
+		select task_key, '', team_project, 0::bigint, '' from workflow_task_return_answers
+		where issue_key = $1 and request_id = $2`, w.Issue, take.RequestID).
 		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt)
 	switch {
 	case err == nil:
@@ -158,13 +162,111 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
 }
 
-func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {
-	authority := TaskAuthority{}
-	if previous := w.Attempt(slot.Attempt); previous != nil {
-		authority = previous.Authority
+// RetryTask checks the holder's exact return decision and opens its next attempt under the task take lock.
+func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project string, take report.TaskTake,
+	authorize func(*TaskAttempt, PlanTask) error,
+) (report.TaskGrant, error) {
+	retry := take.Retry
+	slot, task := w.MatchTask(key)
+	if slot == nil || task == nil || task.TaskKey() != slot.Key {
+		return report.TaskGrant{}, ErrTaskMissing
 	}
-	task.DependencyInputs, _ = w.DependencyInputs(task)
-	return w.insertTaskAttempt(ctx, tx, slot, task, team, project, inputs, fix, authority)
+	source := w.Attempt(slot.Attempt)
+	if source == nil || source.ID != retry.Attempt || slot.ClosedAt != nil || slot.Cancelled ||
+		!taskTeamMatches(source.TeamRun, source.TeamProject, take.TeamRun, project) ||
+		cmp.Or(source.TeamIssue, w.Issue) != cmp.Or(take.TeamIssue, w.Issue) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt's holder changed", ErrTaskStale)
+	}
+	if !w.returnableAttempt(source) || slot.ReadinessRevision != take.ReadinessRevision ||
+		source.Report.ID != retry.Receipt || !slices.Equal(source.Inputs, retry.Inputs) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt or its inputs changed", ErrTaskStale)
+	}
+	dependencies, ready := w.DependencyInputs(*task)
+	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the task's dependency inputs changed", ErrTaskStale)
+	}
+	if retry.Round == nil || retry.Round.Superseded {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failure round changed", ErrTaskStale)
+	}
+	i := slices.IndexFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return round.ID == retry.Round.ID && slices.Contains(round.Failed, source.ID)
+	})
+	if i < 0 || !sameFailureRound(w.FailureRounds[i], *retry.Round) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failure round changed", ErrTaskStale)
+	}
+	round := &w.FailureRounds[i]
+	if !w.roundInputsCurrent(*round) || !slices.Equal(w.roundFindings(*round, source.ID), retry.Findings) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failure round's inputs or findings changed", ErrTaskStale)
+	}
+	ci := w.currentCIReturns(source)
+	if !slices.Equal(ci, retry.CI) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the applicable CI result changed", ErrTaskStale)
+	}
+	fix := ""
+	if len(ci) > 0 {
+		fix = ci[0].Check
+	} else if len(retry.Findings) == 0 || slices.ContainsFunc(round.Members, func(id string) bool {
+		return !w.roundMemberSettled(*round, w.Attempt(id))
+	}) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the confirmed checks have not settled a failure for this attempt", ErrTaskStale)
+	}
+	if err := authorize(source, *task); err != nil {
+		return report.TaskGrant{}, err
+	}
+	taskForAttempt := *task
+	taskForAttempt.DependencyInputs = dependencies
+	id, err := w.insertTaskAttempt(ctx, tx, slot, taskForAttempt, source.TeamRun, source.TeamProject, source.Inputs, fix, source.Authority)
+	if err != nil {
+		return report.TaskGrant{}, err
+	}
+	if err := w.linkRound(ctx, tx, id, round.ID); err != nil {
+		return report.TaskGrant{}, err
+	}
+	findings := retry.Findings
+	if (fix != "" || source.FixCheck != "") && slices.Contains(round.Reports, source.Report.ID) {
+		findings = unionTaskIDs(slices.Clone(findings), []string{source.Report.ID})
+	}
+	if _, err := tx.Exec(ctx, `update workflow_task_attempts set task = jsonb_set(task, '{return_findings}', to_jsonb(coalesce($3::text[], '{}')))
+		where issue_key = $1 and id = $2`, w.Issue, id, findings); err != nil {
+		return report.TaskGrant{}, err
+	}
+	if fix != "" {
+		for _, result := range ci {
+			tag, err := tx.Exec(ctx, `with recorded_failure as (
+				delete from workflow_task_pending_ci_failures
+				where issue_key = $1 and source = $2 and lower(repo) = lower($3) and check_id = $4
+				  and head = $6 and event_cursor = $7 and round = $8
+				returning issue_key, source, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor
+			)
+			insert into workflow_task_ci_failures
+				(issue_key, source, fix, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor)
+			select issue_key, source, $5::uuid, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor
+			from recorded_failure`, w.Issue, source.ID, result.Repository, result.Check, id, result.Head, result.Cursor, round.ID)
+			if err != nil {
+				return report.TaskGrant{}, err
+			}
+			if tag.RowsAffected() != 1 {
+				return report.TaskGrant{}, fmt.Errorf("the checked CI failure %s could not be linked to its fix", result.Check)
+			}
+		}
+		round.Members = unionTaskIDs(round.Members, []string{id})
+		if err := w.saveFailureRound(ctx, tx, *round); err != nil {
+			return report.TaskGrant{}, err
+		}
+	}
+	slot.Attempt, source.Current = id, false
+	w.byAttempt[id] = taskAttemptState{round: round.ID}
+	w.addAttempt(TaskAttempt{ID: id, Task: task.ID, TaskKey: slot.Key, TeamRun: source.TeamRun, TeamProject: source.TeamProject,
+		TeamIssue: source.TeamIssue, Authority: source.Authority, Previous: source.ID, Current: true, FixCheck: fix})
+	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+		return report.TaskGrant{}, err
+	}
+	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, w.custodyChanged(ctx, tx, slot)
+}
+
+func sameFailureRound(a, b TaskFailureRound) bool {
+	return a.ID == b.ID && slices.Equal(a.Inputs, b.Inputs) && slices.Equal(a.Members, b.Members) &&
+		slices.Equal(a.Failed, b.Failed) && slices.Equal(a.Reports, b.Reports) && slices.Equal(a.Released, b.Released)
 }
 
 func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string, authority TaskAuthority) (string, error) {
@@ -382,6 +484,11 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return (latest == nil || latest.Retired) &&
 			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
 	}
+	if w.returnableAttempt(a) && slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Failed, a.ID) && w.roundInputsCurrent(round)
+	}) {
+		return false
+	}
 	if a.PassStands {
 		return false
 	}
@@ -391,7 +498,7 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
-	return !a.Delivered && a.Decision != report.TaskWaiting
+	return !a.Delivered && (a.Decision != report.TaskWaiting || !sameAttemptInputs(inputs, a.Inputs))
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {
