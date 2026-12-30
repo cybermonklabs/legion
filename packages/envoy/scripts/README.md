@@ -726,12 +726,9 @@ with the operator's login as its access token file in a throwaway `CLOUDSDK_CONF
 these are the check's own steps. `k7` fetches `shims/gh`, the two scripts it runs and
 `gws/accounts.json`, whose read tier it reports, from `sjawhar/dotfiles` at main with
 `gh api`. `k15` needs no stack: it builds the Lean model with `lake`, prints its
-theorem statements and their axioms, runs the comparison fuzz test for ten minutes
+theorem statements and their axioms, and runs the comparison fuzz test for ten minutes
 with a worker for each CPU the process may use (`go -C tools run ./models/cmd/models cpus`,
-the count the models runner gives its own fuzz stage),
-and runs exactly ten mutants through `airlock-mutants.sh`: verification k15's five Go
-mutants and two model mutants, and the kinds slice's `lean-no-widen`, `go-no-widen` and
-`go-override-kind-allow-only`. Each must be caught and no other may run.
+the count the models runner gives its own fuzz stage). It has no negative control.
 
 Before starting `k7`, set these operator inputs. An absent or empty input is a usage
 error (exit 2), reported before setup starts, and so is a broker name that is not
@@ -1426,7 +1423,7 @@ Where that fetch fails, a mutant that names such a test is `UNKNOWN:`, and the p
 
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
-  packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
+  packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [--apply-only] [<name>...]
 ```
 
 The `go-*` mutants compare against the model this checkout built, at
@@ -1440,9 +1437,38 @@ tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for th
 `policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
 `lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
 `AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
-header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
-runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
+header, or when another process holds the lock of the `nats-*` mutants. No patch ever touches
 this repository.
+
+`--apply-only` runs no test, build or model. It checks each mutant against the unpatched tree with
+the GNU `patch` of a full run and `--dry-run`, which reads the tree, writes nothing and names each
+file it checks. It prints `APPLIES: <name>`, or, for a patch that does not apply, `FAIL: <name>`
+with the dry run's own words for the file and hunk that failed. One shared copy, patched
+and reversed for each mutant, would not do: `patch` can reverse a hunk at another place than it
+applied it, both with exit 0, and the next mutant would then meet a changed tree. A dry run reads
+each section of a patch against the unpatched file, where a full run reads the file an earlier
+section changed, so a patch that names one file twice fails here whatever a full run would do (a
+name is read without `./` segments or doubled slashes); so does a patch that names, also as the
+source of a rename or copy, a file a full run's copy does not hold: one outside `packages/envoy`,
+or, for a mutant not named `lean-*`, one in the Lean build directory. No mutant does either. The
+header checks still run, a `requests-*` or `nats-session-path-*` mutant needs no database, and the
+run needs no `go`, `lake`, `timeout`, `diff` or `flock`, but needs GNU `patch`. It exits 1 when a
+mutant fails, 2 without `patch`, for a `--part` it does not take, or when sorting the names for
+`--part` fails or gives another number of names, 3 when it found no mutant, else 0. With no
+name given, two patches of one name in the directories it reads stop any run with exit 2 before
+`--part` divides the list, naming both files, since a run reads only one patch of a name; names
+given on the command line are not checked this way.
+`--part=<i>/<n>` checks only every `n`-th mutant from the `i`-th, counted in byte order of the
+names whatever the locale, and prints `part <i> of <n>: <k> of the <all> mutants`; a part left
+with no mutant exits 3. CI runs it as the test suite
+`//packages/envoy/scripts:airlock_mutants_apply_test`: four small tests,
+`airlock_mutants_apply_part_1_test` to `_4_test`, each with `--part=<i>/4`, so that each stays
+well within the 60 s small-test limit. Their inputs are every file of `packages/envoy`. A pull
+request's own `ci` check runs them when the pull request changes a file of
+`packages/envoy/scripts`. The merge bot's `ci` run of a group selects the tests its change
+affects, so it runs them when the group changes any file of `packages/envoy`, and a group that
+leaves a mutant that no longer applies fails there, naming the mutant. They do not show that a
+mutant is still caught: only a full run shows that.
 
 ## listener-deploy-probe.sh
 
