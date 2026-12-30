@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -102,20 +104,11 @@ func (plan statusChangePlan) dryRunAnswer() core.StatusChangeAnswer {
 func (s *server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (statusChangePlan, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return statusChangePlan{}, err
-	}
-	read, err := core.ReadStatusChange(ctx, pool, key, change)
-	if err != nil {
-		return statusChangePlan{}, err
-	}
 	for range core.ParentLockAttempts {
-		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, read, resumed)
-		if err != nil || moved == nil {
+		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, resumed)
+		if err != nil || !moved {
 			return plan, err
 		}
-		read = *moved
 	}
 	return statusChangePlan{}, core.Errorf(apicode.ParentContended,
 		"the issues that the status change of %s writes changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
@@ -123,18 +116,23 @@ func (s *server) planStatusChange(
 }
 
 func (s *server) planStatusChangeUnderLocks(
-	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, read core.StatusChangeRead, resumed *core.StatusChangeRecovery,
-) (statusChangePlan, *core.StatusChangeRead, error) {
-	tx, err := s.Begin(ctx)
+	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
+) (_ statusChangePlan, moved bool, _ error) {
+	var held []string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		read, err := core.ReadStatusChange(ctx, tx, key, change)
+		if err != nil {
+			return err
+		}
+		held = issueWriteLocks(read.Steps(change))
+		return lockIssueWriteOwners(ctx, tx, held)
+	})
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	held := issueWriteLocks(read.Steps(change))
-	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
-		return statusChangePlan{}, nil, err
-	}
-	return s.planStatusChangeOn(ctx, tx, key, change, writer, held, resumed, nil)
+	plan, again, err := s.planStatusChangeOn(ctx, tx, key, change, writer, held, resumed, nil)
+	return plan, again != nil, err
 }
 
 func (s *server) planStatusChangeOn(
@@ -430,21 +428,25 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	if body == "" && !run.pointed {
 		return nil
 	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
 	if body == "" {
+		tx, err := s.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
 		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
 	}
-	writes := writequeue.New(tx, writequeue.Hooks{})
-	if err := core.LockPatchOwners(ctx, tx, run.key); err != nil {
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return core.LockPatchOwners(ctx, tx, run.key)
+	})
+	if err != nil {
 		return err
 	}
+	defer tx.Rollback(ctx)
+	writes := writequeue.New(tx, writequeue.Hooks{})
 	commented, stored, err := s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(run.key), core.ParentStatusRuleActor, body)
 	if err != nil {
 		return err
