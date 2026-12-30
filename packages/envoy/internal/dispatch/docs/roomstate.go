@@ -614,17 +614,11 @@ func (s *Service) roomLoadedHere(room string) bool {
 	return len(s.roomSlots.rooms[room].loads) > 0
 }
 
-// roomLoadFailed ends load, which opened no document, and gives its charge back to the sockets of
-// room that have yet to join, for the next of them to load.
+// roomLoadFailed ends load, which opened no document.
 func (s *Service) roomLoadFailed(room string, load *residentLoad) {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	charge := load.charge
 	s.endLoadLocked(room, slices.Index(s.roomSlots.rooms[room].loads, load))
-	if slot := s.roomSlots.rooms[room]; slot.sockets > 0 && slot.reserved == 0 {
-		s.roomSlots.chargeLocked(&slot.reserved, charge)
-		s.roomSlots.setLocked(room, slot)
-	}
 }
 
 func (s *Service) roomUnloaded(room string) {
@@ -633,6 +627,8 @@ func (s *Service) roomUnloaded(room string) {
 	s.endLoadLocked(room, 0)
 }
 
+// endLoadLocked ends one load of room. Sockets that found the document open and have yet to join it
+// reserved nothing, so the last load leaves them its charge, for the next of them to load with.
 func (s *Service) endLoadLocked(room string, at int) {
 	slot := s.roomSlots.rooms[room]
 	if at >= 0 && at < len(slot.loads) {
@@ -640,7 +636,11 @@ func (s *Service) endLoadLocked(room string, at int) {
 		slot.loads = slices.Delete(slot.loads, at, at+1)
 		load.ended = true
 		s.residentBytes.Add(-load.bytes)
+		charge := load.charge
 		s.roomSlots.chargeLocked(&load.charge, 0)
+		if slot.sockets > 0 && len(slot.loads) == 0 && slot.reserved == 0 {
+			s.roomSlots.chargeLocked(&slot.reserved, charge)
+		}
 	}
 	s.roomSlots.setLocked(room, slot)
 	s.residentRooms.Add(-1)

@@ -209,18 +209,19 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	stored, err := readStoredLog(r.Context(), s.queryFrom(r.Context()), room)
-	if err != nil {
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
-		return
-	}
 	if !s.reserveConnection() {
-		s.refuseBusy(w, r, room, stored.bytes)
+		// The rows are not read for a page that has no place, so its document's charge is not known.
+		s.refuseBusy(w, r, room, 0)
 		return
 	}
-	if !s.reserveRoom(room, stored.bytes) {
+	charge, fits, err := s.reserveRoom(r.Context(), room)
+	if !fits {
 		s.releaseConnection()
-		s.refuseBusy(w, r, room, stored.bytes)
+		if err != nil {
+			http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		s.refuseBusy(w, r, room, charge)
 		return
 	}
 	admission.earlierPage, admission.deletes = earlier, deletes

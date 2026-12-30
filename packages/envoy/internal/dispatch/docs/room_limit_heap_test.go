@@ -33,26 +33,30 @@ func heldHeap() int64 {
 	return held
 }
 
-// alternateRows is a run of n characters, every other one deleted, stored as the insert and then
-// the deletes.
-func alternateRows(n int) [][]byte {
-	doc := crdt.New()
-	run := crdt.NewYXmlText()
-	insert := docspeer.Transact(doc, func(txn *crdt.Transaction) {
-		paragraph := crdt.NewYXmlElement("paragraph")
-		txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
-		paragraph.InsertText(txn, 0, run)
-		run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
-	})
-	// The deletes are written out, since a run this long takes two minutes to delete from one by one:
-	// no items, then one client's ranges, each a clock and a length. The paragraph and its text hold
-	// the first two clocks.
-	deletes := binary.AppendUvarint([]byte{0, 1}, uint64(doc.ClientID()))
-	deletes = binary.AppendUvarint(deletes, uint64(n/2))
-	for at := 1; at < n; at += 2 {
-		deletes = append(binary.AppendUvarint(deletes, uint64(2+at)), 1)
+// alternateRows is a paragraph of n characters from each of the writers, every other one deleted,
+// stored as each writer's insert and then its deletes.
+func alternateRows(writers, n int) [][]byte {
+	rows := make([][]byte, 0, 2*writers)
+	for range writers {
+		doc := crdt.New()
+		run := crdt.NewYXmlText()
+		insert := docspeer.Transact(doc, func(txn *crdt.Transaction) {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+			paragraph.InsertText(txn, 0, run)
+			run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
+		})
+		// The deletes are written out, since a run of 500,000 takes two minutes to delete from one by
+		// one: no items, then one client's ranges, each a clock and a length. The paragraph and its
+		// text hold the first two clocks.
+		deletes := binary.AppendUvarint([]byte{0, 1}, uint64(doc.ClientID()))
+		deletes = binary.AppendUvarint(deletes, uint64(n/2))
+		for at := 1; at < n; at += 2 {
+			deletes = append(binary.AppendUvarint(deletes, uint64(2+at)), 1)
+		}
+		rows = append(rows, insert, deletes)
 	}
-	return [][]byte{insert, deletes}
+	return rows
 }
 
 // openQuietPage opens a page that reads every frame and keeps none, so the test's heap holds no
@@ -144,7 +148,8 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		{"a paragraph of 1 MiB", func() [][]byte {
 			return markdownRows(t, strings.Repeat("words of prose ", pmdoc.MaxDocumentBytes/15))
 		}},
-		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(500_000) }},
+		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(1, 500_000) }},
+		{"150 writers of 126 characters each, every other one deleted", func() [][]byte { return alternateRows(150, 126) }},
 		{"an empty document", func() [][]byte { return markdownRows(t, "") }},
 	} {
 		t.Run(shape.name, func(t *testing.T) {

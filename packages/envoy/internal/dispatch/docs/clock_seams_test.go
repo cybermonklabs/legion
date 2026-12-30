@@ -141,6 +141,29 @@ func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
 	}
 }
 
+// A send that hangs would hold the pass that folded the rows, and the sender's turn for every other
+// message.
+func TestAFoldsNotificationEndsAtItsTimeout(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(storetest.Open(t))
+	deps.Clock = fake
+	service := newSeamService(t, deps)
+	service.roomSyncSender.dial = func(ctx context.Context) (*pgx.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	due := fake.Now().Add(roomSyncSendTimeout)
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		service.roomFolded(t.Context(), "room")
+	}()
+	requireDueAt(t, fake, "the fold's notification", due)
+	fake.Advance(time.Nanosecond)
+	testwait.Receive(t, "the fold's notification to end once the fake reached its bound", sent)
+}
+
 // A published write's loss check is bounded by publishedLossTimeout or, where it is longer, the
 // room queries' wait (recordPublishedLoss), on Deps.Clock: with production's wait, roomQueryWait,
 // the bound is publishedLossTimeout's 10 s, and with a wait of a minute (roomQueries.wait, as a

@@ -278,6 +278,96 @@ func TestAFullLimitRefusesOnlyAPageThatOpensAnotherDocument(t *testing.T) {
 	}
 }
 
+func TestAPageWhoseDocumentIsSweptBeforeItJoinsKeepsTheSpace(t *testing.T) {
+	t.Parallel()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 2, 1)
+	admitted, resume := make(chan struct{}, 1), make(chan struct{})
+	join := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, join)
+	service.afterSocketIssueRead = func(room string) {
+		if room == ids[0] {
+			admitted <- struct{}{}
+			<-resume
+		}
+	}
+	openWithNoPage(t, service, ids[0])
+	first := dialSocketAsync(t, server.URL, ids[0])
+	testwait.Receive(t, "a page to be let in to the open document", admitted)
+	sweepIdleRoomsNow(service)
+	testwait.Until(t, "the idle sweep to unload the document", func() (bool, bool) {
+		loaded := service.roomLoadedHere(ids[0])
+		return loaded, !loaded
+	})
+
+	refuseBusyPage(t, service, server.URL, ids[1], "another document while the first page has yet to join its own")
+	join()
+	opened := testwait.Receive(t, "the first page's socket to open", first)
+	if opened.err != nil {
+		t.Fatalf("open the first page: %v", opened.err)
+	}
+	testcleanup.Add(t, func() { _ = opened.connection.Close() })
+	_ = opened.connection.SetReadDeadline(socketDeadline(t))
+	if _, _, err := opened.connection.ReadMessage(); err != nil {
+		t.Errorf("the first page's first frame: %v, want the room's sync", err)
+	}
+	if open, charged := openDocuments(service), chargedSum(service); len(open) != 1 || charged > service.roomSlots.limit {
+		t.Errorf("%v are open with %d of %d bytes charged, want the first page's document within the limit", open, charged, service.roomSlots.limit)
+	}
+}
+
+func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
+	t.Parallel()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 2, 1)
+	admitSocket(t, server.URL, ids[0], "the document that takes the whole space")
+	service.limitTurn <- struct{}{}
+	testcleanup.Add(t, func() { <-service.limitTurn })
+	connections := func(want int64) func() (int64, bool) {
+		return func() (int64, bool) {
+			held := service.connections.Load()
+			return held, held == want
+		}
+	}
+
+	page, leave := context.WithCancel(testwait.Context(t))
+	defer leave()
+	dialer, left := documentDialer(t), make(chan error, 1)
+	go func() {
+		connection, _, err := dialer.DialContext(page, socketURL(server.URL, ids[1]), http.Header{"X-Dispatch-User": []string{"alice"}})
+		if err == nil {
+			_ = connection.Close()
+		}
+		left <- err
+	}()
+	testwait.Until(t, "the waiting page to take its connection's place", connections(2))
+	admitSocket(t, server.URL, ids[0], "a page of the open document while another waits for space")
+	leave()
+	if err := testwait.Receive(t, "the waiting page to leave", left); err == nil {
+		t.Error("the page that waits for space opened, want it to wait until it left")
+	}
+	testwait.Until(t, "the page that left to give its place back while the wait goes on", connections(2))
+	if refused := service.RoomFigures().RefusedPages; refused != 0 {
+		t.Errorf("%d pages are counted as refused, want none for a page that left", refused)
+	}
+}
+
+func TestARefusalForTheConnectionCapCallsNoDocumentTooLarge(t *testing.T) {
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
+	service, server := newTestServiceInstanceTo(t, storetest.Open(t), logger)
+	service.connectionCap = 1
+	ids := denseDocuments(t, service, 2, 2)
+	admitSocket(t, server.URL, ids[0], "the page that takes the one connection")
+	lowerLimit(service, 1)
+	refuseBusyPage(t, service, server.URL, ids[1], "a page past the connection cap")
+	if lines := linesHolding(logs.String(), "larger than the whole limit"); lines != "" {
+		t.Errorf("the log says %q, want nothing of a document whose size was no reason", lines)
+	}
+}
+
 func storedMarkdownOf(t *testing.T, service *Service, id string) string {
 	t.Helper()
 	text, err := service.Text(context.Background(), id)

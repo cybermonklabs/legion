@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -91,17 +90,17 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	if err := preparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
 		return err
 	}
+	visible := planIssueVisible(ctx, tx, caller)
 	for i, task := range candidate.Tasks {
 		if !slices.Equal(task.QualifiedNeeds, written.Tasks[i].QualifiedNeeds) {
 			return core.Errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}
 		for _, input := range task.DependencyInputs {
-			project, private, err := core.IssueProject(ctx, tx, input.Issue)
+			seen, err := visible(input.Issue)
 			if err != nil {
 				return err
 			}
-			if project == "" || !core.ReferenceSeen(ctx)(project) ||
-				caller != "" && !access.CredentialCovers(core.ListedCredential(ctx, caller), project, private) {
+			if !seen {
 				return core.Errorf(apicode.PlanInput, "task %s names missing or inaccessible dependency issue %s", task.ID, input.Issue)
 			}
 		}

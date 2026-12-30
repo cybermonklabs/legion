@@ -53,6 +53,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
+import { DISPATCH_BUSY } from "./DispatchBusy";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
@@ -1611,6 +1612,31 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
   } finally {
     history.view.unmount();
     getArtifactText.mockRestore();
+  }
+});
+
+test("a pane tells its host of a busy answer until it draws the document, then says so itself", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const releaseBuild = fake.holdBuilds();
+  const reported: string[] = [];
+  const { sync, view } = renderProofDocument({
+    fake,
+    onUnavailable: (reason) => reported.push(reason),
+    surface: "pane",
+  });
+  try {
+    await sync();
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(reported).toEqual([DISPATCH_BUSY]);
+    expect(screen.queryByText(DISPATCH_BUSY)).not.toBeInTheDocument();
+
+    releaseBuild();
+    await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(screen.getByText(DISPATCH_BUSY)).toBeInTheDocument();
+    expect(reported).toHaveLength(1);
+  } finally {
+    view.unmount();
   }
 });
 

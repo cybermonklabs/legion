@@ -1059,7 +1059,7 @@ export function ProofDocument({
             },
             onBusy: (refused) => {
               if (!mounted || currentSync !== sync) return;
-              if (refused && !page && !sync.synced) {
+              if (refused && !page && editor === undefined) {
                 onUnavailableRef.current?.(DISPATCH_BUSY);
                 return;
               }

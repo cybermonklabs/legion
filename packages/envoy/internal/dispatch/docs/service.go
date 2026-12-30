@@ -257,7 +257,7 @@ type Service struct {
 	reads                       *documentReads
 	connectionCap               int
 	roomSlots                   roomSlots
-	limitTurn                   sync.Mutex
+	limitTurn                   chan struct{}
 	limitCloses                 atomic.Int64
 	busy                        busyRefusals
 	residentRooms               atomic.Int64
@@ -643,6 +643,7 @@ func New(deps Deps) *Service {
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
 		roomSlots:         roomSlots{limit: roomLimit},
+		limitTurn:         make(chan struct{}, 1),
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
