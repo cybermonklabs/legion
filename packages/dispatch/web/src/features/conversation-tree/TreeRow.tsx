@@ -33,6 +33,7 @@ import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
 import type { ActKind } from "./useNodeActs";
@@ -750,7 +751,10 @@ function TreeRowView({
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
-  const quote = mayWrite ? (blocks: readonly string[]) => hands.quote(row.id, blocks) : undefined;
+  const quote =
+    mayWrite && kindsUnder(row).length > 0
+      ? (blocks: readonly string[]) => hands.quote(row.id, blocks)
+      : undefined;
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}

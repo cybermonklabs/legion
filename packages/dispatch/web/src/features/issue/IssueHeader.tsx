@@ -52,8 +52,8 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { referencesQuery } from "../refs/reference-target";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
+import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
@@ -326,8 +326,7 @@ export function IssueHeader({
       : null;
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const referencesPanelId = useId();
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, false)?.length;
+  const referencesListed = useReferencedByMargin(issueReference, "header");
   const titleId = useId();
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -699,7 +698,7 @@ export function IssueHeader({
               />
             ) : null}
             {referencesOpen ? (
-              <ReferencedBy
+              <IssueReferencedBy
                 className="mt-3"
                 reference={issueReference}
                 toggle={{ id: referencesPanelId }}

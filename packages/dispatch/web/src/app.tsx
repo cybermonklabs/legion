@@ -33,7 +33,7 @@ import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-accoun
 import { useLiveSocketPill } from "./api/live-socket";
 import { readFailed } from "./api/page-error";
 import { readWhoAmI, type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
-import { askAfterSignInNews, signInToldAt } from "./api/query-client";
+import { askAfterSignInNews, removeReaderReads, signInToldAt } from "./api/query-client";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   armHandOff,
@@ -718,9 +718,17 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     (routeIsInbox(location.pathname) && inboxFillsViewport);
   const inboxOnPhone = phoneViewport && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
-  const holdNavigation = useCallback(() => {
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const pageMenuButton = useRef<HTMLButtonElement>(null);
+  const openedByMenu = useRef<HTMLButtonElement>(null);
+  const holdNavigation = useCallback((button: HTMLButtonElement) => {
+    pageMenuButton.current = button;
+    if (document.activeElement === menuButton.current) button.focus({ preventScroll: true });
     setPageNavigation((count) => count + 1);
-    return () => setPageNavigation((count) => count - 1);
+    return () => {
+      pageMenuButton.current = null;
+      setPageNavigation((count) => count - 1);
+    };
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
   const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
@@ -795,6 +803,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     initialFocusRef: closeButtonRef,
     onClose: () => setNavigationOpen(false),
     open: navigationOpen && (isCompactViewport || issueFrame),
+    restoreFocusTo: () => {
+      const opener = openedByMenu.current;
+      openedByMenu.current = null;
+      if (opener === null || opener.isConnected) return undefined;
+      return menuButton.current ?? pageMenuButton.current ?? undefined;
+    },
   });
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
@@ -942,7 +956,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     onSuccess: (_answer, signingOut) => {
       identifyBrowserUser(undefined, signingOut);
       void queryClient.resetQueries({ queryKey: ["whoami"] });
-      forgetReads(queryClient);
+      removeReaderReads(queryClient);
       writesOf(queryClient).signedOut(signingOut);
       signIns.signedOut(signingOut);
     },
@@ -1105,7 +1119,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                 aria-expanded={navigationOpen}
                 aria-label="Open navigation"
                 className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-                onClick={() => setNavigationOpen(true)}
+                onClick={({ currentTarget }) => {
+                  currentTarget.focus({ preventScroll: true });
+                  openedByMenu.current = currentTarget;
+                  setNavigationOpen(true);
+                }}
+                ref={menuButton}
                 type="button"
               >
                 Menu
@@ -1317,10 +1336,6 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   else if (who === login) writes.releaseUnsettled(login, held);
 }
 
-function forgetReads(queryClient: QueryClient): void {
-  queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
-}
-
 function ReloadForAnotherPerson(): ReactNode {
   useDocumentTitle("Dispatch");
   const [stillHere, setStillHere] = useState(false);
@@ -1369,7 +1384,7 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
-    forgetReads(queryClient);
+    removeReaderReads(queryClient);
   }, [queryClient, signedOut]);
   useEffect(
     () =>

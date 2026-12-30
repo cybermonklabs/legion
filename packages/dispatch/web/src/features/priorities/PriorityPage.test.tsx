@@ -231,7 +231,10 @@ function page(
       return opening;
     });
   const descriptionBuilt = async () => {
-    await (await started()).built;
+    const { built } = await started();
+    await act(async () => {
+      await built;
+    });
   };
   const description = async () => {
     const { release, result } = await started();

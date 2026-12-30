@@ -6,6 +6,7 @@ import type { ReactNode, RefObject } from "react";
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { IssueCollaboratorPerson } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
+import { ListMoreControl } from "../../components/ShowMore";
 import { pagePaperBg } from "../../theme/classes";
 import {
   pageInkText,
@@ -174,10 +175,12 @@ export function IssueCollaboratorList({
               );
             }
           )}
-          {legionPages.more(
-            sections.legion.reduce((count, { agents }) => count + agents.length, 0),
-            (index) => legionPages.list.current?.querySelectorAll("li")[index]
-          )}
+          <ListMoreControl
+            more={legionPages.more(
+              sections.legion.reduce((count, { agents }) => count + agents.length, 0),
+              { entry: (index) => legionPages.list.current?.querySelectorAll("li")[index] }
+            )}
+          />
         </section>
       )}
       {sections.others.length === 0 ? null : (
@@ -194,7 +197,7 @@ export function IssueCollaboratorList({
               />
             ))}
           </ul>
-          {otherPages.more(sections.others.length)}
+          <ListMoreControl more={otherPages.more(sections.others.length)} />
         </section>
       )}
       {sections.people.length === 0 ? null : (
@@ -209,7 +212,7 @@ export function IssueCollaboratorList({
               />
             ))}
           </ul>
-          {peoplePages.more(sections.people.length)}
+          <ListMoreControl more={peoplePages.more(sections.people.length)} />
         </section>
       )}
     </section>
