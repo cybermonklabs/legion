@@ -43,6 +43,18 @@ func TestTheMarkStoreRefusesWhatCouldRemoveAnotherKey(t *testing.T) {
 	require.Equal(t, int64(1), settings.MaxMsgsPerSubject)
 }
 
+// A message leaves a store that refuses a purge by a delete alone, so who removes one asks which stores
+// refuse it: of the stores with declared settings that is the store of marks alone.
+func TestDeniesPurgeIsTheDeclaredSetting(t *testing.T) {
+	require.True(t, topology.DeniesPurge("KV_envoy_session_marks"))
+	for _, store := range topology.Declared() {
+		require.Equal(t, store.Config().DenyPurge, topology.DeniesPurge(store.Name()), store.Name())
+	}
+	for _, store := range []string{"KV_legion_tasks", "KV_envoy_role_leases"} {
+		require.False(t, topology.DeniesPurge(store), store)
+	}
+}
+
 func TestEachOwnerReadsItsOwnKeysAlone(t *testing.T) {
 	store, err := topology.SessionMarks("identity", "alpha", "beta")
 	require.NoError(t, err)

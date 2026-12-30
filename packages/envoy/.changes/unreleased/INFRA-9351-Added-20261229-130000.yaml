@@ -7,8 +7,9 @@ body: |-
   store of its account and take a snapshot of it. For `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS`, which
   a mirror copies, it can read a stored message, and create, reset and delete every consumer, but not
   pull from, acknowledge or pause one. A hold on a hub
-  in use gives none of these rights. No render writes the tag. An earlier release of the auth service
-  ignores it and lets everybody in, so run this release for a new hub before its servers start.
+  in use gives none of these rights. Of the renders, only one with the input `hubLink` writes the tag. An
+  earlier release of the auth service ignores it and lets everybody in, so run this release for a new hub
+  before its servers start.
 
   The auth service now also offers login level 2. It has the denies of level 1, and exempts the
   operator's users on a closed hub from those that its new rights cross. An earlier release answers

@@ -1,0 +1,14 @@
+# nats-hub-link-auth-service-hears-more: a user that hears the server's sign-in requests counts as the auth service, whatever else it hears.
+# package: ./natslayout/
+# must fail: TestAHubThatLetsAClientInHoldsNoLink/an_auth_service_that_hears_more
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -355,7 +355,7 @@
+ 
+ func allowsOnly(rules any, judged func(entry string) bool) bool {
+ 	entries, _ := lowerFields(rules)["allow"].([]any)
+-	return len(entries) > 0 && !slices.ContainsFunc(entries, func(entry any) bool {
++	return len(entries) > 0 && !slices.ContainsFunc(entries[:1], func(entry any) bool {
+ 		text, ok := entry.(string)
+ 		return !ok || !judged(text)
+ 	})

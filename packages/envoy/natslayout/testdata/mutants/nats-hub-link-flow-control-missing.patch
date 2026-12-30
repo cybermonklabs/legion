@@ -1,0 +1,13 @@
+# nats-hub-link-flow-control-missing: the mirrors' answers to the old hub's flow control do not cross.
+# package: ./natslayout/
+# must fail: TestAClosedHubHoldsTheLinkAndNothingElse
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -465,7 +465,6 @@
+ 	return []hubCrossing{
+ 		{"service", OldHubAPI + ".CONSUMER.CREATE." + stream},
+ 		{"service", OldHubAPI + ".CONSUMER.DELETE." + stream + ".*"},
+-		{"service", jsFlow + stream + ".*.*"},
+ 		{"stream", MirrorDelivery(stream) + ".>"},
+ 	}
+ }

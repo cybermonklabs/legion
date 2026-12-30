@@ -1,0 +1,15 @@
+# nats-hub-link-altered-opens: OpenHub takes out a text of the right length without comparing it, so an altered link passes as closed.
+# package: ./natslayout/
+# must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/a_crossing_widened
+# must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/another_port
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -382,7 +382,7 @@
+ 	var b strings.Builder
+ 	from := 0
+ 	for _, piece := range pieces {
+-		if !strings.HasPrefix(h.text[piece.at:], piece.text) {
++		if len(h.text[piece.at:]) < len(piece.text) {
+ 			return "", false
+ 		}
+ 		b.WriteString(h.text[from:piece.at])

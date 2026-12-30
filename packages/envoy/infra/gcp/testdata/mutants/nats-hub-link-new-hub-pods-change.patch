@@ -1,0 +1,17 @@
+# nats-hub-link-new-hub-pods-change: the new hub's servers get a variable for the link, so the input's end restarts them once more.
+# package: ./infra/gcp/
+# must fail: TestANewHubIsClosedAndOpensTheLinksPortToTheOldHubsPodsAlone
+--- a/packages/envoy/infra/gcp/clusteredhub_link.go
++++ b/packages/envoy/infra/gcp/clusteredhub_link.go
+@@ -99,7 +99,10 @@
+ }
+ 
+ func (l *ClusteredHubLinkArgs) env() pulumi.Map {
+-	if l == nil || l.Seed == nil {
++	if l != nil && l.Seed == nil {
++		return pulumi.Map{natslayout.HubLinkSeedVariable: pulumi.String("")}
++	}
++	if l == nil {
+ 		return nil
+ 	}
+ 	return pulumi.Map{natslayout.HubLinkSeedVariable: pulumi.Map{"valueFrom": pulumi.Map{"secretKeyRef": pulumi.Map{

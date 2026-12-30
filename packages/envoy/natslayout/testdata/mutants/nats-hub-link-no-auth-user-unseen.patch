@@ -1,0 +1,15 @@
+# nats-hub-link-no-auth-user-unseen: the user that a client without a credential becomes does not count as a client.
+# package: ./natslayout/
+# must fail: TestAHubThatLetsAClientInHoldsNoLink/a_client_without_a_credential
+# must fail: TestAHubThatLetsAClientInHoldsNoLink/a_websocket_client_without_a_credential
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -320,8 +320,6 @@
+ 	for _, key := range slices.Sorted(maps.Keys(fields)) {
+ 		at := strings.TrimPrefix(path+"."+key, ".")
+ 		switch strings.ToLower(key) {
+-		case "no_auth_user":
+-			return at
+ 		case "user", "username", "token":
+ 			if strings.HasSuffix(strings.ToLower(path), "authorization") {
+ 				return at

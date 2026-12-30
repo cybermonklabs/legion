@@ -59,6 +59,7 @@ var rules = []func(*judge){
 	readerReset,
 	closedListCaptured,
 	closedListCrossed,
+	hubLink,
 }
 
 var (

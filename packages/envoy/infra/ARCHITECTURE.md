@@ -54,6 +54,12 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, because nats-server has other names for some keys and keeps one of two equal ones.
   A file of another form is refused, so no reader takes a rule for absent that nats-server enforces.
 
+- The `hubLink` input of `gcp:ClusteredNatsHub` is one side of the link over which the stores move from an old hub to a new one.
+  The new hub's `auth.conf` is then `natslayout.CloseHub` of the render without the input, so one place writes the link's text and `OpenHub` gives that render back.
+  This side changes `auth.conf`, the client Service and the network policy and never the pod template, so a program that drops the input once the hub is open restarts no server.
+  A patch adds the link's port to the chart's Service, because the chart's own `leafnodes` port comes only with a second listener in `nats.conf` and a port in the pod template.
+  The old hub's side is one variable of its servers, from a Secret that may be gone, and rolls them once.
+
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
   The held marker and layout step have their own pod-template annotations and do not change that digest by themselves.
   The writer hold checks effective flow-control protection after apply.

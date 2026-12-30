@@ -1,0 +1,19 @@
+# nats-hub-link-new-hub-open: the new hub starts open, so clients get in before its stores do.
+# package: ./infra/gcp/
+# must fail: TestANewHubIsClosedAndOpensTheLinksPortToTheOldHubsPodsAlone
+--- a/packages/envoy/infra/gcp/clusteredhub_link.go
++++ b/packages/envoy/infra/gcp/clusteredhub_link.go
+@@ -91,11 +91,11 @@
+ 	if l == nil || l.OldHub == nil {
+ 		return open, nil
+ 	}
+-	closed, err := natslayout.CloseHub(open, l.PublicKey)
++	_, err := natslayout.CloseHub(open, l.PublicKey)
+ 	if err != nil {
+ 		return "", core.InputErrorf("hubLink", "hubLink: %w", err)
+ 	}
+-	return closed, nil
++	return open, nil
+ }
+ 
+ func (l *ClusteredHubLinkArgs) env() pulumi.Map {

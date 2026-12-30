@@ -12,6 +12,7 @@
 package topology
 
 import (
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -347,6 +348,16 @@ func (s Store) Config() nats.StreamConfig {
 		return objectStream(s.Object)
 	}
 	return *s.Stream
+}
+
+// DeniesPurge reports whether the declared settings of store, a stream by its name, refuse a purge
+// (deny_purge), so that a message leaves it by a delete alone. It reads Declared and SessionMarks, and is
+// false for a store that neither declares.
+func DeniesPurge(store string) bool {
+	marks := sessionMarksStream()
+	return slices.ContainsFunc(append(Declared(), Store{Stream: &marks}), func(s Store) bool {
+		return s.Name() == store && s.Config().DenyPurge
+	})
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

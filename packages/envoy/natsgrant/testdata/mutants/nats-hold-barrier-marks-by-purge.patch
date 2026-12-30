@@ -1,0 +1,15 @@
+# nats-hold-barrier-marks-by-purge: the store of marks, which refuses a purge, is asked for by the name of its bucket, so the held operator gets the purge there and not the delete.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachHoldBarrierIsOneOperatorUsersAlone
+# must fail: TestTheHeldOperatorPutsAndRemovesTheBarrierOfItsOwnStoresAlone/hub-in-use
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -53,7 +53,7 @@
+ 	} {
+ 		stream := kvStream + bucket
+ 		removal := []string{jsAPI + "STREAM.PURGE." + stream}
+-		if topology.DeniesPurge(stream) {
++		if topology.DeniesPurge(bucket) {
+ 			removal = []string{jsAPI + "STREAM.MSG.GET." + stream, jsAPI + "STREAM.MSG.DELETE." + stream}
+ 		}
+ 		stores = append(stores, barrierStore{name: stream, barrier: kvSubjects + bucket + ".hold.barrier", removal: removal})

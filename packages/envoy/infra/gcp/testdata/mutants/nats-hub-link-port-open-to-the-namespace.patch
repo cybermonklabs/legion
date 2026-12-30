@@ -1,0 +1,12 @@
+# nats-hub-link-port-open-to-the-namespace: every pod of the old hub's namespace reaches the link's port.
+# package: ./infra/gcp/
+# must fail: TestANewHubIsClosedAndOpensTheLinksPortToTheOldHubsPodsAlone
+--- a/packages/envoy/infra/gcp/clusteredhub_link.go
++++ b/packages/envoy/infra/gcp/clusteredhub_link.go
+@@ -123,6 +123,5 @@
+ 	}
+ 	return networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(natslayout.HubLinkPort, networkingv1.NetworkPolicyPeerArray{networkingv1.NetworkPolicyPeerArgs{
+ 		NamespaceSelector: &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"kubernetes.io/metadata.name": pulumi.String(l.OldHub.Namespace)}},
+-		PodSelector:       &metav1.LabelSelectorArgs{MatchLabels: pulumi.ToStringMap(clusteredHubSelector(l.OldHub.Name))},
+ 	}})}
+ }

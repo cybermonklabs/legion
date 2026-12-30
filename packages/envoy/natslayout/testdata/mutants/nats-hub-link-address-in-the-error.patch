@@ -1,0 +1,14 @@
+# nats-hub-link-address-in-the-error: the refusal of an address repeats it, and with it a seed that stands there.
+# package: ./natslayout/
+# must fail: TestTheNewHubsAddressIsAHostAndAPort
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -141,7 +141,7 @@
+ // nats-server opens the connection by a reload.
+ func LinkOldHub(conf, address string) (string, error) {
+ 	if !hubAddress.MatchString(address) {
+-		return "", errors.New("natslayout: the new hub's address is no host and port")
++		return "", fmt.Errorf("natslayout: the new hub's address %q is no host and port", address)
+ 	}
+ 	hub, err := readOldHubFile(conf)
+ 	if err != nil {
