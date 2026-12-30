@@ -1,15 +1,16 @@
 """replay.py count|time <replay.json> <out.jsonl> <name=port> ...: production's table of past-time searches, on database S."""
 from twice import counted_twice
-import concurrent.futures, collections, hashlib, json, math, os, re, sys, urllib.parse as u, urllib.request as r
+from limits import timed_out, why
+import concurrent.futures, collections, hashlib, json, math, os, re, sys, time, urllib.parse as u, urllib.request as r
 if sys.argv[1] == 'oracle':  # oracle <time.jsonl> <time.jsonl of the exact build>: every answer of the timed servers against the one of main made exact
     exact, shas, rc = {}, collections.defaultdict(lambda: collections.defaultdict(set)), 0
     for one in map(json.loads, open(sys.argv[3])): exact.setdefault(one['n'], set()).add((str(one['status']), one['sha']))
-    for one in map(json.loads, open(sys.argv[2])): shas[one['server']][one['n']].add((str(one['status']), one['sha']))
+    for one in map(json.loads, open(sys.argv[2])): shas[one['server']][one['n']].add((str(one['status']) if not timed_out(one) else 'time', one['sha']))
     if not exact or any(len(v) != 1 or min(v)[0] != '200' for v in exact.values()): print('PROVES NOTHING: the oracle did not answer every row in one way', [n for n, v in exact.items() if len(v) != 1 or min(v)[0] != '200'][:20]); rc = 1
     for name, held in shas.items():
         unlike = [n for n in exact if held.get(n) != exact[n]]; print(f"ORACLE {name}: {len(exact) - len(unlike)} of {len(exact)} rows answer as main made exact, byte for byte, in every pass; others: {unlike}")
-        cut = [n for n in unlike if held.get(n) and {a for a in held[n] if a[0] != 'closed'} <= exact[n]] if os.environ.get('CUT') == 'time' else []; unlike = [n for n in unlike if n not in cut]
-        if cut: print(f'CUT OFF {name}: {len(cut)} rows have a search that its limit of time cut off, and no other answer than the oracle: {cut[:20]}')
+        cut = [n for n in unlike if held.get(n) and {a for a in held[n] if a[0] != 'time'} <= exact[n]] if os.environ.get('CUT') == 'time' else []; unlike = [n for n in unlike if n not in cut]
+        if cut: print(f'CUT OFF {name}: {len(cut)} rows have a search that a limit of time ended, at the client or at the server, and no other answer than the oracle: {cut[:20]}')
         if unlike and name != 'main': print(f'PROVES NOTHING: {name} answers otherwise than the oracle in {len(unlike)} rows, row {unlike[0]} first'); rc = 1
     sys.exit(rc)
 if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <out.jsonl>: the record's steps of each row's searches
@@ -102,16 +103,21 @@ def report(last):
             row = next(r for r in rows if r['n'] == n); print(f"SLOWEST {name} row {n}: median {at(ms, .5)} ms, embedding {row['embedding_ms']} of it | {row['mode']} {row['project']} {row['kinds']}, {row['words']} words, {row['matching']} matches in production, there {row['production_ms']} ms")
 for n, p in ports.items(): print(f'PROCESSES {n}: {len(p)}')
 turns, together = int(os.environ.get('TURNS', 3)), int(os.environ.get('TOGETHER', 1)); shas, pages = collections.defaultdict(dict), collections.defaultdict(dict)
+def seen(port):
+    status, text, _ = get(port, '/_count', 5); return json.loads(text) if status == 200 else None
+long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
 for turn in range(turns + 1):
     for name, port in (servers if turn % 2 else servers[::-1]):
         if turn > int(FEW.get(name, turns)): continue
         with concurrent.futures.ThreadPoolExecutor(together) as pool: answers = list(pool.map(lambda one: ask(name, ports[name][one[0] % len(ports[name])], one[1]['target'], one[1]), enumerate(rows)))
-        for row, (ms, status, body) in zip(rows, answers):
+        for i, (row, (ms, status, body)) in enumerate(zip(rows, answers)):
+            if status == 'closed' or ms >= 9_950: ended[ports[name][i % len(ports[name])]] += 1
+            if status == 'gone': broke.append(f'the server {name} was gone at row {row["n"]}, pass {turn}')
             if turn: took[name].append((ms, row, turn, status))
             if status != 200 or '"degraded"' in body: bad[(name, status, re.sub(r'\d', '#', body[:80]) if status != 200 else 'degraded')] += 1
             sha = hashlib.sha256(re.sub(r'"took_ms":[0-9]+,?|"search_id":"[^"]*",?', '', body).encode()).hexdigest()[:16]; shas[row['n']][name] = sha; pages[row['n']][name] = hits(body)
             found = re.search(r'"search_id":"([^"]*)"', body)
-            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body)) + '\n')
+            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body))) + '\n')
     out.flush(); print(f'TURN {turn} done'); report(turn == turns)
 differ = [n for n, held in shas.items() if len(set(held.values())) > 1]
 print(f"SAME {len(shas) - len(differ)} of {len(shas)} rows answer the same on {', '.join(n for n, _ in servers)}; others: {differ[:30]}")
@@ -123,6 +129,14 @@ for n in differ:
         new, gone = [h for h in now if h not in was], [h for h in was if h not in now]
         print(f"DIFFER row {n} {name} against {first}: {len(new)} new hits {[h for h in new][:6]}, {len(gone)} gone {gone[:6]}, pages of {len(was)} and {len(now)}{', the same hits in another order' if not new and not gone else ''}")
 print('BAD', {str(k): v for k, v in bad.items()} or 'no failed and no degraded search')
+for port in long_before:  # a search that was cut off ran at the server for its 10 s, and a server that hangs has no line of it
+    for _ in range(40):
+        now = seen(port)
+        if now is None or now['long'] - long_before[port] >= ended[port]: break
+        time.sleep(1)
+    if now is None: broke.append(f'the server at port {port} does not answer after the lane')
+    elif now['long'] - long_before[port] < ended[port]: broke.append(f'{ended[port]} searches took 10 s or were cut off at port {port}, and the server ran {now["long"] - long_before[port]} for 10 s')
+if broke: print('PROVES NOTHING:', '; '.join(broke[:6])); sys.exit(1)
 if os.environ.get('EXPLAIN'):
     by = lambda some, share: sorted(some, key=lambda r: r['matching'])[max(0, math.ceil(len(some) * share) - 1)]
     of = lambda project: [r for r in rows if r['mode'] == 'meaning' and r['project'] == project and r['kinds'] == 'all']

@@ -23,14 +23,16 @@ if sys.argv[1] == 'search':
         for route in sorted({rows[n]['route'] for n in real}):
             held = [r for r in reads if r['n'] in real and rows[r['n']]['route'] == route]; ms = [r['ms'] if r['status'] == 200 else max(10_000, r['ms']) for r in held]
             want = 3 * sum(rows[n]['route'] == route for n in real)
-            if len(held) != want: broken.append(f'{route}: {len(held)} reads'); print(f'FAIL {route}: {len(held)} reads of {want}'); continue
+            once = len({(r['n'], r['turn']) for r in held})
+            if len(held) != want or once != want: broken.append(f'{route}: {len(held)} reads'); print(f'FAIL {route}: {len(held)} reads of {want}, {once} of them of another row or pass'); continue
             print(f'  {route}: {len(ms)} reads, median {at(ms, .5)}, slowest {max(ms)}'); rule(f'{route} p95', at(ms, .95), 1000); rule(f'{route} p99', at(ms, .99), 2500); rule(f'{route} failed', sum(r['status'] != 200 for r in held), 0, 'reads'); rule(f'{route} degraded', sum(r['degraded'] for r in held), 0, 'reads')
             for n in [n for n in labelled if rows[n]['route'] == route]:
                 own, rest = [r['ms'] for r in held if r['n'] == n], [m for m, r in zip(ms, held) if r['n'] != n]; print(f'  LABELLED TIMES row {n}, {labelled[n]} texts: {own} ms; without it p95 {at(rest, .95)}, p99 {at(rest, .99)} ms' if rest else f'  LABELLED TIMES row {n}, {labelled[n]} texts: {own} ms')
             for r in sorted(held, key=lambda r: -r['ms']):
                 if r['ms'] > 2500: print(f"  OVER 2.5 s: row {r['n']}, pass {r['turn']}: {r['ms']} ms, status {r['status']}")
         extra = [r for r in reads if r['n'] not in real]; print('  SUPPLEMENTARY, in no percentile: ' + '; '.join(f"row {n} {[r['ms'] for r in extra if r['n'] == n]} ms, status {sorted({str(r['status']) for r in extra if r['n'] == n})}" for n in sorted({r['n'] for r in extra})))
-        if len({r['n'] for r in extra}) != len(rows) - len(real): broken.append('a supplementary row is not read')
+        once = len({(r['n'], r['turn']) for r in extra})
+        if not len(extra) == once == 3 * (len(rows) - len(real)): broken.append('a supplementary row is not read in every pass'); print(f'FAIL supplementary rows: {once} reads of {3 * (len(rows) - len(real))}')
         rule('supplementary searches failed or degraded', sum(r['status'] != 200 or r['degraded'] for r in extra), 0, 'reads'); missed[together] = broken[before:]; del broken[before:]
     decides = 8 if 8 in missed and not missed[8] else 5 if 5 in missed else 8
     if decides not in missed: broken.append('the lane of 8 is not measured')

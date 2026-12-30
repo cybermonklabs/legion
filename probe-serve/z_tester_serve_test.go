@@ -29,6 +29,7 @@ import (
 type zSeen struct {
 	mu      sync.Mutex
 	count   int
+	long    int
 	elapsed int64
 }
 
@@ -47,6 +48,9 @@ func (z *zSeen) Write(lines []byte) (int, error) {
 		}
 		z.mu.Lock()
 		z.count, z.elapsed = z.count+1, *request.Elapsed
+		if *request.Elapsed >= 9_900 {
+			z.long++
+		}
 		z.mu.Unlock()
 	}
 	return len(lines), nil
@@ -323,6 +327,9 @@ func TestTesterServe(t *testing.T) {
 	seen := &zSeen{}
 	trace := &zTrace{}
 	options := testServerOptions{store: database, cutStatementBound: pastTheRun, logger: slog.New(slog.NewJSONHandler(seen, nil)), tracer: trace}
+	if os.Getenv("Z_OWN_BOUND") != "" {
+		options.cutStatementBound = 0
+	}
 	testcleanup.Add(t, accesslog.SetOutput(seen))
 	var queries []string
 	slow := &zSlowEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}}
@@ -341,9 +348,6 @@ func TestTesterServe(t *testing.T) {
 			}
 		}
 		options.embedder = slow
-		if os.Getenv("Z_OWN_BOUND") != "" {
-			options.cutStatementBound = 0
-		}
 	} else if os.Getenv("Z_WORDS") == "" && os.Getenv("Z_NO_QUERIES") == "" {
 		queries, options.embedder = zShapeQueries(t, database)
 	}
@@ -413,7 +417,7 @@ func TestTesterServe(t *testing.T) {
 	mux.HandleFunc("GET /_count", func(w http.ResponseWriter, _ *http.Request) {
 		seen.mu.Lock()
 		defer seen.mu.Unlock()
-		fmt.Fprintf(w, `{"count":%d}`, seen.count)
+		fmt.Fprintf(w, `{"count":%d,"long":%d}`, seen.count, seen.long)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		target := *r.URL

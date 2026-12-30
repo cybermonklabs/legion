@@ -85,30 +85,42 @@ def get(port, path, who='alice', timeout=900, more={}):
     try:
         with r.urlopen(r.Request(f'http://127.0.0.1:{port}{path}', headers={'Z-As': who, **more}), timeout=timeout) as a: return a.status, a.read()
     except r.HTTPError as e: return e.code, e.read()
-    except (TimeoutError, OSError): return 'closed', b''
-def ask(name, port, target, who):
+    except TimeoutError: return 'closed', b''
+    except OSError as e:
+        if isinstance(getattr(e, 'reason', None), TimeoutError): return 'closed', b''
+        sys.exit(f'PROVES NOTHING: the connection to port {port} broke at {path}, which is no slow read: {e!r}')
+def send(name, port, target, who, limit, more={}):
+    """One request and the time in the server's own line of it. A request that was cut off has its line only once the server has ended it, and the next request waits for that, so no read takes the line of another."""
     if name not in counts: counts[name] = json.loads(get(port, '/_count')[1])['count']
-    status, body = get(port, target, who, DEADLINE); seen = json.loads(get(port, f'/_elapsed?after={counts[name]}')[1]); counts[name] = seen['count']
-    return (DEADLINE * 1000 if status == 'closed' else seen['elapsed']), status, len(body)
-slowest = {}
+    status, body = get(port, target, who, limit, more)
+    for _ in range(60):
+        state, line = get(port, f'/_elapsed?after={counts[name]}', timeout=30)
+        if state == 200: break
+    else: sys.exit(f'PROVES NOTHING: the server {name} wrote no line of {target} within two minutes')
+    seen = json.loads(line); counts[name] += 1
+    if seen['count'] != counts[name]: sys.exit(f'PROVES NOTHING: the server {name} wrote {seen["count"] - counts[name] + 1} lines for {target}, so a time could be that of another read')
+    return seen['elapsed'], status, body
+def ask(name, port, target, who, limit):
+    ms, status, body = send(name, port, target, who, limit); return (DEADLINE * 1000 if status == 'closed' else ms), status, len(body)
+slowest, unlike, WARM = {}, [], 600
 def measure(kind, route, shape, size, at, cut, target, who='alice'):
     global written
     target += ('&' if '?' in target else '?') + 'as_of=' + q(stamp(cut)); line = []
-    huge = False
+    huge, sizes = False, {}
     for name, port in sorted(servers, key=lambda s: s[0] == 'main') if kind == 'list' else servers:
         if kind == 'list' and name == 'main' and not huge and not SHARES: continue  # main reads the lists that their size leaves out, for the guard against a slower largest list, and no other
-        reads = []
-        while len(reads) < 4 and not (reads and reads[-1][1] == 'closed'): reads.append(ask(name, port, target, who))
-        reads = reads[1:] or reads; ms = sorted(x[0] for x in reads); status = sorted({str(x[1]) for x in reads}); size_of = reads[-1][2]
-        packed = len(get(port, target, who, DEADLINE, {'Z-Encoding': 'gzip'})[1])
+        warm = ask(name, port, target, who, WARM); reads = [ask(name, port, target, who, DEADLINE) for _ in range(3)]  # the first fills the memory and never counts, however long it takes
+        ms = sorted(x[0] for x in reads); status = sorted({str(x[1]) for x in reads}); size_of = reads[-1][2]
+        packed = len(send(name, port, target, who, DEADLINE, {'Z-Encoding': 'gzip'})[2])
         if kind == 'list' and name != 'main':
             if status != ['200'] or not packed:  # its time stands as failed; its size is measured by a read of its own that no time counts
-                plain = get(port, target, who, 600); size_of = len(plain[1]) if plain[0] == 200 else 0; packed = len(get(port, target, who, 600, {'Z-Encoding': 'gzip'})[1]) if size_of else 0
+                _, state, plain = send(name, port, target, who, WARM); size_of = len(plain) if state == 200 else 0; packed = len(send(name, port, target, who, WARM, {'Z-Encoding': 'gzip'})[2]) if size_of else 0
             huge = size_of > 77_496 and packed > 77_496
-        counts[name] += 0; json.loads(get(port, f'/_elapsed?after={counts[name]}')[1]); counts[name] = json.loads(get(port, '/_count')[1])['count']
-        out.write(json.dumps(dict(kind=kind, gzip_bytes=packed, route=route, shape=shape, size=size, at=at, server=name, ms=ms, status=status, bytes=size_of, target=target, who=who)) + '\n'); out.flush(); written += 1
+        out.write(json.dumps(dict(kind=kind, gzip_bytes=packed, route=route, shape=shape, size=size, at=at, server=name, ms=ms, status=status, bytes=size_of, target=target, who=who, warm=[warm[0], str(warm[1])])) + '\n'); out.flush(); written += 1
+        if status == ['200']: sizes[name] = size_of
         line.append(f"{name} {'/'.join(f'{m}' for m in ms)} ms{'' if status == ['200'] else f' STATUS {status}'}")
         key = (name, route, shape if kind == 'route' else 'every kind of list', 'typical' if size == 'typical' else 'worst'); slowest[key] = max(slowest.get(key, (0,)), (ms[-1], at, shape, size, size_of))
+    if len(set(sizes.values())) > 1: unlike.append(route); print(f"MATRIX SIZES DIFFER {route} | {shape} | {size} | {at}: {', '.join(f'{n} {b:,} bytes' for n, b in sizes.items())}", flush=True)
     print(f"MATRIX {route} | {shape} | {size} | {at} | {size_of} bytes, {packed} with gzip | " + ' | '.join(line), flush=True)
 for route, shape, chosen, target in ROUTES:
     if not chosen: print(f'MATRIX {route} | {shape} | NONE in this database'); continue
@@ -128,3 +140,4 @@ for at, cut in LIST_CUTS:
     for shape, query in kinds.items(): measure('list', '/api/v1/issues', shape, 'typical' if shape == 'page of 50' else 'worst', at, cut, '/api/v1/issues?' + query)
 out.write(json.dumps(dict(kind='end', rows=written)) + '\n'); out.close()  # the verdict takes no file that lacks this line
 for (name, route, shape, size), one in sorted(slowest.items()): print(f'MATRIX SLOWEST {name} {route} | {shape} | {size}: {one[0]} ms, {one[4]} bytes, {one[2]}, {one[3]}, {one[1]} back')
+print(f'MATRIX SIZES: {len(unlike)} cases have two answers of unlike size, on {sorted(set(unlike)) or "no route"}. It is information and decides nothing')

@@ -140,6 +140,7 @@ if mode in ('time', 'same'):
     if EXACT: print('JUDGED', dict(judged) or 'no pair differs')
     if counts_of: print('PLANNED', dict(counts_of), 'where main walks the vector index, or does not')
     print(f'{mode.upper()} done: {pairs} pairs, {different} differ, {found} hits, {marked} degraded and sent again')
+    print(f'ASKED AGAIN {marked} answers that came back degraded')
 else:
     pairs = different = 0
     for name_, target in places['texts']:
