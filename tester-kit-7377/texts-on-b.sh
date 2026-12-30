@@ -21,8 +21,8 @@ json.dump(dict(times={names.get(t['Name'],t['Name']):t['At'] for t in p['Times']
 P
 }
 tree() { local side=$1 sha=$2 t=/work/tmp/$1; git worktree add -q --detach $t $sha && mkdir -p $t/$A/tests/ztester && cp $KIT/ztester/*_test.go $t/$A/tests/ztester/ && cp $KIT/core/*.go $t/$A/core/ && (cd $t/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$side.test ./internal/dispatch/api/tests/ztester/) || { echo "PROVES NOTHING: $side $sha does not build"; rc=1; return 1; }; echo "INPUT $side is $sha"; }
-forward() { local side=$1 db=$2 d=/work/tmp/$1/packages/envoy; [ -x /work/tmp/bins/boot-$side ] || { mkdir -p $d/cmd/z-tester-boot && cp $KIT/boot.go $d/cmd/z-tester-boot/main.go && (cd $d && go build -o /work/tmp/bins/migrate-$side ./cmd/dispatch-migrate && go build -o /work/tmp/bins/boot-$side ./cmd/z-tester-boot) || { echo "PROVES NOTHING: $side's commands do not build"; rc=1; return 1; }; }
-  export DSN_MADE="$(at $db)"; /work/tmp/bins/migrate-$side --database-url-env DSN_MADE > $O/forward-$db.log 2>&1 && /work/tmp/bins/boot-$side >> $O/forward-$db.log 2>&1 || { echo "PROVES NOTHING: $db does not come forward with $side"; tail -5 $O/forward-$db.log; rc=1; return 1; }; q $db -c analyze > /dev/null; echo "NAMED $db came forward with the commands of $side, $(q $db -c 'select count(*) from public.schema_migrations') rows of migrations $(date -u +%T)"; }
+forward() { local side=$1 db=$2 d=/work/tmp/$1/packages/envoy; [ -x /work/tmp/bins/boot-$side ] || { mkdir -p $d/cmd/z-tester-boot && cp $KIT/boot.go $d/cmd/z-tester-boot/main.go && (cd $d && go build -o /work/tmp/bins/boot-$side ./cmd/z-tester-boot) || { echo "PROVES NOTHING: $side's commands do not build"; rc=1; return 1; }; }
+  export DSN_MADE="$(at $db)"; /work/tmp/bins/boot-$side > $O/forward-$db.log 2>&1 || { echo "PROVES NOTHING: $db does not come forward with $side"; tail -5 $O/forward-$db.log; rc=1; return 1; }; q $db -c analyze > /dev/null; echo "NAMED $db came forward with the commands of $side, $(q $db -c 'select count(*) from public.schema_migrations') rows of migrations $(date -u +%T)"; }
 serve() { local side=$1 port=$2 db=$3; (cd /work/tmp/$side/$A/tests/ztester && env Z_DB=$db Z_PORT=$port Z_NO_QUERIES=1 timeout 10000 /work/tmp/bins/$side.test -test.v -test.timeout 0 -test.run '^TestTesterServe$' > $O/serve-$side-$db.log 2>&1) &
   for i in $(seq 900); do python3 -c "import urllib.request as r; r.urlopen('http://127.0.0.1:$port/_count', timeout=2)" 2>/dev/null && return 0; sleep 0.5; done; echo "PROVES NOTHING: server $side on $db"; tail -c 1500 $O/serve-$side-$db.log; rc=1; return 1; }
 down() { touch $Z_STOP; wait; rm -f $Z_STOP; }
@@ -36,15 +36,18 @@ print('HELD',sys.argv[2],len(R),'pairs',sum(len(set(r['sha'].values()))>1 for r 
 P
 }
 tree head1 $H1 && tree base1 $M1; tree head2 $H2 && tree base2 $M2
-gen Bs 0.02; gen B 1
-for p in 1 2; do for n in Bs B; do q postgres -c "create database \"z_run_$n$p\" template \"z_kept_$n\"" > /dev/null || { echo "PROVES NOTHING: no copy of $n"; rc=1; continue; }; forward head$p z_run_$n$p || continue; texts "pair $p" z_run_$n$p $n base$p head$p $n-pair$p
-    [ $n = Bs ] || { q postgres -c "drop database \"z_run_$n$p\"" > /dev/null; continue; }
-    echo "CONTROL pair $p: one stored version changed: $(q z_run_$n$p -c "update public.artifact_versions set markdown = markdown || 'Changed between the reads.' where artifact_id = (select id from corpus.texts where name = 'copies of its project') returning artifact_id || ' ' || number" 2>&1 | head -3 | tr '\n' ' ' | cut -c1-200)"
+# the small database first: whatever does not work stops the run there
+for n in Bs B; do [ $rc = 0 ] || { echo "PROVES NOTHING: the small database did not pass, so the large one is not made"; break; }
+  [ $n = Bs ] && gen Bs 0.02 || gen B 1
+  for p in ${PAIRS:-2 1}; do q postgres -c "create database \"z_run_$n$p\" template \"z_kept_$n\"" > /dev/null || { echo "PROVES NOTHING: no copy of $n"; rc=1; continue; }; forward head$p z_run_$n$p || continue; texts "pair $p" z_run_$n$p $n base$p head$p $n-pair$p
+    
+    echo "CONTROL pair $p: one stored version changed: $(q z_run_$n$p -c "update public.artifact_versions set markdown = markdown || 'Changed between the reads.' where markdown is not null and artifact_id = (select id from corpus.texts where name = 'copies of its project') returning artifact_id || ' ' || number" 2>&1 | head -3 | tr '\n' ' ' | cut -c1-200)"
     serve head$p 18202 z_run_$n$p && python3 $KIT/turns3.py text $O/places-$n.json $O/$n-changed$p.jsonl head=18202 > $O/$n-changed$p.txt 2>&1; down
     python3 - $O/$n-pair$p.jsonl $O/$n-changed$p.jsonl $p <<'P'
 import json,sys
 a,b=([json.loads(l) for l in open(f)] for f in sys.argv[1:3]); assert len(a)==len(b)>0
-bad=[(x['at'],x['name']) for x,y in zip(a,b) if x['sha']['base']!=y['sha']['head']]; print(f"JUDGED CONTROL pair {sys.argv[3]}: {len(a)} pairs, {len(bad)} differ after one stored version changed: {bad[:8]}")
+bad=[(x['at'],x['name']) for x,y in zip(a,b) if x['sha']['base']!=y['sha']['head']]; print(f"JUDGED CONTROL pair {sys.argv[3]}: {len(a)} pairs, {len(bad)} differ after one stored version changed: {bad[:8]}"); sys.exit(not bad)
 P
+    [ $? = 0 ] || { echo "PROVES NOTHING: the control of $n, pair $p"; rc=1; }; q postgres -c "drop database \"z_run_$n$p\"" > /dev/null
   done; done
 echo "TEXTSB_DONE rc=$rc $(date -u +%T)"; exit $rc
