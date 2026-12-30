@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/relaywire"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -126,8 +125,16 @@ func (e *envelopeSamples) write(dir string, lg *log.Logger) {
 	}
 }
 
+const listenerSessionsRoute = "/v1/sessions"
+
+const listenerAnswerLimit = 16 << 20
+
+func newListenerClient(url, token string, sender listenerwire.Doer) *listenerwire.Client {
+	return &listenerwire.Client{URL: url, Token: token, HTTP: sender, AnswerLimit: listenerAnswerLimit}
+}
+
 type registrar struct {
-	listener      *listenerclient.Client
+	listener      *listenerwire.Client
 	bodies        []listenerwire.SubscribeRequest
 	registered    []bool
 	ok, errs      atomic.Int64
@@ -139,7 +146,7 @@ func (r *registrar) register(ctx context.Context, i int) error {
 	body := r.bodies[i]
 	body.Delivery = r.relay.delivery(i)
 	ans, err := r.listener.Subscribe(ctx, body)
-	var refusal *listenerclient.Refusal
+	var refusal *listenerwire.Refusal
 	if errors.As(err, &refusal) {
 		return fmt.Errorf("%d %s", refusal.Status, trunc(refusal.Body))
 	}
@@ -147,7 +154,7 @@ func (r *registrar) register(ctx context.Context, i int) error {
 		return err
 	}
 	mode, streamID := "", ""
-	if ans != nil && ans.Delivery != nil {
+	if ans.Delivery != nil {
 		mode, streamID = ans.Delivery.Mode, ans.Delivery.StreamID
 	}
 	r.relay.answered(i, mode, streamID)
@@ -210,7 +217,7 @@ func registrationBody(id string, topics []string, mentions bool) []byte {
 }
 
 func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registrar {
-	reg := &registrar{listener: &listenerclient.Client{URL: st.cfg.ep.listener, Token: st.cfg.ep.listenerToken, HTTP: &http.Client{Timeout: 10 * time.Second}},
+	reg := &registrar{listener: newListenerClient(st.cfg.ep.listener, st.cfg.ep.listenerToken, &http.Client{Timeout: 10 * time.Second}),
 		bodies: make([]listenerwire.SubscribeRequest, len(st.ids)), registered: make([]bool, len(st.ids)), relay: ns.relay}
 	for i := range st.ids {
 		reg.bodies[i] = st.registrationFields(i)
@@ -402,7 +409,7 @@ func (p *listenerPopulation) checkCounts(c listenerCounts) error {
 
 type censusRegistrar struct {
 	plan     *listenerPopulation
-	listener *listenerclient.Client
+	listener *listenerwire.Client
 	log      *log.Logger
 	mu       sync.Mutex
 	err      error
@@ -415,7 +422,7 @@ func (r *censusRegistrar) register(ctx context.Context, id string, topics []stri
 	if err != nil {
 		return fmt.Errorf("register census session %s: %w", id, err)
 	}
-	if ans == nil || ans.Delivery == nil || ans.Delivery.Mode != "consumer" {
+	if ans.Delivery == nil || ans.Delivery.Mode != "consumer" {
 		return fmt.Errorf("register census session %s: no consumer in the listener's answer", id)
 	}
 	return nil

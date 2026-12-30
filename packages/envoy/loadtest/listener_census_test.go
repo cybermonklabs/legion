@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 func TestTheListenerCensusCountsEachShape(t *testing.T) {
@@ -112,8 +111,8 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 			}
 			_, _ = w.Write(body.Bytes())
 		})
-		client := listenerclient.Client{URL: server.URL, HTTP: server.Client()}
-		sessions, err := client.SessionList(t.Context())
+		client := newListenerClient(server.URL, "", server.Client())
+		sessions, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{Unresponsive: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,19 +125,19 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string
 	}{
-		{"cut array", `[{"session_id":"example"}`, "decode"},
-		{"16 MiB exactly", "[]" + strings.Repeat(" ", (16<<20)-2), "16 MiB"},
+		{"cut array", `[{"session_id":"example"}`, "unexpected EOF"},
+		{"one byte past 16 MiB", "[]" + strings.Repeat(" ", (16<<20)-1), "16777216 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := censusHTTPServer(t, func(w http.ResponseWriter, r *http.Request) {
 				_, _ = w.Write([]byte(tc.body))
 			})
-			client := listenerclient.Client{URL: server.URL, HTTP: server.Client()}
-			if _, err := client.SessionList(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("SessionList error = %v; want a refusal naming %q", err, tc.want)
+			client := newListenerClient(server.URL, "", server.Client())
+			if _, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{Unresponsive: true}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Sessions error = %v; want a refusal naming %q", err, tc.want)
 			}
-			if _, err := client.InterestList(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("InterestList error = %v; want a refusal naming %q", err, tc.want)
+			if _, err := client.Interests(t.Context(), ""); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Interests error = %v; want a refusal naming %q", err, tc.want)
 			}
 		})
 	}

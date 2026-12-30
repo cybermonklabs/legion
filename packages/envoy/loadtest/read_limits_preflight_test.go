@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
@@ -56,7 +55,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	t.Cleanup(dispatchapi.Register(mux, t.Context(), deps).Wait)
-	mux.HandleFunc("GET "+listenerclient.SessionsRoute, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+listenerSessionsRoute, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+listenerToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			return

@@ -58,7 +58,7 @@ same step before and after its change, and compares the two rows.
 | `pgclock.go` | `meta.json`'s `pg_clock`: Postgres's clock against `loadgen`'s, from 10 timed reads at the step's start and after its window |
 | `copymeta.go` | `loadgen run -copy-meta`: the cluster copy's description, which `meta.json` records under `copy` |
 | `sessions.go` | The simulated sessions: their NATS subscriptions and receipts, their listener registrations and heartbeats |
-| `listener_census.go`, `listenerclient/` | Read the listener's session and interest lists, count their shapes and track the rate at which sessions end. The driver reads both lists back at the window boundaries. |
+| `listener_census.go` | Read the listener's session and interest lists, count their shapes and track the rate at which sessions end. The driver reads both lists back at the window boundaries. |
 | `relay.go` | Consumer delivery of the simulated sessions, the only way a session is delivered to: relay frames, their replies and receipts, `relay-frames.csv`, and the pull-request spy |
 | `loopsessions.go` | The spec loop's own sessions (`loadgen run -unit-starts`): the short-lived unit sessions, each following one proposal, and the one driver session, their registrations, heartbeats, exit messages and the four times the delivery join reads a session's life from (Sessions, below) |
 | `backlog.go` | `loadgen backlog`: the publisher of a session backlog, for the listener restart (The listener restart, below) |
