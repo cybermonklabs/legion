@@ -252,6 +252,12 @@ func (full limitedDocument) fillStored(room int) {
 		FillItemsForTest(transaction, "filler"+strconv.Itoa(items)+"-", full.limit-room-items)
 		return nil
 	})
+	if _, err := full.database.Pool.Exec(full.t.Context(), `
+		update doc_updates set content_changed = false
+		where artifact_id = $1 and version = (select max(version) from doc_updates where artifact_id = $1)
+	`, full.id); err != nil {
+		full.t.Fatalf("store the filler as no change of the text: %v", err)
+	}
 }
 
 func (full limitedDocument) changeStored(change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
