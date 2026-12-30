@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
@@ -126,11 +127,7 @@ func (e *leanEnv) mergeProofCLIRepository(ctx context.Context, dir, abs string) 
 }
 
 func proofObjectID(id string) bool {
-	if len(id) != 40 && len(id) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil
+	return commitid.Valid(id)
 }
 
 func isProofSource(name string) bool {
