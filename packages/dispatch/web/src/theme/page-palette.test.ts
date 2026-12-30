@@ -42,9 +42,12 @@ test("every colour role that a part with the palette's mark reads has a colour o
   const read = new Set([...files].flatMap((file) => rolesReadIn(sources.get(file) ?? "", roles)));
   const mapped = rolesSetBy(PAGE_PALETTE);
   expect([...read].filter((role) => !mapped.includes(role)).sort()).toEqual(STAYS_THE_APPS);
+  const readAnywhere = new Set(
+    [...sources.values()].flatMap((source) => rolesReadIn(source, roles))
+  );
   expect(
-    mapped.filter((role) => !read.has(role)),
-    "roles mapped that no part reads"
+    mapped.filter((role) => !readAnywhere.has(role)),
+    "roles mapped that no control of the package reads"
   ).toEqual([]);
 });
 

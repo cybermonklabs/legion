@@ -1,8 +1,13 @@
-import { CONTROL_CLEARANCE, PaletteScope } from "@legion/design/ui";
+import { PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
+import {
+  linkHoverText,
+  pageInkText,
+  pageQuietText,
+  pressClearanceAnyWidth,
+} from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
@@ -27,7 +32,7 @@ export function IssueIdentityRow({
   return (
     <div
       // biome-ignore lint/plugin: 10 px is the issue header's own room between its controls, which the properties row under it shares
-      className={`flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 ${CONTROL_CLEARANCE}`}
+      className={`flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 ${pressClearanceAnyWidth}`}
     >
       <PaletteScope name="page">
         <ShellNavigationButton variant="secondary-small" />
