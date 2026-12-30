@@ -275,6 +275,10 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 				}
 				return target
 			}
+			if atCut {
+				// Reads that answer nothing send one count at each size.
+				requireRoundTripCorpusHolds(t, rig.Handler, corpus, n, func(path string) string { return targetAt(t, path) })
+			}
 			for i, read := range reads {
 				switch read.extra {
 				case roundTripRowRead:

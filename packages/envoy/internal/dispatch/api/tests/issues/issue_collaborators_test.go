@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -119,9 +120,11 @@ func insertIssueEvent(t *testing.T, database *store.Store, key, eventType, actor
 
 // Every source names its collaborator through the real write routes: the assignee, a claim, an
 // anchored comment on the issue's spec, a message, an ask and its answer, a document edit, and
-// the role holders the issue's daemon published, the tester held by one session and the reviewer
-// by one session and then by another; a session that holds a role and also posted is one agent
-// carrying both; the daemon's lifecycle writer is nobody.
+// the role holders the issue's daemon published, the tester held by one session, the reviewer
+// by one session and then by another, and a role of the plan's own by one session, which comes
+// after the roles every plan has; a session that holds a role and also posted is one agent
+// carrying both; the daemon's lifecycle writer is nobody. GET /api/v2 answers the same people and
+// then the same agents, whole, as one list.
 func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T) {
 	t.Parallel()
 	listener := &testserver.CollaboratorsListener{}
@@ -136,7 +139,7 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}), "reviewer")
 	apitest.AwaitDatabasePast(t, database, oldReviewerAt)
 	newReviewerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{
-		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
+		{Role: "code-checker", Session: "ses-code-checker"}, {Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
 	}), "reviewer")
 
 	apitest.WantStatus(t, "claim", apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -194,11 +197,11 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}
 
 	if got, want := answer.sessionIDs(), []string{
-		"ses-tester", "ses-new-reviewer", "ses-old-reviewer", "ses-editor", "ses-asker", "ses-claimer",
+		"ses-tester", "ses-new-reviewer", "ses-old-reviewer", "ses-code-checker", "ses-editor", "ses-asker", "ses-claimer",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("agents = %v, want %v: the role holders by role, each role newest first, then the others newest first, no daemon", got, want)
 	}
-	tester, newReviewer, oldReviewer, editor, asker, claimer := answer.Agents[0], answer.Agents[1], answer.Agents[2], answer.Agents[3], answer.Agents[4], answer.Agents[5]
+	tester, newReviewer, oldReviewer, editor, asker, claimer := answer.Agents[0], answer.Agents[1], answer.Agents[2], answer.Agents[4], answer.Agents[5], answer.Agents[6]
 	token := func(role string) string { return "legion-test-" + strings.ToLower(key) + "-" + role }
 	if tester.Legion == nil || tester.Legion.Role != "tester" || tester.Legion.RoleToken != token("tester") ||
 		tester.Legion.StartedAt != apiform.Timestamp(testerAt) || tester.Legion.ReplacedBy != nil || tester.Legion.ReplacedAt != nil {
@@ -239,6 +242,30 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/collaborators", nil)
 	if read.Code != http.StatusOK || apitest.DecodeBody[collaboratorsAnswer](t, read).LegionRegistry != "ok" {
 		t.Fatalf("agent read: status=%d body=%s", read.Code, read.Body.String())
+	}
+
+	rows := apitest.DecodeBody[struct {
+		People []map[string]any `json:"people"`
+		Agents []map[string]any `json:"agents"`
+	}](t, read)
+	wantItems := slices.Concat(rows.People, rows.Agents)
+	for _, row := range wantItems {
+		for _, member := range []string{"title", "legion"} {
+			if row[member] == nil {
+				delete(row, member)
+			}
+		}
+	}
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators", nil, "alice")
+	apitest.WantStatus(t, "the /api/v2 read", listed, http.StatusOK)
+	page := apitest.DecodeBody[struct {
+		Items          []map[string]any `json:"items"`
+		Total          int              `json:"total"`
+		IssueKey       string           `json:"issue_key"`
+		LegionRegistry string           `json:"legion_registry"`
+	}](t, listed)
+	if !reflect.DeepEqual(page.Items, wantItems) || page.Total != len(wantItems) || page.IssueKey != key || page.LegionRegistry != "ok" {
+		t.Fatalf("GET /api/v2 lists %s\nwant the %d people and agents of /api/v1, with no title or legion where it is null: %v", listed.Body.String(), len(wantItems), wantItems)
 	}
 }
 
