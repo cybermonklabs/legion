@@ -247,7 +247,9 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
     case "pass_and_fail":
       return "A pass stands: not known, as a pass and a fail count at one commit";
     case "read_failed":
-      return `A pass stands: not known, as ${reasonText("read_failed")}`;
+      return check.compared_nothing === "no_github_reader"
+        ? "A pass stands: not known, as Dispatch has no GitHub reader configured"
+        : `A pass stands: not known, as ${reasonText("read_failed")}`;
     default:
       return "A pass stands: not known";
   }
