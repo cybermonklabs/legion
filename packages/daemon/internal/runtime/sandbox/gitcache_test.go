@@ -8,6 +8,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -163,6 +165,96 @@ func TestALatticeLaunchChecksItsCAAndMakesNoRepositoryCache(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withLatticeSystemTrust(repo ghrepo.Repository, bundlePath string) rigOption {
+	return withOptions(func(opts *Options) {
+		opts.Sandbox.Lattice = latticeFor(repo)
+		opts.Sandbox.Lattice.UseSystemCA = true
+		opts.Sandbox.Lattice.systemCAFile = bundlePath
+	})
+}
+
+func checkNoCAConfigMapRead(t *testing.T, g *rig) {
+	t.Helper()
+	for _, action := range g.kube.Actions() {
+		if action.Matches("get", "configmaps") {
+			t.Errorf("system trust issued a ConfigMap read: %v", action)
+		}
+	}
+}
+
+func TestALatticeLaunchReadsTheSystemCABundle(t *testing.T) {
+	t.Parallel()
+	certs := append(newCertificate(t, true), newCertificate(t, true)...)
+	for _, tc := range []struct {
+		name, refusal string
+		bundle        []byte
+	}{
+		{name: "PEM bundle", bundle: certs},
+		{name: "unreadable bundle", refusal: "no such file or directory"},
+		{name: "empty bundle", refusal: "holds no PEM certificate", bundle: []byte{}},
+		{name: "malformed bundle", refusal: "holds no PEM certificate", bundle: []byte("malformed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "ca-certificates.crt")
+			if tc.bundle != nil {
+				if err := os.WriteFile(path, tc.bundle, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			spec := rootSpec(t)
+			g := newRig(t, nil, withLatticeSystemTrust(spec.Repository, path))
+			g.launcher(spec.Claim)
+			_, err := g.r.Spawn(g.ctx, spec)
+			name := SandboxName(spec.Claim)
+			boot := g.secret(secretName(name))
+			checkNoCAConfigMapRead(t, g)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.refusal) {
+					t.Errorf("Spawn = %v, want a refusal naming %s and saying %q", err, path, tc.refusal)
+				}
+				if boot != nil || g.pod(name) != nil {
+					t.Error("the refused launch wrote a provisioning Secret or started a pod")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if boot == nil || !slices.Equal(boot.Data["LEGION_LATTICE_CA"], tc.bundle) {
+				t.Errorf("the launch did not copy the system bundle into the provisioning Secret")
+			}
+		})
+	}
+}
+
+func TestTheRefreshCopiesTheChangedSystemCAForALiveLatticePod(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "ca-certificates.crt")
+	first := newCertificate(t, true)
+	if err := os.WriteFile(path, first, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := rootSpec(t)
+	g := newRig(t, []k8sruntime.Object{latticeClient(first)}, withLatticeSystemTrust(spec.Repository, path))
+	g.spawn(spec)
+	name := SandboxName(spec.Claim)
+	g.eventually("the runtime to hold the pod", func() bool { return g.r.storedPod(name) != nil })
+
+	updated := append(newCertificate(t, true), newCertificate(t, true)...)
+	for _, contents := range [][]byte{updated, []byte{}} {
+		if err := os.WriteFile(path, contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g.r.refreshGitHubCredentials(g.ctx)
+		boot := g.secret(secretName(name))
+		if boot == nil || !slices.Equal(boot.Data["LEGION_LATTICE_CA"], updated) {
+			t.Errorf("the live pod did not keep the updated system bundle after refreshing %d file bytes", len(contents))
+		}
+	}
+	checkNoCAConfigMapRead(t, g)
 }
 
 func TestTheRefreshCopiesTheChangedCAForALiveLatticePod(t *testing.T) {

@@ -72,6 +72,8 @@ type MetadataEndpoint struct {
 type Lattice struct {
 	Server       string
 	Repositories []string
+	UseSystemCA  bool
+	systemCAFile string
 }
 
 func (l *Lattice) selects(repo string) bool {

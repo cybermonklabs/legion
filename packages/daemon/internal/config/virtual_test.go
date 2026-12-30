@@ -20,6 +20,10 @@ func TestTheLoaderRefusesAnInvalidLatticeSelection(t *testing.T) {
 		{"server with an invalid port", "{server: 'https://lattice.example:65536'}", "", "server", "https://"},
 		{"server with a query", "{server: 'https://lattice.example?x=1'}", "", "server", "https://"},
 		{"server over HTTP", "{server: 'http://lattice.example'}", "", "server", "https://"},
+		{"unknown CA source", "{ca: custom}", "", "ca", "must be system"},
+		{"empty CA source", "{ca: ''}", "", "ca", "must be system"},
+		{"null CA source", "{ca: null}", "", "ca", "must be system"},
+		{"boolean CA source", "{ca: false}", "", "ca", "must be system"},
 		{"duplicate repository", "{server: 'https://lattice.example', repositories: [acme/widgets, Acme/Widgets]}", "", "repositories", "once"},
 		{"invalid repository", "{server: 'https://lattice.example', repositories: [acme/widgets/extra]}", "", "repositories", `"owner/name"`},
 		{"selected virtual issue", "{server: 'https://lattice.example', repositories: [acme/widgets]}",
@@ -44,6 +48,14 @@ func TestTheLoaderRefusesAnInvalidLatticeSelection(t *testing.T) {
 func TestTheLoaderAcceptsLatticeWhenVirtualSelectsNothing(t *testing.T) {
 	t.Parallel()
 	const settings = "      lattice: {server: 'https://lattice.example:8443', repositories: [Acme/Widgets]}\n      virtual: {}\n"
+	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+settings), noEnv); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheLoaderAcceptsSystemTrustForLattice(t *testing.T) {
+	t.Parallel()
+	const settings = "      lattice: {server: 'https://lattice.example:8443', repositories: [Acme/Widgets], ca: system}\n"
 	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+settings), noEnv); err != nil {
 		t.Fatal(err)
 	}
