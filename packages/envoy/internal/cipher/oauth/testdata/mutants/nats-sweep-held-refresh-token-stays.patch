@@ -1,0 +1,14 @@
+# nats-sweep-held-refresh-token-stays: a refresh token that was held during one sweep is never looked at again.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestASweepLeavesRowsThatAreHeldToALaterOne/a_request
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -148,7 +148,7 @@
+ 			}
+ 		}
+ 		if len(signatures) < sweepBatch {
+-			s.sweepAt = sweepCursor{}
++			s.sweepAt = next
+ 			break
+ 		}
+ 		s.sweepAt = next
