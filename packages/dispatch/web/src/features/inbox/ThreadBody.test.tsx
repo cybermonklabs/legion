@@ -1172,6 +1172,54 @@ for (const state of ["open", "answered"] as const) {
   });
 }
 
+for (const [state, chevron] of [
+  ["open", true],
+  ["answered", false],
+  ["resolved", false],
+] as const) {
+  test(`an ${state} ask's thread card draws its priority ${chevron ? "with" : "without"} a chevron, as the ask's own head does, and keeps it a named button`, async () => {
+    const ask = state === "open" ? openAsk({ issue_key: "CORE-1" }) : settledAsk(state, "high");
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+    const priority = await waitFor(() => {
+      const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+      if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+        throw new Error("the card drew no ask");
+      }
+      const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (state !== "open" && head?.querySelector("[data-ask-state]") == null) {
+        throw new Error("the head drew no settled state yet");
+      }
+      const control = head?.querySelector<HTMLElement>("[data-ask-head-priority]");
+      if (control == null) throw new Error("the head drew no priority");
+      return control;
+    });
+    const button = within(priority).getByRole("button", { name: /^Priority of CORE-1/u });
+    expect(button.querySelectorAll("svg")).toHaveLength(chevron ? 2 : 1);
+    act(() => button.focus());
+    expect(button).toHaveFocus();
+  });
+}
+
+test("a comment thread's card, which holds no ask, draws its priority with a chevron", async () => {
+  serveCommentThread([comment("comment-1", "The retry budget"), comment("comment-2", "Agreed.")]);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  renderCard(commentRow());
+
+  const priority = await waitFor(() => {
+    const control = document.querySelector<HTMLElement>(
+      "[data-inbox-thread-card] [data-ask-card-head] [data-ask-head-priority]"
+    );
+    if (control === null) throw new Error("the head drew no priority");
+    return control;
+  });
+  const button = within(priority).getByRole("button", { name: /^Priority of CORE-1/u });
+  expect(button.querySelectorAll("svg")).toHaveLength(2);
+});
+
 test("an ask's thread card names its head's More for the ask's question, as the ask's own head does", async () => {
   const ask = answeredAsk({ issue_key: "CORE-1" });
   spy("getAsk", { ...askRead(ask), replies: [] });
