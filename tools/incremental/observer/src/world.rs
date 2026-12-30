@@ -1344,8 +1344,10 @@ impl World {
             // Memory of its own, or a file that it made with no name (O_TMPFILE).
             let has_no_name = gone.starts_with(b"/memfd:")
                 || split(gone).1.strip_prefix(b"#").is_some_and(|name| name.iter().all(u8::is_ascii_digit));
-            let leaves = names.next().is_some_and(leads_up);
-            if gone.starts_with(b"/") && !has_no_name && (leaves || !self.is_own(tid, gone)) {
+            if let Some(rest) = names.next().filter(|rest| !rest.is_empty()) {
+                return self.opened(tid, &to, rest);
+            }
+            if gone.starts_with(b"/") && !has_no_name && !self.is_own(tid, gone) {
                 self.gap_at(tid, "moved", gone, "opened again after it was taken away");
             }
             return None;
@@ -1359,21 +1361,26 @@ impl World {
     /// A path from a directory that a process is in or has open, by the name that the kernel has for that now. It is the one
     /// by which the unit came there, unless somebody moved the directory or took it away.
     fn opened(&self, tid: i32, base: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
-        let at = |base: &[u8]| if rest.is_empty() { base.to_vec() } else { join(base, rest) };
+        let at = |base: &[u8], rest: &[u8]| if rest.is_empty() { base.to_vec() } else { join(base, rest) };
         if let Some(gone) = base.strip_suffix(b" (deleted)")
             && answer::stat(base, false).is_err()
         {
-            // The kernel still gets from there to the directory above, and by no path.
-            if !leads_up(rest) && self.is_own(tid, gone) {
-                return Some(at(gone));
+            if !self.is_own(tid, gone) {
+                self.gap_at(tid, "moved", gone, "a directory that it works in or has open was taken away");
             }
-            self.gap_at(tid, "moved", gone, "a directory that it works in or has open was taken away");
-            return None;
+            // The kernel still gets from there to the one above, which has its name as before unless it is gone too.
+            let (mut dir, mut rest) = (gone, rest);
+            while let Some(more) = rest.strip_prefix(b"..").filter(|more| more.is_empty() || more[0] == b'/')
+                && (dir == gone || answer::stat(dir, false).is_err())
+            {
+                (dir, rest) = (split(dir).0, more.strip_prefix(b"/").unwrap_or(more));
+            }
+            return Some(at(dir, rest));
         }
         if self.is_moved(tid, base) {
             self.gap_at(tid, "moved", base, "another unit gave a directory this name in which this one was already");
         }
-        Some(at(base))
+        Some(at(base, rest))
     }
 
     /// Whether another unit moved this directory, and the unit of this thread has not asked for it under its new name.
@@ -2471,11 +2478,6 @@ fn is_by_way_of_proc(path: &[u8], there: &There, follows: bool) -> bool {
 }
 
 /// The gap of such a path. The recorder looks from its own process, so there it sees its own files and not those of the work.
-/// Whether a path from a directory goes to the one above it.
-fn leads_up(rest: &[u8]) -> bool {
-    rest.split(|byte| *byte == b'/').any(|name| name == b"..")
-}
-
 /// Whether a call can change what is at a path.
 fn changes(call: &Call) -> bool {
     let writes = |flags: u64| flags as i32 & (O_ACCMODE | O_CREAT | O_TRUNC) != O_RDONLY;

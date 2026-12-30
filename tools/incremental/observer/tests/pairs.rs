@@ -432,6 +432,8 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
         // The directory in which it works gets another name, or goes.
         "a cd r/d1/s; b rename r/d1/s r/d1/z; a list ../../d1/s; b rename r/d1/z r/d1/s",
         "a cd r/d1/s; a stat ../z; b rename r/d1/s r/d1/z; a list ../../d1/s; b rename r/d1/z r/d1/s",
+        "b cd r/d2; b rmdir ../d2; a write r/d1/z mine; b remove ../d1/z; a stat r/d1/z",
+        "b mkdir r/d2/m; b cd r/d2/m; b rmdir ../m; b rmdir ../../d2; a write r/d1/z mine; b remove ../../d1/z; a stat r/d1/z",
         "a cd r/d1/s; b remove r/d1/s/n; b rmdir r/d1/s; a stat ../../d1/s/../s; b mkdir r/d1/s; b write r/d1/s/n n",
         "a mkdir r/d2/m; a new r/d2/m/p; b rename r/d2/m r/d2/n; a stat r/d2/m/p; b rename r/d2/n r/d2/m; a remove r/d2/m/p; \
          a rmdir r/d2/m",
@@ -501,6 +503,13 @@ fn a_unit_is_not_kept_over_a_change_that_its_paths_do_not_show() {
         let (is_kept, saw, now) = cases.after(orders, change);
         assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
         assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
+    }
+    for orders in [
+        "a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read ../../d1/f",
+        "a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a stat ..; a list ..; a read p; a read /proc/self/cwd/../../d1/f",
+    ] {
+        let (is_kept, saw, now) = cases.after(orders, "write r/d1/x new");
+        assert_eq!((is_kept, &saw), (true, &now));
     }
     // It works in a directory that it made, gives it another name and takes it away, and nothing of that is uncertain.
     let orders = "a mkdir r/d2/m; a write r/d2/m/p 1; a cd r/d2/m; a read p; a rename ../m ../n; a read p; a remove p; \
@@ -642,6 +651,13 @@ fn by_chance(number: u64) -> Vec<String> {
 /// The search. It has to see both ends: units that are kept, and units that saw what the other one did.
 #[test]
 fn no_unit_of_a_pair_by_chance_is_kept_with_what_it_does_not_see_alone() {
+    if let Ok(orders) = std::env::var("PAIRS_ORDERS") {
+        // For a look at one case, say with orders left out.
+        for (unit, end) in ["a", "b"].iter().zip(Cases::new("pairs-one").case(&lines(&orders), true)) {
+            println!("unit {unit}: wrong {}, gaps {:?}\n{}", end.is_wrong(), end.gaps, end.text());
+        }
+        return;
+    }
     let number = |name: &str| std::env::var(name).ok().map(|text| text.parse::<u64>().expect("a number"));
     let (from, many) = (number("PAIRS_FROM").unwrap_or(1), number("PAIRS").unwrap_or(400));
     let next = std::sync::atomic::AtomicU64::new(from);
@@ -660,6 +676,7 @@ fn no_unit_of_a_pair_by_chance_is_kept_with_what_it_does_not_see_alone() {
                 kept += u64::from(end.is_kept(0) || end.is_kept(1));
                 met += u64::from(number % 8 == 0 && end.alone[0].as_ref().is_some_and(|alone| *alone != end.saw));
                 if end.is_wrong() {
+                    println!("kept wrongly: PAIRS_FROM={number}, unit {unit}"); // also where nobody waits for the end
                     wrong.push(format!("PAIRS_FROM={number} PAIRS=1, unit {unit}: {orders}\n{}", end.text()));
                 }
             }
