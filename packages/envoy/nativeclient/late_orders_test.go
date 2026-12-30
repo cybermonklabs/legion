@@ -284,7 +284,7 @@ func otherHolds(o *lateOrder) bool {
 }
 
 func pushesOwn(o *lateOrder) {
-	raw := must(native.EncodeRolePush(native.RolePush{Role: reviewer.Name, HolderEpoch: o.mine}))
+	raw := must(native.EncodeRolePush(native.RolePush{Role: reviewer.Name, HolderEpoch: o.ownEpoch()}))
 	o.r.svc.mu.Lock()
 	c := o.r.svc.conn
 	o.r.svc.mu.Unlock()
@@ -317,7 +317,7 @@ var lateEvents = []lateEvent{
 	}},
 	{3, true, "the other session lets the role go", otherHolds, func(o *lateOrder) { o.r.svc.with(func() { o.r.svc.leases[reviewer].free = true }) }},
 	{1, false, "the leases are lost", always, func(o *lateOrder) { o.r.svc.with(func() { delete(o.r.svc.leases, reviewer) }) }},
-	{3, false, "a push comes", func(o *lateOrder) bool { return o.mine > 0 }, pushesOwn},
+	{3, false, "a push comes", func(o *lateOrder) bool { return o.ownEpoch() > 0 }, pushesOwn},
 	{8, true, "a slow call moves on", holdsBack, func(o *lateOrder) {
 		o.with(func() {
 			c := o.held[o.rand.IntN(len(o.held))]
@@ -338,14 +338,31 @@ var lateEvents = []lateEvent{
 		})
 	}},
 	{1, false, "the rights change", always, func(o *lateOrder) {
-		o.with(func() { o.rights++ })
-		o.r.SetRights(rights([]string{"full", "other"}[o.rights%2]))
+		var name string
+		o.with(func() {
+			o.rights++
+			name = []string{"full", "other"}[o.rights%2]
+		})
+		o.r.SetRights(rights(name))
 	}},
 	{1, false, "the connection breaks", always, func(o *lateOrder) { o.r.svc.lose(nil) }},
 	passes(2, false, time.Second), passes(5, true, 6500*time.Millisecond), passes(1, false, 12*time.Second), passes(1, false, 150*time.Second), passes(1, false, 30*time.Minute),
 }
 
-func holdsBack(o *lateOrder) bool { return len(o.held) > 0 }
+func holdsBack(o *lateOrder) (is bool) {
+	o.with(func() { is = len(o.held) > 0 })
+	return is
+}
+
+func (o *lateOrder) isTold() (is bool) {
+	o.with(func() { is = time.Now().Before(o.until) })
+	return is
+}
+
+func (o *lateOrder) ownEpoch() (epoch uint64) {
+	o.with(func() { epoch = o.mine })
+	return epoch
+}
 
 const (
 	lostAtOnce = 4
@@ -494,14 +511,17 @@ func playLateOrder(t *testing.T, seed uint64) (wrong, how string, trace []string
 		}
 		if after(40 * time.Second); how == flowsLong {
 			after(15 * time.Minute)
-		} else if time.Now().Before(o.until) {
+		} else if o.isTold() {
 			after(150 * time.Second)
 		}
 	}
-	if o.early != "" {
-		return o.early, how, o.traced
-	}
-	return o.finds(how, wants, spokeAt, gaveUpAt), how, o.traced
+	o.with(func() {
+		if wrong = o.early; wrong == "" {
+			wrong = o.finds(how, wants, spokeAt, gaveUpAt)
+		}
+		trace = slices.Clone(o.traced)
+	})
+	return wrong, how, trace
 }
 
 func TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord(t *testing.T) {
