@@ -9,5 +9,5 @@
 --
 -- The release before neither reads nor writes the column. It corrects every pull request in the
 -- transaction that changes the branch, and a later batch finds nothing to correct among those.
-alter table repository_default_branches add column corrections_after integer;
+alter table repository_default_branches add column corrections_after bigint;
 grant select (corrections_after) on repository_default_branches to dispatch_reader;
