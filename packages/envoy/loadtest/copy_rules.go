@@ -3328,7 +3328,7 @@ var copyRules = map[string]copyTableRule{
 		Why:         "each task launch's declared wait, bound to its replica's attempt and session",
 	},
 	"issue_continuations": {
-		Table: copyRuleOmit,
+		Table: copyRuleGlobal,
 		Why:   "the kept lists of the continued issue lists, each read for 15 minutes by the caller whose page token names it; no caller of the copy holds a token of production's",
 	},
 	"issue_continuation_keys": {
