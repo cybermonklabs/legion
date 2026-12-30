@@ -844,6 +844,7 @@ func TestAnotherProcessCommitsAtTheVersionAFailedCommitLeft(t *testing.T) {
 		window := holdBatchWindow(t, service, artifactID)
 		failed, releaseFailure := watchFailedCommits(t, service, artifactID)
 		releaseFailure()
+		gaveBack, releaseBatch := holdAppendRelease(t, service, artifactID)
 		evicting, releaseEviction := holdFailedEviction(t, service, artifactID)
 
 		typeInRoom(t, service, artifactID, 2, model.Actor{Kind: "user", ID: "alice-on-task-a"},
@@ -855,6 +856,8 @@ func TestAnotherProcessCommitsAtTheVersionAFailedCommitLeft(t *testing.T) {
 		failure.failTheWaitingCommit(t)
 		requireCommitFailed(t, "task A's batch's commit to fail", failed)
 		failure.disarm(t)
+		testwait.Receive(t, "task A's failed batch to give back what it held", gaveBack)
+		releaseBatch()
 		testwait.Receive(t, "task A's failed room to reach its eviction", evicting)
 		requireNoFailedVersionHeld(t, cursor, failedAt)
 
