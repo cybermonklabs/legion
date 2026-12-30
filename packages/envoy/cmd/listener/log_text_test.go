@@ -54,6 +54,13 @@ func logTextUnreadableAs(eventID, topic, field string) []byte {
 		eventID, topic, logTextWords, logTextWords, field)
 }
 
+func captureLogs(t *testing.T) (*cmdtest.LockedBuffer, *eventlinetest.Lines) {
+	t.Helper()
+	defaults := &cmdtest.LockedBuffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(defaults, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return defaults, eventlinetest.Install(t, eventline.Listener, "log-text", time.Hour)
+}
+
 func requireNoLogText(t *testing.T, logs map[string]string) {
 	t.Helper()
 	for log, text := range logs {
@@ -84,10 +91,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		followed                 = "notifications.dispatch.issue.LOGTEXT-2.comment"
 		project                  = "LOGTEXT"
 	)
-	every := &slog.HandlerOptions{Level: slog.LevelDebug}
-	defaults := &cmdtest.LockedBuffer{}
-	logtest.SetDefault(t, slog.NewJSONHandler(defaults, every))
-	events := eventlinetest.Install(t, eventline.Listener, "log-text", time.Hour)
+	defaults, events := captureLogs(t)
 
 	url := testnats.URL(t)
 	client := relayRigClient(t, url)
@@ -292,11 +296,9 @@ func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 		delivery, redelivery = "log-text-delivery-1", "log-text-delivery-2"
 		pullRequest          = "notifications.github.scrubbed-login-1.Hello-World.pr.2"
 	)
-	defaults := &cmdtest.LockedBuffer{}
-	logtest.SetDefault(t, slog.NewJSONHandler(defaults, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	events := eventlinetest.Install(t, eventline.Listener, "log-text-webhooks", time.Hour)
+	defaults, events := captureLogs(t)
 	url := testnats.URL(t)
-	client, bodies := connectWebhookBus(t, url), bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	client, bodies := connectWebhookBus(t, url, answeredRequests(t)), bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	github := webhook.GitHubHandler(webhookSecret, "", "", client, noCI{}, bodies, webhook.WithBodies(true))
 	deliver := func(handler http.Handler, request *http.Request) int {
 		recorder := httptest.NewRecorder()
@@ -361,7 +363,7 @@ func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 	if stored, err := client.JS().GetLastMsg(bus.Stream, contracts.SlackThreadSubject("TLOGTEXT", "CLOGTEXT", "1.0", "mention")); err != nil || !strings.Contains(string(stored.Data), logTextWords) {
 		t.Fatalf("UNKNOWN: the Slack message's stored copy is %v (%v), want one with a mark", stored, err)
 	}
-	closed := connectWebhookBus(t, url)
+	closed := connectWebhookBus(t, url, answeredRequests(t))
 	closed.Close()
 	if status := mention(closed); status == http.StatusOK || !strings.Contains(defaults.String(), "slack publish failed") {
 		t.Fatalf("UNKNOWN: a Slack message that the bus did not take was answered %d, want it failed with its line: %s", status, defaults.String())
@@ -371,13 +373,11 @@ func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 
 //nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
 func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
-	every := &slog.HandlerOptions{Level: slog.LevelDebug}
-	defaults, logs := &cmdtest.LockedBuffer{}, &cmdtest.LockedBuffer{}
-	logtest.SetDefault(t, slog.NewJSONHandler(defaults, every))
+	defaults, events := captureLogs(t)
+	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
-	events := eventlinetest.Install(t, eventline.Listener, "log-text-repairs", time.Hour)
 	_, uri := testnats.Start(t)
-	client, repairTopic := connectWebhookBus(t, uri), contracts.GithubCIRepairSubject("acme", "widgets")
+	client, repairTopic := connectWebhookBus(t, uri, answeredRequests(t)), contracts.GithubCIRepairSubject("acme", "widgets")
 	repair := func(payload string) []byte {
 		item := logTextMessage(repairTopic)
 		item.Payload = payload
@@ -451,8 +451,8 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 				t.Errorf("the line of the CI repair answer %s says %q, want it to end with %q", answer.data, reason, answer.error)
 			}
 			for key, want := range map[string]any{"kind": answer.kind, "head_sha": answer.head, "object_name": answer.object} {
-				if line[key] != want {
-					t.Errorf("the line of the CI repair answer %s gives the %s %#v, want %#v", answer.data, key, line[key], want)
+				if got, present := line[key]; got != want || present != (want != nil) {
+					t.Errorf("the line of the CI repair answer %s gives the %s %#v (present: %t), want %#v", answer.data, key, got, present, want)
 				}
 			}
 		}
