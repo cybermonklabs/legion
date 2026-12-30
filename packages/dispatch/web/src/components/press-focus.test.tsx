@@ -1,19 +1,21 @@
 import { expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef, useState } from "react";
-import { Link, MemoryRouter } from "react-router-dom";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
+import { readsThePage } from "../features/shell/roving";
 import {
   ARM_ON_PRESS,
+  endSavesOfPage,
   FOCUS_ENDS_WITH_PRESS,
   pressOfWrite,
   pressWriteOut,
   useFocusLossOwner,
 } from "./focus-place";
-import { focusGoesTo, useFocusAfterPress } from "./press-focus";
+import { focusGoesTo, pageMoveAhead, useFocusAfterPress } from "./press-focus";
 
 function Shell({ aside, children }: { aside?: ReactNode; children: ReactNode }): ReactNode {
   const main = useRef<HTMLElement>(null);
@@ -64,7 +66,7 @@ function Leaving({ onLeave, ...attributes }: { onLeave?: () => void }): ReactNod
   );
 }
 
-test("a key that takes its own button away gives the focus to the control before it", async () => {
+test("a key that takes its own button away gives the focus to the nearest control of its region", async () => {
   shell(
     <>
       <button type="button">Before</button>
@@ -154,17 +156,53 @@ test("a click passes over the named control where the reader's next key would ac
   expect(button("Before")).toHaveFocus();
 });
 
-test("a part whose focus ends with the press still hands on the focus of the press itself", async () => {
-  shell(
-    <div {...FOCUS_ENDS_WITH_PRESS}>
-      <button type="button">Before</button>
-      <Leaving />
-    </div>
-  );
-  button("Leave").focus();
+for (const named of [true, false]) {
+  test(`a press in a part whose focus ends with the press gives the focus to ${named ? "the control it named" : "nothing, since the part places it later"}`, async () => {
+    shell(
+      <div {...FOCUS_ENDS_WITH_PRESS}>
+        <button type="button">Before</button>
+        <button id="next-row" type="button">
+          Next row
+        </button>
+        <Leaving {...(named ? focusGoesTo("#next-row") : {})} />
+      </div>
+    );
+    button("Leave").focus();
+    await userEvent.keyboard("{Enter}");
+    await settled();
+    expect(named ? button("Next row") : document.body).toHaveFocus();
+  });
+}
+
+test("a press whose page moves only after it drew the next view hands the focus on at the move", async () => {
+  let move = () => {};
+  function Views(): ReactNode {
+    const navigate = useNavigate();
+    const [pressed, setPressed] = useState(false);
+    useLayoutEffect(() => (pressed ? pageMoveAhead({}) : undefined), [pressed]);
+    move = () => {
+      setPressed(false);
+      navigate("/next");
+    };
+    return (
+      <>
+        <button type="button">Before</button>
+        {pressed ? null : (
+          <button onClick={() => setPressed(true)} type="button">
+            Next view
+          </button>
+        )}
+      </>
+    );
+  }
+  shell(<Views />);
+  button("Next view").focus();
   await userEvent.keyboard("{Enter}");
   await settled();
-  expect(button("Before")).toHaveFocus();
+  expect(document.body).toHaveFocus();
+  act(() => move());
+  await settled();
+  expect(screen.getByRole("main")).toHaveFocus();
 });
 
 test("a region that leaves and names no control gives the focus to the main part", async () => {
@@ -183,6 +221,7 @@ test("a region that leaves and names no control gives the focus to the main part
   await userEvent.keyboard("{Enter}");
   await settled();
   expect(screen.getByRole("main")).toHaveFocus();
+  expect(readsThePage()).toBe(true);
 });
 
 test("a region that arms each press still hands the focus on when its button leaves without a write", async () => {
@@ -295,5 +334,21 @@ test("a link that leaves with a move inside the page gives the focus to the main
   screen.getByRole("link", { name: "Second part" }).focus();
   await userEvent.keyboard("{Enter}");
   await settled();
+  expect(screen.getByRole("main")).toHaveFocus();
+  expect(readsThePage()).toBe(true);
+});
+
+test("a link that leaves with the place whose saves its move ends gives the focus to the main part", async () => {
+  function Project(): ReactNode {
+    const { pathname } = useLocation();
+    // biome-ignore lint/correctness/useExhaustiveDependencies: the saves are of the path, as in the shell.
+    useLayoutEffect(() => endSavesOfPage, [pathname]);
+    return pathname === "/" ? <Link to="/notes">Notes</Link> : <p>Words.</p>;
+  }
+  shell(<Project />);
+  screen.getByRole("link", { name: "Notes" }).focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(screen.getByText("Words.")).toBeInTheDocument();
   expect(screen.getByRole("main")).toHaveFocus();
 });

@@ -1,12 +1,13 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { type Location, useLocation } from "react-router-dom";
 
-import { focusPageMain } from "../features/shell/roving";
+import { focusPageMain, readPageFrom } from "../features/shell/roving";
 import { afterComponents } from "./after-components";
 import {
   actsAtOnce,
   controlOfPress,
   firstFocusableIn,
+  focusEndsWithPress,
   focusLossOwnerOf,
   focusLost,
   focusWentWith,
@@ -54,6 +55,13 @@ function focusNamed({ byPointer, landings }: ReaderPress): boolean {
   return false;
 }
 
+const pageMovesAhead = new Set<object>();
+
+export function pageMoveAhead(move: object): () => void {
+  pageMovesAhead.add(move);
+  return () => pageMovesAhead.delete(move);
+}
+
 interface ReaderPress {
   readonly back: ReturnType<typeof returnFromPlaceOf>;
   readonly byPointer: boolean;
@@ -89,16 +97,20 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
     const handOn = (press: ReaderPress, again: boolean) => {
       forget = afterComponents(() => {
         const { back, byPointer, followsLink, from, handledByPart } = press;
-        if (!focusWentWith()) return;
+        if (!focusWentWith() || pageMovesAhead.size > 0) return;
         if (pressArmed()) {
           if (again) handOn(press, false);
           return;
         }
         if (here.current.pathname !== from.pathname) return;
         if (followsLink && here.current.key !== from.key) return;
-        if (handledByPart() || focusNamed(press)) return;
-        back(byPointer ? isIdle : undefined);
-        if (focusLost()) focusPageMain(main.current, { preventScroll: true });
+        if (handledByPart()) return;
+        if (!focusNamed(press)) {
+          if (focusEndsWithPress()) return;
+          back(byPointer ? isIdle : undefined);
+          if (focusLost()) focusPageMain(main.current, { preventScroll: true });
+        }
+        readPageFrom(main.current);
       });
     };
     const note = (event: Event) => {
@@ -125,10 +137,16 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
     const moved = before.pathname !== location.pathname;
     const press = lastPress.current;
     if (!moved && press?.followsLink !== true) return;
+    const pressed = press?.from === before ? press.control : undefined;
     afterComponents(() => {
-      if (!focusWentWith(moved ? undefined : press?.control) || press?.handledByPart()) return;
-      if (press !== null && focusNamed(press)) return;
-      focusPageMain(main.current, { preventScroll: true });
+      const pressedWent = pressed?.isConnected === false && focusLost();
+      if (!pressedWent && !focusWentWith(moved ? undefined : press?.control)) return;
+      if (press?.handledByPart()) return;
+      if (press === null || !focusNamed(press)) {
+        if (focusEndsWithPress()) return;
+        focusPageMain(main.current, { preventScroll: true });
+      }
+      readPageFrom(main.current);
     });
   }, [location, main]);
 }

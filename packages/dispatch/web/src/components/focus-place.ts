@@ -1130,6 +1130,10 @@ export function focusWentWith(control?: Element): boolean {
   return focusLost() && (control === undefined || lastFocused.control === control);
 }
 
+export function focusEndsWithPress(): boolean {
+  return lastFocused?.endsWithPress === true;
+}
+
 export function focusGoesWithPlace(): boolean {
   const focused = document.activeElement;
   if (focused !== null && !focusLost()) return !endsWithPress(focused);

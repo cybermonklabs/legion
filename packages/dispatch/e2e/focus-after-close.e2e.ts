@@ -55,7 +55,7 @@ import {
   readingView,
   selectRow,
 } from "./inbox-pane";
-import { INBOX, seedInbox as seedPaneInbox } from "./inbox-reading-pane";
+import { INBOX, inboxAt, seedInbox as seedPaneInbox } from "./inbox-reading-pane";
 import {
   asSession,
   replyRowId,
@@ -68,7 +68,9 @@ import { seedReplyNesting, seedReviewList } from "./issue-layout-seed";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { expectOpeningLanded, nodeRow, nodeRows } from "./issue-page-g";
 import { branchMoreRows, openPreset } from "./issue-page-i";
+import { planChart } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
+import { seedTimedPlan } from "./issue-page-plan-chart";
 import { backToList, loadThreads, openRow, recordEntry, threadRow } from "./issue-page-threads";
 import { pendingWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -87,6 +89,13 @@ async function expectHandoff(page: Page, target: Locator, label: string) {
       `${label}: focus must not fall to BODY`
     )
     .not.toBe("BODY");
+}
+
+async function followAndGoBack(page: Page, link: Locator) {
+  await link.press("Enter");
+  await expect(link).toHaveCount(0);
+  await expectHandoff(page, page.getByRole("main"), "the first time");
+  await page.goBack();
 }
 
 const ROUTE = "role:legion-controller-core";
@@ -956,11 +965,23 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
       target: page.getByRole("main"),
     };
   },
-  "A document's link in a project": async (page) => {
+  "A document's link in a project, opened a second time": async (page) => {
     await createProject({ key: "CORE", name: "Core" });
     await createProjectDocument("CORE", { content: "# Notes\n\nWords.\n", name: "notes.md" });
     await page.goto("/projects/CORE/documents");
     const control = page.locator("main").getByRole("link", { name: "notes.md" });
+    await followAndGoBack(page, control);
+    return {
+      act: () => control.press("Enter"),
+      control,
+      target: page.getByRole("main"),
+    };
+  },
+  "Back to the project's documents, pressed a second time on a document's page": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await page.goto("/projects/CORE/documents/nothing-here");
+    const control = page.getByRole("link", { name: "Back to CORE documents" });
+    await followAndGoBack(page, control);
     return {
       act: () => control.press("Enter"),
       control,
@@ -987,10 +1008,6 @@ for (const [label, arrange] of Object.entries(TAKEN_AWAY)) {
     await control.focus();
     await act();
     await expect(control, `${label}: the control leaves the page`).toHaveCount(0);
-    await page.waitForTimeout(700);
-    console.log(
-      `LANDED ${label}: ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 220))}`
-    );
     await expectHandoff(page, target, label);
   });
 }
@@ -1026,10 +1043,6 @@ for (const [name, first] of [
       "data-inbox-reading-row",
       order[1 - first] ?? ""
     );
-    await page.waitForTimeout(700);
-    console.log(
-      `LANDED ${name}: ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 220))}`
-    );
     await expectHandoff(page, control, name);
   });
 }
@@ -1050,10 +1063,6 @@ for (const [label, ask] of [
     await control.focus();
     await control.press("Enter");
     await expect(control, `${label}: the panel shuts`).toBeHidden();
-    await page.waitForTimeout(700);
-    console.log(
-      `LANDED ${label}: ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 220))}`
-    );
     await expectHandoff(page, paneScroller(page), label);
   });
 }
@@ -1099,4 +1108,116 @@ test("Discard pressed with the pointer on the sign-in page leaves the focus on t
   await discards.first().click();
   await expect(discards).toHaveCount(1);
   await expectHandoff(page, kept, "Discard by pointer");
+});
+
+async function closeTheShortcuts(page: Page) {
+  const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  for (const round of ["first", "second"]) {
+    await page.keyboard.press("?");
+    await expect(shortcuts).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(shortcuts).toBeHidden();
+    await expectHandoff(page, page.getByRole("main"), `the ${round} Escape in the shortcuts`);
+  }
+}
+
+async function openWithTheFocusOnTheBody(page: Page, address: string, drawn: Locator) {
+  await page.goto(address);
+  await expect(drawn).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.tagName), {
+      message: "the page opened with the focus on its body",
+    })
+    .toBe("BODY");
+}
+
+async function openDecisions(page: Page): Promise<Locator> {
+  await withIssuePage(page.context(), "alice");
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Two decisions" });
+  for (const question of ["Which mirror moves first?", "Which ledger moves last?"])
+    await createAsk(issue.key, { question, urgency: "med" });
+  const first = nodeRows(page).first();
+  await openWithTheFocusOnTheBody(page, `/issues/${issue.key}/decisions`, first);
+  return first;
+}
+
+async function openInboxAsk(page: Page, ask: "approvalAskId" | "plainAskId"): Promise<void> {
+  const seed = await seedPaneInbox();
+  await openWithTheFocusOnTheBody(page, inboxAt(seed[ask]), inboxRow(page, seed[ask]));
+}
+
+const PAGE_KEYS: Record<
+  string,
+  { readonly key: string; readonly open: (page: Page) => Promise<() => Promise<void>> }
+> = {
+  "Enter in the Inbox": {
+    key: "Enter",
+    open: async (page) => {
+      await openInboxAsk(page, "plainAskId");
+      const answer = inboxPane(page).getByRole("textbox", { name: "Your answer" });
+      await expect(answer).toBeVisible();
+      return () => expect(answer).toBeFocused();
+    },
+  },
+  "Space in the Inbox": {
+    key: "Space",
+    open: async (page) => {
+      await openInboxAsk(page, "approvalAskId");
+      const scroller = paneScroller(page);
+      await expect
+        .poll(() => scroller.evaluate((node) => node.scrollHeight - node.clientHeight))
+        .toBeGreaterThan(1000);
+      const top = () => scroller.evaluate((node) => node.scrollTop);
+      await expect.poll(top).toBe(0);
+      return () => expect.poll(top).toBeGreaterThan(200);
+    },
+  },
+  "Tab in an issue's decisions": {
+    key: "Tab",
+    open: async (page) => {
+      const first = await openDecisions(page);
+      return () => expect(first).toBeFocused();
+    },
+  },
+  "j in an issue's decisions": {
+    key: "j",
+    open: async (page) => {
+      const first = await openDecisions(page);
+      return () => expect(first).toBeFocused();
+    },
+  },
+  "j in the plan's chart": {
+    key: "j",
+    open: async (page) => {
+      await withIssuePage(page.context(), "alice");
+      const { key } = await seedTimedPlan();
+      const row = planChart(page).locator("[data-plan-bar-row]").first();
+      await openWithTheFocusOnTheBody(page, `/issues/${key}/plan`, row);
+      return () => expect(row).toBeFocused();
+    },
+  },
+};
+
+for (const [label, { key, open }] of Object.entries(PAGE_KEYS)) {
+  test(`${label} acts after the shortcuts close as it does before they open`, async ({ page }) => {
+    const acted = await open(page);
+    await closeTheShortcuts(page);
+    await page.keyboard.press(key);
+    await acted();
+  });
+}
+
+test("Tab after the skip link of an issue page goes to the first control of the main part", async ({
+  page,
+}) => {
+  const first = await openDecisions(page);
+  await page.getByRole("link", { exact: true, name: "Skip to content" }).press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(first).not.toBeFocused();
+  expect(
+    await page.getByRole("main").evaluate((main) => main.contains(document.activeElement))
+  ).toBe(true);
+  await expect(page.getByRole("main")).not.toBeFocused();
 });

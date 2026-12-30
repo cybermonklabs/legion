@@ -129,6 +129,7 @@ import {
   closestMatching,
   focusedMatching,
   focusIsLoose,
+  readsThePage,
   roveFocus,
   roveIndex,
 } from "../shell/roving";
@@ -3014,7 +3015,7 @@ function InboxBody({
         mode !== "list" &&
         (keysOnShownRow
           ? (focusedRow() !== null ||
-              document.activeElement === document.body ||
+              readsThePage() ||
               document.activeElement === paneScroller()) &&
             inAnswerHand("[data-ask-answer]") !== null
           : !composing && !inHeldDialog() && inAnswerHand("[data-ask-answer]") !== null),
@@ -3103,7 +3104,7 @@ function InboxBody({
         when: () =>
           keysOnShownRow &&
           paneScroller() !== null &&
-          (focusInList() || document.activeElement === document.body) &&
+          (focusInList() || readsThePage()) &&
           (id === "scroll-top" ||
             id === "scroll-end" ||
             document.activeElement?.matches("button, a[href], summary, input, [aria-haspopup]") !==

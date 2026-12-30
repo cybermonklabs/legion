@@ -1163,7 +1163,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await writeAndSend();
     await done.click();
     await expect(dialog).toHaveCount(0);
-    expect(await describeFocus(page)).toBe("the page's body");
+    await expect(page.getByRole("main")).toBeFocused();
   } finally {
     await alice.close();
   }

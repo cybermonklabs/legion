@@ -2,7 +2,7 @@ import { type RefObject, useEffect, useRef } from "react";
 
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
-import { focusOnDocument } from "../shell/roving";
+import { readsThePage } from "../shell/roving";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";
@@ -75,7 +75,7 @@ export function useTreeEntry(): TreeEntry {
   const entry = useRef<TreeEntry>({ armed: true }).current;
   useEffect(() => {
     const tabbed = (event: KeyboardEvent): void => {
-      if (event.key === "Tab" && !focusOnDocument()) entry.armed = false;
+      if (event.key === "Tab" && !readsThePage()) entry.armed = false;
     };
     window.addEventListener("keydown", tabbed, true);
     return () => window.removeEventListener("keydown", tabbed, true);
@@ -103,7 +103,7 @@ export function treeEnterKey({
       const stop = rows().findIndex((row) => row.tabIndex === 0);
       moveTo(stop === -1 ? 0 : stop);
     },
-    when: () => entry.armed && focusOnDocument() && rows().length > 0,
+    when: () => entry.armed && readsThePage() && rows().length > 0,
   };
 }
 
@@ -147,7 +147,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const active = document.activeElement;
     return active !== null && tree.container.current?.contains(active) === true;
   };
-  const reading = (): boolean => focusOnDocument() || inTheTree();
+  const reading = (): boolean => readsThePage() || inTheTree();
   const focusedRow = (): NodeRow | undefined => {
     const { elements, rows } = drawn();
     return rows[at(elements)];

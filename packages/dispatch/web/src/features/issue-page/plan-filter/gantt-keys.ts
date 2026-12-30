@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 
 import { useKeymap } from "../../shell/keymap";
+import { readsThePage } from "../../shell/roving";
 import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
 import type { GanttLine } from "./plan-order";
 
@@ -44,10 +45,7 @@ export function useGanttKeys({
     const active = document.activeElement;
     return active === null ? -1 : held.findIndex((row) => row === active || row.contains(active));
   };
-  const reading = (): boolean =>
-    document.activeElement === null ||
-    document.activeElement === document.body ||
-    at(items()) !== -1;
+  const reading = (): boolean => readsThePage() || at(items()) !== -1;
   /** The first bar row of `held` past `from`, going `by` rows at a time, or `from` itself where
    *  there is none, so a move key at the chart's end stays on the row it is on, as the outline's
    *  move keys stop at its ends: the keys that move the reader pass over a cycle's row. */

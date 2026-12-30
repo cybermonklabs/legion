@@ -11,11 +11,40 @@ export function focusIsLoose(place: Element | null): boolean {
   return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
 }
 
+let pageReading: { readonly ends: AbortController; readonly main: HTMLElement } | null = null;
+
+function endPageReading(): void {
+  pageReading?.ends.abort();
+  pageReading = null;
+}
+
+export function readPageFrom(main: HTMLElement | null): void {
+  if (main === null || document.activeElement !== main) return;
+  endPageReading();
+  const ends = new AbortController();
+  pageReading = { ends, main };
+  document.addEventListener(
+    "focusin",
+    ({ target }) => {
+      if (target === main) return;
+      if (!(target instanceof Element) || target.closest('[role="dialog"]') === null) {
+        endPageReading();
+      }
+    },
+    { capture: true, signal: ends.signal }
+  );
+}
+
+export function readsThePage(): boolean {
+  return focusOnDocument() || document.activeElement === pageReading?.main;
+}
+
 let focusingPageMain: HTMLElement | null = null;
 const pageMainLandings = new Set<(main: HTMLElement) => void>();
 
 export function focusPageMain(main: HTMLElement | null, options?: FocusOptions): void {
   if (main === null) return;
+  endPageReading();
   const previous = focusingPageMain;
   focusingPageMain = main;
   try {
