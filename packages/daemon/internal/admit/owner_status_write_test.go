@@ -656,7 +656,7 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		check *record.ProductionCheck
 		rows  []effect
 	}
-	move := func(session string) (outcome, []effect) {
+	move := func(session string) outcome {
 		rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 			delete(issues, ownerGrandchild)
 			child := issues[ownerChild]
@@ -664,20 +664,37 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.takeMerge(ownerChild, 42)
-		rig.write(ownerChild, record.DoneStatus, "")
+		rig.moveBy(ownerChild, record.DoneStatus, false, "person")
 		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
 			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
+		closed := rowsFor(before, ownerChild)
+		ended := rolesOf(closed, "issue_close")
+		if !slices.Contains(ended, claim.RoleImplementer) || slices.Contains(ended, claim.RoleTester) ||
+			len(payloadsOf[record.IssueSuspend](closed)) != 0 {
+			t.Fatalf("the close of %s left rows %+v, want the implementer ended, the tester kept for its running check and the pod retained", ownerChild, closed)
+		}
+		moveSeq := issue(t, rig.pool, ownerChild).LastDispatchSeq + 1
 		if session == "" {
 			rig.personMove(ownerChild, "backlog", false)
 		} else {
 			child := issue(t, rig.pool, ownerChild)
 			rig.applyEvent("the-architects-backlog", intake.DispatchIssue{Key: ownerChild, ResolvedRepo: child.Repo,
-				Seq: child.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog", StatusChanged: true,
+				Seq: moveSeq, Type: "issue.updated", Status: "backlog", StatusChanged: true,
 				Title: child.Title, Rank: child.Rank, Parent: deref(child.Parent), ActorSession: session})
 		}
 		rows := effects(t, rig.pool)
+		added := rowsFor(rows[len(before):], ownerChild)
+		if len(rolesOf(added, "end_session")) != 0 || len(rolesOf(added, "issue_close")) != 0 ||
+			len(payloadsOf[record.IssueSuspend](added)) != 0 {
+			t.Fatalf("the backlog move of %s emitted more session ends or pod releases: %+v", ownerChild, added)
+		}
+		child := issue(t, rig.pool, ownerChild)
+		if child.Phase != phase.Done || child.Status != record.DoneStatus || child.DispatchStatus != "backlog" || child.LastDispatchSeq != moveSeq {
+			t.Fatalf("the backlog move at %d of %s left %s/%s with Dispatch showing %s at %d, want done/done with Dispatch showing backlog at the move",
+				moveSeq, ownerChild, child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq)
+		}
 		check := rig.check(ownerChild)
 		if check == nil || !check.Open() {
 			t.Fatalf("the backlog move of %s left production check %+v, want it open", ownerChild, check)
@@ -690,15 +707,10 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 				rows[i].payload = start
 			}
 		}
-		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
+		return outcome{child: withoutMovement(child), check: check, rows: rows}
 	}
-	person, added := move("")
-	if ended := rolesOf(rowsFor(added, ownerChild), "end_session"); !slices.Contains(ended, claim.RoleImplementer) || slices.Contains(ended, claim.RoleTester) ||
-		len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the implementer's session ended, the tester's claim kept for its running check and no "+
-			"release of the pod: the comparison would be of two writes that did nothing", ownerChild, added)
-	}
-	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
+	person := move("")
+	if owner := move(rootArchitect); !reflect.DeepEqual(owner, person) {
 		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
 	}
 }
