@@ -645,7 +645,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
 	answered := make([]r3AtCut, len(cuts))
 	for index, at := range cuts {
-		versions, err := database.TextVersionsAt(ctx, at.cut.Time())
+		versions, err := database.TextVersionsAt(ctx, at.cut.Time(), store.RoleStatementTimeout)
 		if err != nil {
 			answered[index].refused = err
 			continue

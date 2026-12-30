@@ -29,6 +29,8 @@ type subscriber struct {
 	Removable            bool     `json:"removable"`
 	Via                  string   `json:"via,omitempty"`
 	UnsubscribeRequested bool     `json:"unsubscribe_requested,omitempty"`
+
+	requestedAt int64
 }
 
 func issueSubscriberBase(key string) string {
@@ -66,6 +68,12 @@ func exactTopics(topics []string, bases ...string) []string {
 		}
 	}
 	return exact
+}
+
+func topicUnder(topic string, bases []string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
+		return slices.ContainsFunc(bases, func(base string) bool { return contracts.FilterCovers(base+".>", form) })
+	})
 }
 
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -176,12 +184,35 @@ func (s *server) ownerSubscribers(w http.ResponseWriter, r *http.Request, own ow
 		return nil, false
 	}
 	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed)
+	if err == nil {
+		err = s.bareUnseenSubscribers(r.Context(), subscribers)
+	}
 	if err != nil {
 		s.writeEnvoyError(w, r, err)
 		return nil, false
 	}
 	sortSubscribers(subscribers)
 	return subscribers, true
+}
+
+func (s *server) bareUnseenSubscribers(ctx context.Context, subscribers []subscriber) error {
+	ids := make([]string, len(subscribers))
+	for index, row := range subscribers {
+		ids[index] = row.SessionID
+	}
+	visibility, err := s.agentRosterVisibility(ctx, ids, false)
+	if err != nil {
+		return err
+	}
+	for index, row := range subscribers {
+		if !visibility.seen[row.SessionID] {
+			subscribers[index] = subscriber{
+				SessionID: row.SessionID, Topics: row.Topics, Removable: row.Removable, Via: row.Via,
+				UnsubscribeRequested: row.UnsubscribeRequested, LastSeen: row.requestedAt,
+			}
+		}
+	}
+	return nil
 }
 
 func sortSubscribers(subscribers []subscriber) {
@@ -244,9 +275,12 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		if exact := exactTopics(interest.Topics, bases...); len(exact) > 0 {
-			entry.Removable = true
-		} else {
+		entry.Removable = len(exactTopics(interest.Topics, bases...)) > 0
+		wider := slices.IndexFunc(interest.Topics, func(topic string) bool { return !topicUnder(topic, bases) })
+		switch {
+		case wider >= 0:
+			entry.Via = interest.Topics[wider]
+		case !entry.Removable:
 			entry.Via = interest.Topics[0]
 		}
 		if session, ok := registered[id]; ok {
@@ -367,7 +401,7 @@ func subscriptionOwnerColumn(own owner) (column string, value any, err error) {
 	}
 }
 
-func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...string) ([]string, error) {
+func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...string) (exact []string, err error) {
 	if s.deps.Envoy == nil {
 		return nil, errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
@@ -375,10 +409,10 @@ func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...st
 	for _, base := range bases {
 		interest, err := s.deps.Envoy.Interest(ctx, sessionID, base+subscriberSubjectSuffix)
 		if errors.Is(err, envoy.ErrNotFound) {
-			return nil, errorf(apicode.SubscriberNotFound, "session is not subscribed")
+			continue
 		}
 		if err != nil {
-			return nil, err
+			return exactTopics(matched, bases...), err
 		}
 		matched = mergedTopics(matched, interest.Topics)
 	}
@@ -386,7 +420,7 @@ func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...st
 		return nil, errorf(apicode.SubscriberNotFound, "session is not subscribed")
 	}
 	slices.Sort(matched)
-	exact := exactTopics(matched, bases...)
+	exact = exactTopics(matched, bases...)
 	if len(exact) == 0 {
 		return nil, errorf(apicode.NotRemovable,
 			"session is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])

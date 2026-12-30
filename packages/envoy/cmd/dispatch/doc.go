@@ -589,6 +589,10 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 4 min, SearchIndexStepTimeout: a step that joins segments of a bm25 index
+//     (store/search_index_compaction.go, CompactSearchIndex), its lock waits included. It is no
+//     measured bound: a concurrent index build of any table waits for a running step, and gives up
+//     after pgmigrate.IndexBuildLockTimeout, five minutes.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
@@ -775,7 +779,8 @@
 // wait, and the next pass tries each again: the meaning vectors partition attach at 500 ms
 // (attachMeaningVectorPartitionInTx), the text trees' guarded drop at 1 s
 // (guardedDropTextTreePartition) and the write counts' triggers install at 500 ms
-// (store.InstallEmbeddingsWriteCountsTriggers). The text trees' partition key waits 500 ms
+// (store.InstallEmbeddingsWriteCountsTriggers). A search index compaction step waits 40 s
+// (store.SearchIndexStepLockTimeout). The text trees' partition key waits 500 ms
 // (withTextTreePartitionKey), since a detach in another process can hold what it needs for most of a
 // minute and its callers try it again. Other waits go through a helper under a lock_timeout of
 // their own. Among them, a plan document's write waits 500 ms for its holder's issue, below

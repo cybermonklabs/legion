@@ -287,6 +287,14 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 		t.Fatalf("analyze the graph catalogue before planning the sweep: %v", err)
 	}
 	const index = "graph_nodes_interaction_live"
+	seedExec(t, rig.database, "runs for the planner to weigh the index against", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select $1, gen_random_uuid()::text, $1, $2, case when n % 10 = 0 then $3 else $4 end,
+		       jsonb_build_object($5::text, $6::text), now() - n * interval '1 minute', '{"kind":"user","id":"alice"}', 0
+		  from generate_series(1, 2000) n`,
+		graphstore.KindInteraction, graphstore.VisibilityAuthor, graphstore.StateLive, graphstore.StateGone,
+		graphstore.AttributeSource, graphstore.SourceGoingRequests)
+	seedExec(t, rig.database, "read the runs' statistics", `analyze graph_nodes`)
 	connection, err := rig.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
