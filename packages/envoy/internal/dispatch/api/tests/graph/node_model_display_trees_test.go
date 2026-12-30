@@ -102,7 +102,7 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 		nodes.lens.Address, nodes.risk.Address, nodes.constraint.Address,
 		"dispatch://" + graphstore.KindInteraction + "/" + nodes.run.ID, "dispatch://" + graphstore.KindLensKind + "/trade-off",
 	}
-	references := append(slices.Clone(named), nodes.finding.Address)
+	references := append(slices.Clone(named), nodes.finding.Address, rig.Check)
 	for _, route := range testserver.ReferenceTargetsRoutes {
 		target := route.Target(references...)
 		carrying, members, _ := route.Read(t, rig.Handler, references, apitest.ListReadOptions{Trees: true})
@@ -116,8 +116,14 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 			apitest.RequireTreeOf(t, "GET "+target+": the name of "+named[index], json.RawMessage(member.NameTree), member.Name,
 				texttrees.ModeOfKind(member.Kind))
 		}
-		if finding := members[len(named)]; finding.Gone || len(finding.TextTree) == 0 || len(finding.NameTree) != 0 {
-			t.Errorf("GET %s answers the finding %s as %+v, want its text_tree and no name_tree", target, nodes.finding.Address, finding)
+		if finding := members[len(named)]; finding.Gone || finding.Kind != "block" || finding.Name != nodes.finding.Text ||
+			len(finding.TextTree) == 0 || len(finding.NameTree) != 0 {
+			t.Errorf("GET %s answers the finding %s as %+v, want a block named %q with its text_tree and no name_tree",
+				target, nodes.finding.Address, finding, nodes.finding.Text)
+		}
+		if document := members[len(named)+1]; document.Gone || document.Kind != "block" || len(document.TextTree) == 0 {
+			t.Errorf("GET %s answers the document block %s behind the finding as %+v, want a block with its text_tree",
+				target, rig.Check, document)
 		}
 		apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 		alone := route.Target(named...)

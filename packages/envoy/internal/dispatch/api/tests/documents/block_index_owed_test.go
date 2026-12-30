@@ -270,6 +270,14 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 	invoke(rig.Address("d1"))
 	before := apitest.DecodeBody[api.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of the owed version's decision d1", read(rig.Address("d1")), http.StatusOK))
 	rig.RequireOwed("the lens read of the owed version's requirement r1", read(rig.Address("r1")))
+	rig.RequireOwed("a lens on r1", rig.Post("/lenses", map[string]any{"on": rig.Address("r1"), "kind": "trade-off"}, "alice"))
+	rig.RequireOwed("a lens triggered by r1", rig.Post("/lenses", map[string]any{
+		"on": "dispatch://" + rig.Issue, "kind": "trade-off", "triggered_by": rig.Address("r1"),
+	}, "alice"))
+	rig.RequireOwed("a finding under r1", rig.Post(apitest.NodePath(rig.Address("r1"), "findings"), map[string]any{"text": "A finding under a block."}, "alice"))
+	rig.RequireOwed("a risk under r1", rig.Post("/risks", map[string]any{
+		"lens": rig.Address("r1"), "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
+	}, "alice"))
 
 	rig.Reconcile()
 	apitest.WantStatus(t, "the lens read of r1 once indexed", read(rig.Address("r1")), http.StatusOK)
