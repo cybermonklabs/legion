@@ -27,13 +27,15 @@ export function GrowingTextarea({
   label,
   ...props
 }: GrowingTextareaProps) {
+  const outlined = focusShownBy === "outline" ? "" : undefined;
   return (
     <textarea
       {...props}
       {...usePaletteMark()}
       aria-label={label}
       className={`${GROWS} ${LOOK[focusShownBy]}`}
-      data-design-focus={focusShownBy === "outline" ? "" : undefined}
+      data-design-focus={outlined}
+      data-growing-textarea={outlined}
       rows={1}
     />
   );

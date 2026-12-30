@@ -744,7 +744,7 @@ export const pageStateText = {
 
 export const lineBoxLimit = "[--growing-limit:150px]";
 export const overPageBoxLimit = "[--growing-limit:20dvh]";
-export const pageLineField = `flex-1 pb-px text-sm leading-prose text-page-ink ${lineBoxLimit}`;
+export const pageLineField = `min-w-0 flex-1 pb-px text-sm leading-prose text-page-ink ${lineBoxLimit}`;
 
 export const pageComposer = {
   answering:
@@ -760,7 +760,7 @@ export const pageComposer = {
     comment: "border-page-ink bg-page-ink text-page-paper",
   },
   controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
-  field: `min-w-0 ${pageLineField} max-[761px]:group-focus-within:basis-full`,
+  field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
   option:

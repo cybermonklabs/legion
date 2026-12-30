@@ -253,7 +253,7 @@ export function BroadcastComposer({
       {}
       <MentionField
         body={body}
-        className={`${overPageBoxLimit} narrow-or-short:mt-0 narrow-or-short:[--growing-limit:8rem] short:[--growing-limit:4rem]`}
+        className={`${overPageBoxLimit} narrow-or-short:mt-0 narrow-or-short:[--growing-limit:8rem] narrow-or-short:[--growing-start-lines:1] narrow-or-short:[--growing-start:4rem]! short:[--growing-limit:4rem]`}
         fieldRef={fieldRef}
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}
@@ -267,7 +267,7 @@ export function BroadcastComposer({
             ? "One message, sent to each selected agent"
             : "One comment, mentioning each selected agent"
         }
-        start="broadcast"
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("broadcast", isBroadcast ? "broadcast" : "comment")}
       />
       {notice}

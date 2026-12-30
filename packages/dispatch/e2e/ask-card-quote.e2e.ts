@@ -189,21 +189,21 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
 
 const TYPED_ON = "one\ntwo\nthree\nfour\nfive\nsix";
 
-async function expectToFitWhatIsTyped(box: Locator, quoted: string): Promise<void> {
-  const height = () => box.evaluate((field) => field.getBoundingClientRect().height);
-  const start = await box.evaluate((field) => {
-    const empty = field.cloneNode() as HTMLTextAreaElement;
-    empty.value = "";
-    field.after(empty);
-    const { height: own } = empty.getBoundingClientRect();
-    empty.remove();
-    return own;
-  });
+function heightOf(box: Locator): Promise<number> {
+  return box.evaluate((field) => field.getBoundingClientRect().height);
+}
+
+async function heightWhenEmpty(box: Locator): Promise<number> {
+  await expect(box).toHaveValue("");
+  return await heightOf(box);
+}
+
+async function expectToFitWhatIsTyped(box: Locator, quoted: string, empty: number): Promise<void> {
   await box.page().keyboard.insertText(TYPED_ON);
   await expect(box).toHaveValue(quoted + TYPED_ON);
-  expect(await height()).toBe(18 + 20 * (quoted + TYPED_ON).split("\n").length);
+  expect(await heightOf(box)).toBe(18 + 20 * (quoted + TYPED_ON).split("\n").length);
   await box.fill("x");
-  expect(await height()).toBe(start);
+  expect(await heightOf(box)).toBe(empty);
 }
 
 async function releaseFocus(page: Page): Promise<void> {
@@ -1065,27 +1065,29 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   await row.locator("[data-agent-toggle]").click();
   const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
   await expect(reply).toBeVisible();
+  const composer = row.locator("[data-agent-composer]");
+  const emptyComposer = await heightWhenEmpty(composer.locator("textarea"));
   await releaseFocus(page);
   await selectAcross(reply, "Both hold", reply, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  const composer = row.locator("[data-agent-composer]");
   const leases = "> Both hold: the mirror keeps **one lease per shard**.\n\n";
   await expectQuoted(composer.locator("textarea"), leases);
   await expect(composer).toContainText("Replying to");
-  await expectToFitWhatIsTyped(composer.locator("textarea"), leases);
+  await expectToFitWhatIsTyped(composer.locator("textarea"), leases, emptyComposer);
 
   await page.goto("/");
   await selectRow(page, replyRowId(conversation));
   const thread = inboxPane(page).locator('[data-inbox-thread-body="message"]');
   const answer = thread.locator(".dispatch-markdown").filter({ hasText: "It moved" });
   await expect(answer).toBeVisible();
+  const emptyReply = await heightWhenEmpty(thread.locator("textarea"));
   await selectAcross(answer, "It moved", answer, "runner.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   const runner = "> It moved to the `north` runner.\n\n";
   await expectQuoted(thread.locator("textarea"), runner);
-  await expectToFitWhatIsTyped(thread.locator("textarea"), runner);
+  await expectToFitWhatIsTyped(thread.locator("textarea"), runner, emptyReply);
 });
 
 // SLOW(>=2s): an agent thread opened in the Inbox's column, and a quote into its composer.

@@ -395,7 +395,7 @@ button[role="checkbox"][data-checkbox-alone] {
   min-height: revert-layer;
 }
 
-textarea[data-design-focus] {
+textarea[data-growing-textarea] {
   min-height: revert-layer;
 }
 

@@ -140,7 +140,7 @@ export function MessageBox({
     >
       {}
       <div className="flex min-w-0 items-end gap-2">
-        <div className={`min-w-0 touch-floor:min-w-[44px] ${pageLineField}`}>
+        <div className={`touch-floor:min-w-[44px] ${pageLineField}`}>
           <GrowingTextarea
             focusShownBy="container"
             label={label}

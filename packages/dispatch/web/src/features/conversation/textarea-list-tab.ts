@@ -5,8 +5,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
-import { refusesTyping, replaceNatively, selectionOf } from "./textarea-edit";
-import { revealCaret } from "./textarea-history";
+import { refusesTyping, replaceNatively, revealCaret, selectionOf } from "./textarea-edit";
 
 boundBlockNesting();
 

@@ -53,7 +53,6 @@ const STARTS = {
   note: NOTE,
   noteTwoByTouch: `${NOTE} [--growing-start-lines:2]`,
   noteThreeByTouch: `${NOTE} [--growing-start-lines:3]`,
-  broadcast: `${NOTE} [--growing-start-lines:3] narrow-or-short:[--growing-start-lines:1] narrow-or-short:[--growing-start:4rem] narrow-or-short:touch-floor:[--growing-start:4rem]`,
 } as const;
 
 export interface SharedDraft {

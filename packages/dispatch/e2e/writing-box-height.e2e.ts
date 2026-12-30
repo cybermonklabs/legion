@@ -6,7 +6,14 @@ import { highlightedRow, refPicker } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./textarea-list-test";
 import { type Box, openBox } from "./textarea-lists";
 import { BEFORE_QUOTE, pressQuote, quoteBox, selectToQuote } from "./undo-boxes";
-import { keyboardOnly, QUERY, SCROLL_QUERY, SCROLL_ROWS, seedWritingBoxes } from "./writing-boxes";
+import {
+  keyboardOnly,
+  QUERY,
+  SCROLL_QUERY,
+  SCROLL_ROWS,
+  seedArchitecture,
+  seedWritingBoxes,
+} from "./writing-boxes";
 
 const QUERY_DOOR = "@";
 const REFUSAL = "Somebody else answered this question while the note was being written.";
@@ -45,6 +52,18 @@ const HEIGHTS: readonly { box: Box; limit: number; start: number }[] = [
   { box: "broadcast", limit: 180, start: 96 },
 ];
 
+async function expectToGrow(field: Locator, start: number, limit: number): Promise<void> {
+  await field.fill("");
+  expect(await drawn(field)).toEqual({ height: start, scrolls: false });
+  await field.fill(SIX_LINES);
+  expect(await drawn(field)).toEqual({ height: FRAME + 6 * LINE, scrolls: false });
+  await field.press("ControlOrMeta+End");
+  await field.press("Shift+Enter");
+  expect(await drawn(field)).toEqual({ height: FRAME + 7 * LINE, scrolls: false });
+  await field.fill(FORTY_LINES);
+  expect(await drawn(field)).toEqual({ height: limit, scrolls: true });
+}
+
 test.describe("in a window 900 px high", () => {
   test.use({ viewport: { height: 900, width: 1440 } });
   for (const { box, limit, start } of HEIGHTS) {
@@ -53,18 +72,45 @@ test.describe("in a window 900 px high", () => {
       page,
     }) => {
       const { field } = await openBox(page, await seedWritingBoxes(), box);
-      await field.fill("");
-      expect(await drawn(field)).toEqual({ height: start, scrolls: false });
-      await field.fill(SIX_LINES);
-      expect(await drawn(field)).toEqual({ height: FRAME + 6 * LINE, scrolls: false });
-      await field.press("ControlOrMeta+End");
-      await field.press("Shift+Enter");
-      expect(await drawn(field)).toEqual({ height: FRAME + 7 * LINE, scrolls: false });
-      await field.fill(FORTY_LINES);
-      expect(await drawn(field)).toEqual({ height: limit, scrolls: true });
+      await expectToGrow(field, start, limit);
     });
   }
+
+  // SLOW(>=2s): Seeds a world with an architecture and opens the reason on the project's page.
+  test("architecture reason: the box starts 58 px high, grows a line at a time and scrolls from 360 px", async ({
+    page,
+  }) => {
+    const { host } = await seedWritingBoxes();
+    await seedArchitecture();
+    await page.goto("/projects/CORE/architecture?view=unassigned");
+    const unassigned = page.getByTestId("unassigned-list");
+    await unassigned.getByRole("button", { name: "Not architectural…" }).first().click();
+    const field = page.getByRole("textbox", { name: `Why ${host} is not architectural` });
+    await expectToGrow(field, 58, 360);
+  });
 });
+
+for (const pointer of ["a mouse", "touch"] as const) {
+  test.describe(`with ${pointer} in a narrow and in a low window`, () => {
+    test.use({ hasTouch: pointer === "touch" });
+    // SLOW(>=2s): Seeds a world and selects an agent on the Agents page.
+    test("broadcast: the box starts 64 px high, and scrolls from 128 px and from 64 px", async ({
+      page,
+    }) => {
+      const { field } = await openBox(page, await seedWritingBoxes(), "broadcast");
+      for (const { height, limit, width } of [
+        { height: 900, limit: 128, width: 700 },
+        { height: 450, limit: 64, width: 1440 },
+      ]) {
+        await page.setViewportSize({ height, width });
+        await field.fill("");
+        expect(await drawn(field)).toEqual({ height: 64, scrolls: false });
+        await field.fill(FORTY_LINES);
+        expect(await drawn(field)).toEqual({ height: limit, scrolls: true });
+      }
+    });
+  });
+}
 
 test.describe("in a window 900 px high, a box whose line has the frame", () => {
   test.use({ viewport: { height: 900, width: 1440 } });
