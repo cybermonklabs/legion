@@ -144,8 +144,13 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
       update(turn, { mailbox: giveUpRead(turn.state.mailbox, attempt.read) });
     }
     restore(turn, refusal.mailbox_id);
-    if (attempt.kind === "receipt")
-      settle(turn, "receipt", attempt.call, before !== turn.state.mailbox.store);
+    if (attempt.kind === "receipt") {
+      const isMoved = before !== turn.state.mailbox.store;
+      settle(turn, "receipt", attempt.call, isMoved);
+      const isOpen = turn.state.attempts.some(({ kind }) => kind === "receipt");
+      if (!isMoved && !isOpen)
+        lane(turn, "receipt", { ...turn.state.lanes.receipt, isElsewhere: true });
+    }
     if (before === undefined) movedStore(turn);
     return;
   }
@@ -312,6 +317,9 @@ function pageAnswered(
     hostPause: page.through.has(name) ? undefined : turn.state.hostPause,
   });
   if (old !== next.state.store) movedStore(turn);
+  const { receipt } = turn.state.lanes;
+  if (receipt.isElsewhere && next.state.otherStores === undefined)
+    lane(turn, "receipt", opened(receipt, turn.now));
   if (page.through.has(name) && read.after.size === 0)
     update(turn, { handledAnswered: page.host_handled ?? null });
   const { row } = turn.state;
