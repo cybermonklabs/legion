@@ -53,6 +53,9 @@ const recordBackoffCap = 50 * time.Millisecond
 // context, ends (kvCall): a silent bus fails the record then rather than holding it, and every
 // caller queued behind it, for the MaxWait. Within that wait a call is still waited for past its
 // write's own budget, so a server that stalls for less and then answers loses nothing.
+// A write whose create of a record may have landed then has one more such wait, which its caller's
+// end does not cut short, to take in the commit's pending job attempts (takePendingJobs): a message
+// delivered again finds the record, creates nothing and takes in none.
 //
 // It is exported so a test of another package can read this bound, the deadline a record arms on
 // the store's clock, rather than copy it.
@@ -2272,24 +2275,19 @@ func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// what the record's rules decided (recordSuite), or the error of a write that failed, as Record
+// what the record's rules decided (applySuite), or the error of a write that failed, as Record
 // does.
 func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
-	_, decision, err := s.recordSuite(ctx, observation)
-	return decision, err
-}
-
-func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation) (bool, Decision, error) {
 	var decision Decision
-	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
+	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		applied, decided := s.applySuite(st, observation)
 		decision = decided
 		return applied
 	})))
 	if err != nil {
-		return false, "", err
+		return "", err
 	}
-	return changed, decision, nil
+	return decision, nil
 }
 
 func (s *Store) applyListedSuite(st *State, suite contracts.CIObservation) (bool, Decision) {

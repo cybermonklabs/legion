@@ -2765,7 +2765,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
     repository, holds nothing. `held` names each check suite whose record is incomplete, by its id
-    and a reason, and can be the only hold named: `running` and `suites` are then both empty.
+    and a reason, once for each reason, and can be the only hold named: `running` and `suites` are then both empty.
     `overflowed`, `no_run_id`, `legacy`
     and `claimed` name the other holds. It is a warning when the record holds a check run and
     `running` is empty. The listener reads the record from the bucket's stream leader for this
@@ -2784,8 +2784,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   - Such a head settles once the missing fact arrives: from a webhook of the run, the suite or the
     workflow run that holds it, or from a read of GitHub. The listener asks Dispatch for that read
     after the same 10 minutes, or sooner for a re-run of some jobs, and asks again on waits that
-    double up to 6 hours. Where only re-runs of some jobs lack runs, it stops asking 6 hours after
-    the head's last event. It logs `checks asked Dispatch to read a held head from GitHub` with
+    double up to 6 hours. Where runs of a re-run of some jobs are all that the head lacks, it stops
+    asking 6 hours after the head's last event. It logs `checks asked Dispatch to read a held head from GitHub` with
     `next_ask_in`. It asks for no read of a head that is `overflowed`, or of one that no webhook
     recorded and that only waits for a run or a suite to finish: Dispatch's passes read that one.
   - Dispatch answers those requests only while its legacy polling loops run

@@ -73,8 +73,8 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 			return false, err
 		}
 	}
-	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
-	if created {
+	changed, mayHaveCreated, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	if mayHaveCreated {
 		s.takePendingJobs(ctx, owner, repo, number, sha)
 	}
 	return changed, err
@@ -116,7 +116,7 @@ func (s *Store) queueChanged(key string) {
 	}
 }
 
-func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, created bool, err error) {
+func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, mayHaveCreated bool, err error) {
 	s.combineMu.Lock()
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
 	c.queue = nil
@@ -143,13 +143,13 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 	}()
 	written = s.write(ctx, identity, &b)
 	ownChanged, err = b.answer(slices.Index(b.pending, own), written)
-	return ownChanged, b.created, err
+	return ownChanged, b.mayHaveCreated, err
 }
 
 type batch struct {
 	pending         []*pendingMutation
 	changed         []bool
-	created         bool
+	mayHaveCreated  bool
 	written         bool
 	wasOverflowed   bool
 	fitHeadEvidence bool

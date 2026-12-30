@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -25,11 +22,8 @@ type lateFactsRig struct {
 	t         *testing.T
 	r, writer *missedRig
 	conn      *natsgo.Conn
-	ahead     atomic.Int64
 	unread    bool
-
-	mu   sync.Mutex
-	held chan struct{}
+	heldReads
 }
 
 func newLateFactsRig(t *testing.T) *lateFactsRig {
@@ -46,34 +40,9 @@ func newLateFactsRig(t *testing.T) *lateFactsRig {
 	b := &lateFactsRig{t: t}
 	b.r, b.conn = rig()
 	b.writer, _ = rig()
-	s := b.r.store
-	base := s.watcher.KV()
-	s.watcher.Stop()
-	s.watcher = kvwatch.New("cistore", base, ciCache{s}, kvwatch.WithBeforeApply(b.beforeApply), kvwatch.WithStreamProbeInterval(0),
-		kvwatch.WithNow(func() time.Time { return time.Now().Add(time.Duration(b.ahead.Load())) }))
-	s.watcher.Start()
-	t.Cleanup(func() { s.StopWatch() })
-	t.Cleanup(b.letGo)
+	b.watch(t, b.r.store)
 	b.follow()
 	return b
-}
-
-func (b *lateFactsRig) beforeApply(kvwatch.Read) {
-	b.mu.Lock()
-	held := b.held
-	b.mu.Unlock()
-	if held != nil {
-		<-held
-	}
-}
-
-func (b *lateFactsRig) letGo() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.held != nil {
-		close(b.held)
-		b.held = nil
-	}
 }
 
 func (b *lateFactsRig) follow() {
@@ -85,9 +54,7 @@ func (b *lateFactsRig) follow() {
 
 func (b *lateFactsRig) fall() {
 	b.t.Helper()
-	b.mu.Lock()
-	b.held = make(chan struct{})
-	b.mu.Unlock()
+	b.hold()
 	if err := b.r.store.Rewatch(testwait.Context(b.t), b.conn); err != nil {
 		b.t.Fatalf("start a new read: %v", err)
 	}
@@ -98,7 +65,7 @@ func (b *lateFactsRig) fall() {
 
 func (b *lateFactsRig) catchUp() {
 	b.t.Helper()
-	b.letGo()
+	b.letReadGoOn()
 	b.ahead.Store(0)
 	if b.unread {
 		b.r.store.watcher.Start()
@@ -226,83 +193,83 @@ func eventsOfHead(t *testing.T, pub *recPub, h head) []string {
 }
 
 func TestALateFactReportsAgainWhileTheCopyIsBehind(t *testing.T) {
-	modes := []struct {
-		name string
-		set  func(b *lateFactsRig)
-	}{
-		{"the copy follows", nil},
-		{"the copy stopped following", (*lateFactsRig).fall},
-		{"the copy is past its stale bound", func(b *lateFactsRig) {
+	t.Parallel()
+	modes := map[string]func(b *lateFactsRig){
+		"the copy stopped following": (*lateFactsRig).fall,
+		"the copy is past its stale bound": func(b *lateFactsRig) {
 			b.fall()
 			b.ahead.Store(int64(3 * time.Minute))
 			if err := b.r.store.watcher.Servable(); err == nil {
 				b.t.Fatal("three minutes on the copy is still servable")
 			}
-		}},
-		{"the copy has not read yet", func(b *lateFactsRig) {
+		},
+		"the copy has not read yet": func(b *lateFactsRig) {
 			unread(b.t, b.r.store)
 			b.unread = true
-		}},
+		},
 	}
 	for i, facts := range lateFacts() {
 		t.Run(facts.name, func(t *testing.T) {
-			var following []string
-			for _, mode := range modes {
-				t.Run(mode.name, func(t *testing.T) {
-					b := newLateFactsRig(t)
-					known := missedHead(9100 + i)
-					missed := known
-					missed.number += "1"
-					facts.before(t, b.r, known)
-					if got := b.r.settle(known); got != 1 {
-						t.Fatalf("before the late fact the first pull request got %d events, want 1", got)
-					}
-					if got := eventRunList(b.r.settled()); got != facts.first {
-						t.Fatalf("before the late fact the event lists %q and replaces %v, want %q", got, b.r.settled().SupersededRunIDs, facts.first)
-					}
-					if mode.set != nil {
-						mode.set(b)
-					}
-					facts.before(t, b.writer, missed)
-					b.writer.settle(missed)
-					if got := eventsOfHead(t, b.writer.pub, missed); len(got) != 1 {
-						t.Fatalf("before the late fact the second pull request got %d events, want 1", len(got))
-					}
-					if mode.set == nil {
-						awaitRowAtStored(t, b.r.store, missed)
-					} else if b.r.store.watcher.Following() {
-						t.Fatal("the copy follows again before the late fact")
-					}
-					facts.late(t, b.r.store, known)
-					if mode.set != nil {
-						if b.r.store.watcher.Following() {
-							t.Fatal("the copy follows again before the late fact is written")
-						}
-						b.catchUp()
-					}
-					b.r.settle(known)
-					b.r.settle(missed)
-					first, second := eventsOfHead(t, b.r.pub, known), eventsOfHead(t, b.r.pub, missed)
-					t.Logf("BEHIND %s | %s | events %d and %d", facts.name, mode.name, len(first)-1, len(second))
-					if len(first) != 2 || len(second) != 1 {
-						t.Fatalf("the late fact brought %d and %d events, want one for each of the two pull requests", len(first)-1, len(second))
-					}
-					got := []string{first[1], second[0]}
-					for _, payload := range got {
-						var sum Summary
-						if err := json.Unmarshal([]byte(payload), &sum); err != nil {
-							t.Fatal(err)
-						}
-						facts.want(t, sum)
-					}
-					if mode.set == nil {
-						following = got
-						t.Logf("BEHIND payload %s", got[1])
-					} else if !slices.Equal(got, following) {
+			t.Parallel()
+			following := facts.reported(t, i, nil)
+			for name, fallsBehind := range modes {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					if got := facts.reported(t, i, fallsBehind); !slices.Equal(got, following) {
 						t.Errorf("the events differ from those of a copy that follows:\n%s\n%s", got, following)
 					}
 				})
 			}
 		})
 	}
+}
+
+func (f lateFact) reported(t *testing.T, i int, fallsBehind func(b *lateFactsRig)) []string {
+	t.Helper()
+	b := newLateFactsRig(t)
+	known := missedHead(9100 + i)
+	missed := known
+	missed.number += "1"
+	f.before(t, b.r, known)
+	if got := b.r.settle(known); got != 1 {
+		t.Fatalf("before the late fact the first pull request got %d events, want 1", got)
+	}
+	if got := eventRunList(b.r.settled()); got != f.first {
+		t.Fatalf("before the late fact the event lists %q and replaces %v, want %q", got, b.r.settled().SupersededRunIDs, f.first)
+	}
+	if fallsBehind != nil {
+		fallsBehind(b)
+	}
+	f.before(t, b.writer, missed)
+	b.writer.settle(missed)
+	if got := eventsOfHead(t, b.writer.pub, missed); len(got) != 1 {
+		t.Fatalf("before the late fact the second pull request got %d events, want 1", len(got))
+	}
+	if fallsBehind == nil {
+		awaitRowAtStored(t, b.r.store, missed)
+	} else if b.r.store.watcher.Following() {
+		t.Fatal("the copy follows again before the late fact")
+	}
+	f.late(t, b.r.store, known)
+	if fallsBehind != nil {
+		if b.r.store.watcher.Following() {
+			t.Fatal("the copy follows again before the late fact is written")
+		}
+		b.catchUp()
+	}
+	b.r.settle(known)
+	b.r.settle(missed)
+	first, second := eventsOfHead(t, b.r.pub, known), eventsOfHead(t, b.r.pub, missed)
+	if len(first) != 2 || len(second) != 1 {
+		t.Fatalf("the late fact brought %d and %d events, want one for each of the two pull requests", len(first)-1, len(second))
+	}
+	reports := []string{first[1], second[0]}
+	for _, payload := range reports {
+		var sum Summary
+		if err := json.Unmarshal([]byte(payload), &sum); err != nil {
+			t.Fatal(err)
+		}
+		f.want(t, sum)
+	}
+	return reports
 }

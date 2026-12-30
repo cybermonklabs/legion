@@ -4,7 +4,10 @@ body: |-
   under a new claim. Before, the listener took the stored settlement as missing and tried to store
   another under the same key, which the server refuses, so the head waited until the stored one
   could be read or its record expired. A stored settlement whose run details cannot be counted is
-  made again too.
+  made again too. A head's record also takes in the re-run attempts that its jobs reported before
+  the record existed when the NATS server's answer to the record's creation is lost. Before, the
+  message delivered again found the record and left those attempts out, so the head could wait for a
+  read of GitHub.
 time: 2026-12-30T17:45:00Z
 custom:
     Issue: INFRA-10001

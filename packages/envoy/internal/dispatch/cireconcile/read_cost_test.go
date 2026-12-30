@@ -30,14 +30,6 @@ func TestEachAskForAReadCostsGitHubAFixedNumberOfRequests(t *testing.T) {
 		}
 		return want
 	}
-	edit := func(h *harness, change func(*cirecord.State)) {
-		state, _, held := h.record()
-		if !held {
-			h.t.Fatal("the head has no record to change")
-		}
-		change(&state)
-		h.putProofRecord(state)
-	}
 	for _, tc := range []struct {
 		name    string
 		arrange func(h *harness)
@@ -56,7 +48,7 @@ func TestEachAskForAReadCostsGitHubAFixedNumberOfRequests(t *testing.T) {
 		{"the same with no webhook mark", func(h *harness) {
 			listWithout(h, rerunFirst(), 104)
 			h.rerunDelivered(lost(rerunFirst()))
-			edit(h, func(st *cirecord.State) { st.Webhook, st.WebhookAt = false, 0 })
+			h.editRecord(func(st *cirecord.State) { st.Webhook, st.WebhookAt = false, 0 })
 		}, reads(8)},
 		{"a re-run that lacks a job", func(h *harness) {
 			short := rerunFailedJobs("success").but("build", func(j *rerunJob) { j.unlisted = true })
@@ -82,7 +74,7 @@ func TestEachAskForAReadCostsGitHubAFixedNumberOfRequests(t *testing.T) {
 		{"a lost run list and nothing else", func(h *harness) {
 			h.rerunListed(rerunFirst())
 			h.rerunDelivered(rerunFirst())
-			edit(h, func(st *cirecord.State) { st.Runs, st.RunsWhole = nil, false })
+			h.editRecord(func(st *cirecord.State) { st.Runs, st.RunsWhole = nil, false })
 		}, map[string]int{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

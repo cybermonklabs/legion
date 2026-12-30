@@ -102,9 +102,11 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 }
 
 func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) {
+	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), RecordWait)
+	defer cancel()
 	pending, err := s.readPending(ctx, owner, repo, sha)
 	if err != nil {
-		s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
+		s.logger.Error("ci record did not take in the pending job attempts of its commit", slog.String("key", pendingJobsKey(owner, repo, sha)),
 			slog.String("number", number), slog.String("error", err.Error()))
 		return
 	}
@@ -127,7 +129,7 @@ func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha st
 	}
 	if _, err := s.updateWith(ctx, owner, repo, number, sha,
 		&pendingMutation{mutate: s.marked(byHeld, mutate), note: "pending job attempts", heldOnly: true, done: make(chan combineOutcome, 1)}); err != nil {
-		s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
+		s.logger.Error("ci record did not take in the pending job attempts of its commit", slog.String("key", pendingJobsKey(owner, repo, sha)),
 			slog.String("number", number), slog.String("error", err.Error()))
 	}
 }

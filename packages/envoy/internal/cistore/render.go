@@ -147,7 +147,7 @@ func SummaryOf(s State) Summary {
 	return sum
 }
 
-func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
+func summaryOf(s State) (sum Summary, reported, eligible []projectedRun) {
 	groups := map[category][]string{}
 	checkRuns := make([]CheckRunRef, 0)
 	var concludedRuns []ConcludedRunRef
@@ -192,7 +192,8 @@ func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
 		ConcludedRuns:    concludedRuns,
 	}
 	seen := observed(s, view)
-	sum.keepHoldingStatus(observedRuns(s, view.runs))
+	eligible = observedRuns(s, view.runs)
+	sum.keepHoldingStatus(eligible)
 	sum.reportRuns(s, seen)
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
@@ -204,7 +205,7 @@ func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
 	if s.EmittedCount > 0 {
 		sum.SupersededSettlement = "true"
 	}
-	return sum, seen.runs, view.runs
+	return sum, seen.runs, eligible
 }
 
 func (s *Summary) keepHoldingStatus(runs []projectedRun) {

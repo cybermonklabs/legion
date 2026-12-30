@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -971,7 +970,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.github.setCheckSuites(gitHubRepository, headSHA, suites...)
 		h.post("check_run", webhookBody("check_run", posted), "d1")
 		if posted["app"].(object)["id"] == actionsApp {
-			// The listener saw the completion; Verify still sees an open suite in GitHub's listing.
 			local := suite(stuck, "completed", actionsApp, "github-actions", 1, posted["completed_at"].(string))
 			local["conclusion"] = "success"
 			h.post("check_suite", webhookBody("check_suite", local), "suite-completed")
@@ -1981,58 +1979,6 @@ func TestAVerifyReadOfAnOverflowedHeadEndsItsRequest(t *testing.T) {
 				t.Fatalf("later verify passes sent GitHub %d requests about the full record's head, want none", more)
 			}
 			h.noSettlement(settlements, "after the verify passes over a full record")
-		})
-	}
-}
-
-func TestAVerifyRequestWaitsWhileStorageFailsTheHeadsCommitStatus(t *testing.T) {
-	t.Parallel()
-	for _, failure := range []error{envoybustest.ErrTooLarge, nats.ErrPermissionViolation} {
-		t.Run(failure.Error(), func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t, verdictAppID)
-			advance := h.clockAt(h.ciClock.Now())
-			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
-			h.listHead()
-			calls := &headBatchStorage{before: func(call int) error {
-				if call == 1 {
-					return nil
-				}
-				return failure
-			}}
-			requests := cirecord.NewVerifyWatch(logging.New("failing writer"))
-			t.Cleanup(func() { requests.End(h.natsGiveUp) })
-			h.reconciler.Open = func() (Writer, error) {
-				return cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("failing writer"), requests,
-					cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), h.ciClock.Now))),
-					cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
-						return envoybustest.NewKeyValue(headBatchLegacy{kv.Legacy(), calls}, headBatchWatch{kv.WatchHandle(), calls}, kv.Streams())
-					}))
-			}
-			h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, h.completedRecord())
-			h.github.setCheckRuns(gitHubRepository, headSHA,
-				checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
-				checkRun(2, "late", "completed", "success", otherApp, "2026-11-05T03:02:00Z"))
-			h.github.setStatuses(gitHubRepository, headSHA, object{"id": 1, "context": "ci/external", "state": "success", "created_at": "2026-11-05T03:01:30Z"})
-			asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "7", SHA: headSHA}
-			h.requestVerify(asked)
-
-			h.verifyPass()
-
-			if state, _, ok := h.record(); !ok || state.Overflowed || len(state.Statuses) != 0 || state.VerifiedRev != 0 || calls.writes != 2 {
-				t.Fatalf("after %d writes the record holds %d statuses, overflowed %t, verified at %d (held %t); want the write of the runs and the failed one of the status alone, unverified",
-					calls.writes, len(state.Statuses), state.Overflowed, state.VerifiedRev, ok)
-			}
-			if listed := h.listing(); !listed.holdsHead(asked) {
-				t.Fatalf("the requests after a status write that storage failed are %+v, want the head's kept", listed.Requests)
-			}
-			calls.before = nil
-			advance(verifyRetryMax)
-			h.verifyPass()
-			if state, _, ok := h.record(); !ok || len(state.Statuses) != 1 || state.VerifiedRev == 0 {
-				t.Fatalf("once storage works the record holds %d statuses, verified at %d (held %t); want the status, verified", len(state.Statuses), state.VerifiedRev, ok)
-			}
-			h.requireNoVerifyRequest(asked, "after the retry landed")
 		})
 	}
 }

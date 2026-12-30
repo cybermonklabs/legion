@@ -620,6 +620,23 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 			})
 		})
 	}
+	t.Run("a failed answer after two failures of another list", func(t *testing.T) {
+		t.Parallel()
+		eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
+			h.rerunListed(rerunFailedJobs("success"))
+			h.rerunDelivered(rerunFailedJobs("success"))
+			h.github.failNext(checkRunsPath)
+			h.github.failNext(checkRunsPath)
+			h.github.failNext(rerunJobsPath)
+			h.wantRerunSettled(settlements, 16*time.Minute, 2, 0, 2)
+			if listed := h.github.countPath(rerunJobsPath); listed != 2 {
+				t.Fatalf("GitHub was asked for the run's jobs %d times, want 2", listed)
+			}
+			if !strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+				t.Fatal("the job list was not passed over at the third failed answer in a row, want each failure counted to the three tries")
+			}
+		})
+	})
 	t.Run("an outage of half an hour", func(t *testing.T) {
 		t.Parallel()
 		eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
@@ -838,19 +855,21 @@ func TestARerunNobodyWaitsForIsNotReadFromGitHub(t *testing.T) {
 func TestAListenerThatStartsAsksForNoRerunThatEndedLongAgo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		age  time.Duration
-		asks bool
+		name  string
+		age   time.Duration
+		rerun rerunAttempt
+		asks  bool
 	}{
-		{"ended 5 hours ago", 5 * time.Hour, true},
-		{"ended 7 hours ago", 7 * time.Hour, false},
+		{"ended 5 hours ago", 5 * time.Hour, rerunFailedJobs("success"), true},
+		{"ended 7 hours ago", 7 * time.Hour, rerunFailedJobs("success"), false},
+		{"ended 7 hours ago, the message of its workflow's end lost", 7 * time.Hour, rerunFailedJobs("success").withoutEnd(), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
 				h.stopLoop()
 				h.rerunListed(rerunFailedJobs("success"))
-				h.rerunDelivered(rerunFailedJobs("success"))
+				h.rerunDelivered(row.rerun)
 				h.ciClock.Advance(row.age)
 				h.startListener()
 				if row.asks {
@@ -866,13 +885,13 @@ func TestAListenerThatStartsAsksForNoRerunThatEndedLongAgo(t *testing.T) {
 	}
 }
 
-func (h *harness) fillRecord() {
+func (h *harness) editRecord(change func(*cirecord.State)) {
 	h.t.Helper()
 	state, _, held := h.record()
 	if !held {
-		h.t.Fatal("the head has no record to fill")
+		h.t.Fatal("the head has no record to change")
 	}
-	state.Overflowed, state.RunsWhole = true, false
+	change(&state)
 	h.putProofRecord(state)
 }
 
@@ -898,7 +917,7 @@ func TestAReadOfAFullRecordAsksGitHubForNoListItCannotKeep(t *testing.T) {
 				h.rerunDelivered(rerunFirst())
 				h.rerunDelivered(tc.rerun)
 				if full {
-					h.fillRecord()
+					h.editRecord(func(st *cirecord.State) { st.Overflowed, st.RunsWhole = true, false })
 				}
 				pull := fakePull{number: pullOfRerun, sha: headSHA}
 				head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA}

@@ -368,3 +368,47 @@ func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestTheWindowWaitsForARunOnlyWhereEachReadOfOneGenerationGivesItAStatus(t *testing.T) {
+	t.Parallel()
+	const actions, other = 15368, 5341240
+	own := func(status string) cirecord.CheckRunRef {
+		return cirecord.CheckRunRef{Name: "test", ID: 101, Status: status, AppID: actions}
+	}
+	views := map[string]func(generation uint64, status string) cirecord.Summary{
+		"the newest run of its name": func(generation uint64, status string) cirecord.Summary {
+			return cirecord.Summary{Generation: generation, CheckRuns: []cirecord.CheckRunRef{own(status)}}
+		},
+		"a run below another App's": func(generation uint64, status string) cirecord.Summary {
+			newer := cirecord.CheckRunRef{Name: "test", ID: 300, Conclusion: "success", AppID: other}
+			return cirecord.Summary{Generation: generation, CheckRuns: []cirecord.CheckRunRef{newer}, CheckRunsByApp: []cirecord.CheckRunRef{own(status), newer}}
+		},
+	}
+	type read struct {
+		generation uint64
+		status     string
+	}
+	for view, of := range views {
+		for _, tc := range []struct {
+			name          string
+			first, second read
+			running       bool
+		}{
+			{"both give it", read{4, "in_progress"}, read{4, "in_progress"}, true},
+			{"the first alone gives it", read{4, "in_progress"}, read{4, ""}, false},
+			{"the second alone gives it", read{4, ""}, read{4, "in_progress"}, false},
+			{"a later generation gives it again", read{4, ""}, read{5, "in_progress"}, true},
+			{"an earlier generation gave it", read{5, ""}, read{4, "in_progress"}, false},
+		} {
+			t.Run(view+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				held := reduceWindowChecks(nil, of(tc.first.generation, tc.first.status))
+				runs := legacyWindowCheckRuns(reduceWindowChecks(&held, of(tc.second.generation, tc.second.status)))
+				i := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.App == actions })
+				if i < 0 || runs[i].Running != tc.running {
+					t.Fatalf("the window reads the runs %+v, want run 101 running: %t", runs, tc.running)
+				}
+			})
+		}
+	}
+}

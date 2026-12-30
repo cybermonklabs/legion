@@ -786,8 +786,9 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 }
 
 func settledSummary(state State) Summary {
-	sum, reported, current := summaryOf(state)
-	sum.groupUnfinishedNames(reported, observedRuns(state, current))
+	sum, reported, eligible := summaryOf(state)
+	sum.keepHoldingStatus(nil)
+	sum.groupUnfinishedNames(reported, eligible)
 	return sum
 }
 

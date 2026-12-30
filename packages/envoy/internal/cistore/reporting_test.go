@@ -2950,6 +2950,17 @@ func TestOnlyARunThatHoldsTheCommitHasAStatus(t *testing.T) {
 			if got := statuses(stored()); !maps.Equal(got, map[uint64]string{101: "in_progress"}) {
 				t.Fatalf("while run 101 runs the record gives the statuses %v, want run 101 in progress", got)
 			}
+			sized, err := settlementEnvelope(getState(t, r.store, h.owner, h.repo, h.number, h.sha), 0)
+			if err != nil {
+				t.Fatalf("make the settlement whose size the record is bound by: %v", err)
+			}
+			var bound Summary
+			if err := json.Unmarshal([]byte(sized.Payload), &bound); err != nil {
+				t.Fatalf("decode that settlement: %v", err)
+			}
+			if got := statuses(bound); len(bound.CheckRuns) == 0 || len(got) != 0 {
+				t.Errorf("the settlement whose size the record is bound by gives the statuses %v of %d checks, want none: no event carries them", got, len(bound.CheckRuns))
+			}
 			r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
 			r.job(h, 201, 2)
 			r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
@@ -3028,10 +3039,16 @@ func TestNeutralAndSkippedRunsAreCountedAsSkippedAndNeverAsPassed(t *testing.T) 
 			if got := r.settle(h); got != 1 {
 				t.Fatalf("the commit published %d settlements, want 1", got)
 			}
-			sum := r.settled()
-			if sum.RunCounts == nil || *sum.RunCounts != want {
-				t.Errorf("the run counts are %+v, want %+v", sum.RunCounts, want)
+			var sent struct {
+				RunCounts *RunCounts `json:"run_counts"`
 			}
+			if err := json.Unmarshal([]byte(r.pub.last().Payload), &sent); err != nil {
+				t.Fatalf("decode the event's run counts: %v", err)
+			}
+			if sent.RunCounts == nil || *sent.RunCounts != want {
+				t.Errorf("the event's run counts are %+v, want %+v", sent.RunCounts, want)
+			}
+			sum := r.settled()
 			got := map[uint64]string{}
 			for _, detail := range sum.CheckRunDetails {
 				got[detail.ID] = detail.Conclusion + " " + detail.Group

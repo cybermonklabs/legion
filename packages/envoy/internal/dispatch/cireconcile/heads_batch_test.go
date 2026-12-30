@@ -627,18 +627,32 @@ func TestHeadEvidenceBatchReappliesAfterWebhookWinsCompareAndSwap(t *testing.T) 
 	}
 }
 
-func TestAVerifyRequestWaitsWhileStorageFailsTheHeadsRuns(t *testing.T) {
+func TestAVerifyRequestWaitsWhileStorageFailsAWriteOfTheHead(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []error{envoybustest.ErrTooLarge, nats.ErrPermissionViolation} {
-		t.Run(failure.Error(), func(t *testing.T) {
+	type write struct {
+		name   string
+		fails  func(call int) bool
+		writes int
+		holds  func(cirecord.State) bool
+	}
+	runs := write{"the check runs", func(call int) bool { return call == 1 }, 0, func(st cirecord.State) bool { return st.Checks["late"].CheckRunID == 2 }}
+	status := write{"the commit status", func(call int) bool { return call > 1 }, 2, func(st cirecord.State) bool { return len(st.Statuses) == 1 }}
+	for _, tc := range []struct {
+		write
+		failure error
+	}{
+		{runs, envoybustest.ErrTooLarge}, {runs, nats.ErrPermissionViolation},
+		{status, envoybustest.ErrTooLarge}, {status, nats.ErrPermissionViolation},
+	} {
+		t.Run(tc.name+", "+tc.failure.Error(), func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
 			advance := h.clockAt(h.ciClock.Now())
 			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 			h.listHead()
 			calls := &headBatchStorage{before: func(call int) error {
-				if call == 1 {
-					return failure
+				if tc.fails(call) {
+					return tc.failure
 				}
 				return nil
 			}}
@@ -661,18 +675,18 @@ func TestAVerifyRequestWaitsWhileStorageFailsTheHeadsRuns(t *testing.T) {
 
 			h.verifyPass()
 
-			if state, _, ok := h.record(); !ok || state.Overflowed || state.Checks["late"].CheckRunID != 0 || state.VerifiedRev != 0 {
-				t.Fatalf("after %d writes the record holds run %d as late, overflowed %t, verified at %d (held %t); want no run of the read, unverified",
-					calls.writes, state.Checks["late"].CheckRunID, state.Overflowed, state.VerifiedRev, ok)
+			if state, _, ok := h.record(); !ok || state.Overflowed || tc.holds(state) || state.VerifiedRev != 0 || tc.writes != 0 && calls.writes != tc.writes {
+				t.Fatalf("after %d writes the record holds %s of the read: %t, overflowed %t, verified at %d (held %t); want them missing, unverified",
+					calls.writes, tc.name, tc.holds(state), state.Overflowed, state.VerifiedRev, ok)
 			}
 			if listed := h.listing(); !listed.holdsHead(asked) {
-				t.Fatalf("the requests after a write of the runs that storage failed are %+v, want the head's kept", listed.Requests)
+				t.Fatalf("the requests after a write that storage failed are %+v, want the head's kept", listed.Requests)
 			}
 			calls.before = nil
 			advance(verifyRetryMax)
 			h.verifyPass()
-			if state, _, ok := h.record(); !ok || state.Checks["late"].CheckRunID != 2 || state.VerifiedRev == 0 {
-				t.Fatalf("once storage works the record holds run %d as late, verified at %d (held %t); want run 2, verified", state.Checks["late"].CheckRunID, state.VerifiedRev, ok)
+			if state, _, ok := h.record(); !ok || !tc.holds(state) || state.VerifiedRev == 0 {
+				t.Fatalf("once storage works the record holds %s of the read: %t, verified at %d (held %t); want them there, verified", tc.name, tc.holds(state), state.VerifiedRev, ok)
 			}
 			h.requireNoVerifyRequest(asked, "after the retry landed")
 		})

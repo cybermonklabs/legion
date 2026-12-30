@@ -80,16 +80,6 @@ func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
 	}
 }
 
-type goneAfterStreamRead struct{ jetstream.JetStream }
-
-func (js goneAfterStreamRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	stream, err := js.JetStream.Stream(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	return stream, js.DeleteStream(ctx, name)
-}
-
 // The read of the stream's deleted sequences asks for the stream's info a second time, and a stream
 // that is gone by then writes one line for that answer.
 //
@@ -104,7 +94,7 @@ func TestARefusedReadOfTheStreamsDeletedSequencesWritesOneLine(t *testing.T) {
 		t.Fatalf("delete message %d: %v", deleted, err)
 	}
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
-	consumers := &Consumers{js: goneAfterStreamRead{js}}
+	consumers := &Consumers{js: changedAfterRead{JetStream: js, then: deletesTheStream}}
 	if _, err := consumers.taskStreamSequenceMissing(ctx, first, last); !errors.Is(err, jetstream.ErrStreamNotFound) {
 		t.Fatalf("the read of a stream that is gone = %v, want %v", err, jetstream.ErrStreamNotFound)
 	}

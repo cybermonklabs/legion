@@ -53,12 +53,15 @@ func readyWithRuns(st State, runs []projectedRun) bool {
 func membershipGaps(st State, current []projectedRun, verdictApp string) []suiteGap {
 	runs := suiteRuns(st, verdictApp)
 	gaps := gapsOf(st, runs)
-	short := map[string]bool{}
+	reasons := map[string]heldReason{}
 	for _, gap := range gaps {
-		short[gap.suite] = true
+		reasons[gap.suite] = gap.reason
 	}
 	for id, suite := range st.Suites {
-		if short[id] || suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp {
+		if reason, held := reasons[id]; held && reason != heldSuiteShort {
+			continue
+		}
+		if suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp {
 			continue
 		}
 		if suite.LatestRuns == 0 {
@@ -72,7 +75,7 @@ func membershipGaps(st State, current []projectedRun, verdictApp string) []suite
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteMissing})
 		}
 	}
-	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
+	slices.SortStableFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
 	return gaps
 }
 

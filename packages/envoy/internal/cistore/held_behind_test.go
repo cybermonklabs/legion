@@ -35,10 +35,49 @@ type behindRig struct {
 	proxy *testnats.Proxy
 	fake  *clocktest.Fake
 	logs  *logtest.Buffer
+	heldReads
+}
+
+type heldReads struct {
 	ahead atomic.Int64
 
 	mu   sync.Mutex
 	held chan struct{}
+}
+
+func (g *heldReads) watch(t *testing.T, s *Store) {
+	t.Helper()
+	base := s.watcher.KV()
+	s.watcher.Stop()
+	s.watcher = kvwatch.New("cistore", base, ciCache{s}, kvwatch.WithBeforeApply(g.beforeApply), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithNow(func() time.Time { return time.Now().Add(time.Duration(g.ahead.Load())) }))
+	s.watcher.Start()
+	t.Cleanup(s.StopWatch)
+	t.Cleanup(g.letReadGoOn)
+}
+
+func (g *heldReads) beforeApply(kvwatch.Read) {
+	g.mu.Lock()
+	held := g.held
+	g.mu.Unlock()
+	if held != nil {
+		<-held
+	}
+}
+
+func (g *heldReads) hold() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.held = make(chan struct{})
+}
+
+func (g *heldReads) letReadGoOn() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held != nil {
+		close(g.held)
+		g.held = nil
+	}
 }
 
 func newBehindRig(t *testing.T) *behindRig {
@@ -52,33 +91,9 @@ func newBehindRig(t *testing.T) *behindRig {
 	r.other = openStore(t, direct, WithClock(stampsOn(t, r.fake)))
 	r.s = openStoreLogging(t, r.conn, logging.NewWithWriter("test", r.logs), WithClock(stampsOn(t, r.fake)))
 	settledRecord(t, r.other, head{"acme", "gadgets", "1", heldCommit2}, r.fake)
-	base := r.s.watcher.KV()
-	r.s.watcher.Stop()
-	r.s.watcher = kvwatch.New("cistore", base, ciCache{r.s}, kvwatch.WithBeforeApply(r.beforeApply), kvwatch.WithStreamProbeInterval(0),
-		kvwatch.WithNow(func() time.Time { return time.Now().Add(time.Duration(r.ahead.Load())) }))
-	r.s.watcher.Start()
-	t.Cleanup(r.s.StopWatch)
-	t.Cleanup(r.letReadGoOn)
+	r.watch(t, r.s)
 	r.awaitFollowing()
 	return r
-}
-
-func (r *behindRig) beforeApply(kvwatch.Read) {
-	r.mu.Lock()
-	held := r.held
-	r.mu.Unlock()
-	if held != nil {
-		<-held
-	}
-}
-
-func (r *behindRig) letReadGoOn() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.held != nil {
-		close(r.held)
-		r.held = nil
-	}
 }
 
 func (r *behindRig) awaitFollowing() {
@@ -90,9 +105,7 @@ func (r *behindRig) awaitFollowing() {
 
 func (r *behindRig) fallBehind() {
 	r.t.Helper()
-	r.mu.Lock()
-	r.held = make(chan struct{})
-	r.mu.Unlock()
+	r.hold()
 	if err := r.s.Rewatch(testwait.Context(r.t), r.conn); err != nil {
 		r.t.Fatalf("start a new read of the bucket: %v", err)
 	}

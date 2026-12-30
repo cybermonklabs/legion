@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,9 +9,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -570,4 +573,51 @@ func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {
 		t.Fatalf("the new record is overflowed %t with %d job attempts and %d checks, want it made whole without the attempts", st.Overflowed, len(st.JobAttempts), len(st.Checks))
 	}
 	assertWarning(t, &logs, "ci record refused a note past its bound", h, map[string]any{"note": "pending job attempts"})
+}
+
+// A create that lands and whose answer never comes leaves a record that the redelivered message only
+// finds, so the write that sent the create takes in the pending attempts, past the end of its wait.
+func TestARecordWhoseCreateIsNeverAnsweredTakesInItsPendingAttempts(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "69", fmt.Sprintf("%040x", 0x69)}
+	for _, row := range []struct {
+		name  string
+		write func(ctx context.Context, s *Store) error
+	}{
+		{"a webhook's check run", func(ctx context.Context, s *Store) error {
+			_, err := s.Record(ctx, pendingRun(h, "b", 6902))
+			return err
+		}},
+		{"a read's suites and statuses", func(ctx context.Context, s *Store) error {
+			_, err := (&Writer{store: s}).RecordHeadEvidence(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+				[]contracts.CIObservation{{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: "61001", AppID: contracts.GithubActionsAppID,
+					Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T16:05:00Z", SuiteLatestRuns: 1}}, nil)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			conn := bustest.Connect(t, hold.URL())
+			t.Cleanup(conn.Close)
+			fake := clocktest.New(time.Now())
+			writer := openStore(t, conn, WithClock(fake))
+			noteBeforeRecord(t, writer, h, 6902)
+			held := hold.Hold("$KV." + bus.CIStateBucket + "." + h.key())
+			wrote := make(chan error, 1)
+			go func() { wrote <- row.write(t.Context(), writer) }()
+			testwait.Receive(t, "the answer to the create to be withheld", held.Withheld())
+			hold.Release()
+			fake.Advance(RecordWait)
+			if err := testwait.Receive(t, "the write whose create is never answered to end", wrote); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("the write whose create is never answered ended with %v, want its wait's end", err)
+			}
+			if err := row.write(t.Context(), writer); err != nil {
+				t.Fatalf("the redelivered write: %v", err)
+			}
+			if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6902]; got != 2 {
+				t.Fatalf("the record places job 6902 in attempt %d, want 2 from the pending entry", got)
+			}
+		})
+	}
 }
