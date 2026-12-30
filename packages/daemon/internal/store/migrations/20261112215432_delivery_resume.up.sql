@@ -90,6 +90,24 @@
 -- the controller, and the second clears the three columns on every row that holds any of them.
 -- Each prints UPDATE <n>, and a rerun prints UPDATE 0 and changes nothing.
 --
+-- Before you pin the earlier image, resume the project if it is paused
+-- (`legion project resume --operator-token-file <file>`), since a pause holds every `supervise`
+-- start and every `notice` row and every task a claim holds, so the rows below never leave while
+-- it stands.
+-- Then stop this release's daemon and run the four reads below.
+-- When any returns a row, start this release again, let it send those rows, and stop it and
+-- read again, until all four return none.
+--
+-- select id, payload->>'tree' as tree from outbox where kind = 'supervise' and payload ? 'awaiting';
+-- select id, issue from outbox where kind = 'notice' and (payload ? 'review' or payload ? 'artifact' or payload->'catch_up' ? 'relaunch');
+-- select id, kind, issue from outbox where kind in ('supervise', 'notice')
+--  and (payload @? '$.kept.decisions[*].seq' or payload @? '$.catch_up.kept.decisions[*].seq'
+--   or payload @? '$.kept.decisions[*].artifact' or payload @? '$.catch_up.kept.decisions[*].artifact'
+--   or payload @? '$.kept.decisions[*].version' or payload @? '$.catch_up.kept.decisions[*].version'
+--   or payload @? '$.kept.artifact' or payload @? '$.catch_up.kept.artifact');
+-- select claim_token, delivery_id from pending_task_deliveries
+--  where resume->>'delivery' = delivery_id and coalesce(design_news->>'task', task) = '';
+--
 -- -- Once the four reads of this release's rollback return no row.
 -- update outbox set payload = payload - 'review' - 'artifact'
 --  where kind = 'controller_notice' and (payload ? 'review' or payload ? 'artifact');

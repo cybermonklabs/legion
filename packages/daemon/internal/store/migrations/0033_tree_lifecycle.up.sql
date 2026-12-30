@@ -6,11 +6,12 @@
 --
 -- A daemon of this release refuses to boot while its census (`rejectLegacyIssueSandboxes` in
 -- internal/runtime/sandbox/install.go) refuses a Sandbox. The drain below is for a refusal that
--- names a `legacy issue Sandbox`, and for one that names this header (`treeVolumeLayout`): a
--- Sandbox owning a claim template named `tree`, not `issue`, one owning no template where the
--- labels name the project controller, and one whose template cannot be read. For a refusal that
--- names a `cache Sandbox`, stop and ask the Legion owner. A refused Sandbox is never adopted: a
--- root's volume holds every clone and workspace of its tree, which only this drain may take apart.
+-- names a `legacy issue Sandbox`, and for one that names this header (`treeVolumeLayout`) for a
+-- Sandbox owning a claim template named `tree`, one owning no template where the labels name the
+-- project controller, or one whose template cannot be read. For a template of another name, or a
+-- refusal that names a `cache Sandbox`, stop and ask the Legion owner. A refused Sandbox is never
+-- adopted: a root's volume holds every clone and workspace of its tree, which only this drain may
+-- take apart.
 -- Nothing is written before the refusal, so a refused boot leaves the database as the earlier
 -- release left it, and re-pinning the earlier release's image recovers. Drain the deployment while
 -- it still runs the earlier release, in this order:
@@ -85,8 +86,7 @@
 --       once each token in `claims.json` has a `copied before` or `recorded no session` line from
 --       (d), or is one you have decided starts fresh at (f), comparing the tokens by hand. Then go
 --       straight to step 4 and complete steps 4, 5 and 6 — the two checks, the dump and the
---       rollout — before (f). Steps 1, 2 and 3 are not run on this branch, (e) having done what
---       they do.
+--       rollout — before (f).
 --
 --    f. After the new daemon runs, retry the failed architects. A claim whose recorded session (d)
 --       reported `missing` starts a fresh agent at its next launch: its launcher finds no row of
