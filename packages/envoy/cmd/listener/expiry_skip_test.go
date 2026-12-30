@@ -539,7 +539,7 @@ func TestSourceRuleExpiryWalkOmitsRefusedCopies(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("%t/%s", on, row.name), func(t *testing.T) {
 				t.Parallel()
-				url := testnats.URL(t)
+				url := expiryURL(t)
 				rig := expiryRigOn(t, newRelayRigUnownedOn(t, sourceRuleClient(t, url, on), url, relayPauseFirst, relayPauseMax))
 				rig.join(t, expirySession, row.subject)
 				item := listenerTestEnvelope(row.topic, "expiry-source-rule")
