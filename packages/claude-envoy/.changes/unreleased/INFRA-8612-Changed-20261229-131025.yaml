@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  In Claude Code and Codex, the description of `envoy_subscribe` tells an agent what to do with a
-  message whose `id` it has had before: first check what was already done about it, then do only what
-  is not done. Before, it told the agent to drop such a message, also when its work was never done.
+  In Claude Code and Codex, the description of `envoy_subscribe` no longer tells an agent to ignore a
+  message whose `id` it has had before.
 time: 2026-12-29T13:10:25Z
 custom:
   Issue: INFRA-8612

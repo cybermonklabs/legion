@@ -31,7 +31,7 @@ export function piRows(raw: string, session: string): Json[] {
   return piEntries(raw).flatMap((entry) => piRow(entry, session) ?? []);
 }
 export function saysItMayBeARepeat(words: string): boolean {
-  return /\bmay be a repeat\b[\s\S]*\bcheck first\b/i.test(words);
+  return /\bmay be a repeat\b/i.test(words);
 }
 
 export function keptNotices(raw: string): string {

@@ -8,7 +8,7 @@ These helpers read evidence and never write the host's store.
 Other custom state is not a shown conversation row.
 `piRecords(raw)` flattens the `data.records` batches of `envoy-host-record` custom entries and rejects an entry with no records array.
 `piRow(entry, session)` and `piEntryRecords(entry)` give the same projections of one parsed entry, for a journal that is read as a stream.
-`saysItMayBeARepeat(words)` tells whether a message says that it may be a repeat and what to check first.
+`saysItMayBeARepeat(words)` tells whether a message says that it may be a repeat.
 
 `piTag(name)` creates the UUID-bearing marker recognized by the provider-before-save check.
 `teamTopic(name)` creates an isolated team topic.

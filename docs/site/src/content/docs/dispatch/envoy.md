@@ -1100,11 +1100,7 @@ notification topic.
   A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
   The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
   A Claude Code or Codex session shows again a message that it had shown and not yet recorded, and adds no line.
-- **What an agent does with a possible repeat:** it may have acted on the message already, so an agent that ignores the line can act twice, for example send a mail twice.
-  It first checks what was done, in its conversation and at the live source, such as an earlier answer, the sent mail or the pull request.
-  Then it does only what is not done.
-  Neither the line nor an `id` that it has had before shows that the work was done, so neither is a reason to drop the message.
-  A later edit or a higher attempt number of the same comment or message is a new request ([Dispatch for agents](/legion/dispatch/for-agents/#what-reaches-you)).
+  An agent can act twice on a message that shows again, for example send a mail twice.
 - **A person's message once:** a Claude Code session records each attempt it has handled in
   `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json`, written before it asks Dispatch to accept the
   attempt and kept across a restart, so a frame that names a recorded attempt arrives as a card

@@ -218,8 +218,7 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
     };
 
 export const MAY_BE_A_REPEAT =
-  "This may be a repeat: the session ended before it could tell whether you had this message. " +
-  "Check first what was already done about it.";
+  "This may be a repeat: the session ended before it could tell whether you had this message.";
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,
