@@ -4,6 +4,9 @@ api.agentMarkV2Input read_replies[] none
 api.agentMarkV2Input read_through none
 api.askMarkV2Input snoozed_until none
 api.askSnoozeInput snoozed_until none
+api.capabilityCheckRequest command none
+api.capabilityCheckRequest policy{} issue
+api.capabilityCheckRequest targets{} issue
 api.documentMarkV2Input read_version none
 api.documentReadInput version none
 api.inboxDismissRequest artifact none
