@@ -48,7 +48,7 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 		requireCommandStatus(t, "start a Fast run", res, http.StatusCreated)
 		return decodeBody[struct{ ID string }](t, res).ID
 	}
-	planner := served.changePlanner(ctx)
+	_, planner := served.agentOf(ctx)
 	planner.decisionTime = time.Hour
 	claim := func(want string) agentwire.ClaimedRun {
 		t.Helper()
@@ -143,9 +143,12 @@ func TestPanelFollowUpReadsSavedTurns(t *testing.T) {
 	before.server.deps.ChangeWriter = scriptedTitles("")
 	running, restart := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
+	agent, _ := before.server.agentOf(running)
 	go func() {
 		defer close(stopped)
-		before.server.changePlanner(running).planChanges(running)
+		if err := agent.Run(running); err != nil {
+			t.Errorf("the first server's planner ended with %v", err)
+		}
 	}()
 	first := before.ask(t, goingRunInput{Words: "close " + unknown + " beside the " + marker, Line: "do"})
 	before.reaches(t, first, "done")
@@ -197,12 +200,9 @@ func TestThePlannerTakesNoRunWithoutADecisionModel(t *testing.T) {
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 	before := w.issues(t)
 	w.server.deps.ChangeWriter = scriptedTitles("")
-	running, stop := context.WithCancel(t.Context())
-	ran := make(chan struct{})
-	go func() {
-		defer close(ran)
-		w.server.runChangePlanner(running)
-	}()
+	if w.server.background().PlansChanges() {
+		t.Fatal("a server with the command-bar model and no decision model says it plans changes, so its process starts the agent")
+	}
 	can := dispatchRequest(t, w.alice, http.MethodGet, "/api/v1/going/capability", nil, "")
 	requireCommandStatus(t, "read the capability", can, http.StatusOK)
 	if decodeBody[goingCapability](t, can).CanChange {
@@ -217,8 +217,6 @@ func TestThePlannerTakesNoRunWithoutADecisionModel(t *testing.T) {
 		t.Fatalf("with no decision model the run got %d plans", plans)
 	}
 	w.unchanged(t, before)
-	stop()
-	testwait.Receive(t, "the planner to return", ran)
 
 	restarted := newCookieCommandWitness(t, w.db, false)
 	startChangePlanner(t, restarted.server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "")

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,10 +15,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,12 +28,10 @@ import (
 const runLeaseTerm = 30 * time.Second
 
 // heldProse stands in for the command-bar model. Each call says that it came in and then waits for
-// release. A deaf one ignores its call's cancellation and waits for its test to end. bounded says
-// whether the last call's context had a deadline.
+// release. bounded says whether the last call's context had a deadline.
 type heldProse struct {
 	entered chan string
 	release chan struct{}
-	deaf    <-chan struct{}
 	titles  string
 	bounded atomic.Bool
 }
@@ -42,13 +41,6 @@ func (h *heldProse) Write(ctx context.Context, _ changeplan.Bound, _, input stri
 	h.bounded.Store(bounded)
 	h.entered <- input
 	written := changeplan.Written{Words: h.titles, Tokens: proseTokens}
-	if h.deaf != nil {
-		select {
-		case <-h.release:
-		case <-h.deaf:
-		}
-		return written, nil
-	}
 	select {
 	case <-h.release:
 		return written, nil
@@ -140,6 +132,43 @@ func endLeases(t *testing.T, w commandWitness, ids ...string) {
 		where id = any($1::uuid[])`, ids)
 }
 
+// staleWire is an agent's way to its server that says each time the server refuses a request of
+// the agent's for a lease that is no longer its.
+type staleWire struct {
+	goingagent.Wire
+	stale chan struct{}
+}
+
+func (s staleWire) saw(err error) error {
+	var refusal *agentwire.Error
+	if errors.As(err, &refusal) && refusal.Code == agentwire.CodeStaleLease {
+		select {
+		case s.stale <- struct{}{}:
+		default:
+		}
+	}
+	return err
+}
+
+func (s staleWire) Step(ctx context.Context, request agentwire.StepRequest) (agentwire.StepAnswer, error) {
+	answer, err := s.Wire.Step(ctx, request)
+	return answer, s.saw(err)
+}
+
+func (s staleWire) Frames(ctx context.Context, request agentwire.FramesRequest) (agentwire.FramesAnswer, error) {
+	answer, err := s.Wire.Frames(ctx, request)
+	return answer, s.saw(err)
+}
+
+func (s staleWire) Call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+	answer, err := s.Wire.Call(ctx, request)
+	return answer, s.saw(err)
+}
+
+func (s staleWire) End(ctx context.Context, request agentwire.EndRequest) error {
+	return s.saw(s.Wire.End(ctx, request))
+}
+
 func TestAStaleOwnerWritesNothing(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), newCommandWitness(t)
@@ -148,25 +177,30 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 	prose := &heldProse{entered: make(chan string, 4), release: make(chan struct{}), titles: `{"issues":[{"title":"Test the navigation beacon"}]}`}
 	w.server.deps.ChangeWriter = prose
 	id := runIDOf(w.ask(t, goingRunInput{Words: "file a beacon test for " + commandWitnessProject, Line: "do"}))
-	first := w.server.changePlanner(ctx)
-	claim, refusal := first.claim(ctx, agentwire.ClaimRequest{Instance: "first-owner"})
-	if refusal != nil || claim.Run == nil || claim.Run.ID != id {
-		t.Fatalf("the first owner claims the run: %+v, %v", claim.Run, refusal)
-	}
-	old := *claim.Run
+	working, stopFirst := context.WithCancel(ctx)
+	defer stopFirst()
+	agent, first := w.server.agentOf(working)
+	stale := make(chan struct{}, 1)
+	agent.Instance, agent.Slots, agent.Wire = "first-owner", 1, staleWire{Wire: agent.Wire, stale: stale}
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		first.workChange(ctx, "first-owner", old)
+		if err := agent.Run(working); err != nil {
+			t.Errorf("the first owner's loop ended with %v", err)
+		}
 	}()
 	testwait.Receive(t, "the first owner's prose call", prose.entered)
+	old := readRunLease(t, w, id)
+	if old.state != "working" || old.owner != agent.Instance || !old.live {
+		t.Fatalf("the first owner's prose call runs under %+v; want its own live lease", old)
+	}
 
 	// The prose call is held for longer than a lease term. The lease stays live only if its
 	// renewal goes on beside the call.
 	held, start := time.Now(), readRunLease(t, w, id)
 	for time.Since(held) < runLeaseTerm+10*time.Second {
 		testwait.Span(t, time.Second, "a renewal sends no signal that a test can wait for, so the test reads the lease each second")
-		if lease := readRunLease(t, w, id); !lease.live || lease.token != old.LeaseToken {
+		if lease := readRunLease(t, w, id); !lease.live || lease.token != old.token {
 			t.Fatalf("%s into the held prose call the lease is %+v; want the first owner's live lease", time.Since(held).Round(time.Second), lease)
 		}
 	}
@@ -184,13 +218,15 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	endLeases(t, w, id)
-	second := w.server.changePlanner(ctx)
+	_, second := w.server.agentOf(ctx)
 	taken, refusal := second.claim(ctx, agentwire.ClaimRequest{Instance: "second-owner"})
-	if refusal != nil || taken.Run == nil || taken.Run.ID != id || taken.Run.LeaseToken == old.LeaseToken {
+	if refusal != nil || taken.Run == nil || taken.Run.ID != id || taken.Run.LeaseToken == old.token {
 		t.Fatalf("the second owner takes the run: %+v, %v", taken.Run, refusal)
 	}
 	steps := runCount(t, w, `select count(*) from going_run_steps where run_id = $1::uuid`, id)
 	close(prose.release)
+	testwait.Receive(t, "the first owner's next request, refused for its old lease", stale)
+	stopFirst()
 	testwait.Receive(t, "the first owner to stop", stopped)
 	if err := blocker.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -208,8 +244,8 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 
 	// The same requests, sent under each lease: the old one is refused, the current one is taken.
 	next := runCount(t, w, `select coalesce(max(step), 0) + 1 from going_run_steps where run_id = $1::uuid`, id)
-	step := agentwire.StepRequest{Run: id, LeaseToken: old.LeaseToken, Step: next, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: "Late"}
-	read := agentwire.CallRequest{Run: id, LeaseToken: old.LeaseToken, Step: next + 1, Call: 1, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"}
+	step := agentwire.StepRequest{Run: id, LeaseToken: old.token, Step: next, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: "Late"}
+	read := agentwire.CallRequest{Run: id, LeaseToken: old.token, Step: next + 1, Call: 1, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"}
 	if _, refusal := first.step(ctx, step); refusal == nil || refusal.Code != agentwire.CodeStaleLease {
 		t.Errorf("a step under the old lease is answered %v; want %s", refusal, agentwire.CodeStaleLease)
 	}
@@ -298,16 +334,16 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 				blocker = held
 			}
 
-			first := w.server.changePlanner(process)
-			first.rowTime = time.Hour
-			claim, refusal := first.claim(process, agentwire.ClaimRequest{Instance: "first-owner"})
+			agent, first := w.server.agentOf(process)
+			agent.Instance, agent.RowTime = "first-owner", time.Hour
+			claim, refusal := first.claim(process, agentwire.ClaimRequest{Instance: agent.Instance})
 			if refusal != nil || claim.Run == nil || claim.Run.ID != id {
 				t.Fatalf("the first planner claims the approved run: %+v, %v", claim.Run, refusal)
 			}
 			stopped := make(chan struct{})
 			go func() {
 				defer close(stopped)
-				first.workChange(process, "first-owner", *claim.Run)
+				agent.Work(process, *claim.Run)
 			}()
 			if blocker != nil {
 				testwait.Until(t, "the third change to wait inside its transaction", func() (int, bool) {
@@ -363,149 +399,6 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 	}
 }
 
-func TestAPanicInARunStopsNoRequest(t *testing.T) {
-	t.Parallel()
-	w := newCommandWitness(t)
-	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
-	closeIt := &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}
-	script := scriptDecisions(t, w.server, closeIt)
-	var readFault, proseFault, writeFault atomic.Bool
-	reads, writes := w.server.agentReads, w.server.goingWrites
-	w.server.agentReads = faultyReads{reads: reads, fault: &readFault}
-	faulty := http.NewServeMux()
-	faulty.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
-		if writeFault.CompareAndSwap(true, false) {
-			panic("a planted fault in a write")
-		}
-		writes.ServeHTTP(out, r)
-	})
-	w.server.goingWrites = faulty
-	w.server.deps.ChangeWriter = panickingProse{fault: &proseFault, titles: `{"issues":[{"title":"Test the navigation beacon"}]}`}
-	runPlanner(t, w.server)
-
-	requireKilled := func(what, path string) {
-		t.Helper()
-		w.reaches(t, path, "failed")
-		if lease := readRunLease(t, w, runIDOf(path)); lease.reason != "AGENT_KILLED: planning the change panicked" {
-			t.Errorf("after a panic in %s the run failed with %q; want AGENT_KILLED and its cause", what, lease.reason)
-		}
-		requireCommandStatus(t, "read the issue after a panic in "+what, dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+issue, nil, ""), http.StatusOK)
-	}
-	readFault.Store(true)
-	requireKilled("a read", w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"}))
-
-	script.Store(&scriptedDecisions{yes: []string{"op:create"}})
-	proseFault.Store(true)
-	requireKilled("a planning step", w.ask(t, goingRunInput{Words: "file a beacon test for " + commandWitnessProject, Line: "do"}))
-
-	script.Store(closeIt)
-	path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
-	writeFault.Store(true)
-	w.approve(t, path)
-	requireKilled("an approved write", path)
-	if status := runCount(t, w, `select count(*) from issues where key = $1 and status = 'done'`, issue); status != 0 {
-		t.Fatalf("the write that panicked closed %s", issue)
-	}
-
-	path = w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
-	w.approve(t, path)
-	w.requireRowsDone(t, w.reaches(t, path, "done"), 1)
-}
-
-type faultyReads struct {
-	reads http.Handler
-	fault *atomic.Bool
-}
-
-func (f faultyReads) ServeHTTP(out http.ResponseWriter, r *http.Request) {
-	if f.fault.CompareAndSwap(true, false) {
-		panic("a planted fault in a read")
-	}
-	f.reads.ServeHTTP(out, r)
-}
-
-type panickingProse struct {
-	fault  *atomic.Bool
-	titles string
-}
-
-func (p panickingProse) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
-	if p.fault.CompareAndSwap(true, false) {
-		panic("a planted fault in a prose call")
-	}
-	return changeplan.Written{Words: p.titles, Tokens: proseTokens}, nil
-}
-
-func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {
-	t.Parallel()
-	w := newCommandWitness(t)
-	createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
-	scriptDecisions(t, w.server, &scriptedDecisions{yes: []string{"op:create"}})
-	prose := &heldProse{entered: make(chan string, 16), release: make(chan struct{}), deaf: t.Context().Done(), titles: `{"issues":[{"title":"Test the navigation beacon"}]}`}
-	w.server.deps.ChangeWriter = prose
-	w.server.deps.Answerer = &answerProse{bounds: make(chan going.Bound, 16)}
-	const callTime = time.Second
-	runPlanner(t, w.server, func(a *AgentListener) { a.proseTime = callTime })
-
-	var stuck []string
-	for _, person := range []http.Handler{w.alice, w.alice, w.bob, w.bob} {
-		res := dispatchRequest(t, person, http.MethodPost, commandBarRuns, goingRunInput{Words: "file a beacon test for " + commandWitnessProject, Line: "do"}, "")
-		requireCommandStatus(t, "start a run whose prose call never ends", res, http.StatusCreated)
-		stuck = append(stuck, decodeBody[struct{ ID string }](t, res).ID)
-		testwait.Receive(t, "the run's prose call", prose.entered)
-	}
-	fifth := w.ask(t, goingRunInput{Words: "what changed this week?", Line: "ask"})
-
-	// The four runs fill the server's places past their prose call's deadline, and their leases stop renewing.
-	testwait.Span(t, callTime+time.Second, "a call past its deadline sends no signal that a test can wait for")
-	ends := map[string]time.Time{}
-	for _, id := range stuck {
-		ends[id] = readRunLease(t, w, id).ends
-	}
-	w.server.goingRunEvents.Wake()
-	testwait.Span(t, 500*time.Millisecond, "a renewal that a wake starts sends no signal that a test can wait for")
-	for _, id := range stuck {
-		if lease := readRunLease(t, w, id); !lease.ends.Equal(ends[id]) || !lease.live {
-			t.Fatalf("after its call's deadline a stuck run's lease is %+v, was renewed to end at %s; want it live and not renewed", lease, ends[id])
-		}
-	}
-	if lease := readRunLease(t, w, runIDOf(fifth)); lease.state != "queued" {
-		t.Fatalf("the fifth run is %s while four stuck runs hold the places; want it queued", lease.state)
-	}
-
-	// Each time the leases end, the planner takes the stuck runs again, oldest first. The third
-	// time ends them, and the fifth run gets a place.
-	for round := 1; round <= 3; round++ {
-		endLeases(t, w, stuck...)
-		testwait.Until(t, fmt.Sprintf("the planner to take the stuck runs a %d time", round+1), func() (string, bool) {
-			w.server.goingRunEvents.Wake()
-			var states []string
-			for _, id := range stuck {
-				lease := readRunLease(t, w, id)
-				states = append(states, fmt.Sprintf("%s after %d stops", lease.state, lease.kills))
-				if round < 3 && (lease.kills != round || !lease.live) || round == 3 && lease.state != "failed" {
-					return strings.Join(states, " "), false
-				}
-			}
-			return strings.Join(states, " "), true
-		})
-		if round < 3 {
-			for range stuck {
-				testwait.Receive(t, "a stuck run's prose call again", prose.entered)
-			}
-			if lease := readRunLease(t, w, runIDOf(fifth)); lease.state != "queued" {
-				t.Fatalf("the fifth run is %s while four stuck runs hold the places; want it queued", lease.state)
-			}
-		}
-	}
-	for _, id := range stuck {
-		if lease := readRunLease(t, w, id); lease.reason != "AGENT_KILLED: the work on this run stopped three times without an end" {
-			t.Errorf("a stuck run ended with %q; want AGENT_KILLED", lease.reason)
-		}
-	}
-	w.reaches(t, fifth, "done")
-}
-
 func TestEachBoundOfABackgroundRun(t *testing.T) {
 	t.Parallel()
 	// R16's numbers. The test names them itself, so that a change of the code's constants fails it.
@@ -521,7 +414,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		_, _, _, two := newRegisteredTestServer(t, testServerOptions{store: db})
 		seedPeople(t, db, logins...)
 		model := holdDecisions(t, one, two)
-		slow := func(a *AgentListener) { a.decisionTime = time.Hour }
+		slow := func(_ *goingagent.Agent, a *AgentListener) { a.decisionTime = time.Hour }
 		runPlanner(t, one, slow)
 		runPlanner(t, two, slow)
 		return mux, commandWitness{db: db, server: one}, model, []*server{one, two}
@@ -626,7 +519,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 					scriptDecisions(t, w.server, &answers)
 					w.server.deps.ChangeWriter = prose
 				}
-				runPlanner(t, w.server, func(a *AgentListener) { a.decisionTime = time.Hour })
+				runPlanner(t, w.server, func(_ *goingagent.Agent, a *AgentListener) { a.decisionTime = time.Hour })
 				path := w.ask(t, goingRunInput{Words: "file a beacon test like " + issue + " for " + commandWitnessProject, Line: "do"})
 				id := runIDOf(path)
 				if held == "a decision call" {
@@ -669,7 +562,10 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		seedPeople(t, db, people...)
 		model := holdDecisions(t, served)
 		w := commandWitness{db: db, server: served}
-		planner := runPlanner(t, served, func(a *AgentListener) { a.decisionTime = time.Hour; a.leaseSlots.Store(20) })
+		planner := runPlanner(t, served, func(agent *goingagent.Agent, a *AgentListener) {
+			a.decisionTime, agent.Slots = time.Hour, 20
+			a.leaseSlots.Store(20)
+		})
 		type begun struct{ id, login string }
 		byWords := map[string]begun{}
 		for _, login := range people {

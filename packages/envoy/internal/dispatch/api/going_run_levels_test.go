@@ -194,15 +194,22 @@ func TestAProseCallIsOneOfTheRunsModelCalls(t *testing.T) {
 	}
 }
 
-// startPausedPlanner starts a planner of served that the answered stop ends at once.
+// plannerInstance is the instance of the agent that agentOf starts.
+const plannerInstance = "planner"
+
+// startPausedPlanner starts a planner of served that the answered stop ends at once, as a
+// restart of its process does: the runs it held keep their leases until those end.
 func startPausedPlanner(t *testing.T, served *server) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
-	planner := served.changePlanner(ctx)
+	agent, listener := served.agentOf(ctx)
 	go func() {
 		defer close(stopped)
-		planner.planChanges(ctx)
+		if err := agent.Run(ctx); err != nil {
+			t.Errorf("the paused planner's loop ended with %v", err)
+		}
+		listener.stopInTest()
 	}()
 	testcleanup.Add(t, func() {
 		cancel()

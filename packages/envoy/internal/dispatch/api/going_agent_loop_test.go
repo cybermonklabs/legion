@@ -87,9 +87,10 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
 		testwait.Receive(t, "the planner's first judgment", held)
 		stop()
-		if lease := readRunLease(t, w, runIDOf(path)); lease.state != "queued" {
-			t.Fatalf("the run whose planner stopped in a judgment is %+v; want it queued again", lease)
+		if lease := readRunLease(t, w, runIDOf(path)); lease.state != "working" || lease.owner != plannerInstance {
+			t.Fatalf("the run whose planner stopped in a judgment is %+v; want it left under the stopped planner's lease", lease)
 		}
+		endLeases(t, w, runIDOf(path))
 		script.Store(&scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}, seen: counted})
 		runPlanner(t, w.server)
 		if plan := w.reaches(t, path, "waiting").Plan; plan == nil || len(plan.Rows) != 1 {
@@ -126,13 +127,13 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 			WriteJSON(out, http.StatusInternalServerError, errorBody{Code: apicode.InternalError.Name(), Error: "internal server error"})
 		})
 		w.server.goingWrites = stopping
-		first := w.server.changePlanner(process)
-		first.rowTime = time.Hour
-		claim, refusal := first.claim(process, agentwire.ClaimRequest{Instance: "first-owner"})
+		agent, first := w.server.agentOf(process)
+		agent.Instance, agent.RowTime = "first-owner", time.Hour
+		claim, refusal := first.claim(process, agentwire.ClaimRequest{Instance: agent.Instance})
 		if refusal != nil || claim.Run == nil {
 			t.Fatalf("the first planner claims the approved run: %+v, %v", claim.Run, refusal)
 		}
-		first.workChange(process, "first-owner", *claim.Run)
+		agent.Work(process, *claim.Run)
 		made := func() map[string]int {
 			counts := map[string]int{}
 			for _, issue := range w.issues(t) {

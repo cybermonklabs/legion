@@ -75,13 +75,17 @@ func TestEachLevelBoundsTheCallsOfAnAnswer(t *testing.T) {
 }
 
 // slowProse writes an answer in pieces, apart pieces of time, as a model that keeps writing does.
+// bounded says whether its call's context had a deadline.
 type slowProse struct {
 	answerProse
-	pieces []string
-	apart  time.Duration
+	pieces  []string
+	apart   time.Duration
+	bounded atomic.Bool
 }
 
 func (p *slowProse) Prose(ctx context.Context, _ going.Bound, _, _ string, onText func(string) error) (string, int, error) {
+	_, bounded := ctx.Deadline()
+	p.bounded.Store(bounded)
 	for _, piece := range p.pieces {
 		select {
 		case <-ctx.Done():
@@ -95,21 +99,24 @@ func (p *slowProse) Prose(ctx context.Context, _ going.Bound, _, _ string, onTex
 	return strings.Join(p.pieces, ""), proseTokens, nil
 }
 
-// TestAnAnswerThatKeepsWritingHasNoTimeLimit holds a panel answer whose prose call writes for
-// twice the time a call of the run is given: a call that keeps sending pieces is not cut, and
+// TestAnAnswerThatKeepsWritingHasNoTimeLimit holds a panel answer whose prose call writes in
+// pieces: the agent gives the call no deadline of its own, since the model's client gives up only
+// on a call that sends no piece for its time, so a call that keeps sending pieces is not cut, and
 // the answer is done.
 func TestAnAnswerThatKeepsWritingHasNoTimeLimit(t *testing.T) {
 	t.Parallel()
-	const callTime = 200 * time.Millisecond
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
 	scriptDecisions(t, w.server, &scriptedDecisions{})
-	prose := &slowProse{pieces: []string{"The winter ferry ", "leaves at noon ", "and again ", "at four."}, apart: callTime / 2}
+	prose := &slowProse{pieces: []string{"The winter ferry ", "leaves at noon ", "and again ", "at four."}, apart: 100 * time.Millisecond}
 	w.server.deps.Answerer, w.server.deps.ChangeWriter = prose, scriptedTitles("")
-	runPlanner(t, w.server, func(a *AgentListener) { a.proseTime = callTime })
+	runPlanner(t, w.server)
 	run := w.settled(t, w.ask(t, goingRunInput{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
 	if run.State != "done" {
-		t.Fatalf("an answer that kept writing for %v, past its call's %v, ended %s %q; want it done",
-			time.Duration(len(prose.pieces))*prose.apart, callTime, run.State, stopReason(run))
+		t.Fatalf("an answer that kept writing for %v ended %s %q; want it done",
+			time.Duration(len(prose.pieces))*prose.apart, run.State, stopReason(run))
+	}
+	if prose.bounded.Load() {
+		t.Fatal("the answer's prose call worked under a deadline of the agent's; want none, as a run has no time limit")
 	}
 }

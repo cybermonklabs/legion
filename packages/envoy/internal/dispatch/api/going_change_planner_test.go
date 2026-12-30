@@ -138,7 +138,7 @@ func scriptDecisions(t *testing.T, served *server, first *scriptedDecisions) *at
 }
 
 // runPlanner starts a planner of served, as a server starts one, and stops it at the test's end.
-func runPlanner(t *testing.T, served *server, limit ...func(*AgentListener)) *AgentListener {
+func runPlanner(t *testing.T, served *server, limit ...func(*goingagent.Agent, *AgentListener)) *AgentListener {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	agent, listener := served.agentOf(ctx)
@@ -157,7 +157,7 @@ func runPlanner(t *testing.T, served *server, limit ...func(*AgentListener)) *Ag
 		}
 		listener.stopInTest()
 	})
-	return planner
+	return listener
 }
 
 type panickingRenewals struct{ goingagent.Wire }
