@@ -6,15 +6,20 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -534,6 +539,232 @@ func TestAHeadKeepsItsIssueWhenDispatchReadsItFromTheFake(t *testing.T) {
 	}
 	if len(lost) > 0 {
 		t.Errorf("%d of %d open heads lost their issue to the fake's answer: %v", len(lost), open, lost)
+	}
+}
+
+// A delivery of the sender or of the merges driver leaves the pull request it names the issue, the
+// ids and the attribution rule that the copy holds for it, and Dispatch reads neither the pull
+// request's commits for it nor, later, the pull request. Without the ids the row loses its own and
+// owes a read; with the ids and a title that names no issue it loses its issue. The seed gives a
+// clone its source's pull request id, by which its issue's copied reports find it, but an id of its
+// own where a task binds the source: Dispatch finds a binding by the id, and it is the source's.
+func TestADeliveryLeavesAPullRequestItsIssueAndItsIDs(t *testing.T) {
+	t.Parallel()
+	const repo, repositoryID = "acme/widgets", int64(4_111_222_333)
+	const sources, unidentified = 9, 9
+	bound := []int{7, 8}
+	sourceID := func(number int) int64 { return 2_900_000_000 + int64(number) }
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	c := openBackgroundCopy(t)
+	tx, err := c.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsIssues(t, tx, 2)
+	for _, write := range []struct {
+		statement string
+		args      []any
+	}{
+		{`update issues set repo = $1 where project_key = 'PRH'`, []any{repo}},
+		{`insert into project_repository_ids (project, repo, repository_id, recorded_at) values ('PRH', $1, $2, now() - interval '1 day')`, []any{repo, repositoryID}},
+		{`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_complete,
+				attribution_rule, read_inputs_digest, title, url, event_at, checked_at, facts_at, base_sha, base_sha_head, base_sha_ref, base_sha_event_at,
+				pull_repository_id, pull_request_id)
+			select $1::text, g, repeat(g::text, 40), 'branch-' || g, 'main', 'open', 'PRH-' || g,
+				case when g = any($2::int[]) then 'task_binding' else 'title_body' end, true, $3::int, '', 'PRH-' || g || ': Pull request ' || g,
+				'https://github.com/' || $1::text || '/pull/' || g, now() - interval '1 day', now(), now(),
+				repeat('a', 40), repeat(g::text, 40), 'main', now() - interval '1 day',
+				case when g <> $4::int then $5::bigint end, case when g <> $4::int then $6::bigint + g end
+			from generate_series(1, $7::int) g`,
+			[]any{repo, bound, delivery.AttributionRuleVersion, unidentified, repositoryID, sourceID(0), sources}},
+		{`insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+			select $1::text, g, 'PRH-' || g, 'produce' from unnest($2::int[]) g`, []any{repo, bound}},
+	} {
+		if _, err := tx.Exec(ctx, write.statement, write.args...); err != nil {
+			t.Fatalf("%s: %v", write.statement, err)
+		}
+	}
+	seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 2, sample)
+	if err != nil || seeded.Written != sources {
+		t.Fatalf("the seed wrote %d replica heads (%v), want %d", seeded.Written, err, sources)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	listed := map[int]prHead{}
+	for _, h := range seeded.Heads {
+		source := h.Number
+		if h.Seeded {
+			source -= sources
+		}
+		want := sourceID(source)
+		switch {
+		case source == unidentified:
+			want = 0
+		case h.Seeded && slices.Contains(bound, source):
+			want = githubfake.PullRequestID(repo, h.Number)
+		}
+		if h.RepositoryID != repositoryID || h.PullRequestID != want {
+			t.Errorf("the seed lists #%d of the source #%d with the ids %d and %d, want %d and %d", h.Number, source, h.RepositoryID, h.PullRequestID, repositoryID, want)
+		}
+		listed[h.Number] = h
+	}
+	heads, err := githubfake.ReadHeads(ctx, c.database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range heads {
+		if h.PullRequestID != listed[h.Number].PullRequestID {
+			t.Errorf("the row of #%d holds the pull request id %d, and the seed lists %d", h.Number, h.PullRequestID, listed[h.Number].PullRequestID)
+		}
+	}
+	replica := func(source int) int { return source + sources }
+	shared := listed[replica(8)]
+	shared.PullRequestID = sourceID(8)
+	listed[shared.Number] = shared
+	c.exec(t, `update pull_request_heads set pull_request_id = $2 where number = $1`, shared.Number, shared.PullRequestID)
+
+	fake, err := githubfake.New(githubfake.Options{Repositories: []string{repo}, Latency: githubfake.LatencyNone, Heads: heads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	github := httptest.NewServer(fake)
+	t.Cleanup(github.Close)
+	_, pemText := githubtest.Key(t)
+	app, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.prheads", PEM: pemText}, github.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callers, err := c.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := delivery.ReserveIntakeLeases(callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intakes, cancel := context.WithCancel(ctx)
+	stop, err := delivery.StartIntakes(intakes, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{c.natsURL}, bus.WithName(name))
+		},
+		Pool:       c.database.Pool,
+		Leases:     leases,
+		GitHub:     app,
+		Broker:     events.NewBroker(),
+		Attributor: delivery.NewAttributor(),
+	}, delivery.WithShortTestHolds(true))
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	awaitDeliveryIntakeIdle(t, c, 0)
+
+	type outcome struct {
+		Issue                       string
+		RepositoryID, PullRequestID int64
+		KeepsRule, ReadLater        bool
+		CommitReads                 int
+	}
+	const commitsClass = "GET /repos/{owner}/{repo}/pulls/{number}/commits"
+	commitReads := func() int {
+		total := 0
+		for _, n := range fake.Counts().Requests[commitsClass] {
+			total += n
+		}
+		return total
+	}
+	readLater := func(number int) bool {
+		t.Helper()
+		stale, err := delivery.ListStalePullRequestHeads(ctx, c.database.Pool, delivery.PullRequestHeadBatch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(stale, func(h delivery.PullRequestHead) bool { return h.Number == number })
+	}
+	asSent := func(map[string]string) {}
+	withoutIDs := func(payload map[string]string) {
+		delete(payload, "pull_repository_id")
+		delete(payload, "pull_request_id")
+	}
+	oldTitle := func(payload map[string]string) { payload["title"] = "loadgen pull request" }
+	for n, tc := range []struct {
+		name   string
+		number int
+		merge  bool
+		change func(payload map[string]string)
+		want   outcome
+	}{
+		{"the sender's", 1, false, asSent, outcome{"PRH-1", repositoryID, sourceID(1), true, false, 0}},
+		{"the sender's without the ids", 2, false, withoutIDs, outcome{"PRH-2", 0, 0, false, true, 1}},
+		{"the sender's with the old title", 3, false, oldTitle, outcome{"", repositoryID, sourceID(3), false, false, 1}},
+		{"the merges driver's", 4, true, asSent, outcome{"PRH-4", repositoryID, sourceID(4), true, false, 0}},
+		{"the merges driver's without the ids", 5, true, withoutIDs, outcome{"PRH-5", 0, 0, false, true, 0}},
+		{"the merges driver's with the old title", 6, true, oldTitle, outcome{"", repositoryID, sourceID(6), false, false, 1}},
+		{"the sender's of the clone of a bound pull request", replica(7), false, asSent,
+			outcome{"PRH-17", repositoryID, githubfake.PullRequestID(repo, replica(7)), true, false, 0}},
+		{"the sender's of such a clone with its source's id", replica(8), false, asSent, outcome{"PRH-8", repositoryID, sourceID(8), true, false, 0}},
+	} {
+		if readLater(tc.number) {
+			t.Fatalf("#%d is due a read before %s delivery", tc.number, tc.name)
+		}
+		var envelope contracts.Envelope
+		if tc.merge {
+			envelope = mergeEnvelopes(mergeOf{head: listed[tc.number], author: "alice", workflowPath: ".github/workflows/deploy.yml", at: time.Now(), n: n, run: 1})[0].envelope
+		} else {
+			draw := webhookDraw{event: "pull_request", action: "synchronize", head: listed[tc.number], at: time.Now(), run: 1, seq: int64(n)}
+			sent, err := json.Marshal(webhookBodies[draw.event](draw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(sent, &body); err != nil {
+				t.Fatal(err)
+			}
+			published := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: draw.event, Delivery: draw.guid(), Body: body, EventID: draw.guid(), TraceID: draw.guid()}, "@legion")
+			if len(published) != 1 {
+				t.Fatalf("the listener publishes %d envelopes of %s delivery, want 1", len(published), tc.name)
+			}
+			envelope = published[0]
+		}
+		var payload map[string]string
+		if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
+			t.Fatal(err)
+		}
+		tc.change(payload)
+		changed, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope.Payload = string(changed)
+		data, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := commitReads()
+		ack, err := c.js.Publish(envelope.Topic, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitDeliveryIntakeIdle(t, c, ack.Sequence)
+		got := outcome{ReadLater: readLater(tc.number), CommitReads: commitReads() - before}
+		if err := c.database.Pool.QueryRow(ctx, `select coalesce(issue_key, ''), coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0), attribution_rule = $2
+			from pull_request_heads where number = $1 and event_at > now() - interval '1 hour'`, tc.number, delivery.AttributionRuleVersion).
+			Scan(&got.Issue, &got.RepositoryID, &got.PullRequestID, &got.KeepsRule); err != nil {
+			t.Fatalf("read #%d after %s delivery: %v", tc.number, tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s delivery left #%d %+v, want %+v", tc.name, tc.number, got, tc.want)
+		}
 	}
 }
 

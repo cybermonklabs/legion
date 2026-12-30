@@ -4,8 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha1"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 const webhooksFile = "webhooks.json"
@@ -61,9 +60,9 @@ func (d webhookDraw) guid() string {
 
 func (d webhookDraw) repository() map[string]any {
 	owner, name, _ := strings.Cut(d.head.Repo, "/")
-	sum := sha256.Sum256([]byte(d.head.Repo))
+	id, _, _ := d.head.identity()
 	return map[string]any{
-		"id": int64(binary.BigEndian.Uint32(sum[:4])), "full_name": d.head.Repo, "name": name, "private": false,
+		"id": id, "full_name": d.head.Repo, "name": name, "private": false,
 		"owner": map[string]any{"login": owner, "type": "Organization"}, "default_branch": webhookBase,
 	}
 }
@@ -84,13 +83,18 @@ func (d webhookDraw) pullRequests() []any {
 	}}
 }
 
+func (d webhookDraw) madeUpIDs() bool {
+	return d.head.PullRequestID == 0 && strings.HasPrefix(d.event, "pull_request")
+}
+
 func (d webhookDraw) pullRequest() map[string]any {
+	repositoryID, id, title := d.head.identity()
 	return map[string]any{
-		"number": d.head.Number, "title": "loadgen pull request " + strconv.Itoa(d.head.Number), "state": "open",
+		"id": id, "number": d.head.Number, "title": title, "state": "open",
 		"merged": false, "draft": false, "updated_at": d.when(), "user": d.user(),
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", d.head.Repo, d.head.Number),
 		"head":     map[string]any{"sha": d.head.SHA, "ref": d.branch(), "repo": map[string]any{"full_name": d.head.Repo}},
-		"base":     map[string]any{"ref": webhookBase, "repo": map[string]any{"full_name": d.head.Repo}},
+		"base":     map[string]any{"ref": webhookBase, "sha": githubfake.BranchSHA(d.head.Repo, webhookBase), "repo": map[string]any{"id": repositoryID, "full_name": d.head.Repo}},
 	}
 }
 
@@ -211,7 +215,7 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 }
 
 var webhookLeftOut = map[string]string{
-	"repository":                "an authority event ends what Dispatch's GitHub snippet cache serves for the repository its numeric id names (contracts.DecodeGitHubAuthorityEvent); the copy holds none of production's ids, and one made up would end the cache of a repository the day ended nothing of",
+	"repository":                "an authority event ends what Dispatch's GitHub snippet cache serves for the repository its numeric id names (contracts.DecodeGitHubAuthorityEvent); the day's rates name no repository, and one picked for them would end the cache of a repository the day ended nothing of",
 	"installation":              "an authority event ends what Dispatch's GitHub snippet cache serves for each repository of the installation it names deleted or suspended (contracts.DecodeGitHubAuthorityEvent); one made up would end the copy's installations, which the day did not",
 	"installation_repositories": "an authority event ends what Dispatch's GitHub snippet cache serves for each repository it names removed from the App (contracts.DecodeGitHubAuthorityEvent); one made up would end repositories of the copy the day kept",
 	"github_app_authorization":  "an authority event ends what Dispatch serves a person whose GitHub user id it names revoked (contracts.DecodeGitHubAuthorityEvent); the copy holds none of production's user ids",
@@ -424,6 +428,7 @@ type webhooksRecord struct {
 	Split         *webhookSplit       `json:"split,omitempty"`
 	Sent          []webhooksSent      `json:"sent"`
 	Dropped       int                 `json:"dropped"`
+	MadeUpIDs     int                 `json:"made_up_ids"`
 	LeftOut       []webhookLeft       `json:"left_out,omitempty"`
 	Deliveries    int                 `json:"deliveries"`
 	Answered      map[string]int      `json:"answered"`
@@ -622,6 +627,11 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		for k := range draws {
 			draws[k] = webhookDraw{event: planned.event, action: planned.action, head: w.replicas[k][j], base: base, at: at, run: w.run, seq: seq}
 			seq++
+			if draws[k].madeUpIDs() {
+				rec.mu.Lock()
+				rec.MadeUpIDs++
+				rec.mu.Unlock()
+			}
 		}
 		inflight.Add(int64(len(draws)))
 		for _, d := range draws {
@@ -654,8 +664,9 @@ func runWebhooks(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] [-phase-probe <socket>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
+		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","made_up_ids","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
+		_, _ = fmt.Fprintln(fs.Output(), "made_up_ids counts the deliveries that carry a made-up pull request id, since the copy holds none for the head.")
 		_, _ = fmt.Fprintln(fs.Output(), "Events: "+strings.Join(slices.Sorted(maps.Keys(webhookBodies)), ", ")+". Left out, with the reason in the record: "+strings.Join(slices.Sorted(maps.Keys(webhookLeftOut)), ", ")+".")
 		fs.PrintDefaults()
 	}

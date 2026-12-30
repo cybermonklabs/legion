@@ -62,6 +62,23 @@ func PullRequestID(repository string, number int) int64 {
 	return idOf(repository + "#" + strconv.Itoa(number))
 }
 
+// Identity is what GitHub's answers and its deliveries both say of the head's pull request: GitHub's
+// ids of the repository and of the pull request, each a made-up one where the head holds none, and
+// the title, which names the head's issue.
+func (h Head) Identity() (repositoryID, pullRequestID int64, title string) {
+	title = "Pull request " + strconv.Itoa(h.Number)
+	if h.IssueKey != "" {
+		title = h.IssueKey + ": " + title
+	}
+	return cmp.Or(h.RepositoryID, RepositoryID(h.Repository)), cmp.Or(h.PullRequestID, PullRequestID(h.Repository, h.Number)), title
+}
+
+// BranchSHA is the commit a branch of repository (owner/name) is at when the fake starts. The merges
+// the fake is told of move its default branch from there.
+func BranchSHA(repository, branch string) string {
+	return shaOf(repository + "@" + branch)
+}
+
 func idOf(name string) int64 {
 	sum := sha256.Sum256([]byte(name))
 	return int64(binary.BigEndian.Uint32(sum[:4]))
@@ -76,7 +93,7 @@ func (f *Fake) repositoryOf(full string) *repositoryHeads {
 		held = &repositoryHeads{
 			name: full, id: RepositoryID(full), shas: map[int]string{}, pullIDs: map[int]int64{},
 			openHeads: map[string]bool{}, closed: map[int]bool{}, merged: map[int]merged{}, issues: map[int]string{},
-			line: map[string]int{}, tip: shaOf(full + "@" + defaultBranch),
+			line: map[string]int{}, tip: BranchSHA(full, defaultBranch),
 		}
 		held.line[held.tip] = 0
 		f.heads[key] = held
@@ -151,28 +168,28 @@ func (f *Fake) repositoryID(full string) int64 {
 }
 
 type pull struct {
-	id     int64
-	head   string
-	title  string
-	closed bool
-	merged *merged
+	repositoryID int64
+	id           int64
+	head         string
+	title        string
+	closed       bool
+	merged       *merged
 }
 
 func (f *Fake) pullOf(full string, number int) pull {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
 	held := f.heads[strings.ToLower(full)]
-	answer := pull{id: PullRequestID(full, number), head: held.shaOf(full, number), title: "Pull request " + strconv.Itoa(number)}
+	head := Head{Repository: full, Number: number}
+	answer := pull{head: held.shaOf(full, number)}
 	if held != nil {
-		answer.id = cmp.Or(held.pullIDs[number], answer.id)
-		if key := held.issues[number]; key != "" {
-			answer.title = key + ": " + answer.title
-		}
+		head.IssueKey, head.RepositoryID, head.PullRequestID = held.issues[number], held.id, held.pullIDs[number]
 		answer.closed = held.closed[number]
 		if fact, ok := held.merged[number]; ok {
 			answer.merged = &fact
 		}
 	}
+	answer.repositoryID, answer.id, answer.title = head.Identity()
 	return answer
 }
 
@@ -209,7 +226,7 @@ func (f *Fake) branchSHA(full, branch string) string {
 			return held.tip
 		}
 	}
-	return shaOf(full + "@" + branch)
+	return BranchSHA(full, branch)
 }
 
 func (f *Fake) compare(full, base, head string) string {
@@ -241,7 +258,7 @@ type side struct {
 func (held *repositoryHeads) side(full, ref string) side {
 	commit := ref
 	if !wholeSHA.MatchString(ref) {
-		commit = shaOf(full + "@" + ref)
+		commit = BranchSHA(full, ref)
 		if ref == defaultBranch && held.tip != "" {
 			commit = held.tip
 		}
@@ -346,18 +363,22 @@ func TellMerge(ctx context.Context, client *http.Client, base string, m Merge) e
 	return nil
 }
 
-const selectHeads = `
-	select repo, number, head_sha, state, coalesce(issue_key, ''),
+// HeadIDs is the SQL of GitHub's ids of a head's repository and of its pull request, 0 for each the
+// head holds none of. It reads them from r, the JSON of the head's pull_request_heads row, since the
+// schema of an older build has no column for them. A fork's row of its parent's pull request holds
+// the parent's id as pull_repository_id and the fork's as held_repository_id.
+const HeadIDs = `
 		coalesce(case when r->>'read_via' is null then (r->>'held_repository_id')::bigint end, (r->>'pull_repository_id')::bigint, 0),
-		coalesce((r->>'pull_request_id')::bigint, 0)
+		coalesce((r->>'pull_request_id')::bigint, 0)`
+
+const selectHeads = `
+	select repo, number, head_sha, state, coalesce(issue_key, ''),` + HeadIDs + `
 	from pull_request_heads h cross join lateral to_jsonb(h) r
 	where state in ('open', 'closed', 'merged') order by repo, number`
 
 // ReadHeads reads the open, closed and merged pull request heads of the copy's dispatch database at
 // pg, as loadgen pr-heads left them: each one's repository, number, head commit, state, issue and
-// GitHub's ids. It reads the ids through the row's JSON, since the schema of an older build has no
-// column for them. A fork's row of its parent's pull request holds the parent's id as
-// pull_repository_id and the fork's as held_repository_id.
+// GitHub's ids (HeadIDs).
 func ReadHeads(ctx context.Context, pg string) ([]Head, error) {
 	conn, err := pgx.Connect(ctx, pg)
 	if err != nil {

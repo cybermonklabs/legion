@@ -48,6 +48,7 @@ type mergesRecord struct {
 	Views         int                 `json:"views"`
 	ViewsAnswered int64               `json:"views_answered"`
 	Merges        int                 `json:"merges"`
+	MadeUpIDs     int                 `json:"made_up_ids"`
 	Copies        int                 `json:"copies,omitempty"`
 	Envelopes     int                 `json:"envelopes"`
 	Acked         int                 `json:"acked"`
@@ -92,6 +93,7 @@ func mergeEnvelopes(m mergeOf) []mergeMessage {
 	at := m.at.UTC().Format(time.RFC3339)
 	mergeSHA := githubfake.MergeCommitSHA(m.head.Repo, m.head.Number)
 	id := fmt.Sprintf("loadgen-merge-%d-%d", m.run, m.n)
+	repositoryID, pullRequestID, title := m.head.identity()
 	pr := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: id + "-pr", EventID: id + "-pr", TraceID: id,
 		Body: map[string]any{
@@ -99,8 +101,9 @@ func mergeEnvelopes(m mergeOf) []mergeMessage {
 			"repository": repository,
 			"sender":     map[string]any{"login": m.author},
 			"pull_request": map[string]any{
+				"id":               pullRequestID,
 				"number":           m.head.Number,
-				"title":            fmt.Sprintf("loadgen merge %d", m.n),
+				"title":            title,
 				"html_url":         fmt.Sprintf("https://github.com/%s/pull/%d", m.head.Repo, m.head.Number),
 				"user":             map[string]any{"login": m.author},
 				"state":            "closed",
@@ -111,7 +114,7 @@ func mergeEnvelopes(m mergeOf) []mergeMessage {
 				"updated_at":       at,
 				"draft":            false,
 				"head":             map[string]any{"sha": m.head.SHA, "ref": fmt.Sprintf("loadgen-%d", m.head.Number), "repo": map[string]any{"full_name": m.head.Repo}},
-				"base":             map[string]any{"ref": "main"},
+				"base":             map[string]any{"ref": "main", "repo": map[string]any{"id": repositoryID, "full_name": m.head.Repo}},
 			},
 		},
 	})
@@ -241,6 +244,9 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 				continue
 			}
 			rec.Merges++
+			if told.merge.head.PullRequestID == 0 {
+				rec.MadeUpIDs++
+			}
 			for _, m := range envelopes {
 				rec.Envelopes++
 				msg, err := m.natsMsg()

@@ -20,13 +20,21 @@ import (
 )
 
 type prHead struct {
-	Repo      string `json:"repo"`
-	Number    int    `json:"number"`
-	SHA       string `json:"sha"`
-	State     string `json:"state"`
-	IssueKey  string `json:"issue_key,omitempty"`
-	CheckRuns int    `json:"check_runs"`
-	Seeded    bool   `json:"seeded"`
+	Repo          string `json:"repo"`
+	Number        int    `json:"number"`
+	SHA           string `json:"sha"`
+	State         string `json:"state"`
+	IssueKey      string `json:"issue_key,omitempty"`
+	RepositoryID  int64  `json:"repository_id,omitempty"`
+	PullRequestID int64  `json:"pull_request_id,omitempty"`
+	CheckRuns     int    `json:"check_runs"`
+	Seeded        bool   `json:"seeded"`
+}
+
+func (h prHead) identity() (repositoryID, pullRequestID int64, title string) {
+	return githubfake.Head{
+		Repository: h.Repo, Number: h.Number, IssueKey: h.IssueKey, RepositoryID: h.RepositoryID, PullRequestID: h.PullRequestID,
+	}.Identity()
 }
 
 type seededHeads struct {
@@ -37,8 +45,8 @@ type seededHeads struct {
 
 const selectCopyHeads = `
 	select h.repo, h.number, h.head_sha, h.state, coalesce(h.issue_key, ''), coalesce(i.project_key, ''),
-		coalesce(i.number, 0), to_jsonb(h), to_jsonb(c)
-	from pull_request_heads h left join issues i on i.key = h.issue_key
+		coalesce(i.number, 0), r, to_jsonb(c),` + githubfake.HeadIDs + `
+	from pull_request_heads h cross join lateral to_jsonb(h) r left join issues i on i.key = h.issue_key
 	left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
 	order by h.repo, h.number`
 
@@ -184,6 +192,7 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	}
 	var heads []copyHeadRow
 	largest := map[string]int{}
+	repositoryIDs := map[string]int64{}
 	seeded := false
 	heldKeys := map[string]bool{}
 	var candidateKeys []string
@@ -196,7 +205,8 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	for rows.Next() {
 		var h copyHeadRow
 		var raw, claim []byte
-		if err := rows.Scan(&h.head.Repo, &h.head.Number, &h.head.SHA, &h.head.State, &h.head.IssueKey, &h.project, &h.issueNumber, &raw, &claim); err != nil {
+		if err := rows.Scan(&h.head.Repo, &h.head.Number, &h.head.SHA, &h.head.State, &h.head.IssueKey, &h.project, &h.issueNumber, &raw, &claim,
+			&h.head.RepositoryID, &h.head.PullRequestID); err != nil {
 			rows.Close()
 			return seededHeads{}, fmt.Errorf("read pull_request_heads: %w", err)
 		}
@@ -228,6 +238,9 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 		h.seededAlready = h.head.SHA == githubfake.HeadSHA(h.head.Repo, h.head.Number)
 		seeded = seeded || h.seededAlready
 		largest[h.head.Repo] = max(largest[h.head.Repo], h.head.Number)
+		if h.head.RepositoryID > 0 {
+			repositoryIDs[strings.ToLower(h.head.Repo)] = h.head.RepositoryID
+		}
 		heads = append(heads, h)
 	}
 	rows.Close()
@@ -236,6 +249,7 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	}
 	out := seededHeads{Multiple: multiple, Heads: []prHead{}}
 	list := func(h prHead, written bool) {
+		h.RepositoryID = repositoryIDs[strings.ToLower(h.Repo)]
 		h.CheckRuns = sample.CheckRunCount(h.SHA)
 		h.Seeded = written
 		out.Heads = append(out.Heads, h)
@@ -360,7 +374,11 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 			if row["read_inputs_digest"] != nil {
 				row["read_inputs_digest"] = ""
 			}
-			head := prHead{Repo: source.head.Repo, Number: number, SHA: sha, State: source.head.State}
+			head := prHead{Repo: source.head.Repo, Number: number, SHA: sha, State: source.head.State, PullRequestID: source.head.PullRequestID}
+			if head.PullRequestID > 0 && source.row["attribution_source"] == "task_binding" {
+				head.PullRequestID = githubfake.PullRequestID(head.Repo, number)
+				row["pull_request_id"] = head.PullRequestID
+			}
 			if replicaKey != "" {
 				row["issue_key"] = replicaKey
 				head.IssueKey = replicaKey
