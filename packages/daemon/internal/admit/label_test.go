@@ -421,6 +421,11 @@ func TestReadmissionReentersAChildStrandedTodoWithoutTheLabel(t *testing.T) {
 	}
 
 	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
+	// The root's re-admission leaves its stranded child to the issue reconcile (rereadStrandedChildren),
+	// whose listing proves the child's own move back to todo at 2 from its event log, as in
+	// TestAStrandedChildsReentryRecordsItsOwnMoveBackToTodo.
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: "child",
+		Status: "todo", Parent: &parent, Rank: "B", LastSeq: 2}, 2)}, 10, 10, true)
 
 	got := issue(t, pool, child)
 	if got.Tree != root {
@@ -458,6 +463,10 @@ func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testi
 	}
 
 	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-750", Rank: "A"}, engine)
+	// The root's promotion leaves its stranded child to the issue reconcile, whose listing proves the
+	// child's own move back to todo at 2, as in TestAStrandedChildsReentryRecordsItsOwnMoveBackToTodo.
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: "child",
+		Status: "todo", Parent: &parent, Rank: "C", LastSeq: 2}, 2)}, 10, 10, true)
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	got := issue(t, pool, child)
 	if got.Tree != root || got.Phase != phase.Admitted || got.Generation != 2 {

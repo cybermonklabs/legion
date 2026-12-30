@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -44,6 +45,10 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			blockers.NewMirror(record.NewStore(), testProject), engine, admission); err != nil {
 			t.Fatalf("ApplyFact active-done: %v", err)
 		}
+		// The root's promotion leaves its stranded child to the issue reconcile, whose listing proves
+		// the child's own move back to todo at 2, as in TestAStrandedChildsReentryRecordsItsOwnMoveBackToTodo.
+		reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: "child",
+			Status: "todo", Parent: &parent, Rank: "C", LastSeq: 20}, 2)}, 10, 10, true)
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 		if got := issue(t, pool, child); got.Tree != root || got.Phase != phase.Admitted || got.Generation != 2 ||
 			got.LastDispatchSeq != 20 || got.Status != "todo" || got.Parent == nil || *got.Parent != root {

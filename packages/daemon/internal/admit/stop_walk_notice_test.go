@@ -234,7 +234,11 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 		r.notice(stopOutside, ownerRoot, issue(t, r.pool, ownerRoot).LastDispatchSeq+1)
 		r.resume(stopOutside)
 		before := r.stand(stopOutside)
-		r.backlog(ownerChild)
+		seq := r.backlog(ownerChild)
+		// The descendant runs again on its own todo, so the walk passes over it (workflow walkReaches,
+		// daemon stopNotTakenYet); Dispatch's notice of this other stop, written into its log after
+		// that todo, reaches it.
+		r.noticeAsTheIssueWorker(stopOutside, ownerChild, seq, issue(t, r.pool, stopOutside).LastDispatchSeq+1)
 		r.stoppedBy("after the walk of the stop of "+ownerChild, stopOutside, ownerChild, before)
 	})
 	t.Run("a person's stop whose event does not show its own move applies with no claim", func(t *testing.T) {
