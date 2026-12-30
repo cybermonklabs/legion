@@ -277,15 +277,23 @@ func shownByAgentEntry(ctx context.Context, d *listenerDeps, hold *privateHold, 
 	_ = group.Wait()
 	shown := ids[:0]
 	for i, id := range ids {
-		sought, needsList := soughtSession{state: session.Gone, recorded: true}.withAgent(reads[i], hold)
-		if needsList {
-			return nil, errPrivateProjectsUnknown
+		shows, err := agentShows(reads[i], hold)
+		if err != nil {
+			return nil, err
 		}
-		if sought.unseen == nil {
+		if shows {
 			shown = append(shown, id)
 		}
 	}
 	return shown, nil
+}
+
+func agentShows(read legionEntryRead, hold *privateHold) (bool, error) {
+	sought, needsList := soughtSession{state: session.Gone, recorded: true}.withAgent(read, hold)
+	if needsList {
+		return false, errPrivateProjectsUnknown
+	}
+	return sought.unseen == nil, nil
 }
 
 type sessionUnreadError struct {

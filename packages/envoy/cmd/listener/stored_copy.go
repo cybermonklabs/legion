@@ -230,11 +230,15 @@ func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Enve
 	}
 	var handoff listenerwire.LegionHandoff
 	held := &handoff.Envelope
-	if err == nil && copied {
+	var decoded any = &handoff
+	if copied {
 		held = &contracts.Envelope{}
-		err = json.Unmarshal(stored.Data, held)
-	} else if err == nil {
-		err = json.Unmarshal(stored.Data, &handoff)
+		decoded = held
+	}
+	if err == nil {
+		if decodeErr := json.Unmarshal(stored.Data, decoded); decodeErr != nil {
+			err = fmt.Errorf("decode sequence %d of %s: %v", seq, stored.Subject, contracts.DecodeFault(decodeErr))
+		}
 	}
 	if err == nil && held.DedupeKey != item.DedupeKey {
 		err = fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, stored.Subject, held.DedupeKey, item.DedupeKey)

@@ -1780,7 +1780,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
 			stopped := includes(include, sessionStateStopped)
-			recordFirst := scope == nil && asked && (stopped || !hold.mayHide())
+			recordFirst := scope == nil && asked && !hold.mayHide()
 			if recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, entry, sought.known, sought.recorded, stopped) {
 				return
 			}
@@ -1793,7 +1793,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			if scope == nil && asked && !recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, sought.entry, sought.known, sought.recorded, false) {
+			if scope == nil && asked && !recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, sought.entry, sought.known, sought.recorded, stopped) {
 				return
 			}
 			refusal := sought.refusal(d.sessions, sessionID, hold)

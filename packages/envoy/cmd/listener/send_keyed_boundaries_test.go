@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -83,10 +84,13 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 		namesPrivate bool
 		key          string
 		unread       bool
+		privateAgent bool
 	}{
-		{"private_actual_recipient_is_hidden", false, "stored-recipient:steer x", false},
-		{"control_token_names_actual_recipients_project", true, "stored-recipient:steer x", false},
-		{"distinct_key_with_header_equivalent_newline", false, "stored-recipient:steer\nx", true},
+		{"private_actual_recipient_is_hidden", false, "stored-recipient:steer x", false, false},
+		{"control_token_names_actual_recipients_project", true, "stored-recipient:steer x", false, false},
+		{"distinct_key_with_header_equivalent_newline", false, "stored-recipient:steer\nx", true, false},
+		{"actual_recipient_shown_by_its_record_is_hidden_by_its_agent", false, "stored-recipient:steer x", false, true},
+		{"control_token_names_actual_agents_project", true, "stored-recipient:steer x", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newPrivateRig(t)
@@ -94,11 +98,18 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 			const original = "ses_keyed_authorized_original"
 			const actual = "ses_keyed_private_actual"
 			const key = "stored-recipient:steer x"
-			entry := legionAgentEntry(actual, "INFRA-206", "reviewer")
-			withLegionAgent(t, rig.deps, entry)
+			entry, recordProject := legionAgentEntry(actual, "INFRA-206", "reviewer"), "PRIV"
+			if row.privateAgent {
+				entry.LegionProject, entry.Issue, entry.RoleToken = "priv", "PRIV-206", legionclaim.RoleToken("priv", "PRIV-206", "reviewer")
+				recordProject = "INFRA"
+			}
+			agents := withLegionAgent(t, rig.deps, entry)
+			if row.privateAgent {
+				stateAnswering(t, agents, entry.LegionProject, true)
+			}
 			claimRole(t, rig.deps, original, entry.RoleToken)
 			rig.placeElsewhere(t, original, "INFRA")
-			registerScoped(t, rig.deps.known, "named:PRIV:outside@example.com", []string{"PRIV"}, actual)
+			registerScoped(t, rig.deps.known, "named:"+recordProject+":outside@example.com", []string{recordProject}, actual)
 			rig.makePrivate(t, "PRIV")
 			claims, err := rig.harness.client.JS().KeyValue(bus.RoleClaimBucket)
 			if err != nil {
@@ -118,7 +129,7 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 			if stored.Recipient != actual || stored.Duplicate {
 				t.Fatalf("first send = %s; want a new handoff to %s", first.Body.String(), actual)
 			}
-			count, data := handoffs(t, rig.harness.client, actual)
+			count, data := projectHandoffs(t, rig.harness.client, entry.LegionProject, actual)
 			if count != 1 || decodeHandoff(t, data).TargetSession != actual {
 				t.Fatalf("the stream holds %d handoffs for %s; want the first send's one handoff", count, actual)
 			}
@@ -176,7 +187,7 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 					t.Errorf("repeat to %s exposes its hidden actual recipient: %s", original, response.Body.String())
 				}
 			}
-			if count, _ := handoffs(t, rig.harness.client, actual); count != 1 {
+			if count, _ := projectHandoffs(t, rig.harness.client, entry.LegionProject, actual); count != 1 {
 				t.Errorf("repeat left %d handoffs; want the original one", count)
 			}
 			if count := keyedBoundaryStoredOn(t, rig.harness.client, contracts.LegacyAgentSubject(original)); count != 0 {
@@ -814,6 +825,41 @@ func TestAKeyedRetryThatAnEarlierBuildServesAfterThisBuildHandedTheKeyOffStoresA
 			}
 			if count, _ := handoffs(t, rig.harness.client, target); count != 2 {
 				t.Errorf("the earlier build's retry left %d hand-offs on %s; during a rollout or a rollback it stores a second one, want 2", count, subject)
+			}
+		})
+	}
+}
+
+// A listener send line holds no text of a message: a keyed send's retry reads its stored copy through
+// readKeyedCopy, and a copy that does not decode is logged by refuseBusUnavailable with its decode fault
+// alone (contracts.DecodeFault), as storedCopy logs it, so no value of the copy reaches the line. Cases:
+// the copy on the send's own topic, and a hand-off copy.
+func TestAKeyedRetryWhoseStoredCopyDoesNotDecodeLogsNoTextOfIt(t *testing.T) {
+	const handoffSubject = "notifications.legion.infra.agents.ses_log_text_recipient"
+	for _, handoff := range []bool{false, true} {
+		t.Run(fmt.Sprintf("handoff_%t", handoff), func(t *testing.T) {
+			item := listenerTestEnvelope("notifications.agent.ses_log_text_keyed", "log-text-keyed-key")
+			subject, data := item.Topic, logTextUnreadable(item.Topic, `"issued_at":`+logTextNumber)
+			if handoff {
+				subject = handoffSubject
+				data = fmt.Appendf(nil, `{"original_topic":%q,"target_session":"ses_log_text_recipient","envelope":%s}`, item.Topic, data)
+			}
+			const seq = 9
+			reader := &standInReader{stored: &bus.StoredMessage{Sequence: seq, Subject: subject, Data: data}}
+			var logs strings.Builder
+			record := &requestRecord{logger: logging.NewWithWriter("test", &logs), line: "listener send", laneKey: "target_session", item: &item, charge: &senderCharge{sender: "ses_log_text_sender"}}
+			_, _, err := publishSend(t.Context(), reader, item.Topic, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+				return bus.StoredAck{Sequence: seq, Duplicate: true}, nil
+			}, record, requestSender{}, &item, true)
+			if !errors.Is(err, errStoredCopyUnread) || reader.reads != 1 {
+				t.Fatalf("UNKNOWN: the keyed retry's stored-copy read = %v after %d reads, want an unreadable copy after one read", err, reader.reads)
+			}
+			record.refuseBusUnavailable(httptest.NewRecorder(), err)
+			if !strings.Contains(logs.String(), "listener send") {
+				t.Fatalf("UNKNOWN: the refusal wrote no listener send line: %s", logs.String())
+			}
+			if strings.Contains(logs.String(), logTextNumber) {
+				t.Errorf("the listener send line of a keyed retry whose stored copy does not decode holds %s, a number of that message: %s", logTextNumber, logs.String())
 			}
 		})
 	}

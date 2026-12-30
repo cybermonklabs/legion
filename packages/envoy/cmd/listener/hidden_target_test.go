@@ -209,7 +209,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 	}
 	shown := map[string][]string{
 		hiddenShownAgent: {"the agent read"},
-		shownHiddenAgent: {"the lookup of a stopped session", "the registration view", "the successors", "the interests", "the send to a task subagent"},
+		shownHiddenAgent: {"the registration view", "the successors", "the interests", "the send to a task subagent"},
 	}
 	registryNotOpen := func(_ *testing.T, h *hiddenTargetRig) {
 		h.deps.legionAgents = newLegionAgentRegistry(nil)
@@ -683,20 +683,24 @@ func requireAnsweredAs(t *testing.T, what, id string, got, want *httptest.Respon
 	}
 }
 
-// TestAHiddenTargetIsNeverProbed: a plugin of each hidden session, and of the missing one, answers the probe
-// of its relay subject, so an answered probe would show in the answer. The send and the lookups answer each
-// hidden session as the missing one, and probe none of them, whichever record the rule hides it by: the
-// probe judges only a session that the caller may see.
+// TestAHiddenTargetIsNeverProbed: a plugin of each hidden session, and of the missing one, hears the probe of
+// its relay subject, and answers it or stays silent, so a probe would show in the answer as a running or a
+// stopped session. The send and the lookups, those that ask for stopped sessions too, answer each hidden
+// session as the missing one, and probe none of them, whichever record the rule hides it by: the probe judges
+// only a session that the caller may see.
 func TestAHiddenTargetIsNeverProbed(t *testing.T) {
 	t.Parallel()
 	h := newHiddenTargetRig(t)
+	answers := new(atomic.Bool)
 	probes := map[string]*atomic.Int64{}
 	for _, id := range append([]string{noTarget}, hiddenTargets...) {
 		heard := new(atomic.Int64)
 		probes[id] = heard
 		answering, err := h.tap.Subscribe(bus.DeliverSubject(id), func(probe *natsgo.Msg) {
 			heard.Add(1)
-			_ = probe.Respond(nil)
+			if answers.Load() {
+				_ = probe.Respond(nil)
+			}
 		})
 		if err != nil {
 			t.Fatalf("answer the probes of %s: %v", id, err)
@@ -714,12 +718,25 @@ func TestAHiddenTargetIsNeverProbed(t *testing.T) {
 		"the lookup of an unresponsive session": func(id string) *httptest.ResponseRecorder {
 			return h.call(t, http.MethodGet, h.outsider, "/v1/registry/"+id+"?include=unresponsive", "")
 		},
+		"the lookup of a stopped session": func(id string) *httptest.ResponseRecorder {
+			return h.call(t, http.MethodGet, h.outsider, "/v1/registry/"+id+"?include=stopped", "")
+		},
+		"the lookup of an unresponsive or stopped session": func(id string) *httptest.ResponseRecorder {
+			return h.call(t, http.MethodGet, h.outsider, "/v1/registry/"+id+"?include=unresponsive,stopped", "")
+		},
 	}
-	for name, ask := range routes {
-		missing := ask(noTarget)
-		requireStatus(t, missing, http.StatusNotFound, name+" of a missing session")
-		for _, id := range hiddenTargets {
-			requireAnsweredAs(t, name, id, ask(id), missing, noTarget)
+	for _, plugin := range []struct {
+		name    string
+		answers bool
+	}{{"an answering plugin", true}, {"a silent plugin", false}} {
+		answers.Store(plugin.answers)
+		for name, ask := range routes {
+			name = name + ", with " + plugin.name
+			missing := ask(noTarget)
+			requireStatus(t, missing, http.StatusNotFound, name+" of a missing session")
+			for _, id := range hiddenTargets {
+				requireAnsweredAs(t, name, id, ask(id), missing, noTarget)
+			}
 		}
 	}
 	for id, heard := range probes {

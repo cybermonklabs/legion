@@ -318,6 +318,9 @@ func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold
 		hidden, err = hold.hidesSession(d.sessions, d.known, id)
 		named = !hidden
 	}
+	if err == nil && named && hold.mayHide() {
+		named, err = agentShows(d.handoff.agentEntry(readCtx, id, hold), hold)
+	}
 	if err != nil || !named {
 		return ""
 	}
