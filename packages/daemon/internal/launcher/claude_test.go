@@ -1419,9 +1419,10 @@ func TestUnderAClaimATurnToASavedConversationPutsItsMissingSourcesBackOnTheDisk(
 		{"a list without its last entry beside words that were not saved", saved, known, unsaved, known + mark, marked},
 		{"a marked list without its last entries beside words that were not saved", marked, known, unsaved, known + mark, marked},
 		{"a list with one more entry beside words that were not saved", saved, saved + other, unsaved, saved + other, saved + other},
-		{"the marked list that is over its limit", long + mark, long + mark, "", long + mark, long + mark},
+		{"the marked list that is over its limit", long + mark, long + mark, "", long + mark + mark, long + mark},
 		{"another list that is over its limit", saved, long + other, "", long + other + mark, marked},
-		{"another marked list that is over its limit", saved, long + mark, "", long + mark, marked},
+		{"another marked list that is over its limit", saved, long + mark, "", long + mark + mark, marked},
+		{"the whole list with an entry that takes it over its limit", saved, saved + long, "", saved + long + mark, marked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRunKeeperRig(t)

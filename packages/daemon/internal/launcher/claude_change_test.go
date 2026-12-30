@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const cutLine = `{"session":"session-1","complete":`
+
 func pluginWrites(list, entry string) error {
 	file, err := os.OpenFile(list, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
@@ -44,7 +46,11 @@ func (p openedProgram) Open(context.Context, *acpclient.Conn, string, bool) (*ac
 func (r *runKeeperRig) programOpens(k *claudeKeeper, conversation string, hook func()) error {
 	k.clock = clocktest.New(time.Now())
 	go k.run()
-	_, err := keptProgram{openedProgram{hook: hook}, k}.Open(r.t.Context(), nil, conversation, false)
+	return opensInProgram(r.t.Context(), k, conversation, hook)
+}
+
+func opensInProgram(ctx context.Context, k *claudeKeeper, conversation string, hook func()) error {
+	_, err := keptProgram{openedProgram{hook: hook}, k}.Open(ctx, nil, conversation, false)
 	return err
 }
 
@@ -85,6 +91,18 @@ func smallDisk(t *testing.T) string {
 	return fmt.Sprintf("/proc/%d/cwd", holder.Process.Pid)
 }
 
+func (r *runKeeperRig) projectOnSmallDisk() string {
+	r.t.Helper()
+	project := filepath.Dir(r.file(claudeSession))
+	if err := os.MkdirAll(filepath.Dir(project), 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Symlink(smallDisk(r.t), project); err != nil {
+		r.t.Fatal(err)
+	}
+	return project
+}
+
 func fillAllBut(t *testing.T, filler string, free int64) {
 	t.Helper()
 	if err := os.WriteFile(filler, make([]byte, 1<<20), 0o600); !errors.Is(err, syscall.ENOSPC) {
@@ -102,13 +120,7 @@ func fillAllBut(t *testing.T, filler string, free int64) {
 func TestUnderAClaimATurnGoesOnWhenTheSavedSourcesDoNotFitOnTheDiskAndTheNextOneCompletesThem(t *testing.T) {
 	t.Parallel()
 	r := newRunKeeperRig(t)
-	project := filepath.Dir(r.file(claudeSession))
-	if err := os.MkdirAll(filepath.Dir(project), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(smallDisk(t), project); err != nil {
-		t.Fatal(err)
-	}
+	project := r.projectOnSmallDisk()
 	var saved string
 	for n := range 3 {
 		saved += fmt.Sprintf("{\"session\":\"session-%d\",\"complete\":true,\"sources\":[%q]}\n", n, strings.Repeat("s", 3000))
@@ -151,9 +163,8 @@ func TestUnderAClaimATurnGoesOnWhenTheSavedSourcesDoNotFitOnTheDiskAndTheNextOne
 
 func TestUnderAClaimASourceListThatTakesNoMarkIsTakenAwayBeforeTheProgramOpensTheConversation(t *testing.T) {
 	t.Parallel()
-	const cut = `{"session":"session-1","complete":`
 	entry := func(source int) string {
-		return fmt.Sprintf("%strue,\"sources\":[%q]}\n", cut, strings.Repeat("s", source))
+		return fmt.Sprintf("%strue,\"sources\":[%q]}\n", cutLine, strings.Repeat("s", source))
 	}
 	known := entry(os.Getpagesize() - len(entry(0)))
 	saved := known + keeperOrderSourceLine(2)
@@ -167,13 +178,7 @@ func TestUnderAClaimASourceListThatTakesNoMarkIsTakenAwayBeforeTheProgramOpensTh
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRunKeeperRig(t)
-			project := filepath.Dir(r.file(claudeSession))
-			if err := os.MkdirAll(filepath.Dir(project), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(smallDisk(t), project); err != nil {
-				t.Fatal(err)
-			}
+			project := r.projectOnSmallDisk()
 			first := r.keptEarlier("role-q", saved)
 			list, filler := ompsessions.KeeperSourcesPath(first), filepath.Join(project, "filler")
 			write(t, list, tc.local, time.Now())
@@ -185,7 +190,7 @@ func TestUnderAClaimASourceListThatTakesNoMarkIsTakenAwayBeforeTheProgramOpensTh
 			var found string
 			if err := r.programOpens(k, claudeSession, func() {
 				found = r.listOnDisk(first)
-				if err := errors.Join(os.Remove(filler), os.WriteFile(list, []byte(cut), 0o600)); err != nil {
+				if err := errors.Join(os.Remove(filler), os.WriteFile(list, []byte(cutLine), 0o600)); err != nil {
 					t.Error(err)
 				}
 			}); err != nil {
@@ -196,8 +201,8 @@ func TestUnderAClaimASourceListThatTakesNoMarkIsTakenAwayBeforeTheProgramOpensTh
 			if found != "" {
 				t.Errorf("the program found a list of %d bytes that lacks a saved entry and does not say so, want none; the keeper logged %q", len(found), r.log.String())
 			}
-			if got := r.listOnDisk(first); got != cut {
-				t.Errorf("the keeper made %d bytes of the entry that the plugin did not finish, want its %d", len(got), len(cut))
+			if got := r.listOnDisk(first); got != cutLine {
+				t.Errorf("the keeper made %d bytes of the entry that the plugin did not finish, want its %d", len(got), len(cutLine))
 			}
 			r.wantList(first, saved+string(ompsessions.KeeperIncompleteSources(claudeSession)), "after the run")
 		})
@@ -215,13 +220,103 @@ func TestUnderAClaimAConversationWhoseSourceListTakesNoMarkAndStaysIsNotOpened(t
 	}
 	write(t, filepath.Join(list, "file"), "", time.Now())
 	k := r.claimedKeeper("", "role-r", 2)
-	opened := false
-	err := r.programOpens(k, claudeSession, func() { opened = true })
-	k.finish(time.Now().Add(saveTimeout))
-	if opened || err == nil || !strings.Contains(err.Error(), list) {
-		t.Errorf("the program opened the conversation: %t, with the error %v; want an error that names %s and no opening", opened, err, list)
+	k.clock = clocktest.New(time.Now())
+	go k.run()
+	running := r.file(nextClaudeSession)
+	write(t, running, "{\"m\":1}\n", time.Now())
+	r.opens(k)(nextClaudeSession)
+	for _, try := range []string{"first", "second"} {
+		opened := false
+		err := opensInProgram(t.Context(), k, claudeSession, func() { opened = true })
+		if opened || err == nil || !strings.Contains(err.Error(), list) {
+			t.Errorf("at the %s try the program opened the conversation: %t, with the error %v; want an error that names %s and no opening", try, opened, err, list)
+		}
 	}
+	r.opens(k)(nextClaudeSession)
+	appendTo(t, running, "{\"m\":2}\n")
+	k.finish(time.Now().Add(saveTimeout))
+	r.wantRow(running, "{\"m\":1}\n{\"m\":2}\n", "after a run that stayed in its conversation")
 	r.wantList(first, saved+string(ompsessions.KeeperIncompleteSources(claudeSession)), "after the refusal")
+}
+
+func TestUnderAClaimAConversationWhoseOpeningTheRunGaveUpGoesThroughTheKeeperAtTheNextTry(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	known, saved := keeperOrderSourceLine(1), keeperOrderSourceLine(1)+keeperOrderSourceLine(2)
+	first := r.keptEarlier("role-v", saved)
+	if err := os.WriteFile(ompsessions.KeeperSourcesPath(first), []byte(known), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := r.claimedKeeper("", "role-v", 2)
+	ended, end := context.WithCancel(t.Context())
+	end()
+	opened := false
+	if err := opensInProgram(ended, k, claudeSession, func() { opened = true }); opened || !errors.Is(err, context.Canceled) {
+		t.Errorf("a run that gave up its wait opened the conversation: %t, with the error %v; want %v and no opening", opened, err, context.Canceled)
+	}
+	var found string
+	if err := r.programOpens(k, claudeSession, func() { found = r.listOnDisk(first) }); err != nil {
+		t.Fatal(err)
+	}
+	k.finish(time.Now().Add(saveTimeout))
+	if found != saved {
+		t.Errorf("at the next try the program found the list %q, want %q; the keeper logged %q", found, saved, r.log.String())
+	}
+}
+
+func TestUnderAClaimAConversationWhoseNameIsNoSessionIDIsNotOpened(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	odd := "../" + claudeSession
+	outside := filepath.Join(filepath.Dir(filepath.Dir(r.file(claudeSession))), claudeSession+".jsonl")
+	write(t, r.file(nextClaudeSession), "{\"m\":1}\n", time.Now())
+	write(t, outside, "{\"n\":1}\n", time.Now())
+	k := r.claimedKeeper("", "role-x", 1)
+	opened := false
+	err := r.programOpens(k, odd, func() { opened = true })
+	k.finish(time.Now().Add(saveTimeout))
+	if opened || err == nil || !strings.Contains(err.Error(), odd) {
+		t.Errorf("the program opened the conversation: %t, with the error %v; want an error that names %s and no opening", opened, err, odd)
+	}
+	if got := r.listOnDisk(outside); got != "" {
+		t.Errorf("the keeper wrote the list %q outside the project directories, want none", got)
+	}
+}
+
+func TestAnOpeningThatWaitsGoesBeforeAPeriodicSaveThatIsLate(t *testing.T) {
+	t.Parallel()
+	const rounds = 20
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-w", 1)
+	clk := clocktest.New(time.Now())
+	k.clock, k.openings = clk, make(chan keeperOpening, 1)
+	var waiting chan error
+	first, said := 0, make(chan int, 1)
+	k.saved = func() {
+		if waiting != nil {
+			select {
+			case <-waiting:
+				first++
+			default:
+				said <- first
+				return
+			}
+		}
+		if first == rounds {
+			said <- first
+			return
+		}
+		waiting = make(chan error, 1)
+		k.openings <- keeperOpening{conversation: claudeSession, settled: waiting}
+		clk.Advance(2 * saveInterval)
+	}
+	go k.run()
+	clk.AwaitArmed(t, "the keeper's periodic save", 1)
+	clk.Advance(saveInterval)
+	if got := testwait.Receive(t, "the keeper's periodic saves", said); got != rounds {
+		t.Errorf("a late periodic save went before an opening that waited, after %d openings that went first; want all %d to go first", got, rounds)
+	}
+	k.finish(time.Now().Add(saveTimeout))
 }
 
 func TestUnderAClaimATurnToASavedConversationPutsItsListBackAlsoWithoutItsDirectory(t *testing.T) {
@@ -263,12 +358,11 @@ func TestUnderAClaimATurnToAConversationWhoseListIsWholeDoesNotReadItsTranscript
 
 func TestTheSavedSourcesOfAConversationAreOnTheDiskBeforeTheProgramOpensIt(t *testing.T) {
 	t.Parallel()
-	const cut = `{"session":"session-1","complete":`
 	known, saved, added := keeperOrderSourceLine(1), keeperOrderSourceLine(1)+keeperOrderSourceLine(2), keeperOrderSourceLine(3)
 	mark := string(ompsessions.KeeperIncompleteSources(claudeSession))
 	for _, tc := range []struct {
 		name, local          string
-		taken, away          bool
+		taken, away, moved   bool
 		adds                 string
 		refused              error
 		found, disk, savedAs string
@@ -277,18 +371,28 @@ func TestTheSavedSourcesOfAConversationAreOnTheDiskBeforeTheProgramOpensIt(t *te
 			adds: added, found: saved, disk: saved + added, savedAs: saved + added},
 		{name: "after a later launcher took the claim", local: known, taken: true,
 			refused: ompsessions.ErrStaleKeeper, disk: known, savedAs: saved},
+		{name: "while its transcript lies in another directory than the one that was saved", local: known, moved: true,
+			adds: added, found: known + mark, disk: known + mark + added, savedAs: saved},
 		{name: "while the database does not answer", local: known, away: true,
 			adds: added, found: known + mark, disk: known + mark + added, savedAs: saved + mark + added},
 		{name: "while the database does not answer and the last entry is cut", local: saved[:len(saved)-9], away: true,
 			found: saved[:len(saved)-9], disk: saved[:len(saved)-9], savedAs: saved + mark},
 		{name: "while the database does not answer and there is no list", away: true,
-			adds: cut, found: mark, disk: mark + cut, savedAs: saved + mark},
+			adds: cutLine, found: mark, disk: mark + cutLine, savedAs: saved + mark},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRunKeeperRig(t)
 			first := r.keptEarlier("role-p", saved)
-			list, project := ompsessions.KeeperSourcesPath(first), filepath.Dir(first)
+			opens, project := first, filepath.Dir(first)
+			if tc.moved {
+				project = filepath.Join(filepath.Dir(project), "-moved")
+				opens = filepath.Join(project, filepath.Base(first))
+				if err := os.Rename(filepath.Dir(first), project); err != nil {
+					t.Fatal(err)
+				}
+			}
+			list := ompsessions.KeeperSourcesPath(opens)
 			if err := os.Remove(list); err != nil {
 				t.Fatal(err)
 			}
@@ -308,7 +412,7 @@ func TestTheSavedSourcesOfAConversationAreOnTheDiskBeforeTheProgramOpensIt(t *te
 			}
 			var found string
 			agent := &agentruntest.Agent{ConfigDir: filepath.Join(r.state, agentConfigDir), Hook: func(string) {
-				found = r.listOnDisk(first)
+				found = r.listOnDisk(opens)
 				if tc.adds != "" {
 					if err := pluginWrites(list, tc.adds); err != nil {
 						t.Error(err)
@@ -345,7 +449,7 @@ func TestTheSavedSourcesOfAConversationAreOnTheDiskBeforeTheProgramOpensIt(t *te
 			if found != tc.found {
 				t.Errorf("the plugin's hook found the list %q when the program opened the conversation, want %q; the keeper logged %q", found, tc.found, r.log.String())
 			}
-			if got := r.listOnDisk(first); got != tc.disk {
+			if got := r.listOnDisk(opens); got != tc.disk {
 				t.Errorf("after the run the disk holds the list %q, want %q; the keeper logged %q", got, tc.disk, r.log.String())
 			}
 			r.wantList(first, tc.savedAs, "after the run")
