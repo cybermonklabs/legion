@@ -165,6 +165,7 @@ struct Loaded {
 }
 
 /// A project as Lake loads it.
+#[derive(Default)]
 #[allow(missing_docs)]
 pub struct Project {
     pub root: PathBuf,
@@ -289,6 +290,13 @@ fn toolchain(file: &Path, sha: &str) -> Result<Vec<OfToolchain>> {
 }
 
 impl Project {
+    /// A project of these modules, for a test.
+    #[cfg(test)]
+    pub(crate) fn of(modules: Vec<Module>) -> Self {
+        let names = modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
+        Self { modules, names, ..Self::default() }
+    }
+
     /// Loads the project at `root` with the program `lakeside`, which may keep files below `cache`.
     pub fn load(program: &Path, root: &Path, cache: &Path) -> Result<Self> {
         std::fs::create_dir_all(cache).on(cache.display())?;

@@ -1,7 +1,7 @@
 //! The modules that a build needs, each with its imports.
 
 use crate::hold;
-use crate::project::{Header, Import, Project, import_of, sha256, text_of};
+use crate::project::{Header, Import, Lib, Project, import_of, sha256, text_of};
 use incremental::{Error, Result};
 use memchr::memmem;
 use std::collections::HashMap;
@@ -67,51 +67,245 @@ pub struct Graph {
     reach: OnceLock<crate::reach::Reach>,
 }
 
-/// What the starts of sources say, by the SHA-256 of the source, kept in a file.
-struct Headers {
-    file: PathBuf,
-    of: HashMap<String, Header>,
-    is_new: bool,
+/// Where an import leads.
+#[derive(Clone, Debug)]
+enum To {
+    /// To a module of the project, by its place in [`Project::modules`].
+    Project(usize),
+    /// To a module of the toolchain, by its place in [`Project::toolchain`].
+    Toolchain(usize),
+    /// Neither has this module.
+    Nobody(String),
 }
 
-impl Headers {
-    fn open(cache: &Path, project: &Project) -> Self {
-        // Another compiler can read a source in another way.
-        let file = cache.join(format!("headers-{}", project.compiler_digest));
-        let of = std::fs::read_to_string(&file).ok().and_then(|text| Self::read(&text)).unwrap_or_default();
-        Self { file, of, is_new: false }
+/// An import of a source. Its name is looked up once.
+pub(crate) struct Leads {
+    to: To,
+    all: bool,
+    public: bool,
+    meta: bool,
+}
+
+impl Leads {
+    /// The module of the project to which it leads, by its place in [`Project::modules`].
+    pub(crate) fn of_project(&self) -> Option<usize> {
+        if let To::Project(module) = self.to { Some(module) } else { None }
     }
 
-    fn read(text: &str) -> Option<HashMap<String, Header>> {
+    fn edge(&self, node: usize) -> Edge {
+        Edge { node, all: self.all, public: self.public, meta: self.meta }
+    }
+}
+
+/// What the start of a source says.
+pub(crate) struct Start {
+    sha256: String,
+    size: u64,
+    is_module: bool,
+    pub(crate) imports: Vec<Leads>,
+}
+
+/// The names that an import can have.
+struct Names<'p> {
+    project: &'p Project,
+    /// Of several modules of the toolchain with one name the first counts.
+    toolchain: HashMap<&'p str, usize>,
+}
+
+impl<'p> Names<'p> {
+    fn of(project: &'p Project) -> Self {
+        let mut toolchain = HashMap::with_capacity(project.toolchain.len());
+        for (at, module) in project.toolchain.iter().enumerate() {
+            toolchain.entry(module.name.as_str()).or_insert(at);
+        }
+        Self { project, toolchain }
+    }
+
+    /// A module of the project is found before one of the toolchain.
+    fn leads(&self, import: Import) -> Leads {
+        let to = match self.project.module(&import.module) {
+            Some(module) => To::Project(module),
+            None => match self.toolchain.get(import.module.as_str()) {
+                Some(module) => To::Toolchain(*module),
+                None => To::Nobody(import.module),
+            },
+        };
+        Leads { to, all: import.all, public: import.public, meta: import.meta }
+    }
+
+    fn start(&self, header: Header) -> Start {
+        let imports = header.imports.into_iter().map(|import| self.leads(import)).collect();
+        Start { sha256: header.sha256, size: header.size, is_module: header.is_module, imports }
+    }
+
+    /// A node for each module that the targets of the project need, and what its source starts with, where that can be read.
+    /// `read` says it of several modules at once.
+    fn reached(
+        &self,
+        mut read: impl FnMut(&[usize]) -> Result<Vec<std::result::Result<Header, String>>>,
+    ) -> Result<(Vec<Node>, Vec<Option<Start>>)> {
+        let project = self.project;
+        let (mut nodes, mut starts) = (Vec::new(), Vec::new());
+        let mut is_met = vec![false; project.modules.len()];
+        let mut open: Vec<usize> = Vec::new();
+        for target in &project.targets {
+            let module = project.module(target).ok_or_else(|| Error::new(format!("there is no module {target}")))?;
+            if !std::mem::replace(&mut is_met[module], true) {
+                open.push(module);
+            }
+        }
+        while !open.is_empty() {
+            let headers = read(&open)?;
+            for (module, header) in std::mem::take(&mut open).into_iter().zip(headers) {
+                let (problem, start) = match header {
+                    Ok(header) => (None, Some(self.start(header))),
+                    Err(problem) => (Some(problem), None),
+                };
+                let others = start.iter().flat_map(|start| &start.imports).filter_map(Leads::of_project);
+                open.extend(others.filter(|other| !std::mem::replace(&mut is_met[*other], true)));
+                let name = project.modules[module].name.clone();
+                nodes.push(Node { name, module: Some(module), problem, ..Node::default() });
+                starts.push(start);
+            }
+            if open.is_empty() {
+                // A library whose shared library the build makes is built whole (`LeanLib.recBuildShared`): its roots are
+                // targets too.
+                let more = crate::native::more_targets(project, &nodes, &starts);
+                open.extend(more.into_iter().filter(|module| !std::mem::replace(&mut is_met[*module], true)));
+            }
+        }
+        Ok((nodes, starts))
+    }
+
+    /// These nodes with what their sources start with, and behind them those of the toolchain. `has_strict` says whether the
+    /// source of a module, by its digest, may name the option [`STRICT`].
+    fn joined(
+        &self,
+        mut nodes: Vec<Node>,
+        starts: Vec<Option<Start>>,
+        has_strict: impl Fn(usize, &str) -> bool,
+    ) -> Result<Vec<Node>> {
+        let project = self.project;
+        let first = nodes.len();
+        let mut place = vec![None; project.modules.len()];
+        for (at, node) in nodes.iter().enumerate() {
+            node.module.into_iter().for_each(|module| place[module] = Some(at));
+        }
+        let is_claimed = |name: &str| project.claims.iter().any(|claim| claim.has(name));
+        // Of each module of the toolchain, once an import asked.
+        let mut is_claimed_too: Vec<Option<bool>> = vec![None; project.toolchain.len()];
+        let names_strict = |lib: &Lib| {
+            lib.lean_args.iter().any(|arg| arg.contains(STRICT)) || lib.options.to_string().contains(STRICT)
+        };
+        let names_strict: Vec<bool> = project.libs.iter().map(names_strict).collect();
+        for (node, start) in nodes.iter_mut().zip(starts) {
+            let Some(start) = start else { continue };
+            (node.is_module, node.sha256, node.size) = (start.is_module, start.sha256, start.size);
+            // Lake looks for a module that a library takes for its own there alone.
+            let lost = start.imports.iter().find_map(|import| match &import.to {
+                To::Project(_) => None,
+                To::Toolchain(at) => {
+                    let name = &project.toolchain[*at].name;
+                    is_claimed_too[*at].get_or_insert_with(|| is_claimed(name)).then_some(name)
+                }
+                To::Nobody(name) => is_claimed(name).then_some(name),
+            });
+            if let Some(name) = lost {
+                node.problem = Some(format!("a library has the module {name}, and its file is not there"));
+                continue;
+            }
+            let edge = |import: &Leads| match &import.to {
+                To::Project(module) => Ok(import.edge(place[*module].expect("each module that one imports was met"))),
+                To::Toolchain(at) => Ok(import.edge(first + at)),
+                To::Nobody(name) => Err(format!("unknown module prefix or module: {name}")),
+            };
+            // Lake takes such an import only where each of the packages gives the same, and each compiles it with its own name.
+            let several = start.imports.iter().filter_map(Leads::of_project).find(|at| project.modules[*at].several);
+            match start.imports.iter().map(edge).collect() {
+                Ok(edges) => {
+                    node.imports = edges;
+                    node.problem = several.map(|module| {
+                        let name = &project.modules[module].name;
+                        let why = "multiple packages provide distinct definitions";
+                        format!("could not disambiguate the module `{name}`; {why}")
+                    });
+                }
+                Err(problem) => node.problem = Some(problem),
+            }
+            let module = node.module.expect("only such a node has a source");
+            node.is_strict = names_strict[project.modules[module].lib] || has_strict(module, &node.sha256);
+        }
+        for module in &project.toolchain {
+            let edge = |import: &Import| {
+                // The toolchain was built without the project.
+                let is_other = project.module(&import.module).is_some_and(|module| place[module].is_some());
+                let to = self.toolchain.get(import.module.as_str()).filter(|_| !is_other)?;
+                Some(Edge { node: first + to, all: import.all, public: import.public, meta: import.meta })
+            };
+            let imports = module.imports.iter().map(edge).collect::<Option<_>>().ok_or_else(|| {
+                let (name, why) = (&module.name, "is not there, or which the project has too");
+                Error::new(format!("the toolchain's module {name} imports one that {why}"))
+            })?;
+            nodes.push(Node { name: module.name.clone(), is_module: module.is_module, imports, ..Node::default() });
+        }
+        Ok(nodes)
+    }
+}
+
+/// What the starts of sources say, by the SHA-256 of the source, kept in a file.
+struct Headers<'t> {
+    /// The line of each source that the file has.
+    lines: HashMap<&'t str, &'t str>,
+    /// What Lean read in this run, as such lines.
+    new: HashMap<String, String>,
+}
+
+impl<'t> Headers<'t> {
+    /// Another compiler can read a source in another way.
+    fn file(cache: &Path, project: &Project) -> PathBuf {
+        cache.join(format!("headers-{}", project.compiler_digest))
+    }
+
+    fn of(text: &'t str) -> Self {
+        Self { lines: Self::lines(text).unwrap_or_default(), new: HashMap::new() }
+    }
+
+    fn lines(text: &'t str) -> Option<HashMap<&'t str, &'t str>> {
         let (first, rest) = text.split_once('\n')?;
         if first != format!("{HEADERS} {}", sha256(rest.as_bytes())) {
             return None;
         }
-        let one = |line: &str| {
-            let mut parts = line.split('\t');
-            let sha256 = parts.next()?.to_owned();
-            let (size, is_module) = (parts.next()?.parse().ok()?, parts.next()? == "1");
-            let imports = parts.map(import_of).collect::<Option<_>>()?;
-            Some((sha256.clone(), Header { sha256, size, is_module, imports }))
-        };
-        rest.lines().map(one).collect()
+        rest.lines().map(|line| Some((line.split_once('\t')?.0, line))).collect()
+    }
+
+    /// What the file or Lean says of the source with this digest.
+    fn get(&self, sha256: &str) -> Option<Header> {
+        let line = self.new.get(sha256).map(String::as_str).or_else(|| self.lines.get(sha256).copied())?;
+        let mut parts = line.split('\t');
+        let sha256 = parts.next()?.to_owned();
+        let (size, is_module) = (parts.next()?.parse().ok()?, parts.next()? == "1");
+        Some(Header { sha256, size, is_module, imports: parts.map(import_of).collect::<Option<_>>()? })
+    }
+
+    fn insert(&mut self, header: &Header) {
+        let mut line = format!("{}\t{}\t{}", header.sha256, header.size, u8::from(header.is_module));
+        for import in &header.imports {
+            let _ = write!(line, "\t{}", text_of(import));
+        }
+        self.new.insert(header.sha256.clone(), line);
     }
 
     /// The new text of the file, with those of these sources. `None` where the file can stay.
-    fn text(&self, used: &[&str]) -> Option<String> {
-        if !self.is_new && self.of.len() < used.len() * 2 {
+    fn text(&self, mut used: Vec<&str>) -> Option<String> {
+        if self.new.is_empty() && self.lines.len() < used.len() * 2 {
             return None;
         }
-        let mut text = String::new();
-        let mut used = used.to_vec();
         used.sort_unstable();
         used.dedup();
-        for header in used.iter().filter_map(|sha| self.of.get(*sha)) {
-            let _ = write!(text, "{}\t{}\t{}", header.sha256, header.size, u8::from(header.is_module));
-            for import in &header.imports {
-                let _ = write!(text, "\t{}", text_of(import));
-            }
-            text.push('\n');
+        let mut text = String::new();
+        for sha256 in used {
+            let line = self.new.get(sha256).map(String::as_str).or_else(|| self.lines.get(sha256).copied());
+            line.into_iter().for_each(|line| text.extend([line, "\n"]));
         }
         Some(format!("{HEADERS} {}\n{text}", sha256(text.as_bytes())))
     }
@@ -163,129 +357,37 @@ impl Graph {
             Some((sha256(&bytes), memmem::find(&bytes, STRICT.as_bytes()).is_some()))
         };
         let looks = side_by_side(project.modules.len(), look);
-        let mut headers = Headers::open(cache, project);
-        let mut graph = Self::named(Vec::new(), HashMap::new());
-        let mut is_met = vec![false; project.modules.len()];
-        let mut open: Vec<usize> = Vec::new();
-        for target in &project.targets {
-            let module = project.module(target).ok_or_else(|| Error::new(format!("there is no module {target}")))?;
-            if !std::mem::replace(&mut is_met[module], true) {
-                open.push(module);
+        let file = Headers::file(cache, project);
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let (mut headers, names) = (Headers::of(&text), Names::of(project));
+        let (nodes, starts) = names.reached(|modules| {
+            let known = |module: &usize| looks[*module].as_ref().and_then(|(sha, _)| headers.get(sha));
+            let mut all: Vec<std::result::Result<Header, String>> =
+                modules.iter().map(|module| known(module).ok_or_else(String::new)).collect();
+            let new: Vec<usize> = (0..all.len()).filter(|at| all[*at].is_err()).collect();
+            // Lean reads all new sources at once.
+            let sources: Vec<&Path> = new.iter().map(|at| project.modules[modules[*at]].source.as_path()).collect();
+            for (at, header) in new.into_iter().zip(project.headers(&sources)?) {
+                // What Lean read can be of a later moment than the digest here. Then the module has what Lean read.
+                header.iter().for_each(|header| headers.insert(header));
+                all[at] = header;
             }
-        }
-        let mut found: Vec<Option<Header>> = Vec::new();
-        // In rounds: Lean reads all new sources of a round at once.
-        loop {
-            while !open.is_empty() {
-                let known = |module: usize| looks[module].as_ref().and_then(|(sha, _)| headers.of.get(sha)).cloned();
-                let mut round: Vec<std::result::Result<Header, String>> = Vec::with_capacity(open.len());
-                let mut new: Vec<usize> = Vec::new();
-                for module in &open {
-                    round.push(known(*module).ok_or_else(|| {
-                        new.push(round.len());
-                        String::new()
-                    }));
-                }
-                let sources: Vec<&Path> = new.iter().map(|at| project.modules[open[*at]].source.as_path()).collect();
-                for (at, header) in new.iter().zip(project.headers(&sources)?) {
-                    // What Lean read can be of a later moment than the digest here. Then the module has what Lean read.
-                    if let Ok(header) = &header {
-                        headers.of.insert(header.sha256.clone(), header.clone());
-                        headers.is_new = true;
-                    }
-                    round[*at] = header;
-                }
-                for (module, header) in std::mem::take(&mut open).into_iter().zip(round) {
-                    for import in header.iter().flat_map(|header| &header.imports) {
-                        let other = project.module(&import.module);
-                        if let Some(other) = other.filter(|other| !std::mem::replace(&mut is_met[*other], true)) {
-                            open.push(other);
-                        }
-                    }
-                    let name = project.modules[module].name.clone();
-                    let (problem, header) = match header {
-                        Ok(header) => (None, Some(header)),
-                        Err(problem) => (Some(problem), None),
-                    };
-                    graph.nodes.push(Node { name, module: Some(module), problem, ..Node::default() });
-                    found.push(header);
-                }
-            }
-            // A library whose shared library the build makes is built whole (`LeanLib.recBuildShared`): its roots are
-            // targets too.
-            let more = crate::native::more_targets(project, &graph.nodes, &found);
-            open = more.into_iter().filter(|module| !std::mem::replace(&mut is_met[*module], true)).collect();
-            if open.is_empty() {
-                break;
-            }
-        }
-        let used: Vec<&str> = found.iter().flatten().map(|header| header.sha256.as_str()).collect();
-        graph.unwritten = headers.text(&used).map(|text| (headers.file.clone(), text));
-        graph.names = graph.nodes.iter().enumerate().map(|(at, node)| (node.name.clone(), at)).collect();
-        let first = graph.nodes.len();
-        for module in &project.toolchain {
+            Ok(all)
+        })?;
+        let used = starts.iter().flatten().map(|start| start.sha256.as_str()).collect();
+        let unwritten = headers.text(used).map(|text| (file, text));
+        // Another text than the one that was looked at can name it.
+        let has_strict = |module: usize, sha: &str| !matches!(&looks[module], Some((of, false)) if of == sha);
+        let nodes = names.joined(nodes, starts, has_strict)?;
+        let mut places: HashMap<String, usize> = HashMap::with_capacity(nodes.len());
+        for (at, node) in nodes.iter().enumerate() {
             // A module of the project is found before one of the toolchain.
-            graph.names.entry(module.name.clone()).or_insert(graph.nodes.len());
-            graph.nodes.push(Node { name: module.name.clone(), is_module: module.is_module, ..Node::default() });
+            places.entry(node.name.clone()).or_insert(at);
         }
-        for (at, header) in found.into_iter().enumerate() {
-            let Some(header) = header else { continue };
-            // Lake looks for a module that a library takes for its own there alone.
-            let is_lost = |import: &&Import| {
-                project.module(&import.module).is_none() && project.claims.iter().any(|claim| claim.has(&import.module))
-            };
-            if let Some(import) = header.imports.iter().find(is_lost) {
-                let node = &mut graph.nodes[at];
-                (node.is_module, node.sha256, node.size) = (header.is_module, header.sha256, header.size);
-                node.problem = Some(format!("a library has the module {}, and its file is not there", import.module));
-                continue;
-            }
-            let edges = graph.edges(&header.imports);
-            // Lake takes such an import only where each of the packages gives the same, and each compiles it with its own name.
-            let is_several = |edge: &&Edge| graph.nodes[edge.node].module.is_some_and(|at| project.modules[at].several);
-            let several = edges.as_ref().ok().and_then(|edges| edges.iter().find(is_several));
-            let several = several.map(|edge| {
-                let name = &graph.nodes[edge.node].name;
-                format!("could not disambiguate the module `{name}`; multiple packages provide distinct definitions")
-            });
-            let is_strict = graph.nodes[at].module.is_none_or(|module| {
-                let lib = project.lib(&project.modules[module]);
-                let is_named =
-                    lib.lean_args.iter().any(|arg| arg.contains(STRICT)) || lib.options.to_string().contains(STRICT);
-                // Another text than the one that was looked at can name it.
-                is_named || !matches!(&looks[module], Some((sha, false)) if *sha == header.sha256)
-            });
-            let node = &mut graph.nodes[at];
-            node.is_strict = is_strict;
-            (node.is_module, node.sha256, node.size) = (header.is_module, header.sha256, header.size);
-            match edges {
-                Ok(edges) => node.imports = edges,
-                Err(name) => node.problem = Some(format!("unknown module prefix or module: {name}")),
-            }
-            node.problem = node.problem.take().or(several);
-        }
-        for (at, module) in (first..).zip(&project.toolchain) {
-            // The toolchain was built without the project.
-            let is_other = |edges: &[Edge]| edges.iter().any(|edge| edge.node < first);
-            graph.nodes[at].imports = match graph.edges(&module.imports) {
-                Ok(edges) if !is_other(&edges) => edges,
-                _ => {
-                    let name = &module.name;
-                    let why = "is not there, or which the project has too";
-                    return Err(Error::new(format!("the toolchain's module {name} imports one that {why}")));
-                }
-            };
-        }
+        let mut graph = Self::named(nodes, places);
+        graph.unwritten = unwritten;
         graph.order = graph.in_order()?;
         Ok(graph)
-    }
-
-    fn edges(&self, imports: &[Import]) -> std::result::Result<Vec<Edge>, String> {
-        let one = |import: &Import| {
-            let node = self.names.get(&import.module).copied().ok_or_else(|| import.module.clone())?;
-            Ok(Edge { node, all: import.all, public: import.public, meta: import.meta })
-        };
-        imports.iter().map(one).collect()
     }
 
     /// The place of the module with this name.
@@ -349,5 +451,240 @@ impl Graph {
         }
         order.pop();
         order
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Module, OfToolchain};
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// Numbers that look like chance and are the same in each run.
+    struct Chance(u64);
+
+    impl Chance {
+        fn below(&mut self, count: usize) -> usize {
+            self.0 = self.0.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            (self.0 >> 33) as usize % count
+        }
+
+        fn is_one_of(&mut self, count: usize) -> bool {
+            self.below(count) == 0
+        }
+    }
+
+    type Said = std::result::Result<Header, String>;
+
+    fn import(chance: &mut Chance, module: String) -> Import {
+        Import { module, all: chance.is_one_of(3), public: chance.is_one_of(2), meta: chance.is_one_of(4) }
+    }
+
+    fn some_lib(chance: &mut Chance, at: usize) -> Lib {
+        let mut lib = Lib { name: format!("L{at}"), options: json!({}), ..Lib::default() };
+        lib.native.precompile_imports = chance.is_one_of(6);
+        lib.native.should_precompile = chance.is_one_of(5);
+        lib.lean_args = chance.is_one_of(6).then(|| format!("-D{STRICT}=true")).into_iter().collect();
+        if chance.is_one_of(6) {
+            lib.options = json!({STRICT: true});
+        }
+        lib
+    }
+
+    /// A project where some module of the toolchain has the name of one of the project, some library takes names for its own
+    /// that nobody has, or that the toolchain has, and several packages have a module. It says too what each source starts with.
+    fn some_project(chance: &mut Chance) -> (Project, Vec<Said>) {
+        let mut libs: Vec<Lib> = (0..4).map(|at| some_lib(chance, at)).collect();
+        let mut modules: Vec<Module> = Vec::new();
+        for at in 0..2 + chance.below(12) {
+            // The toolchain has a T0 to T5.
+            let name = if chance.is_one_of(16) { format!("T{at}") } else { format!("M{at}") };
+            let lib = chance.below(libs.len());
+            if chance.is_one_of(3) {
+                libs[lib].native.roots.push(name.clone());
+            }
+            modules.push(Module { name, lib, several: chance.is_one_of(12), ..Module::default() });
+        }
+        let mut toolchain = Vec::new();
+        for at in 0..6 {
+            let mut imports: Vec<Import> = Vec::new();
+            for _ in 0..chance.below(3).min(at) {
+                let to = chance.below(at);
+                imports.push(import(chance, format!("T{to}")));
+            }
+            if chance.is_one_of(60) {
+                imports.push(import(chance, "M0".to_owned()));
+            }
+            toolchain.push(OfToolchain { name: format!("T{at}"), is_module: chance.is_one_of(2), imports });
+        }
+        let mut said = Vec::new();
+        for at in 0..modules.len() {
+            let mut imports = Vec::new();
+            for _ in 0..chance.below(4) {
+                let name = match chance.below(24) {
+                    0 => "Claimed.One".to_owned(),
+                    1 => "Nobody".to_owned(),
+                    2..6 => format!("T{}", chance.below(6)),
+                    _ if at == 0 => continue,
+                    _ => modules[chance.below(at)].name.clone(),
+                };
+                imports.push(import(chance, name));
+            }
+            let header = Header { sha256: format!("{at}"), size: at as u64, is_module: chance.is_one_of(2), imports };
+            said.push(if chance.is_one_of(16) { Err(format!("no header {at}")) } else { Ok(header) });
+        }
+        let glob = if chance.is_one_of(3) { json!(["one", "T3"]) } else { json!(["below", "Claimed"]) };
+        let claim = json!({"dir": "", "roots": [], "globs": [glob]});
+        let targets = (0..1 + chance.below(2)).map(|_| modules[chance.below(modules.len())].name.clone()).collect();
+        let claims = vec![serde_json::from_value(claim).unwrap()];
+        let mut project = Project::of(modules);
+        (project.libs, project.toolchain, project.claims, project.targets) = (libs, toolchain, claims, targets);
+        (project, said)
+    }
+
+    /// The modules of the project that a build needs, by what the rules say, and how many of them the targets do not reach.
+    fn needed(project: &Project, said: &[Said]) -> (BTreeSet<usize>, usize) {
+        let imports = |at: usize| said[at].iter().flat_map(|header| &header.imports);
+        let imports = |at: usize| imports(at).filter_map(|import| project.module(&import.module));
+        let below = |from: BTreeSet<usize>| {
+            let (mut all, mut open) = (from.clone(), Vec::from_iter(from));
+            while let Some(at) = open.pop() {
+                open.extend(imports(at).filter(|other| all.insert(*other)));
+            }
+            all
+        };
+        let mut needed = below(project.targets.iter().map(|target| project.module(target).unwrap()).collect());
+        let (reached, mut shared) = (needed.len(), BTreeSet::new());
+        loop {
+            let before = (needed.len(), shared.len());
+            for at in needed.iter().filter(|at| said[**at].is_ok()) {
+                let own = project.modules[*at].lib;
+                let takes_all = project.libs[own].native.precompile_imports || shared.contains(&own);
+                let libs = below(imports(*at).collect()).into_iter().map(|other| project.modules[other].lib);
+                let is_loaded = |lib: &usize| *lib != own && (takes_all || project.libs[*lib].native.should_precompile);
+                shared.extend(libs.filter(is_loaded).collect::<Vec<_>>());
+            }
+            let roots = shared.iter().flat_map(|lib| &project.libs[*lib].native.roots);
+            needed.extend(below(roots.map(|root| project.module(root).unwrap()).collect()));
+            if before == (needed.len(), shared.len()) {
+                let more = needed.len() - reached;
+                return (needed, more);
+            }
+        }
+    }
+
+    /// The nodes are what the rules say of each name, one after the other.
+    #[test]
+    fn each_import_leads_where_its_name_does() {
+        let mut chance = Chance(1);
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for _ in 0..6000 {
+            let (project, said) = some_project(&mut chance);
+            let (needed, more) = needed(&project, &said);
+            *seen.entry("needed by a library alone").or_default() += more;
+            let is_in_project = |name: &str| project.module(name).is_some_and(|at| needed.contains(&at));
+            let names = Names::of(&project);
+            let (nodes, starts) = names.reached(|open| Ok(open.iter().map(|at| said[*at].clone()).collect())).unwrap();
+            let met: Vec<usize> = nodes.iter().map(|node| node.module.unwrap()).collect();
+            assert_eq!((met.len(), BTreeSet::from_iter(met)), (needed.len(), needed.clone()));
+
+            let nodes = names.joined(nodes, starts, |module, sha| {
+                assert_eq!(sha, module.to_string());
+                module % 5 == 0
+            });
+            let is_other = |import: &Import| is_in_project(&import.module) || !import.module.starts_with('T');
+            if project.toolchain.iter().flat_map(|module| &module.imports).any(is_other) {
+                let error = nodes.unwrap_err().to_string();
+                assert!(error.contains("imports one that is not there, or which the project has too"), "{error}");
+                *seen.entry("the toolchain imports the project").or_default() += 1;
+                continue;
+            }
+            let nodes = nodes.unwrap();
+            assert_eq!(nodes.len(), needed.len() + project.toolchain.len());
+            // Where an import leads: the name, and whether the project has it.
+            let to = |edge: &Edge| {
+                let node = &nodes[edge.node];
+                (node.name.as_str(), node.module.is_some(), [edge.all, edge.public, edge.meta])
+            };
+            let leads = |import: &'_ Import| [import.all, import.public, import.meta];
+            for node in &nodes[..needed.len()] {
+                let at = node.module.unwrap();
+                let module = &project.modules[at];
+                assert_eq!(node.name, module.name);
+                let header = match &said[at] {
+                    Err(problem) => {
+                        assert_eq!((node.problem.as_ref(), node.imports.len()), (Some(problem), 0));
+                        continue;
+                    }
+                    Ok(header) => header,
+                };
+                assert_eq!((&node.sha256, node.size, node.is_module), (&header.sha256, header.size, header.is_module));
+                let of = |import: &Import| project.module(&import.module);
+                let is_claimed = |import: &&Import| project.claims[0].has(&import.module);
+                let lost = header.imports.iter().filter(|import| of(import).is_none()).find(is_claimed);
+                let nobody =
+                    header.imports.iter().find(|import| of(import).is_none() && !import.module.starts_with('T'));
+                let several =
+                    header.imports.iter().find(|import| of(import).is_some_and(|at| project.modules[at].several));
+                let (what, problem) = if let Some(import) = lost {
+                    ("lost", Some(format!("a library has the module {}, and its file is not there", import.module)))
+                } else if nobody.is_some() {
+                    ("nobody", Some("unknown module prefix or module: Nobody".to_owned()))
+                } else if let Some(import) = several {
+                    let why = "multiple packages provide distinct definitions";
+                    ("several", Some(format!("could not disambiguate the module `{}`; {why}", import.module)))
+                } else {
+                    ("without a problem", None)
+                };
+                // Where nobody has it, its name stands in the reason, whichever of the two it is.
+                let problem = problem.map(|text| text.replace("Nobody", nobody.map_or("", |import| &import.module)));
+                *seen.entry(what).or_default() += 1;
+                assert_eq!(node.problem, problem, "{}", node.name);
+                let imports = node.imports.iter().map(to);
+                if lost.is_some() || nobody.is_some() {
+                    assert!(node.imports.is_empty());
+                } else {
+                    let expected =
+                        header.imports.iter().map(|import| (&*import.module, of(import).is_some(), leads(import)));
+                    assert_eq!(Vec::from_iter(imports), Vec::from_iter(expected), "{}", node.name);
+                }
+                let lib = &project.libs[module.lib];
+                let is_strict = at % 5 == 0 || !lib.lean_args.is_empty() || lib.options != json!({});
+                assert_eq!(node.is_strict, is_strict && lost.is_none(), "{}", node.name);
+                *seen.entry("strict").or_default() += usize::from(node.is_strict);
+            }
+            for (node, module) in nodes[needed.len()..].iter().zip(&project.toolchain) {
+                assert_eq!((&node.name, node.is_module, node.module), (&module.name, module.is_module, None));
+                let expected = module.imports.iter().map(|import| (&*import.module, false, leads(import)));
+                assert_eq!(Vec::from_iter(node.imports.iter().map(to)), Vec::from_iter(expected), "{}", node.name);
+                let has_both = project.module(&module.name).is_some();
+                *seen.entry("a name that both have").or_default() += usize::from(has_both);
+            }
+        }
+        assert!(seen.len() == 8 && seen.values().all(|count| *count > 100), "this shows little: {seen:?}");
+    }
+
+    #[test]
+    fn what_the_starts_of_the_sources_say_is_found_in_the_file() {
+        let header = |at: u64| {
+            let mut chance = Chance(at);
+            let imports = (0..at).map(|to| import(&mut chance, format!("A.«b {to}»"))).collect();
+            Header { sha256: sha256(&[at as u8]), size: at, is_module: at.is_multiple_of(2), imports }
+        };
+        let all: Vec<Header> = (0..6).map(header).collect();
+        let mut headers = Headers::of("");
+        all.iter().for_each(|header| headers.insert(header));
+        let used = |count: usize| all[..count].iter().map(|header| header.sha256.as_str()).collect::<Vec<_>>();
+        let text = headers.text(used(5)).expect("it has new ones");
+        let read = Headers::of(&text);
+        for (at, header) in all.iter().enumerate() {
+            assert_eq!(read.get(&header.sha256).as_ref(), (at < 5).then_some(header));
+        }
+        // It is written anew once half of it is of no use.
+        assert_eq!(read.text(used(3)), None);
+        assert_eq!(read.text(used(2)).as_ref().map(|text| Headers::of(text).lines.len()), Some(2));
+        let damaged = text.replacen("\t2\t", "\t3\t", 1);
+        assert!(damaged != text && Headers::of(&damaged).lines.is_empty());
     }
 }
