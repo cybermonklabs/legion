@@ -430,7 +430,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	})
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
-		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
+		Store: st, Lease: config.lease, Skew: time.Minute, Pod: booted.Pods, Issuers: booted.Issuers,
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
 	}, requests.PendingEnder{})
