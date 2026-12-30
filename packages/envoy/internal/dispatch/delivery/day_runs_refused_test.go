@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -18,6 +19,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	names := settings.Production().JudgedJobNames()
 	days := []time.Time{time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 2, 0, 0, 0, 0, time.UTC)}
 	end := days[1].AddDate(0, 0, 1)
+	const bound = 50
 
 	if _, err := pool.Exec(ctx, `alter table delivery_runs disable trigger delivery_runs_changed`); err != nil {
 		t.Fatalf("stop logging the runs' changes: %v", err)
@@ -47,7 +49,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		}
 	}
 
-	seedFirstDay(t, 0, maxRunsPerWindow)
+	seedFirstDay(t, 0, bound)
 	second := days[1].Add(2 * time.Hour)
 	if _, err := pool.Exec(ctx, `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at,
@@ -69,7 +71,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	analyze(t)
 
 	t.Run("at the bound", func(t *testing.T) {
-		ci, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names)
+		ci, err := readCIDays(ctx, pool, settings.DeployRepo, days, names, bound)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,12 +85,12 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		if ci[0].Refused != nil || ci[1].Refused != nil {
 			t.Errorf("ReadCIDays refused a day at or below the bound: %v, %v", ci[0].Refused, ci[1].Refused)
 		}
-		if len(ci[0].Checks.Runs) != maxRunsPerWindow || len(ci[0].Deploys.Runs) != maxRunsPerWindow || !reflect.DeepEqual(ci[0].CIRows, wantCI) {
+		if len(ci[0].Checks.Runs) != bound || len(ci[0].Deploys.Runs) != bound || !reflect.DeepEqual(ci[0].CIRows, wantCI) {
 			t.Errorf("first day's CI holds %d checks and %d pushes, want all %d of each in ReadCIRows' order and with its jobs",
-				len(ci[0].Checks.Runs), len(ci[0].Deploys.Runs), maxRunsPerWindow)
+				len(ci[0].Checks.Runs), len(ci[0].Deploys.Runs), bound)
 		}
 
-		deploys, err := ReadDaysDeploys(ctx, pool, settings, days, false)
+		deploys, err := readDaysDeploys(ctx, pool, settings, days, false, bound)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,29 +104,29 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		if deploys.Refused[0] != nil || deploys.Refused[1] != nil {
 			t.Errorf("ReadDaysDeploys refused a day at or below the bound: %v, %v", deploys.Refused[0], deploys.Refused[1])
 		}
-		if len(deploys.Deploys[0].Started.Runs) != maxRunsPerWindow || !reflect.DeepEqual(deploys.Deploys[0], wantDeploys) {
-			t.Errorf("first day's deploys hold %d runs, want all %d in ReadDeploys' order and with its jobs", len(deploys.Deploys[0].Started.Runs), maxRunsPerWindow)
+		if len(deploys.Deploys[0].Started.Runs) != bound || !reflect.DeepEqual(deploys.Deploys[0], wantDeploys) {
+			t.Errorf("first day's deploys hold %d runs, want all %d in ReadDeploys' order and with its jobs", len(deploys.Deploys[0].Started.Runs), bound)
 		}
 	})
 
 	t.Run("one past the bound", func(t *testing.T) {
-		seedFirstDay(t, maxRunsPerWindow, maxRunsPerWindow+1)
+		seedFirstDay(t, bound, bound+1)
 		analyze(t)
 		firstWindow := fmt.Sprintf("[%s, %s)", days[0].Format(time.RFC3339Nano), days[1].Format(time.RFC3339Nano))
 		checkRefusal := func(t *testing.T, got *RefusedWindow, want RefusedRows) {
 			t.Helper()
-			if got == nil || !got.From.Equal(days[0]) || !got.To.Equal(days[1]) || got.Repo != settings.DeployRepo || got.Bound != maxRunsPerWindow || got.Rows != want {
-				t.Fatalf("first day's refusal is %#v, want %s of %s in %s, bound %d", got, want, settings.DeployRepo, firstWindow, maxRunsPerWindow)
+			if got == nil || !got.From.Equal(days[0]) || !got.To.Equal(days[1]) || got.Repo != settings.DeployRepo || got.Bound != bound || got.Rows != want {
+				t.Fatalf("first day's refusal is %#v, want %s of %s in %s, bound %d", got, want, settings.DeployRepo, firstWindow, bound)
 			}
 			text := got.String()
-			for _, part := range []string{firstWindow, strconv.Itoa(maxRunsPerWindow), settings.DeployRepo, string(want)} {
+			for _, part := range []string{firstWindow, strconv.Itoa(bound), settings.DeployRepo, string(want)} {
 				if !strings.Contains(text, part) {
 					t.Errorf("refusal %q does not name %q", text, part)
 				}
 			}
 		}
 
-		ci, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names)
+		ci, err := readCIDays(ctx, pool, settings.DeployRepo, days, names, bound)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +157,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		}
 		for _, applies := range []bool{false, true} {
 			t.Run(fmt.Sprintf("applies=%v", applies), func(t *testing.T) {
-				deploys, err := ReadDaysDeploys(ctx, pool, settings, days, applies)
+				deploys, err := readDaysDeploys(ctx, pool, settings, days, applies, bound)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -178,6 +180,28 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+
+	t.Run("the exported reads ask for one run past the production bound", func(t *testing.T) {
+		statements := &storetest.StatementArgsRecorder{}
+		traced := storetest.Traced(t, pool, statements, nil)
+		if _, err := ReadCIDays(ctx, traced, settings.DeployRepo, days, names); err != nil {
+			t.Fatal(err)
+		}
+		for _, applies := range []bool{false, true} {
+			if _, err := ReadDaysDeploys(ctx, traced, settings, days, applies); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sent := statements.Matching("delivery_runs", "as d(from_at, to_at, i)")
+		if len(sent) != 4 {
+			t.Fatalf("the exported reads sent %d reads of the days' runs, want 4: checks, pushes, and deploys without and with applies", len(sent))
+		}
+		for _, statement := range sent {
+			if got := statement.Args[len(statement.Args)-1]; got != maxRunsPerWindow+1 {
+				t.Errorf("a read of the days' runs asks for at most %v runs a day, want %d:\n%s", got, maxRunsPerWindow+1, statement.SQL)
+			}
 		}
 	})
 }
