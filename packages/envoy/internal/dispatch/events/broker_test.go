@@ -962,6 +962,30 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 	missing.IssueKey = new("PP-404")
 	badRow := first
 	badRow.Payload = map[string]any{"body": "\x00"}
+	undeclared := first
+	undeclared.Type, undeclared.Payload = "deploy.recorded", map[string]any{"repo": "acme/widgets"}
+	appends := map[string]func(*store.WriteBatch, []model.Event, func(model.Event)) error{
+		"QueueAppend": func(batch *store.WriteBatch, events []model.Event, collect func(model.Event)) error {
+			for _, event := range events {
+				if err := broker.QueueAppend(batch, event, collect); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"Queue": func(batch *store.WriteBatch, events []model.Event, collect func(model.Event)) error {
+			appender := broker.OwnerAppends(batch)
+			for _, event := range events {
+				if err := appender.Queue(event, collect); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"QueueRun": func(batch *store.WriteBatch, events []model.Event, collect func(model.Event)) error {
+			return broker.OwnerAppends(batch).QueueRun(events, collect)
+		},
+	}
 	for _, test := range []struct {
 		name, wantError, state string
 		events                 []model.Event
@@ -969,6 +993,7 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 		noRows, noLocks        bool
 	}{
 		{name: "valid prefix before encoding error", events: []model.Event{first, second, badJSON}, callbacks: 2, wantError: "encode event payload"},
+		{name: "valid prefix before a payload of another type than its event declares", events: []model.Event{first, second, undeclared}, callbacks: 2, wantError: "deploy.recorded payload must have its declared Go type"},
 		{name: "valid prefix before invalid owner", events: []model.Event{first, second, badOwner}, callbacks: 2, wantError: "event requires at most one owner"},
 		{name: "missing owner before invalid owner", events: []model.Event{missing, badOwner}, wantError: "lock issue for event", noRows: true},
 		{name: "first encoding error queues no lock", events: []model.Event{badJSON}, wantError: "encode event payload", noLocks: true},
@@ -981,7 +1006,10 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var referenceError string
 			var reference []model.Event
-			for _, reuse := range []bool{false, true} {
+			for _, by := range []string{"QueueAppend", "Queue", "QueueRun"} {
+				if by == "QueueRun" && test.state != "" {
+					continue
+				}
 				tx, err := traced.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatalf("begin: %v", err)
@@ -990,45 +1018,32 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 				since := log.mark()
 				var written []model.Event
 				err = store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-					appends := broker.OwnerAppends(batch)
-					for _, event := range test.events {
-						collect := func(event model.Event) { written = append(written, event) }
-						var err error
-						if reuse {
-							err = appends.Queue(event, collect)
-						} else {
-							err = broker.QueueAppend(batch, event, collect)
-						}
-						if err != nil {
-							return err
-						}
-					}
-					return nil
+					return appends[by](batch, test.events, func(event model.Event) { written = append(written, event) })
 				})
 				if err == nil || !strings.Contains(err.Error(), test.wantError) ||
 					(test.noRows && !errors.Is(err, pgx.ErrNoRows)) ||
 					(test.state != "" && !store.ReadSQLState(err).Is(test.state)) {
-					t.Fatalf("reuse=%t error=%v, want %q (noRows=%t state=%s)", reuse, err, test.wantError, test.noRows, test.state)
+					t.Fatalf("%s: error=%v, want %q (noRows=%t state=%s)", by, err, test.wantError, test.noRows, test.state)
 				}
 				if len(written) != test.callbacks {
-					t.Fatalf("reuse=%t callbacks=%d, want %d", reuse, len(written), test.callbacks)
+					t.Fatalf("%s: callbacks=%d, want %d", by, len(written), test.callbacks)
 				}
 				if test.noLocks && (log.count(since, "pg_advisory_xact_lock") != 0 || log.count(since, "for no key update") != 0) {
-					t.Fatalf("reuse=%t queued an owner lock before encoding succeeded", reuse)
+					t.Fatalf("%s queued an owner lock before encoding succeeded", by)
 				}
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatalf("rollback: %v", err)
 				}
 				for index := range written {
 					if written[index].Type != test.events[index].Type || written[index].Seq != index+1 || written[index].Project != "PP" {
-						t.Fatalf("reuse=%t callback %d = %+v", reuse, index, written[index])
+						t.Fatalf("%s: callback %d = %+v", by, index, written[index])
 					}
 					written[index].ID, written[index].CreatedAt = 0, time.Time{}
 				}
-				if !reuse {
+				if by == "QueueAppend" {
 					referenceError, reference = err.Error(), written
 				} else if err.Error() != referenceError || !reflect.DeepEqual(written, reference) {
-					t.Fatalf("owner run differs from ordered QueueAppend: error=%v callbacks=%+v; want error=%s callbacks=%+v", err, written, referenceError, reference)
+					t.Fatalf("%s differs from ordered QueueAppend: error=%v callbacks=%+v; want error=%s callbacks=%+v", by, err, written, referenceError, reference)
 				}
 			}
 			var count, lastSeq int

@@ -88,9 +88,9 @@ type storedAnchor struct {
 	ClearedBlockID string `json:"cleared_block_id,omitempty"`
 }
 
-// LegacySpelledAnchors returns the ids of the asks whose anchor names its document in another
-// spelling than the canonical one.
-func LegacySpelledAnchors(ctx context.Context, q store.Queryer) ([]string, error) {
+// LegacySpelledAnchorsUnchecked returns the ids of the asks, of every owner, whose anchor names its
+// document in another spelling than the canonical one.
+func LegacySpelledAnchorsUnchecked(ctx context.Context, q store.Queryer) ([]string, error) {
 	found, err := q.Query(ctx, `select id::text from asks where `+store.LegacyAnchorSpelling("anchor")+` order by id`)
 	if err != nil {
 		return nil, fmt.Errorf("list the ask anchors spelled in a legacy form: %w", err)
@@ -102,21 +102,28 @@ func LegacySpelledAnchors(ctx context.Context, q store.Queryer) ([]string, error
 	return ids, nil
 }
 
-// RespellAnchor writes the canonical spelling of the document in the anchor of an ask, whose owner
-// the caller locks. It says whether the anchor had another spelling.
-func RespellAnchor(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
-	var spelling string
+// RespellAnchor writes the canonical spelling of the document in the anchor of an ask. It says
+// whether the anchor had another spelling.
+func RespellAnchor(ctx context.Context, tx pgx.Tx, lock store.OwnerLock, id string) (bool, error) {
+	var ask Ask
+	var spelling *string
 	switch err := tx.QueryRow(ctx, `
-		select (anchor->>'artifact_id')::uuid::text from asks
-		where id = $1 and `+store.LegacyAnchorSpelling("anchor"), id).Scan(&spelling); {
+		select issue_key, artifact_id::text, case when `+store.LegacyAnchorSpelling("anchor")+` then (anchor->>'artifact_id')::uuid::text end
+		from asks where id = $1`, id).Scan(&ask.IssueKey, &ask.ArtifactID, &spelling); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("read ask anchor %s under its owner: %w", id, err)
 	}
+	if err := lock.Covers(tx, ownerOf(ask)); err != nil {
+		return false, fmt.Errorf("respell ask anchor %s: %w", id, err)
+	}
+	if spelling == nil {
+		return false, nil
+	}
 	if _, err := tx.Exec(ctx, `
 		update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))
-		where id = $1 and `+store.LegacyAnchorSpelling("anchor"), id, spelling); err != nil {
+		where id = $1`, id, *spelling); err != nil {
 		return false, fmt.Errorf("write the canonical spelling of ask anchor %s: %w", id, err)
 	}
 	return true, nil

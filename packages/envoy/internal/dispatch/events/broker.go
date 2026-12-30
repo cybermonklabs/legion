@@ -134,7 +134,8 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	if _, err := eventOwnerKey(e); err != nil {
 		return err
 	}
-	if err := model.CheckEventPayload(e.Type, e.Payload); err != nil {
+	actor, payload, err := encodeEvent(e)
+	if err != nil {
 		return err
 	}
 	if logins != nil {
@@ -143,14 +144,6 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		}
 	}
 	e.Notify = b.Notify(e)
-	actor, err := json.Marshal(e.Actor)
-	if err != nil {
-		return fmt.Errorf("encode event actor: %w", err)
-	}
-	payload, err := json.Marshal(e.Payload)
-	if err != nil {
-		return fmt.Errorf("encode event payload: %w", err)
-	}
 	var opened model.AskEventPayload
 	if e.Type == "ask.opened" {
 		var ok bool
@@ -317,6 +310,19 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	return nil
 }
 
+func encodeEvent(e model.Event) (actor, payload []byte, err error) {
+	if err := model.CheckEventPayload(e.Type, e.Payload); err != nil {
+		return nil, nil, err
+	}
+	if actor, err = json.Marshal(e.Actor); err != nil {
+		return nil, nil, fmt.Errorf("encode event actor: %w", err)
+	}
+	if payload, err = json.Marshal(e.Payload); err != nil {
+		return nil, nil, fmt.Errorf("encode event payload: %w", err)
+	}
+	return actor, payload, nil
+}
+
 func refreshNamingNoOpenedEvent(e model.Event) (model.AskEventPayload, bool) {
 	if e.Type != "ask.anchor_refreshed" {
 		return model.AskEventPayload{}, false
@@ -403,24 +409,17 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 	for index := range written {
 		event := &written[index]
 		event.Notify = a.broker.Notify(*event)
-		actor, err := json.Marshal(event.Actor)
-		if err == nil {
-			var payload []byte
-			if payload, err = json.Marshal(event.Payload); err == nil {
-				types[index], actors[index], payloads[index], notify[index] = event.Type, string(actor), string(payload), event.Notify
-				reachesNobody[index] = ReachesNobody(event.Type, payload)
-				continue
+		actor, payload, err := encodeEvent(*event)
+		if err != nil {
+			if index > 0 {
+				if prefix := a.QueueRun(run[:index], appended); prefix != nil {
+					return prefix
+				}
 			}
-			err = fmt.Errorf("encode event payload: %w", err)
-		} else {
-			err = fmt.Errorf("encode event actor: %w", err)
+			return err
 		}
-		if index > 0 {
-			if prefix := a.QueueRun(run[:index], appended); prefix != nil {
-				return prefix
-			}
-		}
-		return err
+		types[index], actors[index], payloads[index], notify[index] = event.Type, string(actor), string(payload), event.Notify
+		reachesNobody[index] = ReachesNobody(event.Type, payload)
 	}
 	first := written[0]
 	owner, _ := eventOwnerLock(first)

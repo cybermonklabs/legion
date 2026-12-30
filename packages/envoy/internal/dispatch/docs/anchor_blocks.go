@@ -81,7 +81,7 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 	}
 	defer tx.Rollback(ctx)
 
-	switch found, err := refs.LockItemOwner(ctx, tx, refs.ItemComment, id); {
+	switch _, found, err := refs.LockItemOwner(ctx, tx, refs.ItemComment, id); {
 	case err != nil:
 		return false, false, fmt.Errorf("lock the owner of comment anchor %s: %w", id, err)
 	case !found:
@@ -208,12 +208,12 @@ type anchorSpelling struct {
 	table   string
 	kind    refs.ItemKind
 	legacy  func(ctx context.Context, q store.Queryer) (ids []string, err error)
-	respell func(ctx context.Context, tx pgx.Tx, id string) (written bool, err error)
+	respell func(ctx context.Context, tx pgx.Tx, lock store.OwnerLock, id string) (written bool, err error)
 }
 
 var (
 	askAnchorSpelling = anchorSpelling{
-		table: "asks", kind: refs.ItemAsk, legacy: asks.LegacySpelledAnchors, respell: asks.RespellAnchor,
+		table: "asks", kind: refs.ItemAsk, legacy: asks.LegacySpelledAnchorsUnchecked, respell: asks.RespellAnchor,
 	}
 	commentAnchorSpelling = anchorSpelling{
 		table: "comments", kind: refs.ItemComment, legacy: legacySpelledCommentAnchors, respell: respellCommentAnchor,
@@ -232,7 +232,7 @@ func legacySpelledCommentAnchors(ctx context.Context, q store.Queryer) ([]string
 	return ids, nil
 }
 
-func respellCommentAnchor(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+func respellCommentAnchor(ctx context.Context, tx pgx.Tx, _ store.OwnerLock, id string) (bool, error) {
 	write, needed, err := refs.RespellCommentAnchor(ctx, tx, id)
 	if err != nil || !needed {
 		return false, err
@@ -254,13 +254,14 @@ func (s *Service) respellAnchorArtifact(ctx context.Context, target anchorSpelli
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	switch found, err := refs.LockItemOwner(ctx, tx, target.kind, id); {
+	lock, found, err := refs.LockItemOwner(ctx, tx, target.kind, id)
+	switch {
 	case err != nil:
 		return false, fmt.Errorf("lock the owner of %s anchor %s: %w", table, id, err)
 	case !found:
 		return false, nil
 	}
-	if written, err := target.respell(ctx, tx, id); err != nil || !written {
+	if written, err := target.respell(ctx, tx, lock, id); err != nil || !written {
 		return false, err
 	}
 
