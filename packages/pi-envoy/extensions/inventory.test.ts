@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
-import { stageSkills } from "@legion/pi-shared/test/skills-guard";
+import { checkoutSkillsFor, stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -52,10 +52,6 @@ function recordingHost(host: TestPi, calls: Registrations): TestPi {
   };
 }
 
-// What this plugin registers and stages today, each name once per registration and each event
-// with the number of handlers it gets. A change that drops a tool, command, renderer, event
-// handler or staged skill, or registers one twice, fails the row below; one that adds one adds it
-// here.
 const ENVOY_INVENTORY = {
   tools: [
     "envoy_inbox",
@@ -97,20 +93,6 @@ const ENVOY_INVENTORY = {
     tool_result: 1,
     turn_start: 1,
   },
-  skills: [
-    "agent-secrets",
-    "asd-ste100",
-    "asking-well",
-    "dispatch-decision-support",
-    "dispatch-first",
-    "dispatch-writing-specs",
-    "envoy",
-    "plain-words",
-    "spec-statement-review",
-    "thermonuclear-code-quality",
-    "thermonuclear-deep-review",
-    "using-dispatch",
-  ],
 };
 
 describe("envoy OMP extension", () => {
@@ -129,7 +111,10 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("session_start")?.({}, context);
         const skills = readdirSync(stageSkills("@sjawhar/pi-envoy"));
 
-        expect(inventory(calls, skills)).toEqual(ENVOY_INVENTORY);
+        expect(inventory(calls, skills)).toEqual({
+          ...ENVOY_INVENTORY,
+          skills: checkoutSkillsFor("pi-envoy"),
+        });
       } finally {
         await stop();
       }

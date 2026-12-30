@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PluginSkillsError, pluginSkills } from "./plugin-skills";
@@ -125,20 +133,21 @@ test("refuses a plugin that is not one of the ten", () => {
   }
 });
 
-test("the command prints the repository's skills of the plugin, one a line", () => {
-  const pinned = [
-    "asd-ste100",
-    "asking-well",
-    "dispatch-decision-support",
-    "dispatch-first",
-    "dispatch-writing-specs",
-    "plain-words",
-    "spec-statement-review",
-    "using-dispatch",
-  ];
-  const run = Bun.spawnSync([process.execPath, SCRIPT, "pi-dispatch"], { stderr: "pipe" });
+test("the command prints only the selected skills in order, one a line", () => {
+  const skills = skillsRoot({
+    zeta: member("zeta", "pi-dispatch claude-envoy"),
+    alpha: member("alpha", "pi-envoy pi-dispatch"),
+    envoy: member("envoy", "pi-envoy"),
+  });
+  const repo = skillsRoot({});
+  const script = join(repo, "scripts", "plugin-skills.ts");
+  mkdirSync(join(repo, "scripts"));
+  copyFileSync(SCRIPT, script);
+  symlinkSync(skills, join(repo, "skills"), "dir");
+
+  const run = Bun.spawnSync([process.execPath, script, "pi-dispatch"], { stderr: "pipe" });
   expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
-  expect(run.stdout.toString()).toBe(pinned.map((name) => `${name}\n`).join(""));
+  expect(run.stdout.toString()).toBe("alpha\nzeta\n");
 });
 
 test("the command refuses an argument that is not one of the ten, and a wrong count", () => {

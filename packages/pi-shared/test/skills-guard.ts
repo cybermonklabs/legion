@@ -24,6 +24,32 @@ export function stageSkills(packageName: string): string {
   return dest;
 }
 
+export function checkoutSkillsFor(plugin: string): string[] {
+  const root = path.join(REPO_ROOT, "skills");
+  const entries = new Bun.Glob("*/SKILL.md").scanSync({
+    cwd: root,
+    dot: true,
+    followSymlinks: true,
+  });
+  const names: string[] = [];
+  for (const entry of entries) {
+    const lines = readFileSync(path.join(root, entry), "utf8").split(/\r?\n/);
+    const end = lines.indexOf("---", 1);
+    if (lines[0] !== "---" || end === -1) {
+      throw new Error(`${entry} has no complete front matter in ${root}`);
+    }
+    const header = Bun.YAML.parse(lines.slice(1, end).join("\n")) as {
+      metadata?: { plugins?: unknown };
+    } | null;
+    const plugins = header?.metadata?.plugins;
+    if (typeof plugins === "string" && plugins.split(/\s+/).includes(plugin)) {
+      names.push(path.dirname(entry));
+    }
+  }
+  if (names.length === 0) throw new Error(`No skills in ${root} name ${plugin}`);
+  return names.sort();
+}
+
 export function files(directory: string): string[] {
   return readdirSync(directory, { recursive: true, encoding: "utf8" })
     .map((entry) => path.join(directory, entry))
@@ -45,7 +71,8 @@ function outsideFences(markdown: string): string[] {
       if (marker === undefined) kept.push(line);
       else fence = marker;
     } else if (
-      marker?.[0] === fence[0] &&
+      marker !== undefined &&
+      marker[0] === fence[0] &&
       marker.length >= fence.length &&
       line.trim() === marker
     ) {
@@ -60,8 +87,8 @@ const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
 
 function headingText(line: string): string | undefined {
   const opener = /^(#{1,6})(\s+)/.exec(line);
-  if (opener === null) return undefined;
-  const spaces = opener[2];
+  const spaces = opener?.[2];
+  if (opener === null || spaces === undefined) return undefined;
   const rest = line.slice(opener[0].length);
   if (rest === "") {
     for (let at = spaces.length - 1; at >= 1; at--) {

@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { readdir } from "node:fs/promises";
 import * as path from "node:path";
-import { stageSkills } from "@legion/pi-shared/test/skills-guard";
+import { checkoutSkillsFor, stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
@@ -252,10 +252,13 @@ fi
       try {
         const partition = readdirSync(staged).sort();
         expect(partition.length).toBeGreaterThan(0);
-        expect(partition).toContain("dispatch-decision-support");
+        expect(partition).toEqual(checkoutSkillsFor("pi-envoy"));
+        expect(partition).toContain("dispatch-first");
         for (const directory of packed.omp.skills) {
           const shipped = path.join(unpacked, directory);
-          expect(readdirSync(shipped).sort()).toEqual(partition);
+          const members = readdirSync(shipped).sort();
+          expect(members).toEqual(partition);
+          expect(members).not.toContain("dispatch-decision-support");
           expect(
             partition.filter((skill) => !existsSync(path.join(shipped, skill, "SKILL.md")))
           ).toEqual([]);

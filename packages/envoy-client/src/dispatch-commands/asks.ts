@@ -11,7 +11,7 @@ import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
 import { textHead } from "../ask-answer";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
-import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
+import { declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
 import {
@@ -371,7 +371,6 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       text: [
         `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
         ...checkLines,
-        DECISION_SUPPORT_LINE,
         ...declinedLines,
         await followsAsk(askOwner, input.subscriptions),
         ...adviceLines,

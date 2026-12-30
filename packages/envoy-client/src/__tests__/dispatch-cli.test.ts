@@ -2711,6 +2711,8 @@ describe("the dispatch CLI", () => {
 
     const call = await run(argv, omp);
     expect(call.code, call.stdout).toBe(0);
+    expect(call.stdout).toContain("dispatch search");
+    expect(call.stdout).not.toMatch(/dispatch-decision-support|earlier decisions and principles/i);
     const posts = postedAsks();
     expect(posts).toHaveLength(1);
     expect(posts[0]?.body).toHaveProperty("question", twoChoices);
@@ -4519,6 +4521,8 @@ describe("the dispatch CLI's subscription note", () => {
     const made = await run(create, omp, "", { fetchImpl: creating(false) });
     expect(made.code).toBe(0);
     expect(made.stdout).toContain("Created DSP-10");
+    expect(made.stdout).toContain("dispatch search");
+    expect(made.stdout).not.toMatch(/dispatch-decision-support|earlier decisions and principles/i);
   });
 
   test("a read asks no listener", async () => {

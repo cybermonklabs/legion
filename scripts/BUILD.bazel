@@ -521,10 +521,7 @@ bun_test(
     size = "small",
     srcs = ["plugin-skills.test.ts"],
     bun_args = ["scripts/plugin-skills.test.ts"],
-    data = [
-        "plugin-skills.ts",
-        "//skills:skill_files",
-    ],
+    data = ["plugin-skills.ts"],
     directory = "",
     install = False,
     script = None,

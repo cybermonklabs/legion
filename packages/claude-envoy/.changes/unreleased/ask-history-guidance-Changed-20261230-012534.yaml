@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch CLI and startup guidance no longer ask agents to include prior decisions or
+  repository principles in new asks. The Claude Code and Codex plugins no longer ship the skill
+  that collected them.
+time: 2026-12-30T01:25:34Z
+custom:
+  Issue: ask-history-guidance
