@@ -491,12 +491,29 @@ impl<'a, 'b> Drive<'a, 'b> {
         Ok(reads.iter().all(|(unit, others)| others.iter().all(|other| is_before(unit, other))))
     }
 
+    /// The units that ran, and of which the plug-in says something else now than their run did
+    /// ([`Engine::answered_otherwise`]). Only where another one did something after it was decided can that be.
+    fn answered_otherwise(&mut self, is_asked: bool) -> Result<BTreeSet<String>> {
+        let did = |one: &&Settled| one.end.did_something();
+        let mut ends: Vec<usize> = self.settled.values().filter(did).map(|one| one.settled).collect();
+        ends.sort_unstable();
+        let is_open = |(unit, one): &(&String, &Settled)| {
+            // Its own end is one of those after its decision.
+            let after = ends.len() - ends.partition_point(|end| *end <= one.decided);
+            matches!(one.end, End::Ran(..)) && after > 1 && !self.twice.contains(*unit)
+        };
+        let open = self.settled.iter().filter(is_open).filter_map(|(unit, _)| self.plan.unit(unit).cloned());
+        let open: Vec<Unit> = open.collect();
+        self.engine.answered_otherwise(&open, is_asked)
+    }
+
     /// Asks for all units again, because what ran may have changed which there are and what they need. False where nothing
     /// is left to do. A unit is decided again where it needs one that got its result after this one was decided.
     fn list_again(&mut self) -> Result<bool> {
         // What each unit made is read from its record.
-        self.engine.flush()?;
-        if self.is_still_in_order()? {
+        let is_asked = self.engine.flush()?;
+        let otherwise = self.answered_otherwise(is_asked)?;
+        if otherwise.is_empty() && self.is_still_in_order()? {
             return Ok(false);
         }
         self.plan = Plan::default();
@@ -528,7 +545,10 @@ impl<'a, 'b> Drive<'a, 'b> {
                 // made its outputs a second time. Its record says what it saw, so the next run goes on from there.
                 let late = self.plan.reads(&unit.unit).filter(|other| !is_before(one, other));
                 let late: BTreeSet<&str> = late.collect();
-                if !late.is_empty() && !self.twice.contains(&unit.unit) && self.engine.sees_another(&unit.unit, &late) {
+                let sees_another = || {
+                    otherwise.contains(&unit.unit) || !late.is_empty() && self.engine.sees_another(&unit.unit, &late)
+                };
+                if !self.twice.contains(&unit.unit) && sees_another() {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 }
@@ -785,7 +805,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             None if late.is_some_and(|late| late <= Instant::now()) => return self.late(),
             None if is_left && !is_time => return Ok(()),
             // Also where it is only time to ask for a unit again: the other run may wait for what is not written yet.
-            None => return self.engine.flush(),
+            None => return self.engine.flush().map(drop),
         }
         while !self.open.is_empty()
             && let Some(heard) = self.engine.event(Some(Instant::now()))?

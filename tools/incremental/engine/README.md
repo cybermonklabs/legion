@@ -172,6 +172,10 @@ Your program lives until the engine ends, so it can keep workers warm between re
   If the unit makes and removes files in a directory that it lists, give the answer to `dir_without` with their names, or it runs each time.
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
 
+- An answer that the run gives to one of your own questions counts until the end of the whole run.
+  Where other units ended after this one, the engine asks your program that question before the run ends, unless you said on what the answer rests.
+  Where you give another answer then, or do not know, the unit runs once more in the same run.
+
 - Something can come and go again while the unit runs, and the engine then finds the same as before.
   Where it cannot rule that out, only an answer that the run gives makes a record that is used.
   So give `false` for a file that the run looked for and did not find, and say what each of your own questions rests on.
