@@ -78,7 +78,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 				insert into document_blocks (artifact_id,block_id,node_id,type,text_sha256,excerpt,changed_version,changed_at,position)
 				select a.id,'b-'||n,a.ref_key||'#b-'||n,'requirement','', 'Statement '||n||repeat(' words',24),1,now(),n
 				from amount a cross join lateral generate_series(1,a.count) n`, shape.spec, shape.plan, shape.verification, shape.blocks, divisor)
-				exec(`insert into document_block_texts (artifact_id,block_id,version,text)
+				exec(`insert into document_block_texts (artifact_id,block_id,version,kept_text)
 					select d.artifact_id,d.block_id,1,d.excerpt from document_blocks d join artifacts a on a.id=d.artifact_id where a.issue_key='TREE-1'`)
 			}
 			got := []int{0, 0, 0, 0, 0, 0}

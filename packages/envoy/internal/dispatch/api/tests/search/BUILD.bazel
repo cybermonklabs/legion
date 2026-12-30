@@ -19,7 +19,6 @@ go_test(
         "going_incomplete_search_test.go",
         "main_test.go",
         "meaning_vectors_fill_integration_test.go",
-        "meaning_vectors_fill_test.go",
         "meaning_vectors_indexes_test.go",
         "meaning_vectors_owner_repair_test.go",
         "near_copy_checks_test.go",

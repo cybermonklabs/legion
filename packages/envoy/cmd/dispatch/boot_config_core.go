@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -477,14 +478,14 @@ func listenAddress(env settingValues) (string, error) {
 	return net.JoinHostPort(host, strconv.FormatInt(port, 10)), nil
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
-	pacing := api.DefaultMeaningVectorsPacing
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) duty.Pacing {
+	pacing := duty.DefaultPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
-		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
+		share, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(share >= duty.MinDuty && share <= 1) {
 			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
 		} else {
-			pacing.Duty = duty
+			pacing.Duty = share
 		}
 	}
 	rate, set, err := integerSetting(env, "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")

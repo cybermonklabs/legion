@@ -418,7 +418,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 		}
 		for _, written := range version.texts {
 			if _, err := database.Pool.Exec(ctx, `
-				insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
+				insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, $3, $4)
 			`, document, written.block, number, written.text); err != nil {
 				t.Fatalf("record block %s at version %d: %v", written.block, number, err)
 			}
@@ -1326,12 +1326,14 @@ var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_doc
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
-	view, err := store.MigrationText(20261228084004)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := before.Pool.Exec(ctx, view); err != nil {
-		t.Fatalf("make document_block_history in the database before the version form: %v", err)
+	for _, version := range []int{20261228084004, 20261229010500} {
+		view, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := before.Pool.Exec(ctx, view); err != nil {
+			t.Fatalf("make the view of migration %d in the database before the version form: %v", version, err)
+		}
 	}
 	for _, c := range []struct {
 		name     string

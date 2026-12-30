@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -51,8 +50,8 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, rea
 	for _, read := range []func() error{
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "ask", asks, found) },
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "comment", comments, found) },
-		func() error { return messageShortIDCandidates(ctx, q, who, reads, messages, found) },
-		func() error { return artifactShortIDCandidates(ctx, q, who, reads, documents, found) },
+		func() error { return itemShortIDCandidates(ctx, q, who, reads, "message", messages, found) },
+		func() error { return itemShortIDCandidates(ctx, q, who, reads, "artifact", documents, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, latest, false, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, pinned, true, found) },
 	} {
@@ -61,13 +60,12 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, rea
 		}
 	}
 	whole = make(map[ShortID]string, len(order))
-	var many *ErrPrefixAmbiguous
 	for _, id := range order {
-		candidate, err := choosePrefixCandidate(id.Kind, id.Prefix, found[id])
+		candidate, ok := pickPrefixCandidate(id.Kind, id.Prefix, found[id])
 		switch {
-		case err == nil:
+		case ok:
 			whole[id] = candidate.ID
-		case errors.As(err, &many):
+		case len(found[id]) > 1:
 			if ambiguous == nil {
 				ambiguous = make(map[ShortID]bool)
 			}
@@ -81,9 +79,23 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	if len(ids) == 0 {
 		return nil
 	}
-	table := "asks"
-	if kind == "comment" {
+	table, address := "asks", `item.id::text`
+	scope := `(p.issue_key = '' or item.issue_key = p.issue_key)`
+	owner := func(bound string) string {
+		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
+	}
+	switch kind {
+	case "comment":
 		table = "comments"
+	case "message":
+		table, scope = "messages", `item.issue_key = p.issue_key`
+		owner = func(bound string) string { return access.MessageClause("item", bound) }
+	case "artifact":
+		table, address = "artifacts", `item.ref_key`
+		owner = func(bound string) string { return access.DocumentClause("item", bound) }
+	}
+	if kind == "ask" || kind == "comment" {
+		scope += ` and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`
 	}
 	lows, highs, issues := shortIDRanges(ids)
 	documents := make([]string, len(ids))
@@ -97,50 +109,10 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			select item.id
 			from `+table+` item
 			where item.id >= p.low::uuid and item.id <= p.high::uuid
-			  and (p.issue_key = '' or item.issue_key = p.issue_key)
-			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
-		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
-		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
-	})+`
+			  and `+scope+args.andVisible(who, kind, address)+args.andReads(reads, owner)+`
 			order by item.id limit `+prefixLimit+`
 		) item
 		order by p.n, item.id`, args.values)
-}
-
-func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, found map[ShortID][]Candidate) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	lows, highs, issues := shortIDRanges(ids)
-	args := queryArgs{values: []any{lows, highs, issues}}
-	return readShortIDs(ctx, q, "messages", ids, found, `select p.n, m.id::text
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
-		cross join lateral (
-			select m.id
-			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+
-		args.andVisible(who, "message", `m.id::text`)+args.andReads(reads, func(bound string) string { return access.MessageClause("m", bound) })+`
-			order by m.id limit `+prefixLimit+`
-		) m
-		order by p.n, m.id`, args.values)
-}
-
-func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, found map[ShortID][]Candidate) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	lows, highs, issues := shortIDRanges(ids)
-	args := queryArgs{values: []any{lows, highs, issues}}
-	return readShortIDs(ctx, q, "documents", ids, found, `select p.n, a.id::text
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
-		cross join lateral (
-			select a.id
-			from artifacts a
-			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+
-		args.andVisible(who, "artifact", `a.ref_key`)+args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })+`
-			order by a.id limit `+prefixLimit+`
-		) a
-		order by p.n, a.id`, args.values)
 }
 
 func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, pinned bool, found map[ShortID][]Candidate) error {

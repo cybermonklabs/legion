@@ -31,6 +31,9 @@ import (
 // mainClosureQuery is: a text built from the package's own fragments would move with them, and main
 // and the head would then agree however the head's statement changed. The ids a capture bound are
 // not in any text: every statement binds them.
+//
+// mainLoadAskNodes and mainLoadBlockNodes differ from that text in one place: they read
+// document_block_history and its column present, since document_block_texts has no column text.
 
 // mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
 // "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query
@@ -270,9 +273,9 @@ const mainLoadAskNodes = `
 		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
 		       ) as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
+		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.present
 		order by t.version limit 1
 	) first on true
 		where k.id::text = any($1)`
@@ -301,9 +304,9 @@ const mainLoadBlockNodes = `
 		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
 		       ) as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.text is not null
+		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.present
 		order by t.version limit 1
 	) first on true
 		where d.node_id = any($1)`
@@ -1950,6 +1953,16 @@ func TestEdgesKeepTheirExcerptSourcesOffTheWire(t *testing.T) {
 		}
 		if string(got) != string(want) {
 			t.Fatalf("the edge's source changed its JSON:\n%s\nwant model.GraphEdge's JSON:\n%s", got, want)
+		}
+	}
+}
+
+func TestTimingNodeLoadersReadTheCurrentBlockHistorySchema(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, statement := range []string{mainLoadAskNodes, mainLoadBlockNodes} {
+		if _, err := database.Pool.Exec(t.Context(), statement, []string{}); err != nil {
+			t.Errorf("timing loader cannot read the migrated schema: %v", err)
 		}
 	}
 }

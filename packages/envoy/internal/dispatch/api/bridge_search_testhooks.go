@@ -42,8 +42,6 @@ var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
-var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
-
 var MisnamedAbsentForTest = misnamedAbsent
 
 var ParseSearchKindsForTest = parseSearchKinds

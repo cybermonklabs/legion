@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -178,7 +178,7 @@ type bootConfig struct {
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
-	MeaningVectorsFillPacing  api.MeaningVectorsPacing
+	MeaningVectorsFillPacing  duty.Pacing
 	SearchCoverageWindow      embedqueue.CoverageWindow
 	Embedder                  embedderConfig
 	Decision                  decisionConfig

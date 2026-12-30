@@ -46,12 +46,13 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	return standing
 }
 
-// readRelationShapes gives each table and view in the current schema as its columns, its options and its policies. Rights are
-// left out: a grant takes no lock on the relation.
+// readRelationShapes gives each table and view in the current schema as its columns, its options, its policies and a view's
+// query. Rights are left out: a grant takes no lock on the relation.
 func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(ctx, `
 		select c.relname::text, concat_ws(' ', c.relrowsecurity, c.relforcerowsecurity, c.reloptions,
+			case when c.relkind = 'v' then pg_get_viewdef(c.oid) end,
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
 			(select string_agg(p.polname, ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid))
 		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
@@ -96,7 +97,8 @@ func strongLocks(locks map[string][]string, standing map[string]standingRelation
 // never waits: it is refused at once, which frees what it held, and the runner tries it again. Each try costs what the
 // migration does before that, so its first statement that locks one takes them all. It stops the reads of no busy table
 // (busy_tables.txt), which is seldom free. A partitioned table is several relations. Postgres takes the lock of an "add
-// column if not exists" before it looks for the column, so a migration names no table that it leaves as it was.
+// column if not exists" before it looks for the column, so a migration names no table that it leaves as it was. One
+// migration that locks one table does not wait: testdata/lock_form_migrations.txt marks it nowait and says why.
 type lockTrace struct {
 	// wait is the lock_timeout under which the first of these locks was asked for.
 	wait time.Duration
@@ -152,6 +154,7 @@ type lockProbe struct {
 	db     *Store
 	runner *pgx.Conn
 	locks  func(pid int32) (map[string][]string, error)
+	atOnce bool
 }
 
 // failures runs sql alone, then while another connection holds each relation that it locks as a save does, and as a read
@@ -292,7 +295,7 @@ func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace,
 		return []string{fmt.Sprintf("is not refused at once %s, one of the %d relations that it locks: it waited %t and ended with %v", beside, len(trace.locks), waited, ended)}
 	case several && holding != "":
 		return []string{fmt.Sprintf("holds %s after it was refused %s", holding, name)}
-	case !several && refused:
+	case !several && refused && !p.atOnce:
 		return []string{fmt.Sprintf("is refused at once %s, the one relation that it locks, want it to wait", beside)}
 	case !several && ended != nil && !ReadSQLState(ended).Is("55P03"):
 		return []string{fmt.Sprintf("ended with %v after it waited for %s", ended, name)}
@@ -339,6 +342,8 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"one, 3 s", `set local lock_timeout = '3s'; alter table comments add column b text`, ""},
 		{"one, for a column that stands", `set local lock_timeout = '3s'; alter table comments add column if not exists a text`, "stops the reads of comments and leaves it as it was"},
 		{"a view, 3 s", `set local lock_timeout = '3s'; alter view seen set (security_invoker = on)`, ""},
+		{"a view, for a new query", `set local lock_timeout = '3s'; create or replace view seen as select upper(a) as a from quiet`, ""},
+		{"a view, for the query that stands", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet`, "stops the reads of seen and leaves it as it was"},
 		{"one, the runner's 5 s", `alter table comments add column b text`, "asks for comments under a lock_timeout of 5s"},
 		{"one, bounded too late", `alter table comments add column b text; set local lock_timeout = '3s'; alter table comments add column c text`, "asks for comments under a lock_timeout of 5s"},
 		{"one, bounded after its lock", `create policy p on comments using (true); set local lock_timeout = '3s'`, "asks for comments under a lock_timeout of 5s"},
@@ -367,6 +372,15 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 			}
 		})
 	}
+	t.Run("one, not waited for, in a migration marked nowait", func(t *testing.T) {
+		const sql = `set local lock_timeout = '3s'; lock table comments in access exclusive mode nowait; alter table comments add column b text`
+		for marked, want := range map[bool]int{true: 0, false: 2} {
+			probe.atOnce = marked
+			if got := probe.failures(t, sql, standing); len(got) != want {
+				t.Errorf("marked %t: the probe says %q, want %d failures", marked, got, want)
+			}
+		}
+	})
 }
 
 func heldRelationLockErrors(locks map[string][]string, existing, held map[string]bool) []string {

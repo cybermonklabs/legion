@@ -781,3 +781,8 @@ filegroup(
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
+
+exports_files(
+    ["dispatch_log_line.py"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

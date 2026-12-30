@@ -68,6 +68,7 @@ func CheckNumberedOneToN(fsys fs.FS, dir string) error {
 
 var (
 	createTable         = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
+	createView          = regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?view\s+(?:public\.)?([a-z_][a-z0-9_]*)`)
 	renameTable         = regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`)
 	versionControlNames = []string{".git", ".hg", ".svn", ".bzr"}
 )
@@ -88,12 +89,15 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[1])] = true
 		}
+		for _, match := range createView.FindAllStringSubmatch(migration.SQL, -1) {
+			known[strings.ToLower(match[1])] = true
+		}
 		for _, match := range renameTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[2])] = true
 		}
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !known[table] {
-				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist, or pgmigrate.TouchedTables misread a statement and then the extractor's patterns in touched.go need fixing, or a deployment's database holds the table and no migration made it, and then the check's caller names it among the outside tables", migration.Name, table)
+				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table or a view that does not exist, or pgmigrate.TouchedTables misread a statement and then the extractor's patterns in touched.go need fixing, or a deployment's database holds the table and no migration made it, and then the check's caller names it among the outside tables", migration.Name, table)
 			}
 		}
 	}

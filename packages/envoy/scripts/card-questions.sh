@@ -150,12 +150,16 @@ case "$command" in
     prepare_binary
     start_server "${corpus}/load-migrate.log"
     stop_server
-    python3 "$measure" load-plan --corpus "$corpus" >"${workdir}/load-plan.jsonl"
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
     . "$(dirname "$0")/lib/pg-url.sh"
-    accessor="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
-      "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" 2>"${workdir}/accessor.err")" ||
-      { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
+    schema="$(pg_url_run "$DATABASE_URL" psql -X -At -F ' ' -v ON_ERROR_STOP=1 -c \
+      "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text,
+              (to_regclass('public.document_block_text_store') is not null)::text,
+              (to_regclass('public.refs_one_source_owed') is not null)::text" 2>"${workdir}/schema.err")" ||
+      { cat "${workdir}/schema.err" >&2; unknown "the read of the version accessor, block text view and one-source queue failed"; }
+    read -r accessor text_store one_source_owed <<<"$schema"
+    python3 "$measure" load-plan --corpus "$corpus" --text-store "$text_store" \
+      --one-source-owed "$one_source_owed" >"${workdir}/load-plan.jsonl"
     case "$accessor" in
       true)
         if ! python3 -c 'import os, sys; os.execvpe(sys.argv[1], sys.argv[1:], {name: os.environ[name] for name in ("PATH", "DATABASE_URL")})' \

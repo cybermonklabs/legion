@@ -11,6 +11,9 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -105,6 +108,43 @@ func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *te
 			}
 			t.Errorf("version %d's form row records schema version %s, want %d, what its own text needs", row.number, shown, want[w.number])
 		}
+	}
+}
+
+//nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
+func TestLoadCardCorpusExplainsTheGeneratedDocumentPlan(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
+	ctx := t.Context()
+	database := storetest.Open(t)
+	directory := t.TempDir()
+	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
+	corpus := `{"kind":"project","id":"CARD","read":{"name":"Card corpus"}}
+{"kind":"document","id":"` + document + `","read_at":"2026-12-29T00:00:00Z","read":{"project":"CARD","slug":"spec","ref_key":"dispatch://CARD/artifact/spec"},"text":{"version":1,"markdown":"A loaded document.","blocks":[]}}
+`
+	if err := os.WriteFile(filepath.Join(directory, "items.jsonl"), []byte(corpus), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(ctx, "python3", "../../scripts/card_questions.py", "load-plan",
+		"--corpus", directory, "--text-store", "true", "--one-source-owed", "true")
+	plan, err := command.Output()
+	if err != nil {
+		t.Fatalf("generate the document load plan: %v", err)
+	}
+	path := filepath.Join(directory, "plan.jsonl")
+	if err := os.WriteFile(path, plan, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := loadCardCorpus(ctx, []string{path}, database.Pool.Config().ConnString(), &out, &errOut); code != 0 {
+		t.Fatalf("load-card-corpus exited %d: %s%s", code, out.String(), errOut.String())
+	}
+	var loaded bool
+	if err := database.Pool.QueryRow(ctx, `select
+		(select artifact_version_text($1, 1)) = 'A loaded document.'
+		and not exists (select from refs_one_source_owed where kind = 'artifact' and id = $1::uuid)
+		and exists (select from document_indexed_versions where artifact_id = $1::uuid and version = 1)`,
+		document).Scan(&loaded); err != nil || !loaded {
+		t.Errorf("generated plan did not load and clear the document: loaded=%v, err=%v", loaded, err)
 	}
 }
 
