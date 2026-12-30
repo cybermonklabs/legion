@@ -27,7 +27,8 @@ export function testStore(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined
 }
 
 const settings = testStore(process.env);
-export const storeTest = test.skipIf(settings === undefined);
+export const hasStore = settings !== undefined;
+export const storeTest = test.skipIf(!hasStore);
 
 export const quote = (v: string) =>
   `'${v

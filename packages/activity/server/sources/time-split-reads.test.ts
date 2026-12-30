@@ -8,7 +8,7 @@ import {
   splitSession,
 } from "../model/time-split";
 import { reasons } from "./eval-envoy";
-import { inline, quote, runOn, storeTest } from "./store-fixture.test-helper";
+import { hasStore, inline, quote, runOn, storeTest } from "./store-fixture.test-helper";
 import {
   admissionWaiting,
   askSpans,
@@ -196,7 +196,7 @@ const setRowSql = (
     facts === undefined ? "" : `, [${facts.join(", ")}]`
   })`;
 
-storeTest(
+test.skipIf(!hasStore)(
   "the interval read: each session's newest ok set, its counted whole intervals in the window, and the facts of those intervals or of no whole interval",
   async () => {
     const sets = inline(`${setColumns}${factColumn}`, [
@@ -297,7 +297,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "a fact has one interval on each clock (whole, 600s, 120s): it reads once, matched by its whole copy, and goes with an uncounted whole copy",
   async () => {
     const sets = inline(`${setColumns}${factColumn}`, [
@@ -365,7 +365,7 @@ function splitOf(row: IntervalRow, span: Span) {
   );
 }
 
-storeTest(
+test.skipIf(!hasStore)(
   "a fact on an uncounted whole interval goes with it, neither unmatched nor unknown; a fact on no whole interval is unmatched and unknown",
   async () => {
     const sets = inline(`${setColumns}${factColumn}`, [
@@ -433,7 +433,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "the interval read without facts runs on a store that has no facts column",
   async () => {
     const sets = inline(setColumns, [
@@ -457,7 +457,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "the ask reads: the sessions' own ask.opened events in the span, and the named issues' person-wait spans",
   async () => {
     const opened = (
@@ -508,7 +508,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "the tool-call read: one span per call per UTC day, from the later of its start and the day's start, unclipped, by session key, through the view's own days and hosts",
   async () => {
     const row = (
@@ -591,7 +591,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "the call read: each call's newest (batch, rev) row, chosen before the tool, command and start filters, so an older matching revision never comes back",
   async () => {
     const call = (
@@ -689,7 +689,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "the error-row read: an assistant error row's whole text, a relaunch turn's first 300 characters, by session key",
   async () => {
     const row = (session: string, s: number, role: string, kind: string, text: string) =>
@@ -763,7 +763,7 @@ function failureNoteSql(text: string) {
   return `multiIf(${noFailure}, '', ${detail} = '', 'failed unknown', ${classes}'failed other')`;
 }
 
-storeTest(
+test.skipIf(!hasStore)(
   "the port of failure_note_sql gives the capture's own answer on the same texts",
   async () => {
     const exit = "Previous OMP process exited before completing the turn.";
@@ -814,7 +814,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "the pull-request read keeps active bounds from earlier days and filters queue stays and named scopes",
   async () => {
     const repo = "acme/exp_a";
@@ -904,7 +904,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "the CI read: the pipeline view's attempts of the named pull requests and their bounds, from 35 days before the window to its end",
   async () => {
     const repo = "acme/exp-a";

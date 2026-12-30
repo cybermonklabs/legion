@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { type ExactWindow, nsOfMs } from "../model/time-ns";
 import { type Source, splitSession } from "../model/time-split";
-import { inline, quote, runOn, storeTest } from "./store-fixture.test-helper";
+import { hasStore, inline, quote, runOn, storeTest } from "./store-fixture.test-helper";
 import {
   type Answer,
   assembleSessions,
@@ -308,7 +308,7 @@ test("assembly passes the source of an unread, absent or corrupt span into the s
 const columns =
   "host String, session_id String, classifier String, outcome String, version UInt64, intervals Array(Tuple(state String, started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC'), clock String, counted UInt8, wait_kind String, wait_targets Array(Tuple(kind String, target String, call_id String))))";
 
-storeTest(
+test.skipIf(!hasStore)(
   "independent narrow interval reads preserve residual classification from whole-set bounds",
   async () => {
     const rows = inline(columns, [
@@ -347,7 +347,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "narrow tool-day queries can drop a prior class without moving the shared epoch position",
   async () => {
     const original = inline(
@@ -403,7 +403,7 @@ storeTest(
   30_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "admission carries the last pre-session snapshot into a later read",
   async () => {
     const since = 10 * hours;
@@ -574,7 +574,7 @@ function subscribe(answers: TimeSplitAnswers, at: number) {
   ]);
 }
 
-storeTest(
+test.skipIf(!hasStore)(
   "PR lifecycle witnesses are scoped to one capture and survive narrow replay",
   async () => {
     const queue = states([["queue", 0, 1500]]);
@@ -600,7 +600,7 @@ storeTest(
   45_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "an unmerged close receipt cannot establish occurrence or replace covering reopened state",
   async () => {
     const reopened = states([
@@ -678,7 +678,7 @@ storeTest(
   45_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "wide and narrow CI reads agree on the finite covering extent of an attempt",
   async () => {
     const start = 40 * 24 * hours;
@@ -732,7 +732,7 @@ storeTest(
   55_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "a merge-only row ends a PR wait and later active bounds dispute an incompatible merge",
   async () => {
     const occurrence = deliveries([
@@ -770,7 +770,7 @@ storeTest(
   45_000
 );
 
-storeTest(
+test.skipIf(!hasStore)(
   "a job launched 13 hours before a narrow read retains its build class",
   async () => {
     const waitFrom = 15 * hours;
