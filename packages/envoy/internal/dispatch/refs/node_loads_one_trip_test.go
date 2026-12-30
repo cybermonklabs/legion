@@ -406,8 +406,11 @@ func TestAListOfBlocksPastTheKeptPlanJoinsTheOneRoundTripUnderAPlanOfItsOwn(t *t
 				{"comment block", "from comment_blocks b\n\t\tjoin comments t"},
 			} {
 				at := slices.IndexFunc(ran, func(statement storetest.SentStatement) bool { return strings.Contains(statement.SQL, load.holds) })
-				if at < 1 || ran[at-1].SQL != planForItsValues {
+				if at < 1 || !strings.Contains(ran[at-1].SQL, "force_custom_plan") {
 					t.Errorf("%s: the %s loader's statement %d does not run under a plan of its own", reader.name, load.name, at)
+				}
+				if at+1 >= len(ran) || ran[at+1].SQL != planAsTheSession {
+					t.Errorf("%s: the session's plan mode does not come back after the %s loader's statement %d", reader.name, load.name, at)
 				}
 			}
 			var after string
