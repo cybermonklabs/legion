@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // ProjectControllerEventPayload is `project.controller_changed`: the session that holds a project's
 // controller role moved. A null session names no holder.
@@ -14,7 +17,23 @@ type ProjectControllerEventPayload struct {
 var ProjectCreated = declareEventPayload[ProjectCreatedPayload]("project.created")
 
 // ProjectUpdated binds project.updated writers and readers to its payload type.
-var ProjectUpdated = declareEventPayload[ProjectUpdatedEventPayload]("project.updated")
+var ProjectUpdated = declareEventPayloadRead("project.updated", readProjectUpdatedEventPayload)
+
+// A string under rank_order is the word of a retired project setting, which earlier builds stored
+// under the name that the order has now, so such a payload has no order.
+func readProjectUpdatedEventPayload(raw []byte) (payload ProjectUpdatedEventPayload, err error) {
+	stored := struct {
+		*ProjectUpdatedEventPayload
+		RankOrder json.RawMessage `json:"rank_order"`
+	}{ProjectUpdatedEventPayload: &payload}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return payload, err
+	}
+	if order := stored.RankOrder; len(order) > 0 && order[0] != '"' {
+		err = json.Unmarshal(order, &payload.RankOrder)
+	}
+	return payload, err
+}
 
 // ProjectAccessChanged binds project.access_changed writers and readers to its payload type.
 var ProjectAccessChanged = declareEventPayload[ProjectAccessEventPayload]("project.access_changed")

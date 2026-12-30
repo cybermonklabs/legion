@@ -88,7 +88,8 @@ func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
 }
 
 var retiredPayloadMembers = map[reflect.Type][]string{
-	reflect.TypeFor[CommentEventPayload](): {"suppressed_authors"},
+	reflect.TypeFor[CommentEventPayload]():        {"suppressed_authors"},
+	reflect.TypeFor[ProjectUpdatedEventPayload](): {ProjectRankOrderField},
 }
 
 var readOnlyPayloadMembers = []string{"anchor_block", "anchor_block_error", "event_projects"}
@@ -188,6 +189,32 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	for kind, recorded := range known {
 		if !recorded {
 			t.Errorf("%s has no stored payload recording", kind)
+		}
+	}
+}
+
+func TestAProjectsStoredRankOrderIsAnOrderOrTheRetiredWord(t *testing.T) {
+	t.Parallel()
+	order := &ProjectRankOrder{Revision: 7, Keys: []string{"ACME-2", "ACME-1"}}
+	for stored, want := range map[string]*ProjectRankOrder{
+		`{"key":"ACME"}`:                                                        nil,
+		`{"key":"ACME","rank_order":null}`:                                      nil,
+		`{"key":"ACME","rank_order":"board_rank_alone"}`:                        nil,
+		`{"key":"ACME","rank_order":{"revision":7,"keys":["ACME-2","ACME-1"]}}`: order,
+	} {
+		payload, err := DecodeEventPayload("project.updated", []byte(stored))
+		if err != nil {
+			t.Errorf("%s: %v", stored, err)
+			continue
+		}
+		update, err := ProjectUpdated.Payload(Event{Type: "project.updated", Payload: payload})
+		if err != nil || update.Key != "ACME" || !reflect.DeepEqual(update.RankOrder, want) {
+			t.Errorf("%s reads as %+v with the order %+v (%v), want the order %+v", stored, update, update.RankOrder, err, want)
+		}
+	}
+	for _, stored := range []string{`{"key":"ACME","rank_order":7}`, `{"key":"ACME","rank_order":["ACME-1"]}`} {
+		if payload, err := DecodeEventPayload("project.updated", []byte(stored)); err == nil {
+			t.Errorf("%s decodes as %+v, want a refusal", stored, payload)
 		}
 	}
 }
