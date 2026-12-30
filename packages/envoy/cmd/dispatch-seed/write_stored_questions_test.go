@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
@@ -124,8 +125,8 @@ func TestStoreQuestionsLeavesTheWindowsToTheServer(t *testing.T) {
 		t.Helper()
 		if err := database.Pool.QueryRow(t.Context(), `
 			select (select windows_owed_at is not null from ask_block_state where ask_id = $1::uuid),
-			       (select coalesce(string_agg(text_snapshot, E'\n' order by id), '') from embedding_queue where id like $1::text || '#%')`,
-			id).Scan(&owed, &windows); err != nil {
+			       (select coalesce(string_agg(text_snapshot, E'\n' order by id), '') from embedding_queue where kind = $2 and split_part(id, '#', 1) = $3)`,
+			id, refs.ItemAsk.WindowKind(), refs.ItemAsk.WindowOwnerKey(id)).Scan(&owed, &windows); err != nil {
 			t.Fatal(err)
 		}
 		return owed, windows
