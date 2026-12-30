@@ -61,7 +61,7 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
 		"Add nothing to the cmd: no `&`, no nohup, no disown and no redirection. The call returns while the command still " +
 		"runs, and that is right. "}
-	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, " + task}
+	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has if it takes a name, " + task}
 	secondTask := func(tool string) liveJob {
 		return liveJob{"a second task of a subagent", "Call your tool " + tool + " once, for the subagent that you started last, " + task}
 	}

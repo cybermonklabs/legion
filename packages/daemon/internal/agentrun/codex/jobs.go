@@ -32,7 +32,8 @@ const stoppedSubagent = "The stop ended your background subagent "
 // But it gives the model the end of a subagent itself: during a turn with the model's next step, and else
 // with the next turn. It drops that when a person stops the turn, and starts no turn when the turn ends
 // before that step. So the end of a subagent during a turn is unread until the model begins something new,
-// and what is unread at the end of the turn gives its result then.
+// and what is unread at the end of the turn gives its result then. An empty answer begins nothing. But Codex
+// reports the tokens after each answer, and the second report after the end is of an answer that had it.
 //
 // A person's stop also ends each subagent (codex-acp 2.18.0 on ACP version 1) and the command that the model
 // waits for, maybe only after the turn. These start no turn.
@@ -45,7 +46,7 @@ type jobs struct {
 	message  string
 	commands map[acp.ToolCallId]*command
 	children map[acp.SessionId]*child
-	unread   []agentrun.Job
+	unread   [2][]agentrun.Job // Before the first report of tokens after the end, and after it.
 }
 
 type command struct {
@@ -158,17 +159,17 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 			j.turns++
 			j.active = true
 		case !active:
-			unread := j.unread
-			j.active, j.unread = false, nil
+			unread := append(j.unread[1], j.unread[0]...)
+			j.active, j.unread = false, [2][]agentrun.Job{}
 			return unread
 		}
 	case "agent_message_chunk", "agent_thought_chunk":
 		// codex-acp's own warnings have no messageId.
 		if u.Message != "" && u.Message != j.message {
-			j.message, j.unread = u.Message, nil
+			j.message, j.unread = u.Message, [2][]agentrun.Job{}
 		}
 	case "tool_call":
-		j.unread = nil
+		j.unread = [2][]agentrun.Job{}
 		if u.Meta.Terminal != nil && j.active {
 			j.commands = made(j.commands)
 			j.commands[u.Call] = &command{title: u.Title, turn: j.turns}
@@ -202,6 +203,8 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 		if !stopped && (!j.active || j.turns > c.turn) {
 			return result("job:"+string(u.Call), c.result(*end))
 		}
+	case "usage_update":
+		j.unread = [2][]agentrun.Job{1: j.unread[0]}
 	case "subagent_update":
 		return j.subagent(u.Session, u.State)
 	case "session_message":
@@ -253,7 +256,7 @@ func (j *jobs) subagent(session acp.SessionId, state *childState) []agentrun.Job
 		if !j.active || !stopped && c.ends > 1 && !c.tells && j.turns > c.turn {
 			return ended
 		}
-		j.unread = append(j.unread, ended...)
+		j.unread[0] = append(j.unread[0], ended...)
 	}
 	return nil
 }

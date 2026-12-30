@@ -261,8 +261,11 @@ func says(session, message, text string) string {
 	return `{"sessionId":"` + session + `","update":{"sessionUpdate":"agent_message_chunk","messageId":"` + message + `","content":{"type":"text","text":"` + text + `"}}}`
 }
 
-// Codex itself gives the model the end of a subagent in the turn that runs, and the model then goes on. It
-// drops the end when a person stops that turn, and starts no turn for an end that comes too late for it.
+const answered = `{"sessionId":"` + root + `","update":{"sessionUpdate":"usage_update","used":11894,"size":258400}}`
+
+// Codex itself gives the model the end of a subagent in the turn that runs, and the model then goes on, maybe
+// with an empty answer. Codex drops the end when a person stops that turn, and starts no turn for an end that
+// comes too late for it.
 func TestTheEndOfASubagentInATurnGivesItsResultOnlyWhenTheModelDidNotGoOn(t *testing.T) {
 	t.Parallel()
 	const runs, done = `{"state":"running"}`, `{"state":"idle","stopReason":"end_turn"}`
@@ -277,6 +280,8 @@ func TestTheEndOfASubagentInATurnGivesItsResultOnlyWhenTheModelDidNotGoOn(t *tes
 		"a later turn that ends":                                              {later, nil, 1},
 		"a later turn that ends with the message that the model was writing":  {later, []string{says(root, "msg_1", " Done.")}, 1},
 		"a later turn that ends with a warning of codex-acp, which has no ID": {later, []string{says(root, "", "Warning: the model is slow.")}, 1},
+		"a later turn, and the model answers with nothing":                    {later, []string{answered, answered}, 0},
+		"a later turn that ends with the answer that the model was giving":    {later, []string{answered}, 1},
 		"its own turn, and the model says more":                               {started, []string{says(root, "msg_2", "Got it.")}, 0},
 		"its own turn that ends":                                              {started, nil, 1},
 	} {
