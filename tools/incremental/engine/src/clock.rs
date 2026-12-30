@@ -201,6 +201,12 @@ impl Said {
         }
     }
 
+    /// Whether what has this look changed before the line came, so that it has not changed since: its file system gave a time
+    /// then, and its time of a change is earlier.
+    pub fn is_before(&self, there: &Metadata) -> bool {
+        matches!(self.0.get(&there.dev()), Some(Ok(time)) if changed(there) < *time)
+    }
+
     /// The latest of these times, where nothing of the unit at these paths can have it: then a look from that time on needs
     /// no wait to come after the unit's writes. The paths are those of the unit's outputs, of which [`Said::changed`] found
     /// none in doubt. What it may have written after them is the directory that holds each, as where it took a file away
