@@ -342,7 +342,7 @@ function ArchitectureTreeView({
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header
-        className={`flex flex-col gap-y-1 text-sm ${pressClearanceCompact} ${textSecondaryOnCanvas}`}
+        className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}
       >
         {sources.map((source) => (
           <SourceLine

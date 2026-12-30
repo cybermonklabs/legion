@@ -330,7 +330,7 @@ test("on a touch screen 1440 px wide, a press on a control over or under the pin
       `[data-agent-row="${ALPHA}"] > div:first-child`,
       "presses"
     );
-    expect.soft(row.filter((line) => !line.endsWith("px square miss it"))).toEqual([]);
+    expect.soft(row).toEqual([]);
 
     await page.reload();
     await openLiveViewFromAgentsPage(page, ALPHA, "Alpha");
@@ -346,7 +346,7 @@ test("on a touch screen 1440 px wide, a press on a control over or under the pin
       .soft(await designFindings(page, pinRoot, "presses"), "with the header on more lines")
       .toEqual([]);
     const live = await designFindings(page, '[data-testid="agent-view-header"]', "presses");
-    expect.soft(live.filter((line) => !line.endsWith("px square miss it"))).toEqual([]);
+    expect.soft(live).toEqual([]);
   } finally {
     await context.close();
   }
