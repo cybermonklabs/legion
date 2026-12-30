@@ -445,7 +445,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	})
 
 	t.Run("a cascade cannot use a root write to defer its children", func(t *testing.T) {
-		target := rig.Issue(t, []string{"legion"}, "", "in_progress")
+		target := rig.Issue(t, nil, "", "in_progress")
 		rig.PublishRoles(t, target, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 		descendant := rig.Issue(t, nil, target, "todo")
 		before := childStatusSnapshotOf(t, rig, target, descendant)
