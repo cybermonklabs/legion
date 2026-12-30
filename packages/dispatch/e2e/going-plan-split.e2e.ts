@@ -149,7 +149,10 @@ test("from the Inbox the split's plan is in the plan card: an untick takes the r
     "the move, which needs the unticked new issue"
   ).not.toBeChecked();
   await (await newIssueRow(plan, MIRROR)).getByRole("textbox").fill(MIRROR_EDITED);
-  await plan.locator("[data-plan-row]").first().scrollIntoViewIfNeeded();
+  await expect(
+    plan.getByRole("button", { name: "Approve 2 changes" }),
+    "Approve once the plan can be read"
+  ).toBeEnabled();
   await box(page).focus();
   await page.keyboard.press("Enter");
   const foot = bar(page).getByTestId("plan-run").locator("[data-plan-foot]");
