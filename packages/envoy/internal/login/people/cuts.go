@@ -1,6 +1,7 @@
 package people
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,11 @@ type Authority struct {
 	Subject rights.Subject
 }
 
+// NoList is the id in the label of a connection whose session holds no list, since its program is too
+// old for its session's path: the listener judges its mail, as on the old path. A stored list's id is 64
+// hexadecimal digits.
+const NoList = "none"
+
 // Path positively identifies listener-held project authority, which project cuts must exclude.
 type Path struct {
 	Session string
@@ -61,19 +67,26 @@ type Resolution struct {
 	epoch int64
 }
 
-type resolving struct {
-	now             State
-	held            map[string]*admittedAuthority
-	legacy          map[string]string
-	onHold, limited map[string]bool
-	members         map[string]rights.Member
-	label           func(kind, id string) string
-	isPersonLabel   func(string) bool
+type admitted struct {
+	user    string
+	subject rights.Subject
 }
 
-// Resolve judges open events against current rights, not the rights at the event's creation.
-// A missing or superseded list supplies no narrower project scope. An absent member label counts
-// as full, but neither it nor a member label without a person invents a represented identity.
+type resolving struct {
+	now                 State
+	held                map[string]admitted
+	noList              string
+	legacy              map[string]string
+	people, holdPersons map[string]string
+	members             map[string]rights.Member
+	isPersonLabel       func(string) bool
+}
+
+// Resolve judges open events against current rights, not the rights at the event's creation, and leaves
+// out each row of a kind that is not Dispatch's (IsCutKind). A missing or superseded list supplies no
+// narrower project scope. An absent member label counts as full, but neither it nor a member label
+// without a person invents a represented identity. A hold label names a person by whose hold alone the
+// connection is judged (rights.Subject.HoldPerson).
 func (s Store) Resolve(ctx context.Context, rows []ends.Row, access *Access, read AuthorityReader, label func(kind, id string) string, isPersonLabel func(string) bool) (Resolution, error) {
 	var now State
 	var authorities Authorities
@@ -97,182 +110,111 @@ func (s Store) Resolve(ctx context.Context, rows []ends.Row, access *Access, rea
 		return Resolution{}, fmt.Errorf("people: resolve Dispatch losses: %w", err)
 	}
 	r := resolving{
-		now: now, held: make(map[string]*admittedAuthority, len(authorities.Held)), legacy: make(map[string]string, len(authorities.Legacy)),
-		onHold: map[string]bool{}, limited: map[string]bool{}, label: label, isPersonLabel: isPersonLabel,
+		now: now, held: make(map[string]admitted, len(authorities.Held)), noList: label("list", NoList), legacy: make(map[string]string, len(authorities.Legacy)),
+		people: map[string]string{}, holdPersons: map[string]string{}, isPersonLabel: isPersonLabel,
 		members: map[string]rights.Member{label("member", "full"): rights.MemberFull, label("member", "limited"): rights.MemberLimited},
 	}
-	held := make([]admittedAuthority, len(authorities.Held))
-	for i := range authorities.Held {
-		one := &authorities.Held[i]
-		held[i] = admittedAuthority{user: "session/" + one.Session, subject: one.Subject}
-		r.held[label("list", one.ID)] = &held[i]
+	for _, one := range authorities.Held {
+		r.held[label("list", one.ID)] = admitted{user: "session/" + one.Session, subject: one.Subject}
 	}
 	for _, path := range authorities.Legacy {
 		r.legacy[label("path", path.ID)] = "session/" + path.Session
 	}
-	for _, person := range now.Source.List.OnHold {
-		r.onHold[label("person", person)] = true
+	list := now.Source.List
+	for _, person := range list.OnHold {
+		r.holdPersons[label("hold", person)] = person
 	}
-	for _, person := range now.Source.List.Limited {
-		r.limited[label("person", person)] = true
+	listed := slices.Concat(list.OnHold, list.Limited)
+	for i := range list.Projects {
+		listed = append(listed, list.Projects[i].Named...)
+	}
+	slices.Sort(listed)
+	for _, person := range slices.Compact(listed) {
+		r.people[label("person", person)] = person
 	}
 	resolved := Resolution{hash: now.Hash, epoch: now.Epoch}
 	for _, row := range rows {
-		if IsCutKind(row.Kind) {
-			resolved.Rows = append(resolved.Rows, Resolved{Row: row, Holds: r.lost(row)})
+		if holds := r.lost(row); holds != nil {
+			resolved.Rows = append(resolved.Rows, Resolved{Row: row, Holds: holds})
 		}
 	}
 	return resolved, nil
 }
 
-type admittedAuthority struct {
-	user    string
-	subject rights.Subject
+type connection struct {
+	subject         rights.Subject
+	listed, oldPath bool
 }
 
-type connection struct {
-	list            *admittedAuthority
-	personLabel     string
-	member          rights.Member
-	oldPath         bool
-	onHold, limited bool
-}
+func (c connection) unknown() bool { return !c.listed && !c.oldPath }
 
 func (r resolving) connection(user string, labels []string) connection {
 	var c connection
+	var own rights.Subject
 	for _, label := range labels {
 		if held, known := r.held[label]; known && user == held.user {
-			c.list = held
+			c.subject, c.listed = held.subject, true
 		}
 		if r.isPersonLabel(label) {
-			c.personLabel = label
+			own.Person = cmp.Or(r.people[label], label)
+		}
+		if person, known := r.holdPersons[label]; known {
+			own.HoldPerson = person
 		}
 		if member, known := r.members[label]; known {
-			c.member = member
+			own.Member = member
 		}
-		c.oldPath = c.oldPath || r.legacy[label] == user
-		c.onHold = c.onHold || r.onHold[label]
-		c.limited = c.limited || r.limited[label]
+		c.oldPath = c.oldPath || label == r.noList || r.legacy[label] == user
 	}
-	if c.personLabel == "" {
-		c.member = rights.MemberUnknown
+	if own.Person != "" {
+		c.subject.Member = own.Member
 	}
+	if !c.listed {
+		c.subject.Person = own.Person
+	}
+	c.subject.HoldPerson = own.HoldPerson
 	return c
 }
 
-type memberResult struct{ full, limited bool }
-
-func (m memberResult) forKind(member rights.Member) bool {
-	if member == rights.MemberLimited {
-		return m.limited
-	}
-	return m.full
-}
-
-func (r resolving) heldResults(judge func(rights.Subject) bool) map[*admittedAuthority]memberResult {
-	results := make(map[*admittedAuthority]memberResult, len(r.held))
-	for _, held := range r.held {
-		subject := held.subject
-		subject.Member = rights.MemberFull
-		full := judge(subject)
-		subject.Member = rights.MemberLimited
-		results[held] = memberResult{full: full, limited: judge(subject)}
-	}
-	return results
-}
-
-func (r resolving) losses(subject rights.Subject) rights.Loss {
-	return rights.View{}.Losses(r.now.Source.Rights, subject)
-}
-
 func (r resolving) lost(row ends.Row) func(string, []string) bool {
+	var judge func(connection) bool
+	view := r.now.Source.Rights
 	switch row.Kind {
 	case KindHold:
-		return r.ofPerson(row.Record, r.onHold, func(connection) bool { return true })
+		judge = func(c connection) bool {
+			theirs := fold.EqualASCII(c.subject.Person, row.Record) || fold.EqualASCII(c.subject.HoldPerson, row.Record)
+			return theirs && view.Losses(c.subject).Hold
+		}
 	case KindMember:
-		return r.ofPerson(row.Record, r.limited, func(c connection) bool { return c.member != rights.MemberLimited })
+		judge = func(c connection) bool {
+			return fold.EqualASCII(c.subject.Person, row.Record) && view.Judged(c.subject).Member != c.subject.Member
+		}
 	case KindContact:
 		lost := !r.now.Usable && row.Record == strconv.FormatInt(r.now.Epoch, 10)
-		held := r.heldResults(r.now.Source.Rights.Dependent)
-		return func(user string, labels []string) bool {
-			switch c := r.connection(user, labels); {
-			case !lost:
-				return false
-			case c.list != nil:
-				return held[c.list].forKind(c.member)
-			default:
-				return !c.oldPath || c.member == rights.MemberLimited || c.limited || c.onHold
-			}
+		judge = func(c connection) bool {
+			return lost && (c.unknown() || view.Losses(c.subject).Hold || view.Dependent(c.subject))
 		}
 	case KindReconcile:
-		held := r.heldResults(func(subject rights.Subject) bool { return r.losses(subject).Any() })
-		return func(user string, labels []string) bool {
-			switch c := r.connection(user, labels); {
-			case c.list != nil:
-				return held[c.list].forKind(c.member)
-			default:
-				return !c.oldPath || c.onHold || c.limited && c.member != rights.MemberLimited
-			}
-		}
+		judge = func(c connection) bool { return c.unknown() || view.Losses(c.subject).Any() }
+	case KindProject, KindPreparation:
+		project, _, _ := strings.Cut(row.Record, " ")
+		judge = func(c connection) bool { return lostProject(view, c, project) }
+	default:
+		return nil
 	}
-	project, _, _ := strings.Cut(row.Record, " ")
-	granted := []string{project}
-	projectLost := func(subject rights.Subject) bool {
-		subject.Granted = granted
-		loss := r.losses(subject)
-		return loss.Hold || len(loss.Projects) != 0
-	}
-	held := r.heldResults(func(subject rights.Subject) bool {
-		return slices.Contains(subject.Granted, project) && projectLost(subject)
-	})
-	people := make(map[string]memberResult)
-	remember := func(person string) {
-		people[r.label("person", person)] = memberResult{
-			full:    projectLost(rights.Subject{Person: person, Member: rights.MemberFull}),
-			limited: projectLost(rights.Subject{Person: person, Member: rights.MemberLimited}),
-		}
-	}
-	for _, person := range r.now.Source.List.OnHold {
-		remember(person)
-	}
-	for _, person := range r.now.Source.List.Limited {
-		remember(person)
-	}
-	for _, one := range r.now.Source.List.Projects {
-		if one.Key == project {
-			for _, person := range one.Named {
-				remember(person)
-			}
-		}
-	}
-	fullDefault := projectLost(rights.Subject{})
-	return func(user string, labels []string) bool {
-		c := r.connection(user, labels)
-		switch {
-		case c.oldPath:
-			return false
-		case c.list != nil:
-			return held[c.list].forKind(c.member)
-		case c.personLabel == "":
-			return true
-		}
-		if loss, known := people[c.personLabel]; known {
-			return loss.forKind(c.member)
-		}
-		return c.member == rights.MemberLimited || fullDefault
-	}
+	return func(user string, labels []string) bool { return judge(r.connection(user, labels)) }
 }
 
-func (r resolving) ofPerson(person string, stands map[string]bool, belongs func(connection) bool) func(string, []string) bool {
-	label := r.label("person", person)
-	if !stands[label] {
-		return func(string, []string) bool { return false }
+func lostProject(view rights.View, c connection, project string) bool {
+	switch {
+	case c.oldPath, c.listed && !slices.Contains(c.subject.Granted, project):
+		return false
+	case !c.listed && c.subject.Person == "":
+		return true
 	}
-	return func(user string, labels []string) bool {
-		c := r.connection(user, labels)
-		theirs := slices.Contains(labels, label) || c.list != nil && fold.EqualASCII(c.list.subject.Person, person)
-		return theirs && belongs(c)
-	}
+	c.subject.Granted = []string{project}
+	loss := view.Losses(c.subject)
+	return loss.Hold || len(loss.Projects) != 0
 }
 
 // FinishCuts changes no held authority and has no admission authority. A changed rights hash or

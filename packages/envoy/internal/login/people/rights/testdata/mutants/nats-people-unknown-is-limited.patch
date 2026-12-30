@@ -3,7 +3,7 @@
 # must fail: TestVerifiedMemberIsTheOnlyColleagueEvidence
 --- a/packages/envoy/internal/login/people/rights/view.go
 +++ b/packages/envoy/internal/login/people/rights/view.go
-@@ -134,7 +134,7 @@
+@@ -144,7 +144,7 @@
  	}
  }
  
@@ -11,4 +11,4 @@
 +func (s Subject) limited() bool { return s.Person != "" && s.Member != MemberFull }
  
  func (v View) held(s Subject) bool {
- 	return s.Person != "" && slices.Contains(v.list.OnHold, fold.ASCII(s.Person))
+ 	return slices.ContainsFunc([]string{s.Person, s.HoldPerson}, func(person string) bool {

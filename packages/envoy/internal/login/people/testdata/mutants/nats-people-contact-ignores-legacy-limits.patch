@@ -3,11 +3,12 @@
 # must fail: TestALostContactAndAFirstListReachTheOldPathByThePersonAlone
 --- a/packages/envoy/internal/login/people/cuts.go
 +++ b/packages/envoy/internal/login/people/cuts.go
-@@ -201,6 +201,6 @@
- 			case c.list != nil:
- 				return held[c.list].forKind(c.member)
- 			default:
--				return !c.oldPath || c.member == rights.MemberLimited || c.limited || c.onHold
-+				return !c.oldPath
- 			}
+@@ -192,7 +192,7 @@
+ 	case KindContact:
+ 		lost := !r.now.Usable && row.Record == strconv.FormatInt(r.now.Epoch, 10)
+ 		judge = func(c connection) bool {
+-			return lost && (c.unknown() || view.Losses(c.subject).Hold || view.Dependent(c.subject))
++			return lost && (c.unknown() || c.listed && (view.Losses(c.subject).Hold || view.Dependent(c.subject)))
  		}
+ 	case KindReconcile:
+ 		judge = func(c connection) bool { return c.unknown() || view.Losses(c.subject).Any() }
