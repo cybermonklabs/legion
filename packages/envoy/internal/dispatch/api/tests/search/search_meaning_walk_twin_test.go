@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -898,8 +899,6 @@ var meaningVacuumRemaining = regexp.MustCompile(`([0-9]+) are dead but not yet r
 
 func vacuumMeaningCopies(t *testing.T, database *store.Store) {
 	t.Helper()
-	wait := &hiddenTwinWorld{side: "meaning vector vacuum", database: database}
-	wait.awaitRewriteDropsDeletes(t, currentXid(t, database))
 	config := database.Pool.Config().ConnConfig.Copy()
 	var notices []string
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices = append(notices, notice.Message) }
@@ -908,8 +907,7 @@ func vacuumMeaningCopies(t *testing.T, database *store.Store) {
 		t.Fatalf("open the meaning vector vacuum's connection: %v", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	removed := 0
-	for pass := range 2 {
+	vacuum := func() (removed, remaining int) {
 		notices = nil
 		matched := false
 		if _, err := conn.Exec(t.Context(), `vacuum (verbose, index_cleanup on, disable_page_skipping on) public.meaning_vectors`); err != nil {
@@ -922,23 +920,31 @@ func vacuumMeaningCopies(t *testing.T, database *store.Store) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if pass == 0 {
-					removed += n
-				} else if n != 0 {
-					t.Errorf("the second meaning vector vacuum still removed %d dead tuples or index entries: %s", n, notice)
-				}
+				removed += n
 			}
 			for _, match := range meaningVacuumRemaining.FindAllStringSubmatch(notice, -1) {
-				if n, err := strconv.Atoi(match[1]); err != nil || n != 0 {
-					t.Errorf("the meaning vector vacuum left dead tuples: %s", notice)
+				n, err := strconv.Atoi(match[1])
+				if err != nil {
+					t.Fatal(err)
 				}
+				remaining += n
 			}
 		}
 		if !matched {
 			t.Fatal("VACUUM's report has no line that this test can read")
 		}
+		return removed, remaining
 	}
-	t.Logf("VACUUM meaning_vectors removed %d dead tuples or index entries; its second pass removed none", removed)
+	removed := 0
+	testwait.Until(t, "VACUUM to leave no dead meaning vector tuple that an older snapshot of its database holds", func() (string, bool) {
+		n, remaining := vacuum()
+		removed += n
+		return fmt.Sprintf("%d dead tuples not yet removable", remaining), remaining == 0
+	})
+	if n, remaining := vacuum(); n != 0 || remaining != 0 {
+		t.Errorf("one more meaning vector vacuum removed %d dead tuples or index entries and left %d dead tuples: %s", n, remaining, strings.Join(notices, "\n"))
+	}
+	t.Logf("VACUUM meaning_vectors removed %d dead tuples or index entries; one more pass removed none", removed)
 	if removed == 0 {
 		t.Fatal("VACUUM removed no dead meaning vector tuple or index entry, so it tested no cleanup")
 	}
