@@ -29,13 +29,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redact"
 	"golang.org/x/oauth2/google"
 )
 
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
-	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, nil)))
+	counter.SetUntaggedLog(slog.New(logging.NewCloudHandler(output)))
 	return counter
 }
 
@@ -128,8 +129,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
-	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit), slog.Default(), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()

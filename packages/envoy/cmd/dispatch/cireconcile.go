@@ -50,7 +50,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if err != nil || github == nil {
 		return nil, err
 	}
-	logger := logging.New("ci-reconcile")
+	logger := ciReconcileLogger()
 	windowApp := ""
 	if app.ID > 0 {
 		windowApp = strconv.FormatInt(app.ID, 10)
@@ -106,7 +106,13 @@ func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha stri
 const ciVerifyWatchEnd = 5 * time.Second
 
 func newCIVerifyWatch() *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+	return cistore.NewVerifyWatch(ciReconcileLogger())
+}
+
+// ciReconcileLogger exists because cistore takes a *logging.Logger, whose New writes a form of its
+// own that other programs share.
+func ciReconcileLogger() *logging.Logger {
+	return logging.NewWithHandler("ci-reconcile", slog.Default().Handler())
 }
 
 func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {

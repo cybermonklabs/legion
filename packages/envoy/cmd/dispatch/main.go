@@ -91,7 +91,7 @@ func serveDispatch(build buildOptions) {
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	setDefaultLogger(os.Stderr)
 	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
 		startLines(marks)
 		defer eventline.Stop()
