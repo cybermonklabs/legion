@@ -35,6 +35,9 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	defer api.ServerDetachedForTest(served).Wait()
 
 	t.Logf("SEARCH PROFILE past-document-seed wall=%s", time.Since(seedStarted))
+	fenceStarted := time.Now()
+	sampler := holdCutPlannerInputs(t, database)
+	t.Logf("SEARCH PROFILE past-document-planner-locks wall=%s", time.Since(fenceStarted))
 	bind := func(sql string) string {
 		t.Helper()
 		bound, err := asof.Bind(sql, cut)
@@ -47,7 +50,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		t.Helper()
 		started := time.Now()
 		defer func() { t.Logf("SEARCH PROFILE past-document-explain %s wall=%s", label, time.Since(started)) }()
-		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
+		plan, _ := explainSearchSamplesWithPlannerFence(t, database, statement, scan, "analyze, buffers, timing off", label, 1, 2, sampler.inputsHeld)
 		tree := apitest.NewSearchPlanTree(t, plan)
 		arms := map[int]struct{}{}
 		for at, node := range tree.Nodes {
