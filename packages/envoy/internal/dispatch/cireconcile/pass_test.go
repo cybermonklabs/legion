@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1012,6 +1014,61 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	if lines := h.lines(warning); len(lines) != 2 {
 		t.Fatalf("the pass an hour on logged %d warnings in all, want two", len(lines))
 	}
+}
+
+func TestDeliveryAndLegacyCIShareOneAppCoverageCheckPerHour(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.github.refuseInstallationMint(2, "Other", false)
+	h.projectDefault("acme/widgets")
+	h.projectDefault("acme/gone")
+	advance := h.clockAt(time.Now())
+
+	// Each delivery loop has its own client and serves a distinct lease period.
+	runDelivery := func(interval time.Duration) {
+		t.Helper()
+		ctx, stop := context.WithCancel(h.ctx)
+		done := make(chan struct{})
+		loop := delivery.NewReconcile(h.pool, h.github.client(h.reconciler.Limits), events.NewBroker(), delivery.NewAttributor()).
+			FirstPassAtStart().TickEvery(interval)
+		go func() {
+			defer close(done)
+			loop.Run(ctx, h.pool)
+		}()
+		defer func() {
+			stop()
+			testwait.Receive(t, "delivery reconcile to stop", done)
+		}()
+		key := duty.PassKey("delivery-reconcile", duty.LeasePeriod(interval))
+		testwait.Eventually(t, "delivery reconcile to finish its first pass", func() bool {
+			var served bool
+			if err := h.pool.QueryRow(h.giveUp, `select exists (select 1 from duty_passes where lease = $1)`, key).Scan(&served); err != nil {
+				t.Fatal(err)
+			}
+			return served
+		})
+	}
+	requireInventory := func(after string, want int) {
+		t.Helper()
+		if a, r := h.github.countPath("/app/installations"), h.github.countPath("/installation/repositories"); a != want || r != want {
+			t.Fatalf("after %s, sent %d App listings and %d repository listings, want %d of each", after, a, r, want)
+		}
+		if got := h.github.countPath("/app/installations/2/access_tokens"); got != 0 {
+			t.Fatalf("after %s, sent %d token mints for the unrelated account, want zero", after, got)
+		}
+	}
+
+	runDelivery(time.Hour)
+	requireInventory("delivery's first pass", 1)
+	h.pass()
+	requireInventory("legacy CI inside the same hour", 1)
+
+	advance(2 * time.Hour)
+	h.pass()
+	requireInventory("legacy CI's next due pass", 2)
+	runDelivery(2 * time.Hour)
+	requireInventory("delivery after legacy CI's check", 2)
 }
 
 // A suspended installation is skipped without a mint and cannot cover a project

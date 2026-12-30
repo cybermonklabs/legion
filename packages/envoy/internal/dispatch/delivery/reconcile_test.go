@@ -142,6 +142,47 @@ func TestAppCoverageRetriesAfterTheReservationExpiresAndAListingFails(t *testing
 	}
 }
 
+func TestAppCoverageRetriesAnInterruptedRepositoryScan(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, "PRESENT", "Present", "acme/widgets")
+	fake := newFakeGitHub(t)
+	interrupted, cancel := context.WithCancel(ctx)
+	defer cancel()
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var inventories, repositories atomic.Int32
+	client := func() *githubapp.Client {
+		t.Helper()
+		return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case "/app/installations":
+				inventories.Add(1)
+				_, _ = w.Write([]byte(`[{"id":1,"account":{"login":"Acme"},"permissions":{"contents":"read"}}]`))
+				return
+			case "/installation/repositories":
+				if repositories.Add(1) == 1 {
+					cancel()
+					<-release
+				}
+			}
+			fake.mux.ServeHTTP(w, req)
+		}})
+	}
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	log := slog.New(&logtest.Recorder{})
+	CheckProjectAppCoverage(interrupted, now, pool, client(), log, "dispatch delivery")
+	unblock()
+	if got := repositories.Load(); got != 1 {
+		t.Fatalf("the canceled pass started %d repository listings, want one", got)
+	}
+	CheckProjectAppCoverage(ctx, now, pool, client(), log, "ci reconcile")
+	if a, b := inventories.Load(), repositories.Load(); a != 2 || b != 2 {
+		t.Fatalf("the retry after cancellation took the totals to %d App listings and %d repository listings, want two of each", a, b)
+	}
+}
+
 // TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt proves LEGION-567's
 // acceptance bar: a missing GitHub App permission (Actions here) is reported by name in
 // delivery_settings.last_error, and last_reconcile_at is left exactly as it was -- never advanced
