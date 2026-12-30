@@ -174,6 +174,26 @@ for (const [key, name] of [
     });
   }
 
+  test(`${name} held since a press on a menu item reaches the box that a menu with its own trigger is anchored to`, () => {
+    const field = { current: null as HTMLDivElement | null };
+    render(
+      <>
+        <div ref={field}>
+          <input aria-label="Title" />
+        </div>
+        <Menu open>
+          <MenuTrigger>Actions</MenuTrigger>
+          <MenuPopup anchor={field} aria-label="Actions">
+            <MenuItem>Pin</MenuItem>
+          </MenuPopup>
+        </Menu>
+      </>
+    );
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Pin" }), { key });
+    expect(reaches(screen.getByLabelText("Title"), repeat)).toBe(true);
+    expect(reaches(actionsTrigger(), repeat)).toBe(false);
+  });
+
   test(`a menu without a trigger keeps ${name}, held since a press on its item, from the control it is anchored to`, () => {
     const anchor = { current: null as HTMLButtonElement | null };
     render(
