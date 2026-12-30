@@ -32,8 +32,7 @@ const SESSION_STATE_GUIDE =
   "The listener can return `unresponsive` past that hour if the session's plugin answers its probe. " +
   `Use the session status the listener returns, not your own age calculation from \`last_seen\`. ${UNRESPONSIVE_RULE}`;
 
-const DELIVERY_CONTRACT =
-  "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
+const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries across topics.";
 
 const PUBLISH_COUNTS =
   "`recipients` counts other subscribed sessions, including stopped sessions. " +
