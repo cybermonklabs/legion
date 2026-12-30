@@ -426,6 +426,9 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, type
 	}
 	readable := make([]goingrun.Frame, 0, len(frames))
 	for at, frame := range frames {
+		if !goingrun.KnownFrame(frame.Name) {
+			continue
+		}
 		if hides[at] {
 			left, some, err := frame.Withheld()
 			if err != nil {
