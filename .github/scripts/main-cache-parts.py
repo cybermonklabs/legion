@@ -105,7 +105,7 @@ def targets(selection):
     if suite in selected:
         tests = subprocess.check_output([
             os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
-            '--order_output=no', '--output=label', f'tests({suite})',
+            '--strict_test_suite', '--order_output=no', '--output=label', f'tests({suite})',
         ], text=True).splitlines()
         if not tests:
             sys.exit(f'::error::Bazel returned no tests for {suite}')
