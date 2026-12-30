@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -152,8 +153,9 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		t.Fatalf("seed %s at the owner acceptance: %v", issue.Key, err)
 	}
 	openTree(t, rig.pool, "LEGION", issue.Tree)
-	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	cfg := config.Config{Project: "LEGION", AdmissionCap: 2}
+	engine, admission, handlers := composeWorkflow(rig.records, cfg, workflow.Config{Project: cfg.Project,
+		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, workflowtest.Core, rig.clock.Now, quietLogger())
 	const task = "default"
 	stop := intake.TaskStopped{Issue: issue.Key, Task: task, By: architect.Token, Generation: issue.Generation}
 	if result, err := intake.ApplyFact(ctx, rig.pool, "test", "stop", stop, engine); err != nil || result.Refusal != nil {
@@ -203,17 +205,84 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
 		t.Fatalf("store the architect's claim as the release left it: %v", err)
 	}
-	if result, err := intake.ApplyFact(ctx, rig.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || result.Refusal != nil {
-		t.Fatalf("the boot = %+v, %v; want it taken", result.Refusal, err)
+	control := issue
+	control.Key, control.Tree, control.Phase = "LEGION-209", "LEGION-209", phase.Admitted
+	controlToken := mustClaimToken(t, control.Key, claim.RoleArchitect)
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, rig.records, control, control.Phase); err != nil {
+			return err
+		}
+		if err := rig.records.PutSlot(ctx, tx, record.Slot{Issue: control.Key, Index: 1, AdmittedAt: rig.clock.Now()}); err != nil {
+			return err
+		}
+		return rig.records.PutPhase(ctx, tx, record.PhaseRow{Issue: control.Key, Role: claim.RoleArchitect,
+			Claim: controlToken, Entry: 2, EntryTask: "Take up the admitted root.", EntryRaisedAt: rig.clock.Now()})
+	}); err != nil {
+		t.Fatalf("seed the admitted root whose architect is owed an entry: %v", err)
 	}
-	var starts []record.SuperviseRequest
-	for _, start := range startRequestsOf(t, rig.pool, issue.Key) {
-		if of, err := start.ClaimOf("legion", issue.Key); err == nil && of == architect.Token {
-			starts = append(starts, start)
+	openTree(t, rig.pool, cfg.Project, control.Tree)
+	stoppedClaims, err := store.ReadOnly(ctx, rig.pool, "read batch of project-release-stopped claims", func(ctx context.Context, tx pgx.Tx) ([]record.SuspendedClaim, error) {
+		return rig.records.ProjectReleasedClaims(ctx, tx, architect.Project)
+	})
+	if err != nil || len(stoppedClaims) != 1 || stoppedClaims[0].Token != architect.Token {
+		t.Fatalf("release-stopped census = %+v, %v; want the accepting root architect", stoppedClaims, err)
+	}
+	for _, key := range []string{issue.Key, control.Key} {
+		if before := startRequestsOf(t, rig.pool, key); len(before) != 0 {
+			t.Fatalf("%s has a start before boot: %+v", key, before)
 		}
 	}
+	boot := &workflowRuntime{pool: rig.pool, records: rig.records, bootStore: rig.st, dispatchProject: cfg.Project,
+		engine: engine, admission: admission, handlers: handlers, log: quietLogger()}
+	listed := []dispatch.IssueSummary{
+		{Key: issue.Key, Title: issue.Title, Status: issue.Status, Rank: issue.Rank, HandedOver: true,
+			Labels: []string{"legion"}, ResolvedRepo: issue.Repo, LastSeq: 1},
+		{Key: control.Key, Title: control.Title, Status: control.Status, Rank: control.Rank, HandedOver: true,
+			Labels: []string{"legion"}, ResolvedRepo: control.Repo, LastSeq: 1},
+	}
+	boot.dispatch = &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, listing: listed}
+	boot.gatedSteps = engine.GatedSteps()
+	boot.caughtUp = map[string]struct{}{caughtUpKey(control): {}}
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		for _, item := range listed {
+			if item.Key == key {
+				return dispatch.WorkflowSnapshot{Issue: key, Project: cfg.Project, Revision: item.LastSeq,
+					Status: item.Status, Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+			}
+		}
+		t.Errorf("native admission unexpectedly read %s", key)
+		return dispatch.WorkflowSnapshot{}, nil
+	}, func(string) {})
+	if err := boot.reconcileTaskAdmissionAtBoot(ctx); err != nil {
+		t.Fatalf("native startup admission: %v", err)
+	}
+	nativeControl := startRequestsOf(t, rig.pool, control.Key)
+	nativeSubject := startRequestsOf(t, rig.pool, issue.Key)
+	t.Logf("native startup listing included %d issues, produced %d admitted-root starts and %d accepting-root starts", len(listed), len(nativeControl), len(nativeSubject))
+	if len(nativeControl) != 1 || nativeControl[0].Entry != 2 {
+		t.Fatalf("native startup did not produce the admitted architect control at entry 2: %+v", nativeControl)
+	}
+	if err := boot.booted(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := boot.repairOwnersAcceptances(ctx); err != nil {
+		t.Fatalf("repair owner acceptances: %v", err)
+	}
+	controlStarts := startRequestsOf(t, rig.pool, control.Key)
+	starts := startRequestsOf(t, rig.pool, issue.Key)
+	t.Logf("release-stopped claims: %+v; starts of the admitted root: %+v; starts of the accepting root: %+v",
+		stoppedClaims, controlStarts, starts)
+	if len(controlStarts) != 1 || controlStarts[0].Entry != 2 {
+		t.Fatalf("the boot's starts of the admitted root = %+v, want one start for architect entry 2", controlStarts)
+	}
+	if of, err := controlStarts[0].ClaimOf(architect.Project, control.Key); err != nil || of != controlToken {
+		t.Fatalf("the admitted root's start resolves to %s, %v, want %s", of, err, controlToken)
+	}
 	if len(starts) != 1 || !starts[0].RuleResume {
-		t.Fatalf("the boot's starts of the architect = %+v, want one, resumed by rule: no stopped task leaves the architect to its restart", starts)
+		t.Fatalf("the boot's starts of the accepting root = %+v, want one architect start resumed by rule", starts)
+	}
+	if of, err := starts[0].ClaimOf(architect.Project, issue.Key); err != nil || of != architect.Token {
+		t.Fatalf("the accepting root's start resolves to %s, %v, want %s", of, err, architect.Token)
 	}
 
 	topic := notify.RoleTopicPrefix + string(architect.Token)
