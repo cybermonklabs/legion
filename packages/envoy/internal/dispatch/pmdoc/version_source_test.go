@@ -672,3 +672,30 @@ func TestVersionSourceSpansCutAFootnoteDefinitionsLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionSourceSpansBoundEachRunOfAMarksOpeningTag(t *testing.T) {
+	t.Parallel()
+	const markdown = "> A <span data-proof=\"comment\" title='a > b\n> c' data-by=\"two words\" note>marked</span> and <span data-dispatch=\"ask\">asked</span>.\n"
+	for _, ending := range []string{"\n", "\r\n"} {
+		stored := strings.ReplaceAll(markdown, "\n", ending)
+		spans, err := VersionSourceSpans(stored)
+		if err != nil {
+			t.Fatalf("VersionSourceSpans(%q): %v", stored, err)
+		}
+		var types []string
+		var runs [][]string
+		for _, mark := range spans.Marks {
+			var cut []string
+			for _, run := range mark.Runs {
+				cut = append(cut, stored[run.From:run.To])
+			}
+			types, runs = append(types, mark.Type), append(runs, cut)
+		}
+		if want := []string{"proofComment", "", "dispatchAsk", ""}; !reflect.DeepEqual(types, want) {
+			t.Errorf("the tags of %q read as %q, want %q", stored, types, want)
+		}
+		if want := [][]string{{`data-proof="comment"`, "title='a", ">", "b", "c'", `data-by="two`, `words"`, "note"}, nil, {`data-dispatch="ask"`}, nil}; !reflect.DeepEqual(runs, want) {
+			t.Errorf("the tags of %q hold the runs %q, want %q", stored, runs, want)
+		}
+	}
+}
