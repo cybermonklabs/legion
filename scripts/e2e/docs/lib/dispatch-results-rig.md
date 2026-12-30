@@ -15,6 +15,7 @@ import {
   psqlTarget,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  repositoryIdOf,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 ```
@@ -44,6 +45,10 @@ Each takes what it acts on as arguments and holds no state of its own, so a driv
 - `publishPullRequestEnvelope(nats, repo, payload, idPrefix, eventID?)`
 
   one normalized `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, the one path Dispatch's delivery intake reads, with the supplied event id or `<idPrefix>-<number>-<action>-<first 7 of the head>`
+
+- `repositoryIdOf(ids, repository)`
+
+  GitHub's id of `repository` in `ids`, a driver's own table; a repository that the table does not name throws
 
 - `awaitDeliveryIntake(nats, waitMs, pollMs)`
 
