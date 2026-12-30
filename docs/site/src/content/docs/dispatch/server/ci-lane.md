@@ -216,7 +216,7 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - the hub refuses no publish, each stream keeps at least 10% of its byte limit free at the end of the surge, each copy expires 12 hours after it was stored, and no server's storage reaches its limit;
 
-   - the ledger is not empty, each delivery in it has exactly one stored copy, at least one receipt (the listener stores one for each attempt GitHub makes) and Dispatch's committed effect (its `ci_<kind>` row in `applied_deliveries` with no row for it in `ci_event_held`), and each copy, receipt and `ci_` applied record of the run belongs to a delivery in the ledger;
+   - the ledger is not empty, each delivery in it has exactly one stored copy, at least two receipts (for each attempt GitHub makes, the listener stores one before the copy and, once the hub acknowledges the copy, one marked `copy_accepted` that names the copy's sequence) and Dispatch's committed effect (its `ci_<kind>` row in `applied_deliveries` with no row for it in `ci_event_held`), and each copy, receipt and `ci_` applied record of the run belongs to a delivery in the ledger;
 
    - Dispatch applies each copy before the copy expires, and after the surge both readers catch up, with no message left undelivered or unacknowledged on either consumer, before any copy of the surge is 12 hours old;
 

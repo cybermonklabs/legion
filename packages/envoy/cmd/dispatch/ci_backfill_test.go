@@ -825,7 +825,13 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	}
 }
 
-func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
+// The status backfill pages for the contexts the record serves when a receipt hides only a context
+// of its own spelling (ReadStatusBackfillContexts). A context hidden behind a receipt of its own
+// spelling is not wanted: the read stops at page 1 wherever its status lies, and the receipt stays
+// owed when that status is on page 2. One behind a receipt of another spelling is still wanted, so
+// the read goes on to page 2 to see it. Mutant: the paging set taken from Read, which hides a
+// context behind a receipt without case (the CI/HELD row stops at page 1; fails).
+func TestTheBackfillWantsAContextHeldBehindAReceiptOnlyUnderAnotherSpelling(t *testing.T) {
 	for _, row := range []struct {
 		receiptContext string
 		page           int

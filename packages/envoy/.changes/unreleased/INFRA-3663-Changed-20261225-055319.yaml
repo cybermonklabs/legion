@@ -35,11 +35,13 @@ body: |-
   the `status_created_at` the receipt names, and for a status of that same second only by one with
   an id at or above the receipt's. The loss repair reads the named context in one GraphQL query.
   If the answer names a status of the same second, the receipt stays unanswered until an applied
-  delivery or answer with sufficient version evidence covers it. An id-less read
-  of a stored status's second replaces nothing, whatever position its read began at, and confirms
-  the stored status only where its copy boundary is at or past the context's last message and it
-  repeats the stored status's state, target and description; it never clears a body-omitted
-  marker, which dropped its status's id, and no status older than the stored one clears a marker.
+  delivery or answer with sufficient version evidence covers it. An id-less read of a stored
+  status's second, other than a body-omitted marker's own repair read at or after the marker,
+  replaces nothing, whatever position its read began at, and confirms the stored status only where
+  its copy boundary is at or past the context's last message and it repeats the stored status's
+  state, target and description; it never clears the marker, which dropped its status's id. The
+  marker's own repair takes the id-less status of the held second as the marker's status, under the
+  held id, and clears the marker. No status older than the stored one clears a marker.
   A read the pass's request budget refuses before it is sent gives its claim back. Every sent
   read keeps its claim through its copy boundary, including when its answer leaves the receipt
   unsettled. Another status version of that context within the boundary cannot cause a second

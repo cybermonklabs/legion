@@ -2291,17 +2291,6 @@ func (c *Client) PublishStoredOnceWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
-// StoredOnceFileBytes is the size of the record a file-backed stream keeps for item as
-// PublishStoredOnceWithin stores it on stream: the record's 22-byte header, four-byte NATS header
-// length and eight-byte checksum, the subject, the NATS header and the data.
-func StoredOnceFileBytes(item contracts.Envelope, stream string) (int, error) {
-	msg, err := storedOnceMsg(item, stream)
-	if err != nil {
-		return 0, err
-	}
-	return 34 + len(msg.Subject) + MessageBytes(msg), nil
-}
-
 func storedOnceMsg(item contracts.Envelope, stream string) (*nats.Msg, error) {
 	data, err := json.Marshal(item)
 	if err != nil {

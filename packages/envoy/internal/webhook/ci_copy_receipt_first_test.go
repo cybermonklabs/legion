@@ -134,13 +134,15 @@ func bounds(receipts []storedReceipt, copy *nats.RawStreamMsg, epoch int64) bool
 	})
 }
 
-// The listener stores one receipt each time it takes a delivery, before the copy and with no
+// The listener stores a receipt each time it takes a delivery, before the copy and with no
 // Nats-Msg-Id, so the receipt stream remembers no id for it: a copy publish that fails after the
 // receipt leaves the receipt and no copy, and answers 503 so the delivery is sent again. Each later
-// attempt stores one more receipt, with no id either, and the copy once, under its message id; the
-// lowest receipt sequence of the delivery is a lower bound of its copy's sequence.
+// attempt stores a receipt, the copy once, under its message id, and a second receipt marked
+// copy_accepted that names the copy's sequence, both receipts with no id; the lowest receipt
+// sequence of the delivery is a lower bound of its copy's sequence.
 // Mutants: the copy published before the receipt (no receipt after the failed copy; fails); a
-// receipt stored under a message id (fails); a second receipt for an attempt (fails).
+// receipt stored under a message id (fails); a third receipt for an attempt (fails); the receipt
+// naming the copy left out (fails).
 func TestACopyThatFailsAfterItsReceiptIsStoredOnceByTheRedelivery(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
@@ -170,15 +172,15 @@ func TestACopyThatFailsAfterItsReceiptIsStoredOnceByTheRedelivery(t *testing.T) 
 		}
 		copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
 		if len(copies) != 1 || len(receipts) != 2*(attempt+1)+1 || !bounds(receipts, copies[0], epoch) || receipts[0].RawSequence > copies[0].Sequence {
-			t.Fatalf("delivery %d after the failure left %d copies and receipts %+v, want one copy and one receipt with no id for each attempt, the first a lower bound of the copy", attempt+1, len(copies), receipts)
+			t.Fatalf("delivery %d after the failure left %d copies and receipts %+v, want one copy, one receipt with no id for the failed attempt and two for each later one, the first a lower bound of the copy", attempt+1, len(copies), receipts)
 		}
 	}
 }
 
 // A receipt that the stream does not store leaves no copy: the listener answers 503 and publishes
-// nothing to the copy stream. The redelivery stores one receipt and then the copy.
-// Mutants: the copy published before the receipt (one copy with no receipt; fails); a second
-// receipt after the copy (fails).
+// nothing to the copy stream. The redelivery stores a receipt, the copy and a receipt naming it.
+// Mutants: the copy published before the receipt (one copy with no receipt; fails); no receipt
+// naming the copy after it (fails).
 func TestAReceiptThatIsNotStoredStoresNoCopy(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
@@ -202,15 +204,15 @@ func TestAReceiptThatIsNotStoredStoresNoCopy(t *testing.T) {
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
 	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], epoch) {
-		t.Fatalf("the redelivery stored %d copies and receipts %+v, want one copy and one receipt with no id bounding it", len(copies), receipts)
+		t.Fatalf("the redelivery stored %d copies and receipts %+v, want one copy, a receipt with no id bounding it and one naming it", len(copies), receipts)
 	}
 }
 
 // A receipt is stored before its copy, so it names the sequence after the copy stream's last as
 // the listener read it. When another listener's copy takes that sequence between the receipt and the
-// copy, the copy lands later and the receipt stays a lower bound of it; the listener stores no second
-// receipt.
-// Mutants: the copy published before the receipt (fails); a second receipt naming the copy (fails).
+// copy, the copy lands later and the receipt stays a lower bound of it; only the second receipt,
+// stored after the copy and marked copy_accepted, names the copy's sequence.
+// Mutants: the copy published before the receipt (fails); the first receipt naming the copy (fails).
 func TestAReceiptBoundsACopyThatLandsLater(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
@@ -230,7 +232,7 @@ func TestAReceiptBoundsACopyThatLandsLater(t *testing.T) {
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
 	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], epoch) || receipts[0].RawSequence >= copies[0].Sequence {
-		t.Fatalf("the delivery stored %d copies and receipts %+v, want one receipt naming a sequence before the copy", len(copies), receipts)
+		t.Fatalf("the delivery stored %d copies and receipts %+v, want a first receipt naming a sequence before the copy and a second naming the copy", len(copies), receipts)
 	}
 }
 
@@ -281,7 +283,7 @@ func TestAReceiptNamesNoCopyTheStreamHeldBeforeTheDelivery(t *testing.T) {
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
 	if len(copies) != 1 || len(receipts) != 2 || receipts[0].RawSequence != 3 || !bounds(receipts, copies[0], epoch) {
-		t.Fatalf("after two other copies the delivery stored %d copies and receipts %+v, want one receipt naming copy 3", len(copies), receipts)
+		t.Fatalf("after two other copies the delivery stored %d copies and receipts %+v, want a first receipt naming copy 3 and a second naming the copy", len(copies), receipts)
 	}
 }
 
@@ -315,7 +317,7 @@ func TestADeliveryToACopyStreamOfAnotherIdentityStoresNothing(t *testing.T) {
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
 	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], actual) {
-		t.Fatalf("the redelivery stored %d copies and receipts %+v, want one receipt bounding copy %d of epoch %d", len(copies), receipts, copies[0].Sequence, actual)
+		t.Fatalf("the redelivery stored %d copies and receipts %+v, want two receipts bounding copy %d of epoch %d", len(copies), receipts, copies[0].Sequence, actual)
 	}
 }
 

@@ -46,11 +46,13 @@ type GitHubCIReceiptRepository struct {
 
 // GitHubCIReceipt names a raw copy without retaining the signed body past that copy's expiry.
 // A listener that stores each receipt before its copy marks every receipt of the dedicated stream
-// receipt_first: it stores one such receipt each time it takes a delivery, with no Nats-Msg-Id,
-// before the copy, and its raw_sequence is the sequence after the copy stream's last as the
-// listener read it, a lower bound of the sequence the copy takes. A receipt with no mark is an
-// earlier release's, stored after its copy and naming the copy's own sequence. A marked receipt
-// of a commit status names that status by its created_at and GitHub id (status_created_at,
+// receipt_first and stores two of them each time it takes a delivery, with no Nats-Msg-Id. The
+// first comes before the copy, and its raw_sequence is the sequence after the copy stream's last as
+// the listener read it, a lower bound of the sequence the copy takes. The second, once the broker
+// acknowledged the copy, is also marked copy_accepted, and its raw_sequence is that acknowledged
+// sequence; a receipt_first receipt without that mark names no copy's sequence. A receipt with no
+// mark is an earlier release's, stored after its copy and naming the copy's own sequence. A marked
+// receipt of a commit status names that status by its created_at and GitHub id (status_created_at,
 // status_id), so a read settles it only when its answer holds that status or a newer one.
 type GitHubCIReceipt struct {
 	Repository      GitHubCIReceiptRepository `json:"repository"`
