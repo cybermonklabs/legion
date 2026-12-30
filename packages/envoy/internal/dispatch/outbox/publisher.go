@@ -2100,7 +2100,9 @@ func addAnswerParties(event model.Event, d *destinations) {
 // addPrimaryDocumentAuthors delivers a person's comment, its edit or its delete, on an issue
 // with no route and no session claimant (takesPrimaryAuthors) to every session the issue's
 // primary document credits, each on its own topic: a session that writes an issue's spec
-// without a claim still hears the comments on it. Which thread the comment is in matters for one
+// without a claim still hears the comments on it. A person's question to the issue's agents
+// reaches them alike, and a change of the issue's requirements and checks whatever the issue's
+// routing (recipients.TellsSpecCredits). Which thread the comment is in matters for one
 // thing alone: a comment in an ask's thread, or a reply, reaches those sessions too, but not a
 // session that left the comment's thread (threadLeave), unless a mention of the comment decides
 // that session's copy, since leaving a thread stops what its replies owe the writers of the
@@ -2428,7 +2430,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			break
 		}
 		for _, author := range changedNodeAuthors(event.Payload) {
-			consider(author)
+			consider(author, model.RecipientReasonAuthor)
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
