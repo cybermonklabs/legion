@@ -289,13 +289,29 @@
   margin: calc(var(--spacing) * 8) 0;
 }
 
+/* biome-ignore-start lint/plugin: a slot holds the host's own parts, whose text is smaller than the document's, and their space and code are measured from that text. */
+.milkdown .not-prose :is(p, ul, ol, pre) {
+  margin-bottom: 1em;
+}
+.milkdown .not-prose :is(h1, h2, h3) {
+  margin-bottom: 0.5em;
+}
+.milkdown .not-prose li {
+  margin-bottom: 0.25em;
+}
+.milkdown .not-prose hr {
+  margin: 2em 0;
+}
+.milkdown .not-prose code {
+  font-size: 0.9em;
+}
+/* biome-ignore-end lint/plugin: the rules of a slot end here. */
+
 /*
  * @sjawhar/proof-editor additions.
  * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
  * dispatchAsk mark span (see ../dispatch-marks.ts), and the transient
- * focusMark() pulse. Independent of the rules above: this library's own
- * bar replaces markSelectionBarPlugin's, and dispatchAsk is not part of the
- * unified marks decoration system that styles [data-proof] spans.
+ * focusMark() pulse.
  */
 
 .dispatch-action-bar {
