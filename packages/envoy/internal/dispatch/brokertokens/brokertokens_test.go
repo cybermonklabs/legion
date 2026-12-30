@@ -212,34 +212,55 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 
 func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
 	const profile = brokertokens.GITHUB_MERGE_BOT_STAGE
-	gitHubAnswers := func(status int) func(*ciphertest.AccountSessionRig) {
-		return func(rig *ciphertest.AccountSessionRig) {
+	gitHubAnswers := func(status int) func(*testing.T, *ciphertest.AccountSessionRig) {
+		return func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
 			rig.Upstream("api.github.test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
 		}
 	}
+	answering := func(t *testing.T, status int) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			w.WriteHeader(status)
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	identityAnswers := func(status int) func(*testing.T, *ciphertest.AccountSessionRig) {
+		return func(t *testing.T, rig *ciphertest.AccountSessionRig) { rig.IAMURL = answering(t, status).URL }
+	}
+	metadataAnswers := func(status int) func(*testing.T, *ciphertest.AccountSessionRig) {
+		return func(t *testing.T, _ *ciphertest.AccountSessionRig) {
+			t.Setenv("GCE_METADATA_HOST", answering(t, status).Listener.Addr().String())
+		}
+	}
 	for name, tc := range map[string]struct {
-		arrange func(*ciphertest.AccountSessionRig)
+		arrange func(*testing.T, *ciphertest.AccountSessionRig)
 		want    bool
 	}{
-		"the broker closes the connection": {func(rig *ciphertest.AccountSessionRig) {
+		"Google's identity service answers 503": {identityAnswers(http.StatusServiceUnavailable), true},
+		"Google's identity service answers 429": {identityAnswers(http.StatusTooManyRequests), true},
+		"Google's identity service answers 403": {identityAnswers(http.StatusForbidden), false},
+		"the metadata server answers 503":       {metadataAnswers(http.StatusServiceUnavailable), true},
+		"the metadata server answers 404":       {metadataAnswers(http.StatusNotFound), false},
+		"the broker closes the connection": {func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
 			rig.StopAnswering(func(http.ResponseWriter) { panic(http.ErrAbortHandler) })
 		}, true},
-		"the broker answers 503": {func(rig *ciphertest.AccountSessionRig) {
+		"the broker answers 503": {func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
 			rig.StopAnswering(func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
 		}, true},
-		"the broker refuses the profile": {func(rig *ciphertest.AccountSessionRig) {
+		"the broker refuses the profile": {func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
 			rig.Refuse(profile, "requester-not-listed")
 		}, false},
 		"GitHub answers 502": {gitHubAnswers(http.StatusBadGateway), true},
 		"GitHub answers 404": {gitHubAnswers(http.StatusNotFound), false},
-		"the proxy's authority is not known": {func(rig *ciphertest.AccountSessionRig) {
+		"the proxy's authority is not known": {func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
 			rig.CAFile = ciphertest.NewAccountSessionRig(t, brokertokens.Account).CAFile
 		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
 			rig.GitHub("api.github.test")
-			tc.arrange(rig)
+			tc.arrange(t, rig)
 			err := newClient(t, rig).Probe(t.Context(), "https://api.github.test", []string{"acme/widgets"}, []string{profile})[profile]
 			require.Error(t, err)
 			require.Equal(t, tc.want, brokertokens.Unanswered(err), "%v", err)

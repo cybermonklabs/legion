@@ -52,7 +52,7 @@ func (e *readRefused) Error() string {
 }
 
 // Unanswered reports a Grant or a Probe that failed with no decision by the broker, the airlock
-// proxy or GitHub, so the same call can succeed later with nothing changed.
+// proxy, Google's identity services or GitHub, so the same call can succeed later with nothing changed.
 func Unanswered(err error) bool {
 	var tunnel *TunnelRefused
 	var read *readRefused

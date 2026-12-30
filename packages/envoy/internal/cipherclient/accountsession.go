@@ -468,6 +468,7 @@ func Unanswered(err error) bool {
 	var refused *RefusedError
 	var session *SessionRefusal
 	var unavailable *UnavailableError
+	var identity *googleidentity.StatusError
 	var certificate *tls.CertificateVerificationError
 	var network net.Error
 	switch {
@@ -475,6 +476,8 @@ func Unanswered(err error) bool {
 		return !refused.Permanent()
 	case errors.As(err, &session):
 		return httpoutage.Is(session.Status)
+	case errors.As(err, &identity):
+		return httpoutage.Is(identity.Status)
 	case errors.As(err, &unavailable):
 		return true
 	case errors.Is(err, context.Canceled), errors.As(err, &certificate):

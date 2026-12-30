@@ -80,9 +80,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   repository through each, one repository at a time, logs `merge bot profile served` or `merge
   bot profile refused` for each repository and profile, and refuses to start when a profile a
   repository's mode needs is refused for that repository, or when no broker is configured. While
-  the broker, its proxy or GitHub does not answer for such a profile, startup waits: it logs `the
-  secrets broker does not answer` with the profile and the error, asks again after a second and
-  then at growing waits of up to a minute, and `/readyz` answers 503. Stage
+  the broker, its proxy, Google's identity service or GitHub does not answer for such a profile,
+  startup waits: it logs `the secrets broker does not answer` with the profile and the error, asks
+  again after a second and then at growing waits of up to a minute, and `/readyz` answers 503. Stage
   needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
   `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
 - `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS`, comma

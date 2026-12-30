@@ -61,7 +61,7 @@ func Token(ctx context.Context, audience string) (string, error) {
 		return "", fmt.Errorf("read the answer of %s: %w", at, redact.Class(err))
 	}
 	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("%s answered HTTP %d", at, resp.StatusCode)
+		return "", &StatusError{Status: resp.StatusCode, Text: fmt.Sprintf("%s answered HTTP %d", at, resp.StatusCode)}
 	}
 	token := strings.TrimSpace(string(body))
 	if token == "" {
@@ -71,6 +71,15 @@ func Token(ctx context.Context, audience string) (string, error) {
 }
 
 var ErrNoMetadataServer = errors.New("no metadata server")
+
+// StatusError is an answer of the metadata server or of one of Google's identity services whose
+// status is no success.
+type StatusError struct {
+	Status int
+	Text   string
+}
+
+func (e *StatusError) Error() string { return e.Text }
 
 const ProbeTimeout = 1500 * time.Millisecond
 
@@ -124,7 +133,7 @@ func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
 		return "", fmt.Errorf("read the answer of %s: %w", at, redact.Class(err))
 	}
 	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("%s answered HTTP %d", at, resp.StatusCode)
+		return "", &StatusError{Status: resp.StatusCode, Text: fmt.Sprintf("%s answered HTTP %d", at, resp.StatusCode)}
 	}
 	email := strings.TrimSpace(string(body))
 	if email == "" {
@@ -158,7 +167,7 @@ func (s metadataTokenSource) Token() (*oauth2.Token, error) {
 		return nil, fmt.Errorf("%w: what answered as %s is not a Google metadata server (its answer carries no Metadata-Flavor: Google)", ErrNoMetadataServer, at)
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("%s answered HTTP %d", at, resp.StatusCode)
+		return nil, &StatusError{Status: resp.StatusCode, Text: fmt.Sprintf("%s answered HTTP %d", at, resp.StatusCode)}
 	}
 	var answer struct {
 		AccessToken string `json:"access_token"`
