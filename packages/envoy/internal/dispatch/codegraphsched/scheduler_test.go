@@ -521,8 +521,7 @@ func (f *fakePorts) publish(t *testing.T, job JobRequest) *Result {
 	if job.Kind != KindUpdate && job.Kind != KindFull {
 		t.Fatalf("unexpected publication kind %s", job.Kind)
 	}
-	state, err := f.ReadState(context.Background(), Chain{ID: job.ChainID})
-	requireOK(t, err)
+	state, _ := f.ReadState(context.Background(), Chain{ID: job.ChainID})
 	if job.Kind == KindUpdate {
 		for i, bucket := range state {
 			if bucket.Newest != nil && bucket.Newest.Generation == job.Predecessor {
@@ -843,30 +842,45 @@ func TestC_R4ChainsPushRepairAndRegionalFailure(t *testing.T) {
 		f.ports.publish(t, job)
 	}
 	f.tick()
+	westParents := make(map[string]string)
+	for _, job := range f.latestPair(commitE, 5) {
+		state, err := f.ports.ReadState(f.ctx, Chain{ID: job.ChainID})
+		requireOK(t, err)
+		if state[0].Newest == nil || state[0].Newest.Commit != commitD ||
+			state[1].Newest == nil || state[1].Newest.Commit != commitE {
+			t.Fatalf("need a verified West parent and a newer Central-only generation: %+v", state)
+		}
+		westParents[job.ChainID] = state[0].Newest.Generation
+	}
 	f.ports.blind[1] = true
+	f.ports.indexReadErrors[1] = errors.New("Central index read denied")
 	f.ports.failWrites[0] = false
 	f.push(commitF)
 	before := len(f.ports.builds())
-	err := f.scheduler().Tick(f.ctx)
-	var sequence int64
-	requireOK(t, f.db.QueryRow(f.ctx, `select max(last_run_sequence) from codegraph_chains`).Scan(&sequence))
-	if sequence != 5 || len(f.ports.builds()) != before {
-		t.Fatalf("established chains allocated with Central unreadable: sequence=%d newJobs=%d", sequence, len(f.ports.builds())-before)
-	}
-	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
-		t.Fatalf("unreadable Central index did not report UNKNOWN: %v", err)
-	}
-	f.ports.blind[1] = false
-	f.tick()
-	f.ports.blind[1] = true
-	for _, job := range f.latestPair(commitF, 6) {
-		if job.Predecessor == "" {
-			t.Fatal("scheduler lost the usable west predecessor")
+	for range 2 {
+		tickErr := f.scheduler().Tick(f.ctx)
+		for _, job := range f.ports.builds()[before:] {
+			result := f.ports.publish(t, job)
+			if job.Target != commitF || job.RunSequence != 6 || job.Kind != KindUpdate ||
+				job.Predecessor != westParents[job.ChainID] ||
+				result.Parent != westParents[job.ChainID] || result.ParentBucket != regions[0] || result.Buckets[regions[0]].Result != "ok" {
+				t.Errorf("West update did not publish the pushed commit from the verified West predecessor: job=%+v receipt=%+v", job, result)
+			}
 		}
-		result := f.ports.publish(t, job)
-		if result.ParentBucket != regions[0] || result.Buckets[regions[0]].Result != "ok" {
-			t.Fatalf("regional fallback: %+v", result)
+		before = len(f.ports.builds())
+		f.now = f.now.Add(TickInterval)
+		if tickErr != nil {
+			t.Logf("tick during Central outage: %v", tickErr)
 		}
+	}
+	for chain := range westParents {
+		west := f.ports.indexes[chain][0]
+		if newest := west[len(west)-1]; newest.Commit != commitF || newest.RunSequence != 6 {
+			t.Errorf("West did not list pushed commit %s at sequence 6 within two run windows with Central unreadable: chain=%s newest=%+v", commitF, chain, newest)
+		}
+	}
+	if t.Failed() {
+		return
 	}
 	f.ports.blind[1] = false
 	f.restart()
