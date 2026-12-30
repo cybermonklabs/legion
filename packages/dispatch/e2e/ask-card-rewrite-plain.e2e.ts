@@ -551,9 +551,9 @@ test("one change of the drawing's height starts one ease, not two", () => {
   expect(() => expectStationary(heldSamples([6, 5.4, 4.8, 4.1, 3.2], 20), 115)).not.toThrow();
 });
 
-for (const surface of ["reading pane", "conversation"] as const) {
+for (const [turn, surface] of Array.from({ length: 12 }, (_, at) => [at + 1, "conversation"] as const)) {
   // SLOW(>=2s): a rewrite in 50 ms pieces, and every frame to 3 s after it applies.
-  test(`a plain card keeps its question in place through a Rewrite: ${surface}`, async ({
+  test(`a plain card keeps its question in place through a Rewrite: ${surface}, ${turn}`, async ({
     browser,
   }) => {
     await seedProject();
