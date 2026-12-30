@@ -985,6 +985,64 @@ test("a cut note of another generation leaves the session's hours as published",
   ]);
 });
 
+test("several cut notes in one role and in the total each keep the model's sentence verbatim", async () => {
+  using model = experimentModel();
+  withProject(model);
+  // Every session's work is known, so each role and the total have known parts for a note to
+  // name.
+  model.db.run("DELETE FROM uncounted_work");
+  model.db.run(
+    "INSERT INTO session_work_coverage VALUES ('box-1', 'no-coverage', ?1), ('box-2', 'unmeasured', ?1)",
+    [day.to]
+  );
+  for (const session of [measured, ["box-1", "no-coverage"] as const, uncounted, unmeasured])
+    workHour(model, session, day.from);
+  const notes = {
+    measured:
+      "On box-1, a batch the cut committed names 1 session, but the store holds no session row of it, so its span at the cut is unknown: measured.",
+    "no-coverage": "1 session on box-1 was loading; the page shows its data of 26 Dec, 02:00 UTC.",
+    uncounted:
+      "On box-2, the store could not prove the session row at the cut for 1 session. When both endpoints are recorded, the page shows the newest times clipped to the cut as approximate: uncounted.",
+  };
+  model.db.run(
+    `INSERT INTO session_cut_notes VALUES
+       ('box-1', 'measured', 'g', 'unknown', 'rowless', NULL),
+       ('box-1', 'no-coverage', 'g', 'held', 'loading', ?),
+       ('box-2', 'uncounted', 'g', 'approximate', 'approximate', NULL)`,
+    [day.from + 2 * hour]
+  );
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  type Level = { hours_unknown: string | null; parts_may_include: { reason: string }[] };
+  const { sessions, roles, total } = served.body;
+  const levels: [string, Level][] = [
+    ...sessions.map((row: Level & { session_id: string }) => [row.session_id, row]),
+    ...roles.map((role: Level & { role: string }) => [role.role, role]),
+    ["total", total],
+  ];
+  // The sessions whose note a reason holds whole, each note in the model's own words.
+  const held = (reason: string | null) =>
+    Object.entries(notes)
+      .filter(([, note]) => reason?.includes(note))
+      .map(([session]) => session);
+  // Only the notes name parts here, so a level with a note has exactly one reason to read.
+  expect(
+    levels.map(([name, level]) => [
+      name,
+      held(level.hours_unknown),
+      [...new Set(level.parts_may_include.map(({ reason }) => reason))].map(held),
+    ])
+  ).toEqual([
+    ["measured", ["measured"], [["measured"]]],
+    ["no-coverage", ["no-coverage"], [["no-coverage"]]],
+    ["uncounted", ["uncounted"], [["uncounted"]]],
+    ["unmeasured", [], []],
+    ["prover", ["measured", "no-coverage"], [["measured", "no-coverage"]]],
+    ["reviewer", ["uncounted"], [["uncounted"]]],
+    ["total", Object.keys(notes), [Object.keys(notes)]],
+  ]);
+});
+
 test("work, states and tool time keep each nanosecond a window bound cuts, in the session, its role and the total", async () => {
   using model = experimentModel();
   withProject(model);
