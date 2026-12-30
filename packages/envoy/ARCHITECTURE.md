@@ -639,6 +639,7 @@ The three share one module, which pins their dependency versions, and one image;
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
   It reads the accounts alone for `natsproof`, with what each server said of itself before its first answer and after its last.
   A refused read of accounts gives no accounts, but still what each server said of itself, so that a server on another file is known while another one is silent.
+  It reads the accounts from the servers' monitoring ports too, for a caller that may sign in to no server; both ways give `natsproof` the same reading.
 
 - `natsproof` compares the accounts that every server of a hub runs with those of the hub's file, and writes the proof of a full match.
   It loads the file with nats-server's own code, in a server of its process that nothing can reach, so the entries that a server adds, its default values and its sums of weights are on both sides and stand in no list here.
@@ -924,6 +925,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A proof of a hub's accounts stands only where the last comparison of every server with the hub's file passed.
   A server can lag behind the file, and nats-server drops an error that it meets while it takes accounts in at a reload, so neither the file nor a server's word for it is enough.
   `natsproof` removes the proof before it reads anything, because an old file can come back after one that a server never took, and its hash with it.
+  A deploy removes it before it changes what a server starts with, and with it the proof that no client is left in the global account.
   The same write puts a random value of the run beside the proof: Kubernetes keeps an object's version where a write changes nothing, and an older run could else write its proof after a newer one had failed.
   Equal answers prove equal accounts only for a file that nats-server reads in one way and shows whole.
   So `natsproof` takes only the forms that the hub component renders, and mappings, and refuses every other file by the name of what it does not take.

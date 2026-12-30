@@ -1,0 +1,203 @@
+package accountgate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+
+	batchv1 "k8s.io/api/batch/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/natsproof"
+)
+
+const (
+	// NoAccounts is Request.Accounts for a hub whose file declares no accounts.
+	NoAccounts = "none"
+	// StoresHashAnnotation is the annotation of the pod template of the Job that makes stores which holds
+	// StoresJob.Hash. A pod template cannot change in place, so a Job that shows a hash has run with it.
+	StoresHashAnnotation = "envoy-infra.sjawhar.dev/stores-hash"
+)
+
+// Request is what a deploy says of its hub. Accounts is natslayout.DeclaredGraphDigestOf of the file that
+// this deploy gives the hub, or NoAccounts. RollPartition is the partition at which the stack's setting
+// holds the roll of the StatefulSet, 0 where it holds none. Stores is nil where no Job makes stores.
+type Request struct {
+	Hub
+	Accounts      string
+	RollPartition int
+	Job           Job
+	Stores        *StoresJob
+}
+
+// StoresJob is the Job that makes the hub's stores. Hash changes with all that this Job is told to make.
+type StoresJob struct{ Namespace, Name, Hash string }
+
+// Passed is the hub's StatefulSet as the last comparison that passed saw it, zero where none has.
+type Passed struct {
+	UID        string
+	Generation int64
+}
+
+var accountsForm = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + NoAccounts + `)$`)
+
+// Refusal says what is wrong with r, by the input's name, before anything of the hub is read.
+func (r Request) Refusal() (input, problem string) {
+	if !accountsForm.MatchString(r.Accounts) {
+		return "accounts", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"
+	}
+	if r.RollPartition < 0 {
+		return "rollPartition", "it is 0 or more"
+	}
+	return "", ""
+}
+
+type gate struct {
+	request Request
+	client  kubernetes.Interface
+	proofs  proofs
+	clock   clock.Clock
+	say     func(line string)
+}
+
+// Gate lets a deploy go on, or fails it. It gives back what the next deploy names as last, and nothing
+// beside an error. say gets each line that is for the person who deploys.
+//
+// It compares, by a Job, where natsproof.LayoutKey is missing or is not r.Accounts, where the StatefulSet
+// is not the one of last, and where the Job that makes stores is another or has not succeeded. The key is
+// gone before the Job starts, and stands again only after a pass.
+//
+// Where servers lack the pod template of now, it takes the proofs away and compares nothing. It passes
+// where r.RollPartition or an entry of topology.LackingServers holds each of them, and names them. Then no
+// store opens in a new account, since the key is gone. It fails where nothing holds one.
+//
+// On a hub without accounts it takes the proofs away where they still stand, and does nothing else.
+func Gate(ctx context.Context, kubeconfig string, r Request, last Passed, now clock.Clock, say func(line string)) (Passed, error) {
+	if input, problem := r.Refusal(); input != "" {
+		return Passed{}, fmt.Errorf("%s: %s", input, problem)
+	}
+	client, err := kubeclient.Open(kubeconfig)
+	if err != nil {
+		return Passed{}, err
+	}
+	g := gate{request: r, client: client, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, clock: now, say: say}
+	if r.Accounts == NoAccounts {
+		return Passed{}, g.withdrawStanding(ctx)
+	}
+	return g.ask(ctx, last)
+}
+
+func (g gate) withdrawStanding(ctx context.Context) error {
+	held, err := g.proofs.Get(ctx)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the ConfigMap %s/%s: %w", g.request.Namespace, natsproof.ProofsConfigMap, err)
+	}
+	if !standing(held) {
+		return nil
+	}
+	return withdraw(ctx, g.proofs)
+}
+
+func standing(held natsproof.ConfigMap) bool {
+	_, layout := held.Data[natsproof.LayoutKey]
+	_, apart := held.Data[natsproof.ApartKey]
+	return layout || apart
+}
+
+func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
+	hub, err := g.settled(ctx)
+	if err != nil {
+		return Passed{}, err
+	}
+	lacking, err := g.lacking(ctx, hub)
+	if err != nil {
+		return Passed{}, err
+	}
+	if len(lacking) > 0 {
+		return Passed{}, g.halted(ctx, hub, lacking)
+	}
+	held, err := g.proofs.Get(ctx)
+	if err != nil {
+		return Passed{}, fmt.Errorf("the ConfigMap %s/%s: %w", g.request.Namespace, natsproof.ProofsConfigMap, err)
+	}
+	now := passedOf(hub)
+	why, err := g.due(ctx, held, last, now)
+	if err != nil {
+		return Passed{}, err
+	}
+	if why == "" {
+		return now, nil
+	}
+	if now != last {
+		if last != (Passed{}) && standing(held) {
+			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. So the hook that takes them away before did not run: a transform of this stack gives the StatefulSet other options and drops the hooks of those that it got.")
+		}
+		if err := withdraw(ctx, g.proofs); err != nil {
+			return Passed{}, err
+		}
+	}
+	if err := g.prove(ctx, now); err != nil {
+		return Passed{}, fmt.Errorf("the deploy ends here, before a store opens in a new account or a kind of client changes over. The accounts of the servers were compared because %s: %w", why, err)
+	}
+	g.say("Each server of the hub runs the accounts of its file. They were compared because " + why + ".")
+	return now, nil
+}
+
+func (g gate) prove(ctx context.Context, now Passed) error {
+	version, err := natsproof.Remove(ctx, g.proofs)
+	if err != nil {
+		return err
+	}
+	digest, err := g.runJob(ctx)
+	if err != nil {
+		return err
+	}
+	if digest != g.request.Accounts {
+		return errors.New("each server runs the accounts of the hub's file, and that file is not the one of this deploy: its digest is not the input accounts")
+	}
+	after, err := g.hub(ctx)
+	if err != nil {
+		return err
+	}
+	if passedOf(after) != now {
+		return fmt.Errorf("%s changed while its servers were compared", g.name())
+	}
+	return natsproof.Write(ctx, g.proofs, version, digest)
+}
+
+func (g gate) due(ctx context.Context, held natsproof.ConfigMap, last, now Passed) (why string, err error) {
+	switch layout, stands := held.Data[natsproof.LayoutKey]; {
+	case !stands:
+		return "no proof of them stands", nil
+	case layout != g.request.Accounts:
+		return "the proof of them is of another file", nil
+	case now != last:
+		return g.name() + " is not the one of the last comparison that passed in a deploy", nil
+	case g.request.Stores == nil:
+		return "", nil
+	}
+	stores := *g.request.Stores
+	name := fmt.Sprintf("the Job %s/%s, which makes the stores,", stores.Namespace, stores.Name)
+	job, err := g.client.BatchV1().Jobs(stores.Namespace).Get(ctx, stores.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return name + " is not there", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("the Job %s/%s: %w", stores.Namespace, stores.Name, kubeclient.WithoutAddress(err))
+	}
+	if ended, _ := endOf(job); ended.Type != batchv1.JobComplete {
+		return name + " has not succeeded", nil
+	}
+	if job.Spec.Template.Annotations[StoresHashAnnotation] != stores.Hash {
+		return name + " changes in this deploy", nil
+	}
+	return "", nil
+}

@@ -1,0 +1,14 @@
+# nats-account-gate-gives-state-after-a-failure: a failed comparison gives the state of a passed one, so the next deploy asks nothing.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRefusesAServerThatRunsOtherAccounts
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -145,7 +145,7 @@
+ 		}
+ 	}
+ 	if err := g.prove(ctx, now); err != nil {
+-		return Passed{}, fmt.Errorf("the deploy ends here, before a store opens in a new account or a kind of client changes over. The accounts of the servers were compared because %s: %w", why, err)
++		return now, fmt.Errorf("the deploy ends here, before a store opens in a new account or a kind of client changes over. The accounts of the servers were compared because %s: %w", why, err)
+ 	}
+ 	g.say("Each server of the hub runs the accounts of its file. They were compared because " + why + ".")
+ 	return now, nil

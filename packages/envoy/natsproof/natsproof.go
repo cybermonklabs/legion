@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -37,6 +38,9 @@ const (
 	// object's version where a write changes nothing, so without the value two runs that both find no
 	// LayoutKey would hold one version, and the older could write its proof after the newer one failed.
 	LayoutRunKey = "layout-run"
+	// ApartKey is the key of a second proof, that no client is left in the global account but those of the
+	// hub itself. It counts only while LayoutKey is the digest of the hub's file.
+	ApartKey = "apart"
 )
 
 // ErrDiffers marks the refusal of a hub of which a server runs other accounts than the file declares,
@@ -130,7 +134,7 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 	for {
 		read, failure := hub.Read(ctx)
 		next := declared.judge(hub.Servers, read, failure)
-		cutOff := failure != nil && ctx.Err() != nil
+		cutOff := ctx.Err() != nil && errors.Is(failure, ctx.Err())
 		if cutOff && len(readings) > 0 {
 			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)
 		}
@@ -177,17 +181,44 @@ func Remove(ctx context.Context, proofs Proofs) (version string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("natsproof: remove the proof: read %s: %w", ProofsConfigMap, err)
 	}
-	data := map[string]string{}
-	maps.Copy(data, object.Data)
-	delete(data, LayoutKey)
-	data[LayoutRunKey] = rand.Text()
-	if object, err = proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data}); err != nil {
+	if object, err = takeOut(ctx, proofs, object, LayoutKey); err != nil {
 		return "", fmt.Errorf("natsproof: remove the proof from %s: %w", ProofsConfigMap, err)
 	}
 	if object.Version == "" {
 		return "", fmt.Errorf("natsproof: remove the proof: %s has no version, so no write of the proof could be refused", ProofsConfigMap)
 	}
 	return object.Version, nil
+}
+
+// Withdraw takes LayoutKey and ApartKey out of ProofsConfigMap, for a hub whose servers are about to
+// restart: neither proof says anything of a server that has restarted. A run whose Remove came before it
+// cannot write its proof any more. It writes nothing where neither key stands and no run ever began.
+func Withdraw(ctx context.Context, proofs Proofs) error {
+	object, err := proofs.Get(ctx)
+	if err != nil {
+		return fmt.Errorf("natsproof: withdraw the proofs: read %s: %w", ProofsConfigMap, err)
+	}
+	touched := slices.ContainsFunc([]string{LayoutKey, ApartKey, LayoutRunKey}, func(key string) bool {
+		_, stands := object.Data[key]
+		return stands
+	})
+	if !touched {
+		return nil
+	}
+	if _, err := takeOut(ctx, proofs, object, LayoutKey, ApartKey); err != nil {
+		return fmt.Errorf("natsproof: withdraw the proofs from %s: %w", ProofsConfigMap, err)
+	}
+	return nil
+}
+
+func takeOut(ctx context.Context, proofs Proofs, object ConfigMap, keys ...string) (ConfigMap, error) {
+	data := map[string]string{}
+	maps.Copy(data, object.Data)
+	for _, key := range keys {
+		delete(data, key)
+	}
+	data[LayoutRunKey] = rand.Text()
+	return proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data})
 }
 
 // Write puts digest, which Compare returned, into ProofsConfigMap as the proof. It refuses where the

@@ -1,0 +1,14 @@
+# nats-account-gate-leaves-the-proofs-without-accounts: a hub that went back to no accounts keeps its proofs.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareAsksNothingOfAHubWithoutAccounts
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -87,7 +87,7 @@
+ 	}
+ 	g := gate{request: r, client: client, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, clock: now, say: say}
+ 	if r.Accounts == NoAccounts {
+-		return Passed{}, g.withdrawStanding(ctx)
++		return Passed{}, nil
+ 	}
+ 	return g.ask(ctx, last)
+ }

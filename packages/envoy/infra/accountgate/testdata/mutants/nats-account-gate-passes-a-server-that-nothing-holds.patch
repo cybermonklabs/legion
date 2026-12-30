@@ -1,0 +1,14 @@
+# nats-account-gate-passes-a-server-that-nothing-holds: a server without the pod template of now passes, though neither a setting nor an entry holds it.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForARollThatASettingHolds
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -74,7 +74,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	free := slices.DeleteFunc(slices.Clone(lacking), func(s server) bool { return s.held || entry })
++	free := slices.DeleteFunc(slices.Clone(lacking), func(s server) bool { return s.held || entry || s.name != "" })
+ 	if len(free) > 0 {
+ 		return fmt.Errorf("%s: %s lack its pod template, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(free), topology.LackingServers)
+ 	}

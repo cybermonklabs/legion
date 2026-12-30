@@ -300,6 +300,27 @@ func TestLiveAccountsAreNotProvedByAReadingThatTheTimeCutsOff(t *testing.T) {
 	}
 }
 
+// An error of the reader itself is named, also where the caller's time ends at that moment.
+func TestLiveAccountsNameTheReadersOwnErrorAtTheEndOfTheTime(t *testing.T) {
+	t.Parallel()
+	ctx, end := context.WithCancel(testwait.Context(t))
+	defer end()
+	hub, readings := answeringHub(t, openFile(t), func(_ int, servers []natscensus.ServerAccounts) {
+		servers[1].Before.ID, servers[1].After.ID = "", ""
+	})
+	read := hub.Read
+	hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+		servers, err := read(ctx)
+		if *readings == 2 {
+			end()
+			return nil, errors.New("example: no way in")
+		}
+		return servers, err
+	}
+	require.Contains(t, refusal(t, ctx, hub, false), "could not compare: read the servers' accounts: example: no way in")
+	require.Equal(t, 2, *readings)
+}
+
 // What two looks showed stays named where the hub's file cannot be read again.
 func TestLiveAccountsThatDifferStayNamedWhereTheFileCannotBeRead(t *testing.T) {
 	t.Parallel()
@@ -612,4 +633,43 @@ func TestLiveAccountsAreNotProvedByAnythingButADigest(t *testing.T) {
 		require.False(t, ok, "%q", text)
 		require.NoError(t, natsproof.Write(t.Context(), store, version, digest))
 	}
+}
+
+// A deploy that changes the servers takes both proofs away, and a run that began before it cannot write.
+func TestAccountGateCompareWithdrawalTakesBothProofsAndStopsARunInFlight(t *testing.T) {
+	t.Parallel()
+	digest := strings.Repeat("a", 64)
+	for name, data := range map[string]map[string]string{
+		"both":       {natsproof.LayoutKey: digest, natsproof.ApartKey: digest, "other": "kept"},
+		"the first":  {natsproof.LayoutKey: digest, "other": "kept"},
+		"the second": {natsproof.ApartKey: digest, "other": "kept"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			held := &proofs{data: data}
+			require.NoError(t, natsproof.Withdraw(t.Context(), held))
+			require.NotContains(t, held.data, natsproof.LayoutKey)
+			require.NotContains(t, held.data, natsproof.ApartKey)
+			require.Equal(t, "kept", held.data["other"])
+		})
+	}
+	t.Run("a run in flight", func(t *testing.T) {
+		t.Parallel()
+		held := &proofs{data: map[string]string{}}
+		version, err := natsproof.Remove(t.Context(), held)
+		require.NoError(t, err)
+		require.NoError(t, natsproof.Withdraw(t.Context(), held))
+		require.ErrorContains(t, natsproof.Write(t.Context(), held, version, digest), "another run may have begun")
+		require.NotContains(t, held.data, natsproof.LayoutKey)
+	})
+	t.Run("nothing to take away", func(t *testing.T) {
+		t.Parallel()
+		held := &proofs{data: map[string]string{"other": "kept"}, refused: errors.New("example: no write")}
+		require.NoError(t, natsproof.Withdraw(t.Context(), held))
+	})
+	t.Run("no way in", func(t *testing.T) {
+		t.Parallel()
+		held := &proofs{data: map[string]string{natsproof.LayoutKey: digest}, refused: errors.New("example: no write")}
+		require.ErrorContains(t, natsproof.Withdraw(t.Context(), held), natsproof.ProofsConfigMap+": example: no write")
+	})
 }

@@ -1,0 +1,256 @@
+package accountgate_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/infra/accountgate"
+	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslevel"
+	"github.com/sjawhar/envoy/natsproof"
+	"github.com/sjawhar/envoy/topology"
+)
+
+const shortLimit = 2 * time.Second
+
+func (s *stack) withdraw() {
+	s.t.Helper()
+	require.NoError(s.t, accountgate.Withdraw(testwait.Context(s.t), s.Kubeconfig, accountgatetest.Namespace, clock.Real()))
+}
+
+// A hub of which the last server runs an account, a crossing or a mapping too many or too few, another
+// file, or nothing, fails the deploy. The error names the server and what is wrong there. A failed run
+// leaves no proof, and the next deploy compares again and passes once the server runs the file.
+func TestAccountGateCompareRefusesAServerThatRunsOtherAccounts(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.requireCompared(text)
+	named := func(from, to string) string {
+		require.Equal(t, 1, strings.Count(text, from), from)
+		return strings.Replace(text, from, to, 1)
+	}
+	const (
+		service = "      {\"accounts\": [\"EXAMPLE_B\"], \"service\": \"example.project-7.one\"}\n"
+		stream  = "      {\"stream\": {\"account\": \"EXAMPLE_A\", \"subject\": \"_INBOX.example-reply.machine-9.>\"}}\n"
+		mapping = "    mappings: {\"example.project-7.old\": \"example.project-7.new\"}\n"
+	)
+	server := accountgatetest.Members[2]
+	for _, row := range []struct {
+		name, runs string
+		words      []string
+	}{
+		{"an account too many", named("accounts {\n", "accounts {\n  EXAMPLE_NEW {}\n"), []string{"EXAMPLE_NEW"}},
+		{"an account too few", named("  EXAMPLE_B {\n", "  EXAMPLE_C {}\n  EXAMPLE_B {\n"), []string{"EXAMPLE_C"}},
+		{"an export too many", named(service, service+"      {\"accounts\": [\"EXAMPLE_B\"], \"service\": \"example.project-7.two\"}\n"), []string{"EXAMPLE_A", "export"}},
+		{"an import too few", named(stream, ""), []string{"EXAMPLE_B", "import"}},
+		{"a mapping too few", named(mapping, ""), []string{"EXAMPLE_A", "mapping"}},
+	} {
+		s.Give(2, row.runs)
+		s.SetProof(natsproof.LayoutKey, "")
+		s.requireRefused(text, append(row.words, server)...)
+		require.Equal(t, 1, s.Jobs(), row.name)
+	}
+	s.requireRefused(text, server)
+	require.Equal(t, 1, s.Jobs())
+
+	s.Limit = shortLimit
+	s.Give(2, strings.Replace(text, accountgatetest.StatefulSet+"-config", "another-config", 1))
+	s.requireRefused(text, server, "another file")
+	require.Equal(t, 1, s.Jobs())
+
+	s.Limit = time.Minute
+	s.Give(2, text)
+	s.requireCompared(text)
+
+	s.Limit = shortLimit
+	s.Stop(2)
+	s.SetProof(natsproof.LayoutKey, "")
+	s.requireRefused(text, server, "did not answer")
+}
+
+// The proof is gone from before the StatefulSet is written until a comparison has passed: also where a
+// deploy is cut off after one server took another file, and the first file comes back.
+func TestAccountGateCompareLeavesNoProofWhereADeployIsCutOff(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	first := s.File(accountgatetest.Accounts)
+	second := s.File(moreAccounts)
+	s.requireCompared(first)
+
+	s.withdraw()
+	s.Write(second)
+	s.Take(2, second)
+	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+
+	s.withdraw()
+	s.Write(first)
+	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+	s.requireRefused(first, accountgatetest.Members[2])
+	require.Zero(t, s.Jobs())
+	s.Take(2, first)
+	s.requireCompared(first)
+	s.requireNothing(first)
+}
+
+// While a setting or an entry of a person holds each server that lacks the pod template, the deploy passes,
+// names them, starts no Job and leaves no proof. One lagging server that nothing holds fails it. Once each
+// server has the template, the next deploy compares, also while the setting still stands.
+func TestAccountGateCompareWaitsForARollThatASettingHolds(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	first := s.File(accountgatetest.Accounts)
+	second := s.File(moreAccounts)
+	s.requireCompared(first)
+	s.SetProof(natsproof.ApartKey, "example")
+	s.Roll(second, 2)
+
+	requireHeld := func(partition int, words ...string) {
+		t.Helper()
+		require.NoError(t, s.gate(s.Digest(second), partition))
+		require.Zero(t, s.Jobs())
+		require.Len(t, s.lines, 1)
+		for _, word := range append(words, accountgatetest.Members[0], accountgatetest.Members[1]) {
+			require.Contains(t, s.lines[0], word)
+		}
+		require.NotContains(t, s.lines[0], accountgatetest.Members[2])
+		require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+	}
+	requireHeld(2, "setting")
+	requireHeld(3, "setting")
+
+	err := s.gate(s.Digest(second), 1)
+	require.ErrorContains(t, err, accountgatetest.Members[1])
+	require.NotContains(t, err.Error(), accountgatetest.Members[0])
+	require.ErrorContains(t, s.gate(s.Digest(second), 0), accountgatetest.Members[0]+", "+accountgatetest.Members[1])
+
+	entry := func(text string) {
+		s.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: topology.LackingServers, Namespace: accountgatetest.Namespace}, Data: map[string]string{"example": text}})
+	}
+	entry(`{"by": "person", "since": "2026-12-01T00:00:00Z"}`)
+	requireHeld(0, topology.LackingServers)
+	entry(`an entry that nobody can read`)
+	requireHeld(1, topology.LackingServers)
+	entry(`{"by": "hold", "since": "2026-12-01T00:00:00Z", "stores": ["EXAMPLE"], "explained": {"` + accountgatetest.Members[0] + `": 1}}`)
+	require.ErrorContains(t, s.gate(s.Digest(second), 1), accountgatetest.Members[1])
+	s.Refuse("GET", "configmaps", accountgatetest.Namespace, topology.LackingServers, 403)
+	require.ErrorContains(t, s.gate(s.Digest(second), 1), topology.LackingServers)
+	s.Refuse("GET", "configmaps", accountgatetest.Namespace, topology.LackingServers, 0)
+	require.Zero(t, s.Jobs())
+
+	s.Take(1, second)
+	require.NoError(t, s.gate(s.Digest(second), 1))
+	require.Contains(t, s.lines[0], accountgatetest.Members[0])
+	require.NotContains(t, s.lines[0], accountgatetest.Members[1])
+	s.Take(0, second)
+	require.NoError(t, s.gate(s.Digest(second), 3))
+	require.Equal(t, 1, s.Jobs())
+	require.Equal(t, s.Digest(second), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+}
+
+// A server without a pod lacks the template. A StatefulSet whose controller has not seen its last change
+// is waited for.
+func TestAccountGateCompareCountsAServerWithoutAPod(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.Delete("pods", accountgatetest.Namespace, accountgatetest.Members[1])
+	s.requireRefused(text, accountgatetest.Members[1])
+	s.Take(1, text)
+	s.Refuse("GET", "pods", accountgatetest.Namespace, accountgatetest.Members[1], 403)
+	s.requireRefused(text, accountgatetest.Members[1])
+	s.Refuse("GET", "pods", accountgatetest.Namespace, accountgatetest.Members[1], 0)
+	require.Zero(t, s.Jobs())
+
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Generation++ })
+	seen := make(chan struct{})
+	go func() {
+		defer close(seen)
+		testwait.Pause(300 * time.Millisecond)
+		s.ChangeSet(func(set *appsv1.StatefulSet) { set.Status.ObservedGeneration = set.Generation })
+	}()
+	s.requireCompared(text)
+	<-seen
+}
+
+// On a hub whose file declares no accounts, a deploy takes both proofs away where one still stands, and
+// reads no more than that one ConfigMap. It passes where the hub never had one.
+func TestAccountGateCompareAsksNothingOfAHubWithoutAccounts(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	s.requireCompared(s.File(accountgatetest.Accounts))
+	s.SetProof(natsproof.ApartKey, "example")
+	s.Requests()
+	for range 2 {
+		require.NoError(t, s.gate(accountgate.NoAccounts, 0))
+		require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+		require.Zero(t, s.last)
+	}
+	proofs := "/api/v1/namespaces/" + accountgatetest.Namespace + "/configmaps/" + natsproof.ProofsConfigMap
+	require.Equal(t, []string{"GET " + proofs, "GET " + proofs, "GET " + proofs, "PUT " + proofs, "GET " + proofs}, s.Requests())
+	s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
+	require.NoError(t, s.gate(accountgate.NoAccounts, 0))
+	require.Zero(t, s.Jobs())
+	require.Empty(t, s.lines)
+}
+
+// A file with a login level and no accounts is compared as another file is, and passes. An account that one
+// server has beside it is found.
+func TestAccountGateCompareReadsAHubWithALoginLevelAndNoAccounts(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.WithoutAccounts(natslevel.MetadataKey, "1")
+	s.Roll(text, 0)
+	s.requireCompared(text)
+	s.Give(0, text+"accounts {\n  EXAMPLE_NEW {}\n}\n")
+	s.SetProof(natsproof.LayoutKey, "")
+	s.requireRefused(text, accountgatetest.Members[0], "EXAMPLE_NEW")
+}
+
+// The Job of a deploy that was killed is removed before another one starts. A Job that runs on is waited
+// for, and none is left. Another deploy's change of the hub during the comparison fails this one.
+func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.Put(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: accountgate.JobName, Namespace: accountgatetest.JobNamespace}})
+	s.EndJobsLate(2)
+	s.requireCompared(text)
+	require.False(t, s.Has("jobs", accountgatetest.JobNamespace, accountgate.JobName))
+
+	s.SetProof(natsproof.LayoutKey, "")
+	s.BeforeJob = func() {
+		s.ChangeSet(func(set *appsv1.StatefulSet) { set.Generation++; set.Status.ObservedGeneration++ })
+	}
+	s.requireRefused(text, "changed while")
+	s.BeforeJob = nil
+	s.requireRefused(s.File(moreAccounts), "input accounts")
+	require.Equal(t, 2, s.Jobs())
+	s.requireCompared(text)
+
+	s.SetProof(natsproof.LayoutKey, "")
+	s.Refuse("POST", "jobs", accountgatetest.JobNamespace, "", 403)
+	s.requireRefused(text, accountgatetest.JobNamespace+"/"+accountgate.JobName)
+	s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
+	require.ErrorContains(t, s.gate(s.Digest(text), 0), natsproof.ProofsConfigMap)
+}
+
+// What the stack gives is checked before anything is read.
+func TestAccountGateCompareRefusesAnInputOfAnotherForm(t *testing.T) {
+	t.Parallel()
+	for _, r := range []accountgate.Request{{}, {Accounts: "None"}, {Accounts: strings.Repeat("A", 64)}, {Accounts: accountgate.NoAccounts, RollPartition: -1}} {
+		input, _ := r.Refusal()
+		require.NotEmpty(t, input)
+		_, err := accountgate.Gate(t.Context(), "no kubeconfig", r, accountgate.Passed{}, clock.Real(), nil)
+		require.ErrorContains(t, err, input)
+	}
+}

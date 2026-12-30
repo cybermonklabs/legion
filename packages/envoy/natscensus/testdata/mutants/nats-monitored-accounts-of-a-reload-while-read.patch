@@ -1,0 +1,14 @@
+# nats-monitored-accounts-of-a-reload-while-read: a server that loaded a file while it was read is not read again.
+# package: ./natscensus/
+# must fail: TestLiveAccountsAreReadFromTheMonitoringPort
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -88,7 +88,7 @@
+ 			return read, err
+ 		}
+ 		read.After = last.identity()
+-		if last.Loaded == first.Loaded || !read.After.Equal(read.Before) {
++		if last.Loaded != "" {
+ 			return read, nil
+ 		}
+ 		first = last
