@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,9 +15,41 @@ import (
 // Project returns the JSON fields of a delivery's body copy: those the decoder for event reads and
 // those ctx-memory reads beside them (shapes.go), or an empty string for an unsupported event. The
 // caller supplies a validated webhook object. Keep JSON values as sent: decoding and re-encoding
-// them could round numbers or change the bytes read as json.RawMessage.
+// them could round numbers or change the bytes read as json.RawMessage. For a body that lacks a
+// field ctx-memory needs (githubbody:"required" in shapes.go), Project returns an error that wraps
+// ErrIncomplete and names the field's path.
 func Project(event string, raw []byte) (string, error) {
+	if event == "sub_issues" && toSubIssue(raw) {
+		event = subIssueSide
+	}
 	return project(bodyProjections, event, raw)
+}
+
+// ErrIncomplete is the error Project wraps for a body that lacks a field ctx-memory needs to build
+// the delivery's record from it: a reader that took the projection for the whole body would build
+// a wrong record, so the delivery goes as the github_body_omitted marker.
+var ErrIncomplete = errors.New("the GitHub body lacks a field its readers need")
+
+// missingFields is an ErrIncomplete that names the missing fields' paths: dotted names, a name
+// followed by [] standing for the items of an array.
+type missingFields []string
+
+func (m missingFields) Error() string { return ErrIncomplete.Error() + ": " + strings.Join(m, ", ") }
+
+func (m missingFields) Unwrap() error { return ErrIncomplete }
+
+// subIssueSide is the key in bodyProjections of a sub_issues delivery that GitHub sends to the
+// sub-issue's repository.
+const subIssueSide = "sub_issues/sub_issue"
+
+// toSubIssue reports whether GitHub sent the sub_issues delivery to the sub-issue's repository:
+// its action is parent_issue_added or parent_issue_removed. The normalizer names the sub-issue's
+// number in its subject for these (contracts.githubNumber), and Of reads the action as this does.
+func toSubIssue(raw []byte) bool {
+	var named struct {
+		Action string `json:"action"`
+	}
+	return json.Unmarshal(raw, &named) == nil && strings.HasPrefix(named.Action, "parent_issue_")
 }
 
 // ProjectSlim returns the JSON fields of the body a delivery's own envelopes carry: those their
@@ -40,9 +74,14 @@ func project(shapes map[string]projection, event string, raw []byte) (string, er
 
 var (
 	bodyProjections = projectionsOf(map[string][]reflect.Type{
-		"pull_request":        {reflect.TypeFor[PullRequestEvent](), reflect.TypeFor[pullRequestCopyFields]()},
-		"pull_request_review": {reflect.TypeFor[ReviewEvent](), reflect.TypeFor[reviewCopyFields]()},
-		"push":                {reflect.TypeFor[PushEvent](), reflect.TypeFor[pushCopyFields]()},
+		"pull_request":                {reflect.TypeFor[PullRequestEvent](), reflect.TypeFor[pullRequestCopyFields]()},
+		"pull_request_review":         {reflect.TypeFor[ReviewEvent](), reflect.TypeFor[reviewCopyFields]()},
+		"push":                        {reflect.TypeFor[PushEvent](), reflect.TypeFor[pushCopyFields]()},
+		"issues":                      {reflect.TypeFor[issuesFields]()},
+		"issue_comment":               {reflect.TypeFor[issueCommentFields]()},
+		"pull_request_review_comment": {reflect.TypeFor[reviewCommentFields]()},
+		"sub_issues":                  {reflect.TypeFor[subIssueFields]()},
+		subIssueSide:                  {reflect.TypeFor[parentIssueFields]()},
 	})
 	slimProjections = projectionsOf(map[string][]reflect.Type{
 		"pull_request":        {reflect.TypeFor[slimPullRequestEvent]()},
@@ -68,7 +107,7 @@ func projectionsOf(types map[string][]reflect.Type) map[string]projection {
 }
 
 // merged is the projection that keeps each field either of a and b keeps, and the whole value where
-// either keeps it whole.
+// either keeps it whole. It requires each field either requires.
 func merged(a, b projection) projection {
 	if a.raw || b.raw {
 		return projection{raw: true}
@@ -81,7 +120,8 @@ func merged(a, b projection) projection {
 		}
 		for name, field := range b.fields {
 			if kept, ok := out.fields[name]; ok {
-				field = projectionField{kept.key, merged(kept.value, field.value)}
+				field.key, field.name, field.required = kept.key, kept.name, kept.required || field.required
+				field.value = merged(kept.value, field.value)
 			}
 			out.fields[name] = field
 		}
@@ -106,9 +146,12 @@ type projection struct {
 	raw    bool
 }
 
+// projectionField is a field a projection keeps: its JSON key as written, its name as matched, and
+// whether a body without it is incomplete (ErrIncomplete).
 type projectionField struct {
-	key   string
-	value projection
+	key, name string
+	required  bool
+	value     projection
 }
 
 func projectionOf(t reflect.Type) projection {
@@ -137,7 +180,9 @@ func projectionOf(t reflect.Type) projection {
 				name = strings.ToLower(f.Name)
 			}
 			key, _ := json.Marshal(name)
-			fields[strings.ToLower(name)] = projectionField{string(key) + ":", projectionOf(f.Type)}
+			fields[strings.ToLower(name)] = projectionField{
+				key: string(key) + ":", name: strings.ToLower(name), required: f.Tag.Get("githubbody") == "required", value: projectionOf(f.Type),
+			}
 		}
 		return projection{fields: fields}
 	case reflect.Slice:
@@ -198,6 +243,8 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 	}
 	out.WriteByte(byte(kind))
 	comma := false
+	var seen []string
+	var missing missingFields
 	for dec.PeekKind() != end {
 		var field projectionField
 		if object {
@@ -221,11 +268,43 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 		}
 		out.WriteString(field.key)
 		if err := field.value.write(out, dec); err != nil {
-			return err
+			var below missingFields
+			if !errors.As(err, &below) {
+				return err
+			}
+			for _, path := range below {
+				missing = append(missing, pathBelow(object, field.name, path))
+			}
+		}
+		if field.required {
+			seen = append(seen, field.name)
 		}
 		comma = true
 	}
 	out.WriteByte(byte(end))
-	_, err := dec.ReadToken()
-	return err
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	for name, field := range p.fields {
+		if object && field.required && !slices.Contains(seen, name) {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	slices.Sort(missing)
+	return slices.Compact(missing)
+}
+
+// pathBelow is the path of a missing field below the field name of an object, or below the items of
+// an array.
+func pathBelow(object bool, name, below string) string {
+	if !object {
+		name = "[]"
+	}
+	if strings.HasPrefix(below, "[") {
+		return name + below
+	}
+	return name + "." + below
 }

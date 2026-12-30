@@ -34,7 +34,11 @@ func IsLegionDaemonSession(id string) bool {
 // body decoded, and the ids its envelopes take. BodyProjection is the JSON text of GitHub's body the
 // listener keeps whole (githubbody.Project), which the body copy carries; empty means that no
 // envelope carries a github_body. SlimBody is the cut of it the delivery's own envelopes carry
-// (githubbody.ProjectSlim); empty, they carry BodyProjection too.
+// (githubbody.ProjectSlim); empty, they carry BodyProjection too. BodyOmitted, set where
+// BodyProjection is empty, is why the listener keeps no body its readers could take for whole (a
+// body that lacks a field they need, githubbody.ErrIncomplete): the envelopes that would carry the
+// body carry the github_body_omitted marker with that reason and BodyBytes, the size of GitHub's
+// body.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -43,6 +47,8 @@ type GithubEnvelopeInput struct {
 	TraceID        string
 	BodyProjection string
 	SlimBody       string
+	BodyOmitted    string
+	BodyBytes      int
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -146,9 +152,9 @@ const (
 
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
 // publishes them, and none for a delivery it publishes nowhere. A delivery whose envelopes carry
-// GitHub's body ends with one more: the copy of its own envelope on its repository's body subject
-// (GithubBodyKind), which carries the whole body (BodyProjection) where the others carry its cut
-// (SlimBody).
+// GitHub's body, or its marker (BodyOmitted), ends with one more: the copy of its own envelope on
+// its repository's body subject (GithubBodyKind), which carries the whole body (BodyProjection)
+// where the others carry its cut (SlimBody).
 //
 // Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
 // own default branch also need the workflow envelope, even when GitHub associates an open
@@ -175,6 +181,8 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	}
 	if input.BodyProjection != "" {
 		item.GithubEvent, item.GithubBody = input.Event, cmp.Or(input.SlimBody, input.BodyProjection)
+	} else if input.BodyOmitted != "" {
+		item = GithubBodyMarker(item, input, input.BodyBytes, input.BodyOmitted)
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {
 		return []Envelope{copied, item}
@@ -202,12 +210,14 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 }
 
 func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
-	if item.GithubBody == "" {
+	if item.GithubBody == "" && item.GithubBodyOmitted == nil {
 		return items
 	}
 	owner, repo := githubRepo(input.Body)
 	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
-	item.GithubBody = input.BodyProjection
+	if input.BodyProjection != "" {
+		item.GithubBody = input.BodyProjection
+	}
 	return append(items, item)
 }
 

@@ -1,5 +1,7 @@
 package contracts
 
+import "strings"
+
 const GithubBodyHeadroom = 8 << 10
 
 func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
@@ -40,6 +42,17 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 		}
 	case "repository_ruleset":
 		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "repository_ruleset", "id")}
+	case "issues":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "issue", "id"), Number: githubNumber(event, body)}
+	case "issue_comment", "pull_request_review_comment":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "comment", "id"), Number: githubNumber(event, body)}
+	case "sub_issues":
+		// The issue of the delivery's repository, whose number githubNumber names.
+		side := "parent_issue"
+		if strings.HasPrefix(stringValue(body["action"]), "parent_issue_") {
+			side = "sub_issue"
+		}
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, side, "id"), Number: githubNumber(event, body)}
 	}
 	return EnvelopeGithubBodyOmitted{}
 }
