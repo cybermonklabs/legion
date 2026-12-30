@@ -409,7 +409,17 @@ const measure = (name: string) => ({
   issue_difference: 0.2,
   issue_threshold: 0.15,
 });
-const comparison = (measures: unknown[]) =>
+// The example's measures: the two proof rates, a share of each of the 20 parts, and a share of its
+// one tool class and of its one role.
+const exampleMeasures = [
+  "proofs_per_agent_hour",
+  "proofs_per_dollar",
+  ...Object.keys(parts).map((part) => `part_share:${part}`),
+  "tool_share:build",
+  "role_share:prover",
+];
+/** The example's answer: `measures` first, then each other measure of the example. */
+const comparison = <M extends { measure: string }>(measures: M[]) =>
   wire({
     method: {
       periods: 4,
@@ -425,8 +435,60 @@ const comparison = (measures: unknown[]) =>
     form: "two_selections",
     change_at: null,
     selections: [selection(0), selection(4)],
-    measures,
+    measures: [
+      ...measures,
+      ...exampleMeasures
+        .filter((name) => !measures.some((scored) => scored.measure === name))
+        .map(measure),
+    ],
   });
+/**
+ * `answer` with each measure unknown in both selections and in the spread, each reason giving every
+ * reason its selection holds, and with a share of each tool class that a selection or a period
+ * lists, so that an example whose selection or period changes stays a whole answer. The tests of
+ * the measures' own rules write their measures out instead.
+ */
+function measuresUnknown<A extends { selections: object[]; measures: object[] }>(answer: A): A {
+  const reasons = (selection: object | undefined) => {
+    const texts: unknown[] = [];
+    if (selection !== undefined) {
+      if ("parts_unknown" in selection && Array.isArray(selection.parts_unknown))
+        for (const entry of selection.parts_unknown)
+          if (typeof entry === "object" && entry !== null && "reason" in entry)
+            texts.push(entry.reason);
+      for (const member of ["tools_unknown", "tools_work_unknown", "open_ms_unknown"])
+        texts.push(Reflect.get(selection, member));
+    }
+    const given = texts.filter((text) => typeof text === "string" && text !== "");
+    return given.length > 0 ? given.join(" ") : "This example gives the measure no value.";
+  };
+  const windows = answer.selections.flatMap((selection) => [
+    selection,
+    ...(Array.isArray(Reflect.get(selection, "periods")) ? Reflect.get(selection, "periods") : []),
+  ]);
+  const named = new Set(answer.measures.map((scored) => Reflect.get(scored, "measure")));
+  for (const window of windows) {
+    const listed = Reflect.get(window, "tools");
+    for (const tool of Array.isArray(listed) ? listed : []) {
+      const share = `tool_share:${Reflect.get(tool ?? {}, "class")}`;
+      if (!named.has(share)) answer.measures.push(measure(share));
+      named.add(share);
+    }
+  }
+  for (const scored of answer.measures)
+    Object.assign(scored, {
+      baseline: null,
+      baseline_reason: reasons(answer.selections[0]),
+      compared: null,
+      compared_reason: reasons(answer.selections[1]),
+      difference: null,
+      spread: null,
+      spread_reason: "This example gives the measure no spread.",
+      verdict: "not_verifiable",
+      reason: "This example decides no verdict.",
+    });
+  return answer;
+}
 
 const accepts = (schema: z.ZodType, value: unknown) => schema.safeParse(value).success;
 
@@ -445,11 +507,12 @@ interface Holder {
 function holder<A>(
   schema: z.ZodType,
   answer: () => A,
-  at: (answer: A) => object | undefined
+  at: (answer: A) => object | undefined,
+  settle: (whole: A) => A = (whole) => whole
 ): Holder {
   return {
     schema,
-    with: (members) => changed(answer(), at, members),
+    with: (members) => settle(changed(answer(), at, members)),
     without: (member) => {
       const whole = answer();
       Reflect.deleteProperty(at(whole) ?? {}, member);
@@ -477,12 +540,14 @@ const perProof = holder(experimentItemSchema, item, (answer) => answer.per_proof
 const aSelection = holder(
   experimentComparisonSchema,
   () => comparison([]),
-  (answer) => answer.selections[0]
+  (answer) => answer.selections[0],
+  measuresUnknown
 );
 const aPeriod = holder(
   experimentComparisonSchema,
   () => comparison([]),
-  (answer) => answer.selections[0]?.periods[0]
+  (answer) => answer.selections[0]?.periods[0],
+  measuresUnknown
 );
 const aMeasure = holder(
   experimentComparisonSchema,
@@ -711,7 +776,7 @@ describe("the item's answer", () => {
     ["a part of total", total, (ms: number) => ({ parts: { ...parts, idle: ms } })],
     ["a session row's open_ms", sessionRow, (ms: number) => ({ open_ms: ms })],
     ["a part of a role", role, (ms: number) => ({ parts: { ...parts, work: ms } })],
-    ["a session row's state", sessionRow, (ms: number) => ({ states: { ...states, model: ms } })],
+    ["a session row's state", sessionRow, (ms: number) => ({ states: { ...states, waiting: ms } })],
     ["a role's state", role, (ms: number) => ({ states: { ...states, tool: ms } })],
     ["a tool's ms", others, (ms: number) => ({ tools: [{ ...tools[0], ms }] })],
     ["a tool's work_ms", topSession, (ms: number) => ({ tools: [{ ...tools[0], work_ms: ms }] })],
@@ -1063,6 +1128,64 @@ describe("the item's answer", () => {
     );
     expect(sum("model_work", "failed_request_in_model")).toBe(states.model);
   });
+
+  test.each([
+    ["a session row", sessionRow],
+    ["a role", role],
+    ["a role's top session", topSession],
+  ] as const)(
+    "in %s, model_work + failed_request_in_model = states.model while both parts are known",
+    (_, object) => {
+      const why = "Session hours give no model time net of failed requests.";
+      const split = (net: number | null, failed: number | null, model?: number) =>
+        accepts(
+          object.schema,
+          object.with({
+            parts: { ...parts, model_work: net, failed_request_in_model: failed },
+            parts_unknown: [
+              ...(net === null ? [{ part: "model_work", reason: why }] : []),
+              ...(failed === null ? [{ part: "failed_request_in_model", reason: why }] : []),
+            ],
+            states:
+              model === undefined
+                ? { tool: states.tool, waiting: states.waiting }
+                : { ...states, model },
+          })
+        );
+      expect(split(6_270_000, 30_000, 6_300_000)).toBe(true);
+      expect(split(6_270_000, 30_000, 6_300_000.000001)).toBe(false);
+      expect(split(6_270_000.000001, 30_000, 6_300_000)).toBe(false);
+      expect(split(6_270_000, 30_000.000001, 6_300_000)).toBe(false);
+      // A part that is not known leaves nothing to add up.
+      expect(split(null, 30_000, 6_300_000.5)).toBe(true);
+      expect(split(6_270_000, null, 6_300_000.5)).toBe(true);
+      // A state that `states` does not list had no time.
+      expect(split(0, 0)).toBe(true);
+      expect(split(6_270_000, 30_000)).toBe(false);
+      // Each number is the double nearest its nanoseconds: 0.1 + 0.2 is not the double 0.3.
+      expect(split(0.1, 0.2, 0.3)).toBe(true);
+    }
+  );
+
+  test("far past 2^29 ms, a role's model work and failed requests miss states.model only by the doubles' own steps", () => {
+    // 8,589,934,592.174218 + 30,000.304038 = 8,589,964,592.478256 ms exactly. The first is sent as
+    // its nearest double, which shows as 8,589,934,592.174217, and the doubles' sum is one step
+    // (about 1.9 ns) off. 10 ns more is a different duration.
+    const split = (model: number) =>
+      accepts(
+        role.schema,
+        role.with({
+          parts: {
+            ...parts,
+            model_work: 8_589_934_592.174217,
+            failed_request_in_model: 30_000.304038,
+          },
+          states: { ...states, model },
+        })
+      );
+    expect(split(8_589_964_592.478256)).toBe(true);
+    expect(split(8_589_964_592.478266)).toBe(false);
+  });
 });
 
 describe("the item's grades", () => {
@@ -1394,11 +1517,15 @@ const nullNumbers: NullCase[] = [
       [number]: null,
       difference: null,
       [reason]: why,
+      verdict: "not_verifiable",
+      reason: "The baseline or the compared value is unknown.",
     }))
   ),
   nullIn("a measure's spread, by spread_reason", aMeasure, (why) => ({
     spread: null,
     spread_reason: why,
+    verdict: "not_verifiable",
+    reason: "The spread is unknown.",
   })),
 ];
 
@@ -1512,10 +1639,17 @@ describe("the comparison's answer", () => {
       "part_share:work",
       "part_share:cause_unknown",
       "tool_share:build",
-      "tool_share:a class the pipeline adds later",
       "role_share:prover",
     ])
       expect([name, compares(comparison([measure(name)]))]).toEqual([name, true]);
+    const later = comparison([measure("tool_share:a class the pipeline adds later")]);
+    later.selections[1]?.tools.push({
+      class: "a class the pipeline adds later",
+      ms: 60_000,
+      work_ms: 30_000,
+      starts: 2,
+    });
+    expect(compares(later)).toBe(true);
     for (const name of ["part_share:no_such_part", "tool_share:", "role_share:", "share", "proofs"])
       expect([name, compares(comparison([measure(name)]))]).toEqual([name, false]);
   });
@@ -1648,7 +1782,7 @@ describe("the comparison's answer", () => {
         issue_difference: null,
         issue_threshold: null,
       };
-      const beforeAfter = (scored: object) =>
+      const beforeAfter = <M extends { measure: string }>(scored: M) =>
         compares({
           ...comparison([scored]),
           form: "before_after",
@@ -1713,6 +1847,232 @@ describe("the comparison's answer", () => {
           issue_threshold: null,
         })
       ).toBe(true);
+    });
+  });
+
+  describe("the measures where a number is missing", () => {
+    /** `scored` with no value in `member`, for `why`, and so not verifiable. */
+    const unknownIn = (
+      scored: object,
+      member: "baseline" | "compared" | "spread",
+      why: string
+    ) => ({
+      ...scored,
+      [member]: null,
+      [`${member}_reason`]: why,
+      ...(member === "spread" ? {} : { difference: null }),
+      verdict: "not_verifiable",
+      reason: why,
+    });
+    const isShare = ({ measure: name }: { measure: string }) => /^(part|tool)_share:/.test(name);
+    const partShares = Object.keys(parts).map((part) => `part_share:${part}`);
+
+    test("the measures are both proof rates, a share of each of the 20 parts, and a share of each listed tool class and role, each once", () => {
+      const named = (measures: object[]) => compares({ ...comparison([]), measures });
+      const all = comparison([]).measures;
+      expect(named(all)).toBe(true);
+      for (const name of exampleMeasures)
+        expect([name, named(all.filter((scored) => scored.measure !== name))]).toEqual([
+          name,
+          false,
+        ]);
+      expect(named([...all, measure("part_share:work")])).toBe(false);
+      expect(named([...all, measure("tool_share:edit")])).toBe(false);
+      expect(named([...all, measure("role_share:reviewer")])).toBe(false);
+      // A class that one period alone lists has its share too.
+      const onePeriod = comparison([measure("tool_share:edit")]);
+      onePeriod.selections[1]?.periods[2]?.tools.push({
+        class: "edit",
+        ms: 30_000,
+        work_ms: 20_000,
+        starts: 9,
+      });
+      expect(compares(onePeriod)).toBe(true);
+    });
+
+    test.each([
+      [0, "baseline"],
+      [1, "compared"],
+    ] as const)(
+      "a selection's null open_ms leaves each of the 20 part shares and the tool share null in that selection, each reason giving open_ms_unknown (selection %d, %s)",
+      (i, member) => {
+        const why = "The session hours of this selection are not published.";
+        const answer = (share: (scored: { measure: string }) => object) => {
+          const whole = comparison([]);
+          changed(whole, (a) => a.selections[i], { open_ms: null, open_ms_unknown: why });
+          return {
+            ...whole,
+            measures: whole.measures.map((scored) => (isShare(scored) ? share(scored) : scored)),
+          };
+        };
+        expect(compares(answer((scored) => unknownIn(scored, member, why)))).toBe(true);
+        const shortFirst = `The session records were read only to 01:00. ${why}`;
+        expect(compares(answer((scored) => unknownIn(scored, member, shortFirst)))).toBe(true);
+        for (const name of [...partShares, "tool_share:build"]) {
+          const known = answer((scored) =>
+            scored.measure === name ? scored : unknownIn(scored, member, why)
+          );
+          expect([name, compares(known)]).toEqual([name, false]);
+        }
+        const otherWords = "The share is unknown.";
+        expect(compares(answer((scored) => unknownIn(scored, member, otherWords)))).toBe(false);
+      }
+    );
+
+    test("a part share whose part is null gives the part's reason, and with open_ms null too, the part's reason first and then open_ms_unknown", () => {
+      const open = "The session hours of this selection are not published.";
+      const idle = "The idle rule has not run on these sessions.";
+      const answer = (reason: string | null, openMs: number | null) => {
+        const whole = comparison([]);
+        const baseline = whole.selections[0];
+        changed(whole, (a) => a.selections[0], {
+          open_ms: openMs,
+          open_ms_unknown: openMs === null ? open : null,
+          parts: { ...baseline?.parts, idle: null },
+          parts_unknown: [{ part: "idle", reason: idle }],
+        });
+        return {
+          ...whole,
+          measures: whole.measures.map((scored) => {
+            if (scored.measure === "part_share:idle")
+              return reason === null ? scored : unknownIn(scored, "baseline", reason);
+            return openMs === null && isShare(scored)
+              ? unknownIn(scored, "baseline", open)
+              : scored;
+          }),
+        };
+      };
+      expect(compares(answer(`${idle} ${open}`, null))).toBe(true);
+      expect(compares(answer(`${open} ${idle}`, null))).toBe(false);
+      expect(compares(answer(open, null))).toBe(false);
+      expect(compares(answer(idle, null))).toBe(false);
+      expect(compares(answer(idle, 56_640_000))).toBe(true);
+      expect(compares(answer(null, 56_640_000))).toBe(false);
+      // A divisor of 0 leaves every share without a value.
+      expect(compares(answer(idle, 0))).toBe(false);
+    });
+
+    test("a period's null open_ms leaves the shares' spread null where that period gives the spread", () => {
+      const why = "The session hours of this hour are not published.";
+      const answer = (
+        form: "two_selections" | "before_after",
+        [i, p]: [number, number],
+        spread: (scored: { measure: string }) => object
+      ) => {
+        const whole = comparison([]);
+        changed(whole, (a) => a.selections[i]?.periods[p], { open_ms: null, open_ms_unknown: why });
+        return {
+          ...whole,
+          form,
+          change_at: form === "before_after" ? "2026-12-26T04:00:00Z" : null,
+          measures: whole.measures.map((scored) => (isShare(scored) ? spread(scored) : scored)),
+        };
+      };
+      const spreadUnknown = (scored: object) => unknownIn(scored, "spread", why);
+      const kept = (scored: object) => scored;
+      expect(compares(answer("two_selections", [1, 2], spreadUnknown))).toBe(true);
+      expect(compares(answer("two_selections", [1, 2], kept))).toBe(false);
+      // In before_after the spread comes from the before periods alone.
+      expect(compares(answer("before_after", [1, 2], kept))).toBe(true);
+      expect(compares(answer("before_after", [0, 1], kept))).toBe(false);
+      expect(compares(answer("before_after", [0, 1], spreadUnknown))).toBe(true);
+    });
+
+    test.each([
+      ["tools_unknown", { tools_unknown: "2 of 9 sessions in this hour have no hour row." }],
+      [
+        "tools_work_unknown",
+        {
+          tools: [{ class: "build", ms: 120_000.000001, work_ms: null, starts: 3 }],
+          tools_work_unknown: "Session hours give no tool work by class.",
+        },
+      ],
+    ] as const)(
+      "a period whose %s is set leaves the tool share's spread null where that period gives the spread, so not verifiable",
+      (_, unknown) => {
+        const answer = (
+          form: "two_selections" | "before_after",
+          [i, p]: [number, number],
+          toolShare: (scored: object) => object
+        ) => {
+          const whole = comparison([]);
+          changed(whole, (a) => a.selections[i]?.periods[p], unknown);
+          return {
+            ...whole,
+            form,
+            change_at: form === "before_after" ? "2026-12-26T04:00:00Z" : null,
+            measures: whole.measures.map((scored) =>
+              scored.measure === "tool_share:build" ? toolShare(scored) : scored
+            ),
+          };
+        };
+        const why = "The spread is unknown: the tool work of one hour is not known.";
+        const spreadUnknown = (scored: object) => unknownIn(scored, "spread", why);
+        const kept = (scored: object) => scored;
+        const stillReal = (scored: object) => ({ ...scored, spread: null, spread_reason: why });
+        expect(compares(answer("two_selections", [1, 2], spreadUnknown))).toBe(true);
+        expect(compares(answer("two_selections", [1, 2], kept))).toBe(false);
+        expect(compares(answer("two_selections", [1, 2], stillReal))).toBe(false);
+        // In before_after an after period's unknown tools decide no verdict; a before period's do.
+        expect(compares(answer("before_after", [1, 2], kept))).toBe(true);
+        expect(compares(answer("before_after", [0, 1], kept))).toBe(false);
+        expect(compares(answer("before_after", [0, 1], spreadUnknown))).toBe(true);
+      }
+    );
+
+    test("a selection whose tool list is unknown leaves the tool share null there, its reason giving tools_unknown before tools_work_unknown", () => {
+      const gap = "2 of 9 sessions have no hour row in the window.";
+      const work = "Session hours give no tool work by class.";
+      const noWork = { tools: [{ class: "build", ms: 480_000, work_ms: null, starts: 12 }] };
+      const answer = (members: object, reason: string | null) => {
+        const whole = comparison([]);
+        changed(whole, (a) => a.selections[0], members);
+        return {
+          ...whole,
+          measures: whole.measures.map((scored) =>
+            scored.measure === "tool_share:build" && reason !== null
+              ? unknownIn(scored, "baseline", reason)
+              : scored
+          ),
+        };
+      };
+      expect(compares(answer({ tools_unknown: gap }, gap))).toBe(true);
+      expect(compares(answer({ tools_unknown: gap }, null))).toBe(false);
+      expect(compares(answer({ ...noWork, tools_work_unknown: work }, work))).toBe(true);
+      expect(compares(answer({ ...noWork, tools_work_unknown: work }, null))).toBe(false);
+      const both = { ...noWork, tools_unknown: gap, tools_work_unknown: work };
+      expect(compares(answer(both, gap))).toBe(true);
+      expect(compares(answer(both, work))).toBe(false);
+    });
+
+    test("four equal periods give a spread of 0, which decides no verdict", () => {
+      const flat = (members: object) =>
+        compares(comparison([{ ...measure("part_share:work"), spread: 0, ...members }]));
+      expect(flat({})).toBe(false);
+      expect(flat({ verdict: "too_small_to_tell", issue_difference: 0.1 })).toBe(false);
+      expect(flat({ verdict: "not_verifiable", reason: "The four periods have one value." })).toBe(
+        true
+      );
+      expect(flat({ spread: 0.000001 })).toBe(true);
+    });
+
+    test.each([
+      [
+        "baseline",
+        { baseline: null, baseline_reason: "No agent work is recorded.", difference: null },
+      ],
+      [
+        "compared",
+        { compared: null, compared_reason: "No agent work is recorded.", difference: null },
+      ],
+      ["spread", { spread: null, spread_reason: "One period has no agent work recorded." }],
+    ] as const)("a null %s decides no verdict", (_, members) => {
+      const scored = (verdict: object) =>
+        compares(comparison([{ ...measure("role_share:prover"), ...members, ...verdict }]));
+      expect(scored({})).toBe(false);
+      expect(scored({ verdict: "not_verifiable", reason: "No agent work is recorded." })).toBe(
+        true
+      );
     });
   });
 

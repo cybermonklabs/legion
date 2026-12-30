@@ -170,6 +170,28 @@ function withReasons<S extends z.ZodObject>(schema: S, reasons: readonly Reason<
 const statesSchema = z.record(name, milliseconds);
 
 /**
+ * For each session and each role, R6's `model` state is the model work and the failed requests
+ * that R6 labels `model`: `model_work + failed_request_in_model = states.model` while both parts are
+ * known (API design, `parts`). A state that `states` does not list had no time. Each number is the
+ * double nearest a whole count of nanoseconds, so the sum can miss by the doubles' rounding: under
+ * half a nanosecond, and from about 2^29 ms by a few of the doubles' own steps.
+ */
+function netModelHolds(
+  { parts, states }: { parts: z.output<typeof partsSchema>; states: Record<string, number> },
+  ctx: z.RefinementCtx
+) {
+  const { model_work: net, failed_request_in_model: failed } = parts;
+  if (net === null || failed === null) return;
+  const model = states.model ?? 0;
+  if (Math.abs(net + failed - model) > Math.max(5e-7, 2 ** -50 * model))
+    ctx.addIssue({
+      code: "custom",
+      path: ["parts", "model_work"],
+      message: "model_work + failed_request_in_model is states.model while both parts are known",
+    });
+}
+
+/**
  * A session row. `hours` counts its published session-hour rows that intersect the window; a tied
  * session with no publication has null `hours`, and its call counts are not known.
  */
@@ -209,7 +231,7 @@ const sessionSchema = withReasons(
     },
     { reason: "usd_unknown", numbers: ["usd"] },
   ]
-);
+).superRefine(netModelHolds);
 
 const roleSchema = withReasons(
   z.strictObject({
@@ -252,7 +274,7 @@ const roleSchema = withReasons(
     },
     { reason: "usd_unknown", numbers: ["usd"] },
   ]
-);
+).superRefine(netModelHolds);
 
 const deliveredKind = z.enum(["proof", "proof_change", "other", "unknown"]);
 /**
@@ -827,6 +849,12 @@ const comparisonMembers = z.strictObject({
         if ((scored.difference === null) !== (scored.baseline === null || scored.compared === null))
           refuse("difference", "difference is null exactly when baseline or compared is");
         if (scored.verdict === "not_verifiable") return;
+        // The framework's order ("The verdict", cases 4 and 5): a needed number that is null, in a
+        // selection or in a period that gives the spread, and then a spread of 0, as from four
+        // equal periods, each leave the measure not verifiable.
+        if (scored.baseline === null || scored.compared === null || scored.spread === null)
+          refuse("verdict", "a null baseline, compared value or spread makes it not_verifiable");
+        if (scored.spread === 0) refuse("verdict", "a spread of 0 makes it not_verifiable");
         // A verdict carries the rates it was decided under (API design, `measures`). The producer
         // also needs detection of at least half; the contract does not state it, so no check does.
         if (scored.false_alarm_rate === null || scored.false_alarm_rate > 0.05)
@@ -852,6 +880,127 @@ const comparisonMembers = z.strictObject({
   ),
 });
 
+type ComparisonAnswer = z.output<typeof comparisonMembers>;
+type ShareWindow = z.output<typeof periodSchema>;
+
+/**
+ * The measures are one of each: the two proof rates, a share of each of the 20 parts, and a share
+ * of each tool class and each role that a selection or a period lists (API design, `measure`).
+ */
+function holdsEachMeasure(answer: ComparisonAnswer, ctx: z.RefinementCtx) {
+  const windows = answer.selections.flatMap((selection) => [selection, ...selection.periods]);
+  const expected = new Set([
+    "proofs_per_agent_hour",
+    "proofs_per_dollar",
+    ...experimentParts.map((part) => `part_share:${part}`),
+    ...windows.flatMap((window) => window.tools.map((tool) => `tool_share:${tool.class}`)),
+    ...windows.flatMap((window) => window.roles.map((role) => `role_share:${role.role}`)),
+  ]);
+  const seen = new Set<string>();
+  answer.measures.forEach(({ measure }, i) => {
+    if (seen.has(measure) || !expected.has(measure))
+      ctx.addIssue({
+        code: "custom",
+        path: ["measures", i, "measure"],
+        message: seen.has(measure)
+          ? `${measure} is given once`
+          : `${measure} names a tool class or a role that no selection or period lists`,
+      });
+    seen.add(measure);
+  });
+  const missing = [...expected].filter((measure) => !seen.has(measure));
+  if (missing.length > 0)
+    ctx.addIssue({
+      code: "custom",
+      path: ["measures"],
+      message: `the measures leave out ${missing.join(", ")}`,
+    });
+}
+
+/**
+ * The texts that a part or tool share of `window` gives when the window's own members leave it
+ * unknown, its input's reason first and then `open_ms_unknown` (API design, `measure`); null while
+ * they let it be a number. A divisor of 0 leaves it unknown with no set text. A role share and a
+ * proof rate divide by other numbers, so they give null here.
+ */
+function unknownShare(window: ShareWindow, measure: string): string[] | null {
+  const texts: string[] = [];
+  let unknown = false;
+  if (measure.startsWith("tool_share:")) {
+    const why = window.tools_unknown ?? window.tools_work_unknown;
+    if (why !== null) {
+      unknown = true;
+      texts.push(why);
+    }
+  } else {
+    const part = experimentParts.find((name) => measure === `part_share:${name}`);
+    if (part === undefined) return null;
+    if (window.parts[part] === null) {
+      unknown = true;
+      for (const entry of window.parts_unknown) if (entry.part === part) texts.push(entry.reason);
+    }
+  }
+  if (window.open_ms === null) {
+    unknown = true;
+    if (window.open_ms_unknown !== null) texts.push(window.open_ms_unknown);
+  }
+  return unknown || window.open_ms === 0 ? texts : null;
+}
+
+/** Whether `reason` holds each of `texts` in their order; a text given twice appears once. */
+function holdsInOrder(reason: string, texts: readonly string[]) {
+  let from = 0;
+  for (const text of new Set(texts)) {
+    const at = reason.indexOf(text, from);
+    if (at < 0) return false;
+    from = at + text.length;
+  }
+  return true;
+}
+
+/**
+ * A part or tool share is null, never 0, in each selection and each period whose own members leave
+ * it unknown, and its reason gives theirs. The spread comes from the baseline's periods in
+ * `before_after` and from both selections' periods in `two_selections`, so in `before_after` a null
+ * in an after period leaves the spread known.
+ */
+function sharesFollowTheirInputs(answer: ComparisonAnswer, ctx: z.RefinementCtx) {
+  const [baseline, compared] = answer.selections;
+  if (baseline === undefined || compared === undefined) return;
+  const spreadPeriods =
+    answer.form === "before_after" ? baseline.periods : [...baseline.periods, ...compared.periods];
+  answer.measures.forEach((scored, i) => {
+    for (const [selection, member] of [
+      [baseline, "baseline"],
+      [compared, "compared"],
+    ] as const) {
+      const texts = unknownShare(selection, scored.measure);
+      if (texts === null) continue;
+      if (scored[member] !== null)
+        ctx.addIssue({
+          code: "custom",
+          path: ["measures", i, member],
+          message: `${member} is null while that selection leaves ${scored.measure} unknown`,
+        });
+      else if (!holdsInOrder(scored[`${member}_reason`] ?? "", texts))
+        ctx.addIssue({
+          code: "custom",
+          path: ["measures", i, `${member}_reason`],
+          message: `${member}_reason gives, in this order: ${texts.join(" | ")}`,
+        });
+    }
+    if (
+      scored.spread !== null &&
+      spreadPeriods.some((period) => unknownShare(period, scored.measure) !== null)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["measures", i, "spread"],
+        message: `spread is null while a period that gives it leaves ${scored.measure} unknown`,
+      });
+  });
+}
+
 /** `GET /activity/experiment-comparison`; T3 owns the method that computes it. */
 export const experimentComparisonSchema = comparisonMembers
   .superRefine((answer, ctx) => {
@@ -862,5 +1011,7 @@ export const experimentComparisonSchema = comparisonMembers
         path: ["form"],
         message: "the form is before_after exactly when change_at is set",
       });
+    holdsEachMeasure(answer, ctx);
+    sharesFollowTheirInputs(answer, ctx);
   })
   .meta({ description: rulesBeyondJsonSchema });
