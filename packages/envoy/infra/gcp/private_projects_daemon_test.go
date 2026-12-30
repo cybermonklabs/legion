@@ -40,7 +40,6 @@ func deployedDaemonUser(t *testing.T) gcp.NATSUserArgs {
 			Deny:  deny,
 		},
 		Subscribe: nats.RulesArgs{Allow: []string{
-			"notifications.envoy.exceptions.notifications.role.>",
 			"_INBOX.>",
 			"notifications.dispatch.engine.>",
 		}},
@@ -70,19 +69,21 @@ func TestPrivateProjectsDaemonStandsInTheClusteredHubsFile(t *testing.T) {
 	args := privateHubWithDaemons(t)
 	args.PrivateProjects, args.PrivateProjectsDaemon = false, ""
 	public := chartAuthConf(chartValues(t, runClusteredHub(t, args)))
-	const tag = `server_tags: ["envoy-private-projects"]` + "\n"
-	before, after, tagged := strings.Cut(private, "# this hub is rendered with privateProjects:")
-	require.True(t, tagged, "%s", private)
-	_, after, tagged = strings.Cut(after, "\n"+tag)
-	require.True(t, tagged, "%s", private)
-	require.Equal(t, public, before+after, "the file differs from that of the same hub without both inputs by more than the tag's lines")
+	require.Equal(t, 1, strings.Count(private, privateProjectsTagLines), "the hub's file carries the private hub's tag once:\n%s", private)
+	require.Equal(t, public, strings.Replace(private, privateProjectsTagLines, "", 1), "the file differs from that of the same hub without both inputs by more than the tag's lines")
 
 	t.Run("as a daemon user of the component", func(t *testing.T) {
 		t.Parallel()
 		args := privateHubWithDaemons(t)
 		args.Users[1].Permissions, args.Users[1].Daemon = nil, true
-		_, err := gcp.ResolveClusteredNatsHub(args)
+		text := chartAuthConf(chartValues(t, runClusteredHub(t, args)))
+		users, err := core.ConfUsers([]byte(text))
 		require.NoError(t, err)
+		require.Len(t, users, 2)
+		require.Equal(t, "example-auth", users[0].Name)
+		require.Equal(t, "example-daemons", users[1].Name)
+		require.Equal(t, core.DaemonPermissions().Publish.Allow, users[1].Publish.Allow)
+		require.Equal(t, 1, strings.Count(text, privateProjectsTagLines), "%s", text)
 	})
 }
 
@@ -119,7 +120,7 @@ func TestPrivateProjectsDaemonRefusesInThePreview(t *testing.T) {
 				rules.Allow = append(rules.Allow, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")
 			}},
 		{"one more right to hear", "privateProjectsDaemon",
-			`privateProjectsDaemon "example-daemons": subscribe.allow[3] "notifications.>" is no right of a daemon`,
+			`privateProjectsDaemon "example-daemons": subscribe.allow[2] "notifications.>" is no right of a daemon`,
 			func(args *gcp.ClusteredNatsHubArgs) {
 				rules := &args.Users[1].Permissions.Subscribe
 				rules.Allow = append(rules.Allow, "notifications.>")
@@ -130,6 +131,16 @@ func TestPrivateProjectsDaemonRefusesInThePreview(t *testing.T) {
 			}},
 		{"no auth service", "privateProjects", "the authorization has no callout",
 			func(args *gcp.ClusteredNatsHubArgs) { args.AuthCallout = nil }},
+		{"the hub's own listener with a stored seed", "privateProjects",
+			`privateProjects: listener "envoy-hub": a stored client seed while a project is private`,
+			func(args *gcp.ClusteredNatsHubArgs) { args.Listener = standaloneListener(clusteredArgs()) }},
+		{"a tailnet listener that asks no caller for a credential", "tailnet.listener",
+			"tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential",
+			func(args *gcp.ClusteredNatsHubArgs) {
+				full := clusteredArgs()
+				args.Tailnet, args.TailnetAuthKey = full.Tailnet, full.TailnetAuthKey
+				byToken(args.Tailnet.Listener)
+			}},
 		{"monitoring open to a namespace", "monitorNamespaces", "monitorNamespaces and privateProjects",
 			func(args *gcp.ClusteredNatsHubArgs) { args.MonitorNamespaces = []string{"legion"} }},
 	} {

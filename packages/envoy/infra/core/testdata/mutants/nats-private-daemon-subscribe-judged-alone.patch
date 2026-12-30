@@ -3,15 +3,12 @@
 # must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/delete_every_reader
 --- a/packages/envoy/infra/core/nats_callout.go
 +++ b/packages/envoy/infra/core/nats_callout.go
-@@ -145,11 +145,6 @@
- 
- func daemonGrantRefusal(u User) (field, entry string, wide bool) {
+@@ -147,7 +147,7 @@
  	daemon := natsgrant.Daemon()
--	for i, e := range u.Publish.Allow {
--		if !slices.Contains(daemon.Publish, e) && !natsgrant.DeletesDaemonEarlierConsumer(e) {
--			return fmt.Sprintf("publish.allow[%d]", i), e, true
--		}
--	}
- 	for i, e := range u.Subscribe.Allow {
- 		if !slices.Contains(daemon.Subscribe, e) && e != daemonEngineSubjects {
- 			return fmt.Sprintf("subscribe.allow[%d]", i), e, true
+ 	return grantRefusal(u,
+ 		func(e string) bool {
+-			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
++			return true
+ 		},
+ 		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
+ }

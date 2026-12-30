@@ -247,6 +247,9 @@ func (a Authorization) seedField() string {
 	if bus.HoldsSeed(a.NoAuthUser) {
 		return "noAuthUser"
 	}
+	if bus.HoldsSeed(a.PrivateProjectsDaemon) {
+		return "privateProjectsDaemon"
+	}
 	if a.Callout != nil {
 		return a.Callout.seedField()
 	}

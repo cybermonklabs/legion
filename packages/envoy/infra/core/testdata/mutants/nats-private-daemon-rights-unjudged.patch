@@ -10,6 +10,6 @@
  	}
 -	if field, entry, wide := daemonGrantRefusal(u); wide {
 +	if field, entry, wide := daemonGrantRefusal(u); wide && field == "" {
- 		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of natsgrant.Daemon this login may delete one project's earlier reader by its full name and hear %s",
+ 		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of DaemonPermissions() this login may delete one project's earlier reader by its full name and hear %s",
  			u.Name, field, entry, daemonEngineSubjects)
  	}

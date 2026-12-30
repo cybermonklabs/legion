@@ -3,20 +3,18 @@
 # must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/publish_into_every_inbox
 --- a/packages/envoy/infra/core/nats_callout.go
 +++ b/packages/envoy/infra/core/nats_callout.go
-@@ -145,13 +145,14 @@
+@@ -145,11 +145,12 @@
  
  func daemonGrantRefusal(u User) (field, entry string, wide bool) {
  	daemon := natsgrant.Daemon()
 +	both := slices.Concat(daemon.Publish, daemon.Subscribe)
- 	for i, e := range u.Publish.Allow {
--		if !slices.Contains(daemon.Publish, e) && !natsgrant.DeletesDaemonEarlierConsumer(e) {
-+		if !slices.Contains(both, e) && !natsgrant.DeletesDaemonEarlierConsumer(e) {
- 			return fmt.Sprintf("publish.allow[%d]", i), e, true
- 		}
- 	}
- 	for i, e := range u.Subscribe.Allow {
--		if !slices.Contains(daemon.Subscribe, e) && e != daemonEngineSubjects {
-+		if !slices.Contains(both, e) && e != daemonEngineSubjects {
- 			return fmt.Sprintf("subscribe.allow[%d]", i), e, true
- 		}
- 	}
+ 	return grantRefusal(u,
+ 		func(e string) bool {
+-			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
++			return slices.Contains(both, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
+ 		},
+-		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
++		func(e string) bool { return slices.Contains(both, e) || e == daemonEngineSubjects })
+ }
+ 
+ func grantRefusal(u User, publishes, hears func(entry string) bool) (field, entry string, wide bool) {

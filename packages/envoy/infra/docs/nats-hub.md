@@ -481,7 +481,8 @@ server refuses the anonymous fallback and every static NKey user on that listene
 WebSocket clients go through the same callout as other clients.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
-requirement for private projects allows only while every client connects through the auth service. So it is
+requirement for private projects allows only while every client connects through the auth service, but
+for the daemons' shared login that `privateProjectsDaemon` names. So it is
 refused, as a `core.InputError` naming `privateProjects`, without `authCallout`
 (`privateProjects: a project can be private only while the server admits each client through the
 auth service, and the authorization has no callout`); beside a `sessionUser`
@@ -572,7 +573,6 @@ So that a project can turn private before that key is gone, `gcp:ClusteredNatsHu
 `gcp:NatsHub` and the `aws:` components have no such input.
 
 **This user reads every message of the hub's log and every answer that the server sends to a client on `_INBOX.>`, those of private projects too.**
-It can also have an answer of the server stored under a project's name in the list of private projects, which can turn a project private and never public.
 Whoever holds its seed can do this, so set the input only where the person who answers for the private projects accepts it.
 
 The input is an exception for one login and one time: take the user out of `users` and the input out in the same apply, once no daemon signs in with that key.
@@ -597,6 +597,7 @@ The user may be one of `daemon: true` or one of `permissions`.
 The component adds no deny to a `permissions` user and does not judge here which ones it lacks: a missing one lets this login pull another program's messages.
 
 The input changes no byte of `auth.conf` by itself: the file is that of the same hub without `privateProjects`, with the server tag added.
+On a hub with a `loginLevel` or an account layout, the entry `envoy-file` changes with the tag, since it holds a digest of the file.
 
 ### The login's own database
 

@@ -13,10 +13,9 @@ const deleteReader = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."
 
 func sharedDaemon() core.User {
 	u := hubShaped().Users[2]
-	grant := core.DaemonPermissions()
-	grant.Publish.Allow = append(grant.Publish.Allow, deleteReader+"legion-go-EXAMPLE-dispatch-server", deleteReader+"legion-go-OTHER2-dispatch-server")
-	grant.Subscribe.Allow = append(grant.Subscribe.Allow, "notifications.dispatch.engine.>")
-	u.Publish, u.Subscribe = &grant.Publish, &grant.Subscribe
+	grant := explicitDaemonGrant()
+	u.Publish = &core.Rules{Allow: append(grant.Publish, deleteReader+"legion-go-OTHER2-dispatch-server"), Deny: grant.PublishDeny}
+	u.Subscribe = &core.Rules{Allow: append(grant.Subscribe, "notifications.dispatch.engine.>"), Deny: grant.SubscribeDeny}
 	return u
 }
 

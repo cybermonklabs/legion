@@ -135,7 +135,7 @@ func (a Authorization) validatePrivateProjectsDaemon() error {
 		return InputErrorf(input, "privateProjectsDaemon %q names no user with a key in the hub's file: remove the input once that login is gone", a.PrivateProjectsDaemon)
 	}
 	if field, entry, wide := daemonGrantRefusal(u); wide {
-		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of natsgrant.Daemon this login may delete one project's earlier reader by its full name and hear %s",
+		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of DaemonPermissions() this login may delete one project's earlier reader by its full name and hear %s",
 			u.Name, field, entry, daemonEngineSubjects)
 	}
 	return nil
@@ -145,13 +145,21 @@ const daemonEngineSubjects = bus.DispatchTopicPrefix + "engine.>"
 
 func daemonGrantRefusal(u User) (field, entry string, wide bool) {
 	daemon := natsgrant.Daemon()
+	return grantRefusal(u,
+		func(e string) bool {
+			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
+		},
+		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
+}
+
+func grantRefusal(u User, publishes, hears func(entry string) bool) (field, entry string, wide bool) {
 	for i, e := range u.Publish.Allow {
-		if !slices.Contains(daemon.Publish, e) && !natsgrant.DeletesDaemonEarlierConsumer(e) {
+		if !publishes(e) {
 			return fmt.Sprintf("publish.allow[%d]", i), e, true
 		}
 	}
 	for i, e := range u.Subscribe.Allow {
-		if !slices.Contains(daemon.Subscribe, e) && e != daemonEngineSubjects {
+		if !hears(e) {
 			return fmt.Sprintf("subscribe.allow[%d]", i), e, true
 		}
 	}
@@ -176,17 +184,14 @@ func (a Authorization) refuseWiderService(setting string) error {
 }
 
 func serviceGrantRefusal(u User) (field, entry string, wide bool) {
-	for i, e := range u.Publish.Allow {
-		if !strings.HasPrefix(e, calloutReplyPrefix) || len(e) == len(calloutReplyPrefix) {
-			return fmt.Sprintf("publish.allow[%d]", i), e, true
-		}
-	}
-	for i, e := range u.Subscribe.Allow {
-		if subject, _, _ := strings.Cut(e, " "); subject != calloutRequestSubject {
-			return fmt.Sprintf("subscribe.allow[%d]", i), e, true
-		}
-	}
-	return "", "", false
+	return grantRefusal(u,
+		func(e string) bool {
+			return strings.HasPrefix(e, calloutReplyPrefix) && len(e) > len(calloutReplyPrefix)
+		},
+		func(e string) bool {
+			subject, _, _ := strings.Cut(e, " ")
+			return subject == calloutRequestSubject
+		})
 }
 
 func (a Authorization) CalloutLines() string {

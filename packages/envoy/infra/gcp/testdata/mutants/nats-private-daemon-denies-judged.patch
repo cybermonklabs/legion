@@ -12,4 +12,4 @@
 +		return InputErrorf(input, "privateProjectsDaemon %q lacks the deny of a reader that is not a daemon's", u.Name)
  	}
  	if field, entry, wide := daemonGrantRefusal(u); wide {
- 		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of natsgrant.Daemon this login may delete one project's earlier reader by its full name and hear %s",
+ 		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of DaemonPermissions() this login may delete one project's earlier reader by its full name and hear %s",
