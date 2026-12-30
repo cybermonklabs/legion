@@ -157,23 +157,47 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 }
 
 func TestARequestKeepsTheDocumentMutationPanicOffTheDirectLogger(t *testing.T) {
-	direct, requests := &logtest.Buffer{}, &logtest.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(direct, nil))
-	service, artifactID := newForkReadsRoom(t)
-	service.logger = slog.New(slog.NewTextHandler(direct, nil))
-	err := joinedWrite(service, func(ctx context.Context) error {
-		ctx = errorlines.WithLogger(ctx, slog.New(slog.NewTextHandler(requests, nil)))
-		return service.applyLive(ctx, artifactID, reuseAgent, func(*crdt.Doc, pmdoc.ValidDocument, func(func(*crdt.Transaction))) error {
-			panic("the request's mutation fixture")
+	const fixture = "the request's mutation fixture"
+	for _, row := range []struct {
+		name   string
+		mutate func(ctx context.Context, service *Service, artifactID string) error
+	}{
+		{"an edit", func(ctx context.Context, service *Service, artifactID string) error {
+			return service.applyLive(ctx, artifactID, reuseAgent, func(*crdt.Doc, pmdoc.ValidDocument, func(func(*crdt.Transaction))) error {
+				panic(fixture)
+			})
+		}},
+		{"an issue's close", func(ctx context.Context, service *Service, artifactID string) error {
+			ledger := ledgerFrom(ctx)
+			write, err := service.joinLiveWrite(ctx, ledger, artifactID)
+			if err != nil {
+				return err
+			}
+			fork, err := service.forkLive(ctx, write)
+			if err != nil {
+				return err
+			}
+			fork.Transact(typeParagraph(fork, "A paragraph that waits for its block id."))
+			return service.prepareCloseDocument(ctx, ledger, write, fork, func() string { panic(fixture) })
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			direct, requests := &logtest.Buffer{}, &logtest.Buffer{}
+			logtest.SetDefault(t, slog.NewTextHandler(direct, nil))
+			service, artifactID := newForkReadsRoom(t)
+			service.logger = slog.New(slog.NewTextHandler(direct, nil))
+			err := joinedWrite(service, func(ctx context.Context) error {
+				return row.mutate(errorlines.WithLogger(ctx, slog.New(slog.NewTextHandler(requests, nil))), service, artifactID)
+			})
+			if err == nil || !strings.Contains(err.Error(), "document mutation panicked: "+fixture) {
+				t.Fatalf("the mutation = %v, want the panic returned to its request", err)
+			}
+			if got := requests.String(); !strings.Contains(got, `level=ERROR msg="dispatch: document mutation panicked" room=`) || !strings.Contains(got, fixture) {
+				t.Errorf("the request's ERROR writer has no unchanged panic line: %s", got)
+			}
+			if got := direct.String(); strings.Contains(got, `msg="dispatch: document mutation panicked"`) {
+				t.Errorf("a request wrote its panic directly: %s", got)
+			}
 		})
-	})
-	if err == nil || !strings.Contains(err.Error(), "document mutation panicked: the request's mutation fixture") {
-		t.Fatalf("the mutation = %v, want the panic returned to its request", err)
-	}
-	if got := requests.String(); !strings.Contains(got, `level=ERROR msg="dispatch: document mutation panicked" room=`) || !strings.Contains(got, "the request's mutation fixture") {
-		t.Errorf("the request's ERROR writer has no unchanged panic line: %s", got)
-	}
-	if got := direct.String(); strings.Contains(got, `msg="dispatch: document mutation panicked"`) {
-		t.Errorf("a request wrote its panic directly: %s", got)
 	}
 }

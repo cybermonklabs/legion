@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 func TestAMarkedCallerHoldingAConnectionIsRefusedASecond(t *testing.T) {
@@ -59,6 +61,22 @@ func TestAConcurrentReadRefusalIsLoggedOncePerCaller(t *testing.T) {
 	const message = "second pooled connection requested while one is held"
 	if n := strings.Count(out.String(), message); n != 2 {
 		t.Fatalf("got %d refusal lines, want 2: %s", n, out.String())
+	}
+}
+
+func TestARefusalOfARequestGoesToItsErrorLogger(t *testing.T) {
+	loggedSites.Clear()
+	var request, direct bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&direct, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	ctx, release := HoldsConnection(errorlines.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&request, nil))))
+	defer release()
+	_, _ = ForConcurrentRead(ctx)
+	_ = ReadSideBySide(ctx, func(context.Context) error { t.Fatal("read ran under the held connection"); return nil })
+	const line = `level=ERROR msg="dispatch: second pooled connection requested while one is held"`
+	if n := strings.Count(request.String(), line); n != 2 || direct.Len() != 0 {
+		t.Fatalf("the request's logger got %d refusal lines, want 2, and the default logger %q, want nothing: %s", n, direct.String(), request.String())
 	}
 }
 

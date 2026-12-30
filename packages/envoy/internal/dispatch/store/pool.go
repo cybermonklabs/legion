@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
@@ -31,7 +32,7 @@ import (
 // itself is returned to every caller, every time.
 var loggedSites sync.Map
 
-func logRefusal() {
+func logRefusal(ctx context.Context) {
 	var caller [1]uintptr
 	// Skip runtime.Callers, logRefusal, guard, and the pool method that called it.
 	if runtime.Callers(4, caller[:]) == 0 {
@@ -40,7 +41,7 @@ func logRefusal() {
 	if _, seen := loggedSites.LoadOrStore(caller[0], struct{}{}); seen {
 		return
 	}
-	slog.Error("dispatch: second pooled connection requested while one is held",
+	errorlines.Logger(ctx, nil).Error("dispatch: second pooled connection requested while one is held",
 		"error", poolguard.ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
@@ -1882,7 +1883,7 @@ func (p *Pool) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 
 func (p *Pool) guard(ctx context.Context) error {
 	if err := poolguard.Check(ctx); err != nil {
-		logRefusal()
+		logRefusal(ctx)
 		return err
 	}
 	return nil

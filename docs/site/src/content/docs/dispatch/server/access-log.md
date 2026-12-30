@@ -70,7 +70,9 @@ Every kind shares the shutdown drain: a line offered after close is dropped, and
 No scrape reads `abandoned`: it is counted after the HTTP server has stopped, and one WARN line names the total.
 A SIGKILL or an out-of-memory kill loses the queued lines and counts none.
 Boot, shutdown, background jobs and process-exit lines stay direct, as does every other log line outside the 500 paths, `dispatch: the keyword index took a write` among them.
-Two lines go through the queue for a background job too, since the code that writes them cannot tell its caller: `dispatch: committed a searchable write`, and the line of a panic while Dispatch reads or writes a document's text (`pmdoc: … panicked`), which counts as `error`.
+Two kinds of line go through the queue even where no 500 waits for them, as for a background job or an open socket's credential check, so such a line can be dropped and counted too.
+The first is a line that a 500 can need and whose code is not told which case it is, such as the line of a panic while Dispatch reads or writes a document's text (`pmdoc: … panicked`); it counts as `error`.
+The second is `dispatch: committed a searchable write`.
 A pipe that stops reading can still stall those direct writes until Kubernetes ends the pod at its grace period.
 
 ## Answer write deadlines

@@ -11,7 +11,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/poolguard",
     visibility = ["//visibility:public"],
-    deps = ["@org_golang_x_sync//errgroup"],
+    deps = [
+        "//packages/envoy/internal/dispatch/platform/errorlines",
+        "@org_golang_x_sync//errgroup",
+    ],
 )
 
 go_test(
@@ -19,4 +22,5 @@ go_test(
     size = "small",
     srcs = ["poolguard_test.go"],
     embed = [":poolguard"],
+    deps = ["//packages/envoy/internal/dispatch/platform/errorlines"],
 )

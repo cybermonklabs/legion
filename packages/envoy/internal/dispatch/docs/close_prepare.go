@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -213,7 +214,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	write.state.mu.Unlock()
 	st := &settlement{service: s, room: room, state: write.state, tx: tx, ledger: ledger, owner: owner, latest: latest, credit: credit, read: valid.Node()}
 	st.readHead = latest.docUpdateVersion
-	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}
+	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: errorlines.Logger(ctx, s.logger)}
 	defer op.abandon()
 	write.forkMarkdown = nil
 	var renamed []stampedAsk

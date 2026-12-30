@@ -119,7 +119,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The request line's writer carries the ERROR lines of 500s and the line of each committed searchable write through the same bounded FIFO, so none of them makes a request wait for stderr.
   The request context supplies that ERROR logger to lower-level work whose line alone holds a 500's cause.
   Boot, shutdown, background jobs and process-exit lines keep direct writes, since dropping them could hide a failure with no request line.
-  `pmdoc`'s panic line and the searchable write's line go through the FIFO for a background job too, since the code that writes them cannot tell its caller.
+  Two kinds of line go through the FIFO even where no 500 waits for them, as for a background job: a line that a 500 can need and whose code is not told which case it is, such as `pmdoc`'s panic line, and the line of a committed searchable write.
 
 - `internal/dispatch/api/core` holds the server state, shared request handling and both route registries.
   The GitHub HTTP handlers and their route declarations live in `internal/dispatch/api/github`.
