@@ -1,4 +1,11 @@
 kind: Fixed
 body: |-
-  Dispatch prepares document reads and block matching before taking the issue's owner lock and commits large block indexes in batches. Edits can proceed between batches, and an edit of a large document with an owed index leaves that work to the background pass. So does an edit that would change over 1,000 blocks and links at once, and an upload or a saved version that would change over 4,000, such as one that deletes most of a large document: the index of that version follows within about a minute. Reference and search-window writes are batched, and edit notices compare versions before taking the lock. A document write that names a block an owed index may still provide returns `409 BLOCK_INDEX_OWED` with `Retry-After: 90`, and not 30 as before: the pass starts within 30 seconds, and a large document can take it over 30 seconds more.
+  Dispatch holds an issue's lock for less time while it indexes the blocks of a large document. It reads and compares the document first, and writes a large index in batches, so edits go on between them.
+
+  - A background pass writes the index of three kinds of version: an edit that changes over 500 blocks and links, an upload or a saved version that changes over 4,000, and an edit of a large document whose index is already owed. The pass starts as soon as that write commits.
+  - Until the pass is done, issue coverage, the answer to an approval request and the issue tree name the documents that are behind, in the optional field `index_owed`. An open issue page reads its coverage, results, references and decisions again when the pass is done.
+  - While the index is owed, a recorded pass counts for a check only where the words of the check did not change. Before this change, an upload of over 2,000 blocks could let an issue close on a pass that was recorded for earlier words.
+  - A list whose marker alone changed, such as `-` to `*`, keeps its index row. A list added above others used to write each of them again.
+  - A document write that names a block which an owed index may still hold returns `409 BLOCK_INDEX_OWED` with `Retry-After: 90`, where it was 30.
+  - Two metrics count this: `envoy_dispatch_block_index_left_total`, each index left to the pass by what wrote the version, why and who, and `envoy_dispatch_block_index_owed_seconds`, how long each index was owed.
 time: 2026-12-29T01:40:00Z

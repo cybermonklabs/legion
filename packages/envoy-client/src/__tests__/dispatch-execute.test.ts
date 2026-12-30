@@ -4327,6 +4327,21 @@ describe("executeDispatchTool", () => {
     });
     expect(unmarked).toContain("Coverage: the spec marks no requirements\nExternal links:");
 
+    const behind = await read({
+      issue: "DSP-7",
+      spec_artifact_id: "artifact-7",
+      has_plan: true,
+      requirements: [],
+      gaps: ["r1 has no check"],
+      index_owed: {
+        documents: [{ artifact_id: "artifact-8", issue: "DSP-7", slug: "verification-md" }],
+        more: 2,
+      },
+    });
+    expect(behind).toContain(
+      "Coverage: r1 has no check\nThe index of dispatch://DSP-7/artifact/verification-md is behind its text; this answer can be old.\nThe indexes of 2 other documents are behind their text; this answer can be old.\nExternal links:"
+    );
+
     const covered = await read({
       issue: "DSP-7",
       spec_artifact_id: "artifact-7",
@@ -11286,7 +11301,7 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_request_approval prints the spec's coverage, nothing for a covered spec, and says when it was not read", async () => {
-    const request = async (coverage: readonly string[], unread = false) => {
+    const request = async (coverage: readonly string[], more: Record<string, unknown> = {}) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/issues/DSP-42") {
@@ -11323,7 +11338,7 @@ describe("executeDispatchTool", () => {
                 artifact_id: "artifact-42",
                 version: 3,
                 coverage,
-                ...(unread ? { coverage_unread: true } : {}),
+                ...more,
               },
               201
             ),
@@ -11354,7 +11369,15 @@ describe("executeDispatchTool", () => {
     expect(unmarked).toStartWith("Approval requested for spec.md");
     expect(unmarked).toEndWith(`\nCoverage of spec.md: the spec marks no requirements. ${advice}`);
     expect(await request([])).not.toContain("Coverage of spec.md");
-    const unread = await request([], true);
+    const behind = await request([], {
+      index_owed: {
+        documents: [{ artifact_id: "artifact-8", issue: "DSP-42", slug: "verification-md" }],
+      },
+    });
+    expect(behind).toEndWith(
+      "\nThe index of dispatch://DSP-42/artifact/verification-md is behind its text; this answer can be old."
+    );
+    const unread = await request([], { coverage_unread: true });
     expect(unread).toStartWith("Approval requested for spec.md");
     expect(unread).toEndWith(
       "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."

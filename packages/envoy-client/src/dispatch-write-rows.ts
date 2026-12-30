@@ -337,6 +337,12 @@ export const WRITE_ROWS = {
       version: z.number().int(),
       coverage: z.array(z.string()).nullish(),
       coverage_unread: z.boolean().optional(),
+      index_owed: z
+        .looseObject({
+          documents: z.array(z.looseObject({ issue: z.string(), slug: z.string() })),
+          more: z.number().int().optional(),
+        })
+        .optional(),
       ask: z
         .looseObject({
           ...ask,

@@ -2277,10 +2277,31 @@ function reloadsOnLive(incoming: DispatchEvent): string[] {
   }
 }
 
-test("references.published refreshes nothing and requests no reload", () => {
+test("references.published refreshes the block reads of an issue that holds or was behind on its document, and requests no reload", () => {
   const incoming = eventsByType["references.published"];
-  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
   expect(reloadsOnLive(incoming)).toEqual([]);
+
+  const behindOn = (id: string) => ({
+    index_owed: { documents: [{ artifact_id: id, issue: "CORE-9", slug: "plan-md" }] },
+  });
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(["artifacts", "HOLDS-1"], [{ id: "artifact-3" }]);
+  queryClient.setQueryData(["artifacts", "OTHER-1"], [{ id: "artifact-4" }]);
+  const reads: [QueryKey, unknown][] = [
+    [["issue", "HOLDS-1", "coverage"], {}],
+    [["issue", "HOLDS-1", "references", "out"], {}],
+    [["issue", "HOLDS-1", "results", "standing", true], {}],
+    [["decisions", "HOLDS-1"], {}],
+    [["issue", "BEHIND-1", "coverage"], behindOn("artifact-3")],
+    [["issue", "BEHIND-2", "coverage"], { index_owed: { documents: [], more: 2 } }],
+    [["issue", "HOLDS-1", "steps"], {}],
+    [["issue", "OTHER-1", "coverage"], behindOn("artifact-4")],
+    [["decisions", "OTHER-1"], {}],
+  ];
+  for (const [queryKey, answer] of reads) queryClient.setQueryData(queryKey, answer);
+  refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+  const refreshed = reads.filter(([key]) => queryClient.getQueryState(key)?.isInvalidated === true);
+  expect(refreshed.map(([key]) => key)).toEqual(reads.slice(0, 6).map(([key]) => key));
 });
 
 test("a controller feed copy refreshes no reads and requests no reload", () => {

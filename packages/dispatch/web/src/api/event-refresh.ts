@@ -481,6 +481,29 @@ function documentAddressReads(document: string): RefreshTarget {
   };
 }
 
+const BLOCK_READS: ReadonlySet<unknown> = new Set(["coverage", "references", "results"]);
+
+/** The reads that can still show the blocks a document had before its newest text was indexed. An answer that was
+ *  behind names its documents in `index_owed`, and they can be another issue's. */
+function indexedDocumentTargets(id: string): RefreshTarget[] {
+  const ofDocument: RefreshCheck = (data, { queryKey }, client) => {
+    const owed = field(data, "index_owed");
+    return (
+      field(owed, "more") !== undefined ||
+      rowsOf(field(owed, "documents")).some((document) => field(document, "artifact_id") === id) ||
+      (typeof queryKey[1] === "string" && cachedIssueDocumentIds(queryKey[1], client).includes(id))
+    );
+  };
+  return [
+    {
+      queryKey: ["issue"],
+      when: (data, query, client) =>
+        BLOCK_READS.has(query.queryKey[2]) && ofDocument(data, query, client),
+    },
+    { queryKey: ["decisions"], when: ofDocument },
+  ];
+}
+
 function readsHoldingDocument(id: string): RefreshTarget[] {
   const isDocument = (node: Pick<GraphEdge["node"], "id" | "kind" | "parent">) =>
     (node.kind === "artifact" && node.id === id) ||
@@ -1316,7 +1339,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return isViewer(payloadString(event, "login"), viewer) ? [{ queryKey: myRepliesKey }] : [];
   }
   if (event.type === "references.published") {
-    return [];
+    const document = payloadString(event, "artifact_id");
+    return document === undefined ? [] : indexedDocumentTargets(document);
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
     return [];

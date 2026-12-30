@@ -32,6 +32,7 @@ import type { DispatchClient } from "../dispatch-http";
 import { humanEditHead } from "../human-edit";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
+import { indexOwedLines } from "./index-owed";
 import { linkFor } from "./links";
 import { edgeLine, graphReferences, graphSectionLines, inboundWords } from "./render-graph";
 
@@ -444,7 +445,10 @@ export function issueSummary(
       : [`Spec ${specApproval.replace(/^Approval/, "approval")}`]),
     ...(typeof coverage === "string"
       ? [`Coverage: ${coverage}`]
-      : (coverage.gaps ?? []).map((gap) => `Coverage: ${gap}`)),
+      : [
+          ...(coverage.gaps ?? []).map((gap) => `Coverage: ${gap}`),
+          ...indexOwedLines(coverage.index_owed),
+        ]),
     "External links:",
     ...(links.length === 0
       ? ["- none"]

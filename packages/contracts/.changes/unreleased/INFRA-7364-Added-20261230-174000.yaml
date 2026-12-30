@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Issue coverage, the approval request answer and the `/api/v2` issue tree have an optional `index_owed`: the documents whose newest text the block index does not hold yet, as `documents`, and the count of those it does not name, as `more`.
+time: 2026-12-30T17:40:00Z
+custom:
+  Issue: INFRA-7364
