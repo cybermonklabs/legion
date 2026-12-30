@@ -5,9 +5,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
-import type { Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import type { Comment, InboxRow, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskShortRow } from "./AskShortRow";
+import { openAsk } from "./ask-card-fixture";
 import { InboxAskWrites } from "./Inbox";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadShortRow } from "./ThreadShortRow";
@@ -168,4 +170,78 @@ test("a row without the issue, or within another one, keeps its second line with
     expect(issueLinks(row).length).toBeGreaterThan(0);
     cleanup();
   }
+});
+
+const ASK: InboxRow = {
+  ...openAsk({ question: "Ship the retry budget change today?", urgency: "high" }),
+  approval_gate: [{ approval: null, artifact_id: "artifact-1" }],
+  issue: { assignee: null, key: "CORE-1", title: "Fix the thing" },
+  last_reply: null,
+  priority: 1,
+  priority_from: null,
+  resolved_priority: 1,
+  snoozed_until: null,
+  thread: {
+    answers: null,
+    claimant: null,
+    edits: null,
+    followers: null,
+    replies: null,
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  },
+};
+
+function drawnAsk(withinIssue: string | undefined, onMark?: () => void): HTMLElement {
+  return drawn(
+    <InboxAskWrites>
+      <ul>
+        <AskShortRow
+          age="2h"
+          ask={ASK}
+          group="threads"
+          onMark={onMark}
+          onSelect={() => {}}
+          ordinal={undefined}
+          phone={false}
+          row={{ ask: ASK, kind: "ask" }}
+          section="human"
+          selected={false}
+          viewer="alice"
+          withinIssue={withinIssue}
+        />
+      </ul>
+    </InboxAskWrites>
+  );
+}
+
+test("an ask's row within its issue drops the issue's key, title and priority, and keeps its own urgency and approval mark on its first line", () => {
+  const row = drawnAsk("CORE-1");
+  const head = row.querySelector("[data-inbox-row-head]");
+
+  expect(row.querySelector("[data-inbox-row-context]")).toBeNull();
+  expect(issueLinks(row)).toEqual([]);
+  expect(row.querySelector("[data-inbox-priority]")).toBeNull();
+  expect(head?.querySelector('[data-inbox-urgency="high"]')).not.toBeNull();
+  expect(head?.querySelector("[data-inbox-approval]")).not.toBeNull();
+});
+
+test("an ask's row without the issue, or within another one, keeps the issue, its priority and its marks on its second line", () => {
+  for (const withinIssue of [undefined, "CORE-2"]) {
+    const row = drawnAsk(withinIssue);
+    const context = row.querySelector("[data-inbox-row-context]");
+    expect(issueLinks(row).length).toBeGreaterThan(0);
+    expect(context?.querySelector('[data-inbox-priority="P1"]')).not.toBeNull();
+    expect(context?.querySelector('[data-inbox-urgency="high"]')).not.toBeNull();
+    expect(context?.querySelector("[data-inbox-approval]")).not.toBeNull();
+    cleanup();
+  }
+});
+
+test("an ask's row draws its mark box only when it is given a way to mark it", () => {
+  expect(drawnAsk("CORE-1").querySelector("input[type='checkbox']")).toBeNull();
+  cleanup();
+  expect(drawnAsk("CORE-1", () => {}).querySelector("input[type='checkbox']")).not.toBeNull();
 });
