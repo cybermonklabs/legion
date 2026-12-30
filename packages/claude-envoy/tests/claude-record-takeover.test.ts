@@ -16,6 +16,7 @@ import type { ClaudeKeeper, ClaudeKeeperCapability } from "../src/claude-keeper"
 import {
   claudeRecordReplay,
   personIdentity,
+  type TakeoverRecords,
   takeOverClaudeRecords,
 } from "../src/claude-record-takeover"
 import { replayStateFile } from "../src/replay-state"
@@ -518,9 +519,7 @@ test("a damaged record file stops the takeover, and only a lost one is rebuilt",
   }
 })
 
-test("after an older image ran in the pod, the listener's row says what the session follows, and no row keeps the records' follows", async () => {
-  const kept = "notifications.team.kept"
-  const left = "notifications.team.left"
+function afterAnotherLauncher(records: TakeoverRecords, written: number) {
   const capability: ClaudeKeeperCapability = {
     kind: "ready",
     sessionId,
@@ -528,16 +527,46 @@ test("after an older image ran in the pod, the listener's row says what the sess
     owner: "pod",
     incarnation: "incarnation",
     recordsFile: "/records.jsonl",
-    unfencedWrite: { id: "rollback", previousByteLen: 0, currentByteLen: 1 },
+    unfencedWrite: { id: "rollback", previousByteLen: 8, currentByteLen: 8 + written },
   }
   const keeper: ClaudeKeeper = {
     capability: async () => capability,
     save: async () => ({ kind: "unavailable", reason: "nothing is saved through this keeper" }),
     acknowledgeTakeover: async () => ({ kind: "committed" }),
   }
-  for (const [row, follows] of [
-    [[kept], [kept]],
-    [undefined, [kept, left]],
+  return { keeper, records: { ...records, keeperCapability: async () => capability } }
+}
+
+test.each([
+  ["its replay file", ["notifications.team.file"], "notifications.team.file"],
+  ["the listener's row where it has no replay file", undefined, "notifications.team.listener"],
+] as const)(
+  "the first start with records after a launcher that kept none follows %s",
+  async (_, topics, followed) => {
+    const f = await setup()
+    if (topics !== undefined) {
+      const replay = JSON.stringify({ ledger: [], state: { topics } })
+      await writeFile(replayStateFile(f.stateDirectory, sessionId), replay)
+    }
+    const result = await takeOverClaudeRecords({
+      ...f,
+      ...afterAnotherLauncher(f.records, 0),
+      listenerTopics: async () => ["notifications.team.listener"],
+      now: () => 100,
+    })
+    if (result.kind !== "found") throw new Error(JSON.stringify(result))
+    expect(claudeRecordReplay(result.value).state?.topics).toEqual([followed])
+  },
+)
+
+test("after an older image ran in the pod, the listener's row says what the session follows, and no row keeps the records' follows", async () => {
+  const kept = "notifications.team.kept"
+  const left = "notifications.team.left"
+  const added = "notifications.team.added"
+  for (const [written, row, follows] of [
+    [1, [kept], [kept]],
+    [1, undefined, [kept, left]],
+    [0, [kept, added], [kept, added]],
   ] as const) {
     const f = await setup()
     await writeFile(
@@ -547,8 +576,7 @@ test("after an older image ran in the pod, the listener's row says what the sess
     expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("found")
     const result = await takeOverClaudeRecords({
       ...f,
-      records: { ...f.records, keeperCapability: async () => capability },
-      keeper,
+      ...afterAnotherLauncher(f.records, written),
       listenerTopics: async () => row,
       now: () => 101,
     })
