@@ -165,6 +165,12 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   For a reviewer whose issue has no recorded pull request yet, that start costs more: the earlier release refuses a reviewer launch with no recorded pull request, three times, and then the claim fails, so the issue's architect is told in a `worker-died` notice of the reviewer; that failure holds nothing, since reviewing is not the issue's phase, and the reviewer's later start relaunches it.
   Deleting such a row, instead of taking its key off, avoids that start; there is no statement for the delete, because a row whose start already ran stays queued until its message starts a turn (`awaitFirstMessageTurn` in `internal/daemon`), and deleting it does not take back the claim that start made.
 
+- `release_generation_way_back.sql`, for a rollback below the release that binds a queued root architect restart to its stopped process generation.
+  The earlier daemon's supervise decoder rejects `releaseGeneration`.
+  Run the statement with the project's daemon stopped and before pinning the earlier image.
+  It deletes only the project's generation-bound starts and keeps the architect claims and their sessions.
+  The earlier daemon rebuilds the release starts it supports from those claims when it boots.
+
 - `plan_needs_way_back.sql`, for a rollback below the release that records each task's needs.
   That release writes the tasks each task needs on every `plan_record` row: each task of the row's `tasks` carries `needs`, the ids of the tasks it needs, `[]` for none (`PlanRecordTask` in `record/outbox_dispatch.go`); the release before has no `needs` in its `PlanRecordTask`, so each such row still queued at the rollback fails at every attempt and that run's plan never reaches Dispatch.
   Run it with the project's daemon stopped and before the earlier image is pinned.

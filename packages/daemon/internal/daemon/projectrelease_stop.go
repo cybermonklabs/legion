@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -473,7 +474,8 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return leaves, nil
 	}
 	slices.Sort(keys)
-	acceptanceArchitects := map[claim.Token]record.Issue{}
+	rootArchitects := map[claim.Token]record.Issue{}
+	nativeArchitects := map[claim.Token]bool{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues, err := record.ReadIssuesAndTreeRoots(ctx, tx, r.records, r.dispatchProject, keys)
 		if err != nil {
@@ -501,8 +503,13 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 					return err
 				}
 				leaves[c.Token] = left
-				if !left && record.HeldAcceptanceArchitect(issue, c.Role) {
-					acceptanceArchitects[c.Token] = issue
+				if !left && claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree) {
+					held, err := store.TaskClaimHeldTx(ctx, tx, c.Token)
+					if err != nil {
+						return err
+					}
+					nativeArchitects[c.Token] = held
+					rootArchitects[c.Token] = issue
 				}
 			default:
 				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
@@ -516,14 +523,151 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	}); err != nil {
 		return nil, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
-	for token, issue := range acceptanceArchitects {
-		active, err := acceptanceArchitectInWorkflow(ctx, r.dispatch, issue)
+	for token, issue := range rootArchitects {
+		active, err := releasedArchitectInWorkflow(ctx, r.dispatch, issue)
 		if err != nil {
 			return nil, err
+		}
+		if active && nativeArchitects[token] {
+			active, err = r.nativeArchitectBootStarts(ctx, issue, token)
+			if err != nil {
+				return nil, err
+			}
 		}
 		leaves[token] = !active
 	}
 	return leaves, nil
+}
+
+func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Issue, token claim.Token) (bool, error) {
+	client, ok := r.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok || r.taskStore == nil {
+		return false, fmt.Errorf("read native task custody of %s for release prediction: task workflow is unavailable", issue.Key)
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
+	if err != nil {
+		return false, fmt.Errorf("read native task custody of %s for release prediction: %w", issue.Key, err)
+	}
+	if snapshot.Issue != issue.Key || snapshot.Project != issue.Project || snapshot.Revision < issue.LastDispatchSeq {
+		return false, fmt.Errorf("Dispatch returned stale or mismatched task custody while predicting the release of %s", issue.Key)
+	}
+	if !snapshot.Open || !snapshot.Labeled || record.OutOfWorkflow(snapshot.Status) {
+		return false, nil
+	}
+	st := r.taskStore
+	team, err := st.TaskTeamRun(ctx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	local, err := readLocalTaskIssueFacts(ctx, r.pool, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	facts, slots, _ := taskGraphInputs(snapshot, local, team, r.now())
+	for _, action := range taskgraph.Decide(facts) {
+		if action.Kind != taskgraph.Launch {
+			continue
+		}
+		slot := slots[action.Task]
+		if slot.Ready {
+			owner, err := readyTaskStartsArchitect(snapshot, slot)
+			if err != nil || owner {
+				return owner, err
+			}
+			continue
+		}
+		if !taskSlotLaunchReady(slot) {
+			continue
+		}
+		attempt, selected := selectedTaskAttempt(snapshot, slot, team)
+		if !selected || !attempt.Current || attempt.TeamIssue != "" && attempt.TeamIssue != issue.Key {
+			continue
+		}
+		launch, found, err := st.LatestTaskLaunch(ctx, issue.Key, slot.Key, attempt.ID)
+		if err != nil {
+			return false, err
+		}
+		if found {
+			if launch.Claim == token && launch.TeamRun == team {
+				return true, nil
+			}
+			continue
+		}
+		queued, err := importedQueuedTaskDelivery(ctx, st.Pool(), issue.Key, attempt.ID)
+		if err != nil {
+			return false, err
+		}
+		if queued.ID != "" {
+			if claim.Token(queued.Claim) == token {
+				return true, nil
+			}
+			continue
+		}
+		if taskAgentKey(snapshot, attempt) == string(claim.RoleArchitect) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func readyTaskStartsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
+	if snapshot.Plan == nil {
+		return false, nil
+	}
+	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == slot.ID })
+	if at == -1 {
+		return false, nil
+	}
+	task := snapshot.Plan.Tasks[at]
+	attempt := dispatch.WorkflowAttempt{TaskKey: slot.Key, PlanID: snapshot.Plan.ID, Definition: task, Previous: slot.Attempt}
+	if attempt.Previous == "" {
+		// Dispatch orders attempts by start time and ID and links a reopened slot to the latest one.
+		for i := len(snapshot.Attempts) - 1; i >= 0; i-- {
+			if snapshot.Attempts[i].TaskKey == slot.Key {
+				attempt.Previous = snapshot.Attempts[i].ID
+				break
+			}
+		}
+	}
+	architect := string(claim.RoleArchitect)
+	if taskAgentKey(snapshot, attempt) != architect {
+		return false, nil
+	}
+	if task.Role == architect {
+		return true, nil
+	}
+	for _, attests := range task.Attests {
+		at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == attests })
+		if at != -1 && snapshot.Plan.Tasks[at].ChildIssue != "" {
+			continue
+		}
+		at = slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == attests })
+		if at == -1 {
+			return false, fmt.Errorf("read attested task %s while predicting the release of %s", attests, snapshot.Issue)
+		}
+		input := snapshot.Tasks[at]
+		var architectStarts, otherWorkerStarts bool
+		for _, result := range snapshot.Attempts {
+			if result.TaskKey != input.Key || input.Attempt != "" && result.ID != input.Attempt || !result.PassStands && !result.Delivered {
+				continue
+			}
+			attempt.Inputs = []dispatch.WorkflowInput{{Attempt: result.ID, Attests: true}}
+			if taskAgentKey(snapshot, attempt) == architect {
+				architectStarts = true
+			} else {
+				otherWorkerStarts = true
+			}
+		}
+		// A released input slot may omit the result pointer. Forecast only a worker
+		// that all eligible results agree on.
+		if architectStarts == otherWorkerStarts {
+			return false, fmt.Errorf("read the selected result of attested task %s while predicting the release of %s", attests, snapshot.Issue)
+		}
+		if otherWorkerStarts {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) map[string][]claim.Token {
