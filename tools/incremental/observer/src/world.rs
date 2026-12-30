@@ -1369,14 +1369,12 @@ impl World {
     /// What is in one of these files of a process of the work can say where a place is: a variable that it was started with can
     /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it.
     fn text_of(&self, tid: i32, who: i32, name: &[u8]) {
-        if ![&b"environ"[..], b"maps", b"smaps", b"numa_maps"].contains(&name) {
-            return;
-        }
-        // All three maps name the same files.
-        let text = if name == b"environ" {
-            std::fs::read(format!("/proc/{who}/environ")).ok()
-        } else {
-            mem::mapped(who).map(|files| files.join(&0))
+        let text = match name {
+            b"cmdline" => std::fs::read(format!("/proc/{who}/cmdline")).ok(),
+            b"environ" => std::fs::read(format!("/proc/{who}/environ")).ok(),
+            // All three name the same files.
+            b"maps" | b"smaps" | b"numa_maps" => mem::mapped(who).map(|files| files.join(&0)),
+            _ => return,
         };
         let told = text.map_or_else(|| BTreeSet::from([String::new()]), |text| self.told_by(&text));
         let program = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
