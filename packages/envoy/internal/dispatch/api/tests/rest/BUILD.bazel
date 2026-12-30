@@ -317,11 +317,9 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
     long_parts = [
         "capability_checks_test",
         "capability_matrix_issues_test",
         "capability_matrix_posts_test",
-        "no_database_test",
     ],
 )
