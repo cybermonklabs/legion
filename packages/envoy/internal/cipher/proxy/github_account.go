@@ -88,27 +88,11 @@ func (a githubAccount) callFields() []any {
 	return []any{"account", a.Account, "account_source", a.Source}
 }
 
-// boundGitHubApp holds only the selected name's granted slots and their current values, and
-// withdrawn, the installation slots the call started with that those values no longer release
-// (withdrawnSlots).
+// boundGitHubApp holds only the selected name's granted slots and their current values.
 type boundGitHubApp struct {
-	name      string
-	slots     map[string]string
-	value     requests.AirlockSecret
-	withdrawn []string
-}
-
-// withdrawnSlots is the installation slots of slots, those a bound App's grant holds placeholders
-// for, that before releases a token for and after does not, in byte order: the installations a
-// read of the values after a call's body withdrew from the values the call started with.
-func withdrawnSlots(slots map[string]string, before, after requests.AirlockSecret) []string {
-	var withdrawn []string
-	for _, slot := range slices.Sorted(maps.Keys(slots)) {
-		if strings.HasPrefix(slot, requests.SlotGitHubPrefix) && before.Slots[slot] != "" && after.Slots[slot] == "" {
-			withdrawn = append(withdrawn, slot)
-		}
-	}
-	return withdrawn
+	name  string
+	slots map[string]string
+	value requests.AirlockSecret
 }
 
 // githubInstallation is one released value of a granted installation slot.
@@ -277,9 +261,6 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 			continue
 		}
 		if installations == nil {
-			if len(app.withdrawn) != 0 {
-				return githubAccount{}, app.withdrawnFor(name)
-			}
 			installations = app.installations()
 		}
 		full, err := owners.OwnerOf(r.Context(), name.repositoryID, app.name, installations)
@@ -310,58 +291,6 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 
 func (app boundGitHubApp) notServed(name githubName) *accountRefusal {
 	return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, app.name + " holds no installation for " + name.spelled()}
-}
-
-// withdrawnFor refuses a call that names name, a repository by id, whose installations include
-// one the call started with that the values it is sent with no longer release (withdrawn): that
-// installation could be the one that reads it, and the others could answer only that none of
-// them does, so none is asked, and the call is refused for the slot the values no longer fill, as
-// a call that names that installation's account is.
-func (app boundGitHubApp) withdrawnFor(name githubName) *accountRefusal {
-	return &accountRefusal{http.StatusForbidden, codeNoValue, noSlotValue(pair{name: app.name, slot: app.withdrawn[0]}) + ", whose installation could be the one that reads " + name.spelled() + ", so no other installation is asked whose it is"}
-}
-
-// unreleasedAccount is the refusal of a call, 403 NO_VALUE_RELEASED, for a slot of app that the
-// call's names decide with no lookup and that app's values no longer release: for a repository it
-// names by id, an installation app withdrew (withdrawnFor), and for names that spell one account
-// alone, that account's slot. It is nil where the names decide no such slot: where they need a
-// lookup, mix accounts or are refused, or where the call names an event subscription by id. A
-// refusal decided on a held body before the binding asks it, so the slot is decided before the
-// rules, as for a call whose slot is known from the start.
-func (s *Server) unreleasedAccount(r *http.Request, host string, graphql graphQLCall, app boundGitHubApp) *accountRefusal {
-	if host == s.gitHubAPIHost {
-		if _, byID := eventSubscriptionIDOf(r); byID {
-			return nil
-		}
-	}
-	names, refusal := namedAccounts(r, host, s.gitHubAPIHost, graphql)
-	nodes := nodeIDNames(graphql)
-	if refusal != nil || len(nodes) > maxNodeRepositories {
-		return nil
-	}
-	names = append(names, nodes...)
-	for _, name := range names {
-		if name.repositoryID == 0 {
-			continue
-		}
-		if len(app.withdrawn) == 0 {
-			return nil
-		}
-		return app.withdrawnFor(name)
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	for _, name := range names[1:] {
-		if name.account != names[0].account {
-			return nil
-		}
-	}
-	slot := requests.GitHubSlot(names[0].account)
-	if _, held := app.slots[slot]; !held || slotReleased(app.value, slot) {
-		return nil
-	}
-	return &accountRefusal{http.StatusForbidden, codeNoValue, noSlotValue(pair{name: app.name, slot: slot})}
 }
 
 // splitRepository reads text as OWNER/REPO: an owner and a repository, neither empty, and no

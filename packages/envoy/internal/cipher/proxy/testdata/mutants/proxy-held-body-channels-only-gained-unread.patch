@@ -6,7 +6,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -1277,7 +1277,7 @@
+@@ -1256,7 +1256,7 @@
  	return before.Type == after.Type &&
  		before.GitHubValue == after.GitHubValue &&
  		(before.Limited || !after.Limited) &&
@@ -14,4 +14,4 @@
 +		true /* MUTANT: the Legion Slack bot token gained is not read */
  }
  
- // bodyTape is a request's body that keeps what is read of it, so that a check of the body that
+ // credentialChanged is the words a request is refused with, 503 GRANT_UNREADABLE, when the values

@@ -6,17 +6,13 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -773,8 +773,11 @@
+@@ -756,7 +756,8 @@
+ 				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
+ 				return
  			}
- 			secret = &again
- 			post = ""
--			if secret.Limited || secret.ChannelsOnly {
--				checked := slackChecks(r, info.host, *secret)
+-			if !again.ChannelsOnly {
 +			// MUTANT: the Legion Slack bot token's checks the call started with are made.
-+			checks := *secret
-+			checks.ChannelsOnly = started.ChannelsOnly
-+			if checks.Limited || checks.ChannelsOnly {
-+				checked := slackChecks(r, info.host, checks)
- 				if checked.why != "" {
- 					refuse(http.StatusForbidden, checked.code, checked.why)
- 					return
++			if !secret.ChannelsOnly {
+ 				post = ""
+ 			}
+ 			if refreshed, held := again.Slots[chosen.slot]; held && refreshed != value {

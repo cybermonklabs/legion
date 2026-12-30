@@ -432,7 +432,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	refuse := func(status int, code, reason string) { refuseAs(info.callFor(chosen), status, code, reason) }
 	bodyRead := false
-	started := secret
 	refuseChanged := func() { refuse(http.StatusServiceUnavailable, codeGrantUnreadable, credentialChanged) }
 	afterBody := func(slot string) (requests.AirlockSecret, bool) {
 		read := chosen
@@ -462,29 +461,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// the account binding, the route and the call log read it, and an operation row's check reads
 	// it where the request is one and a parse of its own of any other request's body.
 	var graphqlCall graphQLCall
-	appOf := func(value requests.AirlockSecret) boundGitHubApp {
-		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: value}
-		app.withdrawn = withdrawnSlots(app.slots, *started, value)
-		return app
-	}
-	refuseRead := func(status int, code, reason string) {
-		if bodyRead && secret != nil {
-			slot := ""
-			if bound {
-				slot = chosen.slot
-			}
-			again, ok := afterBody(slot)
-			if !ok {
-				return
-			}
-			if !bound {
-				if refusal := s.unreleasedAccount(r, info.host, graphqlCall, appOf(again)); refusal != nil {
-					status, code, reason = refusal.status, refusal.code, refusal.why
-				}
-			}
-		}
-		refuse(status, code, reason)
-	}
 	var account githubAccount
 	operationChecked := false
 	operationRefused := func() bool {
@@ -498,13 +474,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		if operation == proxyrules.OperationLegionFullSuiteStatus {
 			if request.ConnectHost != s.gitHubAPIHost || r.Method != http.MethodPost {
-				refuseRead(http.StatusForbidden, codeNotAllowed, "the Legion status operation requires POST to the GitHub API host")
+				refuse(http.StatusForbidden, codeNotAllowed, "the Legion status operation requires POST to the GitHub API host")
 				return true
 			}
 			bodyRead = true
 			body, why := legionFullSuiteStatusBody(r)
 			if why != "" {
-				refuseRead(http.StatusForbidden, codeNotAllowed, why)
+				refuse(http.StatusForbidden, codeNotAllowed, why)
 				return true
 			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
@@ -525,7 +501,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if why := graphQLOperationRefusal(parsed, operation); why != "" {
-			refuseRead(http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
+			refuse(http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
 			return true
 		}
 		return false
@@ -560,7 +536,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if operationRefused() || !readAgain() {
 			return
 		}
-		app := appOf(*secret)
+		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
 		// Attribute each lookup to its installation and to the caller that caused it.
 		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
@@ -569,7 +545,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		bodyRead = bodyRead || eventSubscriptionCreate(r, info.host, s.gitHubAPIHost)
 		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
 		if refusal != nil {
-			refuseRead(refusal.status, refusal.code, refusal.why)
+			refuse(refusal.status, refusal.code, refusal.why)
 			return
 		}
 		chosen.slot, bound = requests.GitHubSlot(picked.Account), true
@@ -664,10 +640,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if refused() || operationRefused() {
 			return
 		}
-		bodyRead = true
 		form, status, code, why := tokenRequestForm(r)
 		if status != 0 {
-			refuseRead(status, code, why)
+			refuse(status, code, why)
 			return
 		}
 		again, ok := afterBody(chosen.slot)
@@ -710,8 +685,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if why != "" {
 			// A refusal gave back whatever of the hashing budget it took, so there is no
 			// release to defer here.
-			bodyRead = true
-			refuseRead(http.StatusForbidden, codeAWSSignature, why)
+			refuse(http.StatusForbidden, codeAWSSignature, why)
 			return
 		}
 		defer release()
@@ -751,35 +725,39 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		header = headerOf(rewritten.Headers)
-		var post string
-		if secret != nil && (secret.Limited || secret.ChannelsOnly) {
-			tape := &bodyTape{ReadCloser: r.Body}
-			r.Body = tape
-			checked := slackChecks(r, info.host, *secret)
-			if checked.why != "" || r.Body == io.ReadCloser(tape) {
-				r.Body = tape.replay()
-			}
-			if !tape.read && checked.why != "" {
-				refuse(http.StatusForbidden, checked.code, checked.why)
+		var channel, post string
+		if secret != nil && secret.Limited {
+			body, to, why := slackPostAllowed(r, secret.Channels)
+			if why != "" {
+				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
 				return
 			}
-			bodyRead = bodyRead || tape.read
-			post = checked.post
+			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			channel, bodyRead = to, true
+		}
+		if secret != nil && secret.ChannelsOnly {
+			body, read, to, why := slackChannelsOnly(r, info.host)
+			if why != "" {
+				refuse(http.StatusForbidden, codeChannelsOnly, channelsOnly+": "+why)
+				return
+			}
+			if read {
+				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+				bodyRead = true
+			}
+			post = to
 		}
 		if bodyRead && secret != nil {
 			again, ok := afterBody(chosen.slot)
 			if !ok {
 				return
 			}
-			secret = &again
-			post = ""
-			if secret.Limited || secret.ChannelsOnly {
-				checked := slackChecks(r, info.host, *secret)
-				if checked.why != "" {
-					refuse(http.StatusForbidden, checked.code, checked.why)
-					return
-				}
-				post = checked.post
+			if why := slackChannelRefused(again.Channels, channel); again.Limited && why != "" {
+				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
+				return
+			}
+			if !again.ChannelsOnly {
+				post = ""
 			}
 			if refreshed, held := again.Slots[chosen.slot]; held && refreshed != value {
 				rewritten = proxyrules.Rewrite(rules, grant, refreshed, request)
@@ -789,6 +767,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				}
 				value, header = refreshed, headerOf(rewritten.Headers)
 			}
+			secret = &again
 			if account.Account != "" {
 				account.Installation = again.GitHubScopes[chosen.slot].InstallationID
 			}
@@ -1278,70 +1257,6 @@ func sameShape(before, after requests.AirlockSecret) bool {
 		before.GitHubValue == after.GitHubValue &&
 		(before.Limited || !after.Limited) &&
 		(before.ChannelsOnly || !after.ChannelsOnly)
-}
-
-// bodyTape is a request's body that keeps what is read of it, so that a check of the body that
-// read some of it can leave its decision to a later read of the grant, whose checks read the
-// same bytes again (replay). read is whether any read of it was made.
-type bodyTape struct {
-	io.ReadCloser
-	read bool
-	kept bytes.Buffer
-}
-
-func (t *bodyTape) Read(p []byte) (int, error) {
-	t.read = true
-	n, err := t.ReadCloser.Read(p)
-	t.kept.Write(p[:n])
-	return n, err
-}
-
-// replay is a body that serves what was read of t and then the rest of the body t reads, which
-// is the body itself where nothing was read of it.
-func (t *bodyTape) replay() io.ReadCloser {
-	if t.kept.Len() == 0 {
-		return t.ReadCloser
-	}
-	return struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(t.kept.Bytes()), t.ReadCloser), t.ReadCloser}
-}
-
-// slackChecked is what the Slack checks of a name's values decided of a request (slackChecks):
-// post, the channel a post of the Legion Slack bot token's goes to, "" for every other call, or
-// the code and words it is refused with.
-type slackChecked struct {
-	post, code, why string
-}
-
-// slackChecks holds r, a call to host, to the Slack checks of secret: those of a private
-// project's grant (requests.AirlockSecret.Limited), whose call is a post (slackPostAllowed) to a
-// channel its owner named, one of secret.Channels, and those of the Legion Slack bot token
-// (requests.AirlockSecret.ChannelsOnly), whoever's grant it is, which carries a short list of
-// exact calls (slackChannelsOnly), a post among them going only once Slack's conversations.info
-// says its channel is a channel (serveBound's slackChannelLookup). A body a check read is what
-// goes upstream, byte for byte, so r.Body becomes it and the call Slack reads is the one checked.
-func slackChecks(r *http.Request, host string, secret requests.AirlockSecret) slackChecked {
-	if secret.Limited {
-		body, _, why := slackPostAllowed(r, secret.Channels)
-		if why != "" {
-			return slackChecked{code: codeChannelNotAllowed, why: channelNotAllowed + ": " + why}
-		}
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	}
-	var checked slackChecked
-	if secret.ChannelsOnly {
-		body, read, to, why := slackChannelsOnly(r, host)
-		if why != "" {
-			return slackChecked{code: codeChannelsOnly, why: channelsOnly + ": " + why}
-		}
-		if read {
-			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-		}
-		checked.post = to
-	}
-	return checked
 }
 
 // credentialChanged is the words a request is refused with, 503 GRANT_UNREADABLE, when the values
