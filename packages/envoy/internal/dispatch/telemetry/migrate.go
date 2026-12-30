@@ -93,9 +93,6 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 	var applied []int
 	err := lock(ctx, func(ctx context.Context, held func(context.Context) error) error {
 		exec := func(ctx context.Context, statement string) error {
-			if err := held(ctx); err != nil {
-				return fmt.Errorf("the run no longer holds the migration key, so it sends no further statement: %w", err)
-			}
 			return client.Exec(ctx, statement)
 		}
 		if err := exec(ctx, versionTableDDL); err != nil {
