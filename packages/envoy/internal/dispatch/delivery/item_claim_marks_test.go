@@ -223,16 +223,17 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 		name   string
 		writes []string
 		hidden bool
+		closed bool
 	}{
-		{"a commit of a head, then a push", []string{head, pushed}, true},
-		{"a commit of a head, then a push and its deletion", []string{head, pushed, headDeleted}, true},
-		{"a commit of a head, then a push that was read whole", []string{head, pushed, read}, false},
-		{"a commit of a head, then a push that was read whole and its deletion", []string{head, pushed, read, headDeleted}, false},
-		{"a stale delivery", []string{staleDelivery}, true},
-		{"a stale delivery, then its deletion", []string{staleDelivery, deliveryDeleted}, true},
-		{"a stale delivery beside a head", []string{headWithoutCommits, staleDelivery}, true},
-		{"a stale delivery beside a head, then its deletion", []string{headWithoutCommits, staleDelivery, deliveryDeleted}, true},
-		{"a stale delivery beside a head that was read whole", []string{headWithoutCommits, staleDelivery, read}, false},
+		{name: "a commit of a head, then a push", writes: []string{head, pushed}, hidden: true},
+		{name: "a commit of a head, then a push and its deletion", writes: []string{head, pushed, headDeleted}, hidden: true},
+		{name: "a commit of a head, then a push that was read whole", writes: []string{head, pushed, read}},
+		{name: "a commit of a head, then a push that was read whole and its deletion", writes: []string{head, pushed, read, headDeleted}},
+		{name: "a stale delivery", writes: []string{staleDelivery}, hidden: true},
+		{name: "a stale delivery, then its deletion", writes: []string{staleDelivery, deliveryDeleted}, closed: true},
+		{name: "a stale delivery beside a head", writes: []string{headWithoutCommits, staleDelivery}, hidden: true},
+		{name: "a stale delivery beside a head, then its deletion", writes: []string{headWithoutCommits, staleDelivery, deliveryDeleted}, hidden: true},
+		{name: "a stale delivery beside a head that was read whole", writes: []string{headWithoutCommits, staleDelivery, read}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -248,13 +249,13 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			rig.requireSpelledAdmission(t, "before the issue is made", repo, number, true, true)
+			rig.requireSpelledAdmission(t, "before the issue is made", repo, number, !tc.closed, !tc.closed)
 			if err := creatingIssue.run(rig.ctx, rig.pool); err != nil {
 				t.Fatal(err)
 			}
-			rig.requireSpelledAdmission(t, "with the issue made", repo, number, !tc.hidden, true)
+			rig.requireSpelledAdmission(t, "with the issue made", repo, number, !tc.hidden && !tc.closed, !tc.closed)
 			rig.settle(t)
-			rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, !tc.hidden, true)
+			rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, !tc.hidden && !tc.closed, !tc.closed)
 		})
 	}
 }
