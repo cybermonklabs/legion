@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,6 +239,44 @@ func TestOpenPullRequestsReadsTheWriterAppsRuns(t *testing.T) {
 			want := []mergebot.HeadCheck{{Number: 3, Head: "head-3", Check: "success", Read: true}}
 			if err != nil || !slices.Equal(got, want) || !slices.Equal(asked, []any{float64(writer)}) {
 				t.Fatalf("the list read by App %d with writer App %d = %v, %v, asking for the suites of Apps %v; want %v, asking for App %d's", row.reads, writer, got, err, asked, want, writer)
+			}
+		})
+	}
+}
+
+func TestOpenPullRequestsListsUpToThirtyThousand(t *testing.T) {
+	for _, row := range []struct {
+		open, queries int
+		whole         bool
+	}{
+		{17070, 171, true},
+		{30000, 300, true},
+		{30001, 300, false},
+	} {
+		t.Run(strconv.Itoa(row.open), func(t *testing.T) {
+			var queries atomic.Int64
+			reads := mergebotgithub.New(listClient(t, 42, func(w http.ResponseWriter, r *http.Request) {
+				var body listQuery
+				if r.URL.Path != "/graphql" || json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				queries.Add(1)
+				cursor, _ := body.Variables["cursor"].(string)
+				from, _ := strconv.Atoi(cursor)
+				to := min(from+100, row.open)
+				nodes := make([]map[string]any, 0, to-from)
+				for n := from + 1; n <= to; n++ {
+					nodes = append(nodes, map[string]any{"number": n, "headRefOid": "head-" + strconv.Itoa(n)})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
+					"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": to < row.open, "endCursor": strconv.Itoa(to)}}}}})
+			}))
+			got, err := reads.OpenPullRequests(t.Context(), repo)
+			if row.whole && (err != nil || len(got) != row.open) || !row.whole && err == nil || queries.Load() != int64(row.queries) {
+				t.Fatalf("a list of %d open pull requests = %d of them in %d queries, %v; want %d queries and a whole list %t",
+					row.open, len(got), queries.Load(), err, row.queries, row.whole)
 			}
 		})
 	}

@@ -40,6 +40,7 @@ var dispatchGitHubCallers = []string{
 	delivery.ParentPullRequestsCaller,
 	delivery.IntakeCaller,
 	mergewindow.GitHubCaller,
+	mergewindow.GitHubListCaller,
 	mergebot.GitHubCaller,
 	mergecancel.GitHubCaller,
 	rateReadingCaller,

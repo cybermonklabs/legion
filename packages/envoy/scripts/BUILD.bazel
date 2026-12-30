@@ -798,6 +798,62 @@ static_binaries(
     },
 )
 
+_GITHUB_BUDGET_DATA = [
+    "github-budget.test.ts",
+    "github-budget.ts",
+    "tsconfig.json",
+    "//packages/test-fixtures:srcs",
+]
+
+bun_script_test(
+    name = "github_budget_lint",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "packages/envoy/scripts/github-budget.ts",
+        "packages/envoy/scripts/github-budget.test.ts",
+        "packages/envoy/scripts/tsconfig.json",
+    ],
+    data = _GITHUB_BUDGET_DATA + ["//:biome_config"],
+    directory = "",
+    tools = ["node"],
+)
+
+bun_script_test(
+    name = "github_budget_typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
+        "-p",
+        "packages/envoy/scripts",
+    ],
+    data = _GITHUB_BUDGET_DATA,
+    directory = "",
+    tools = ["node"],
+)
+
+bun_script_test(
+    name = "github_budget_test",
+    size = "small",
+    command = [
+        "bun",
+        "test",
+        "packages/envoy/scripts/github-budget.test.ts",
+    ],
+    data = _GITHUB_BUDGET_DATA,
+    directory = "",
+)
+
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",

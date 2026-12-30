@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -103,7 +106,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return paths[path]
 	}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !ciResults.serve(w, r) {
+		if !ciResults.serve(w, r) && !serveWindowQueue(w, r) {
 			fake.serve(w, r)
 		}
 	}, Record: func(r *http.Request) {
@@ -419,6 +422,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
 			_ = window.Pass(t.Context())
 		}},
+		{"merge_window_list", "the complete pass's read of the open pull requests, after its reads of the queue and the rules (delivery.WindowReconcile.Pass)", "merge_window_list", func(t *testing.T) {
+			_ = delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, []string{windowListRepo}, nil).
+				WithHeads(attributor, broker).Pass(t.Context())
+		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
 			_ = window.Refresh(t.Context())
 		}},
@@ -641,8 +648,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if len(counted) == 0 {
 				t.Fatalf("%s made no call to GitHub the counter recorded", row.caller)
 			}
-			if _, own := counted[row.kind]; !own || len(counted) > 1 {
-				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s", row.caller, counted, row.kind)
+			want := map[string]bool{row.kind: true}
+			if row.kind == "merge_window_list" {
+				want["merge_window"] = true
+			}
+			if !maps.EqualFunc(want, counted, func(_ bool, calls int) bool { return calls > 0 }) {
+				t.Errorf("%s's calls to GitHub counted under %v, want them under %v", row.caller, counted, slices.Sorted(maps.Keys(want)))
 			}
 		})
 	}
@@ -694,6 +705,34 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 		})
 	}
+}
+
+const windowListRepo = "acme/window-list"
+
+func serveWindowQueue(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Path == "/repos/"+windowListRepo+"/rules/branches/main" {
+		_, _ = fmt.Fprint(w, `[]`)
+		return true
+	}
+	if r.URL.Path != "/graphql" {
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return true
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	owner, name, _ := strings.Cut(windowListRepo, "/")
+	var query struct {
+		Query     string
+		Variables struct{ Owner, Name string }
+	}
+	if json.Unmarshal(body, &query) != nil || query.Variables.Owner != owner || query.Variables.Name != name || !strings.Contains(query.Query, "mergeQueue{") {
+		return false
+	}
+	_, _ = fmt.Fprintf(w, `{"data":{"repository":{"nameWithOwner":%q,"defaultBranchRef":{"name":"main","target":{"oid":"base"}},"mergeQueue":null},"rateLimit":{"cost":1}}}`, windowListRepo)
+	return true
 }
 
 type gitHubCallKinds struct {

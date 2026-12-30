@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-const windowCaller = "merge_window"
+var windowCallers = []string{"merge_window", "merge_window_list"}
 
 type rateHeaders struct {
 	next  http.RoundTripper
@@ -107,13 +107,23 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 
 	core, graphql, _, _ := counted.OwnCalls(1)
 	total := 0
+	counts := map[string]int{}
 	for resource, kinds := range map[string]map[string]int{githubrate.Core: core, githubrate.GraphQL: graphql} {
 		for kind, n := range kinds {
 			total += n
-			if kind != windowCaller {
-				t.Errorf("the rate reading counts %d of the window's %s calls under %q, want every one under %q: %v", n, resource, kind, windowCaller, slices.Sorted(maps.Keys(kinds)))
+			counts[kind] += n
+			if !slices.Contains(windowCallers, kind) {
+				t.Errorf("the rate reading counts %d of the window's %s calls under %q, want every one under %q: %v", n, resource, kind, windowCallers, slices.Sorted(maps.Keys(kinds)))
 			}
 		}
+	}
+	for _, caller := range windowCallers {
+		if counts[caller] == 0 {
+			t.Errorf("the rate reading counts none of the window's calls under %q: %v", caller, counts)
+		}
+	}
+	if core["merge_window_list"] != 0 {
+		t.Errorf("the rate reading counts %d REST calls under merge_window_list, which names the GraphQL reads of the open pull requests alone", core["merge_window_list"])
 	}
 	if want := len(minted(0)); total != want {
 		t.Errorf("the rate reading counts %d of the window's calls, GitHub saw %d made with a token the App minted", total, want)

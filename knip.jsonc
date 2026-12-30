@@ -16,7 +16,8 @@
         "packages/envoy/scripts/count-filters/run.ts",
         "packages/envoy/scripts/count-filters/count-filters.ts",
         // packages/envoy/scripts/e2e-merge-state.sh runs it.
-        "packages/envoy/scripts/e2e-merge-state.ts"
+        "packages/envoy/scripts/e2e-merge-state.ts",
+        "packages/envoy/scripts/github-budget.test.ts"
       ]
     },
     "scripts": {

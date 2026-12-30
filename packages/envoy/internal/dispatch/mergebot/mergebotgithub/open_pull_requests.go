@@ -30,8 +30,7 @@ const openPullRequestsQuery = `query MergeBotOpenPullRequests($owner:String!,$na
  }}
 }`
 
-// openPullRequestPages bounds the list at 10,000 open pull requests.
-const openPullRequestPages = 100
+const openPullRequestPages = 300
 
 // OpenPullRequests lists every open pull request of repo, by its number and its head now, with the
 // merge-bot check of the App that posts the bot's check (checkApp) at that head as the list's page

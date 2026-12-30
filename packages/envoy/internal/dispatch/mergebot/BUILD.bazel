@@ -84,6 +84,7 @@ go_test(
         "bot_view_groups_test.go",
         "bot_view_takes_test.go",
         "bot_window_test.go",
+        "calls_at_ten_times_test.go",
         "cancelled_reentry_test.go",
         "cause_cancelled_test.go",
         "cause_projection_test.go",

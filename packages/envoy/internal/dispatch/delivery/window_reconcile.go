@@ -597,8 +597,8 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 // another unless the deadline ends. A repository
 // the deadline left unstarted is a failure of the pass, logged as not started, while file reads
 // their end left undone are none. Each repository logs its result and failed stage; the pass's line
-// counts the repositories read completely (complete); every call is counted under the window
-// caller.
+// counts the repositories read completely (complete). The reads of the pull requests are counted
+// under mergewindow.GitHubListCaller, and every other call under mergewindow.GitHubCaller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	return r.sweep(ctx, true)
 }
@@ -798,6 +798,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 }
 
 func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, rules windowRulesRead, cost *windowPassCost) (string, error) {
+	ctx = githubrate.WithCaller(ctx, mergewindow.GitHubListCaller)
 	stage := "open pull requests"
 	seen, err := r.readOpen(ctx, repo, cost)
 	if ctx.Err() != nil {

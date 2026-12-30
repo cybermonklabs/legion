@@ -35,6 +35,7 @@ MODEL_TESTS = [
 ]
 
 SMALL_PARTS = {
+    "calls_ten_times": ["TestMergeStateCallsAtTenTimes"],
     "limit_unknown": ["TestMergeStateReadsKeepTheirHourlyLimitWhenEachAnswerIsUnknown"],
     "limit_ten_times": ["TestMergeStateReadsKeepTheirHourlyLimitAtTenTimesThePushes"],
     "limit_twenty_times": ["TestMergeStateReadsKeepTheirHourlyLimitAtTwentyTimesThePushes"],
@@ -96,6 +97,7 @@ go_test(
     name = "mergestate_test",
     srcs = [
         "callers_recovery_drive_test.go",
+        "calls_at_ten_times_test.go",
         "canonical_replay_test.go",
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",

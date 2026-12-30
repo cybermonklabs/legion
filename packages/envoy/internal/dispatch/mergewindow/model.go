@@ -27,12 +27,18 @@ const (
 )
 
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
-// (githubrate.WithCaller): the reconcile's complete passes and refreshes
-// (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict worker's
-// among them, its check-run reads and writes, and its writes of HeldLabel (Evaluator.Labels).
-// Dispatch's GitHub rate reading counts the window's calls of each installation under it, apart
-// from every other caller.
+// (githubrate.WithCaller) but those of GitHubListCaller: the reconcile's complete passes and
+// refreshes (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict
+// worker's among them, its check-run reads and writes, and its writes of HeldLabel
+// (Evaluator.Labels). Dispatch's GitHub rate reading counts the window's calls of each
+// installation under the two, apart from every other caller.
 const GitHubCaller = "merge_window"
+
+// GitHubListCaller is the caller kind of a complete pass's read of a repository's pull requests:
+// the open list, each direct read of one, and the further review pages of either. The points of a
+// caller are bounded by its requests times the cost of its dearest query, so this read, whose
+// query costs several times the window's others, is counted apart from them.
+const GitHubListCaller = "merge_window_list"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
