@@ -59,7 +59,7 @@ func (m *messages) isTold(id, store string, at spot, read uint64) *messageCopy {
 		k = &message{}
 		m.known[id] = k
 	}
-	if i, found := slices.BinarySearchFunc(m.places, at.Seq, bySeq); found && store == m.store {
+	if i, found := slices.BinarySearchFunc(m.places, at.Seq, bySeq); found && store == m.store && k.end == endNone {
 		m.places = slices.Delete(m.places, i, i+1)
 	}
 	heard := messageCopy{spot: at, store: store, heardWith: read}
@@ -80,6 +80,12 @@ func (m *messages) shows(id string, at spot, read uint64) {
 }
 
 func (m *messages) isHad(id string) { m.known[id].isHad = true }
+
+func (m *messages) isNoLongerHad(id string) {
+	k := m.known[id]
+	m.hostHad = max(m.hostHad, m.atHostAs(k))
+	k.isHad = false
+}
 
 func (m *messages) atHost() uint64 {
 	highest := m.hostHad
@@ -107,6 +113,15 @@ func (m *messages) passes(through, read uint64, isHeld func(string) bool) {
 			k.copies[i].isPassed = c.isPassed || c.store == m.store && c.Seq <= through && c.heardWith < read
 		}
 	}
+}
+
+func (m *messages) hasEnded(id string) bool {
+	k := m.known[id]
+	return k != nil && k.end != endNone
+}
+
+func (m *messages) isShownHere(id string) bool {
+	return slices.ContainsFunc(m.known[id].copies, func(c messageCopy) bool { return c.store == m.store && c.isShown && !c.isPassed })
 }
 
 func (m *messages) numberOf(id string) uint64 { return m.known[id].numberIn(m.store) }
@@ -162,7 +177,7 @@ func (m *messages) placeWithin(number spot) spot {
 }
 
 func (m *messages) isPlace(k *message, c messageCopy) bool {
-	return c.store == m.store && (k.end == endHandled && c.isShown || k.end == endRefused)
+	return c.store == m.store && k.end != endNone && c.isShown
 }
 
 func (m *messages) placeBelow(seq uint64) (at spot) {
@@ -191,7 +206,13 @@ func (m *messages) hasPlace(at spot) bool {
 	return false
 }
 
-func (m *messages) isRefused(id string) { m.known[id].end = endRefused }
+func (m *messages) isRefused(id string, seq uint64) {
+	k := m.known[id]
+	k.end = endRefused
+	for i, c := range k.copies {
+		k.copies[i].isShown = c.isShown || c.store == m.store && c.Seq == seq
+	}
+}
 
 func (m *messages) isHandled(id string) {
 	k := m.known[id]

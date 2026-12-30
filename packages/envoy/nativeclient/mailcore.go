@@ -163,7 +163,7 @@ func (c *mailCore) isSaved(save uint64, now time.Time) {
 	c.saving = nil
 	c.list.isSaved(save, now)
 	if gap != nil {
-		c.box.answerGapIsSaved(native.SessionGapID{Session: gap.Session, GapID: gap.GapID}, now)
+		c.box.answerGapIsSaved(native.SessionGapID{Session: gap.Session, GapID: gap.GapID})
 	}
 	c.settles()
 }

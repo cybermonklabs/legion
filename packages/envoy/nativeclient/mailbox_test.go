@@ -60,7 +60,7 @@ func (b *box) takesPage(p native.SessionMailPage, after *uint64) {
 		until = boxStart.Add(waitOf(p.RetryAfterMs).wait)
 	}
 	b.reads++
-	fresh, err := b.page(p, after, until, b.reads, b.isHeld)
+	fresh, err := b.page(p, after, until, b.reads, b.reach, b.isHeld)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -101,9 +101,9 @@ func (b *box) handles(seqs ...uint64) {
 }
 
 func (b *box) isConfirmed(at spot, reads bool) {
-	b.confirmed(at)
+	b.stands = at
 	if !reads {
-		b.forgets(b.answered.Seq, b.isHeld)
+		b.forgets(b.answered(), b.isHeld)
 	}
 }
 
@@ -228,9 +228,6 @@ func TestBox_LV12_AnotherStore(t *testing.T) {
 			p.MailboxID = storeTwo
 			b.takesPage(p, nil)
 			b.wantGiven(47499, 47500)
-			if b.otherStore {
-				t.Error("a read is due after the page")
-			}
 			b.handles(47499, 47500)
 			b.wantPlace(47500)
 		})
@@ -253,7 +250,7 @@ func TestBox_RD3_APageWithoutProgress(t *testing.T) {
 		b := newBox(t)
 		b.start(40)
 		number, places := b.number, slices.Clone(b.places)
-		if _, err := b.page(run.page, &after, time.Time{}, 2, b.isHeld); !errors.Is(err, run.want) {
+		if _, err := b.page(run.page, &after, time.Time{}, 2, 0, b.isHeld); !errors.Is(err, run.want) {
 			t.Errorf("the page is read with %v, want %v", err, run.want)
 		}
 		if b.number != number || !slices.Equal(b.places, places) {
@@ -325,7 +322,7 @@ func TestBox_RD11_AnOlderPageTakesNoNumberBack(t *testing.T) {
 	b.handles(11)
 	b.isConfirmed(spotOf(11), true)
 	b.takesPage(pageOf(10), &after)
-	b.forgets(b.answered.Seq, b.isHeld)
+	b.forgets(b.answered(), b.isHeld)
 	if got := b.live(11, 12); got != nextInLine {
 		t.Errorf("the next live copy does not go on: %d", got)
 	}
@@ -393,7 +390,7 @@ func TestBox_RC12_HandledNamesOnlyWhatTheHostHandled(t *testing.T) {
 	b := newBox(t)
 	b.start(7, 5, 6, 7)
 	b.handles(5)
-	b.isRefused(nameOf(6))
+	b.isRefused(nameOf(6), 6)
 	if h := b.mailbox.handled; h == nil || h.MessageID != nameOf(5) || h.LogSeq != 500 {
 		t.Errorf("the receipt names %+v as handled, want the fifth", h)
 	}
@@ -493,7 +490,7 @@ func TestBox_ReadsForgetNothingThatAPageCanBring(t *testing.T) {
 	b.isConfirmed(spotOf(5), true)
 	b.takesPage(pageOf(5, 5), &after)
 	b.wantGiven(5)
-	b.forgets(b.answered.Seq, b.isHeld)
+	b.forgets(b.answered(), b.isHeld)
 	if len(b.known) != 0 {
 		t.Errorf("%d messages are kept with no read open", len(b.known))
 	}
@@ -531,8 +528,8 @@ func TestBox_RC1_EveryOrderOfFive(t *testing.T) {
 			} else if moves {
 				b.isConfirmed(at, false)
 			}
-			if b.answered.Seq != lowest-1 {
-				t.Errorf("%v: the place is %d, want %d", order, b.answered.Seq, lowest-1)
+			if b.answered() != lowest-1 {
+				t.Errorf("%v: the place is %d, want %d", order, b.answered(), lowest-1)
 			}
 		}
 	}

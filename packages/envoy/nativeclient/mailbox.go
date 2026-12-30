@@ -58,7 +58,6 @@ type mailbox struct {
 	reading    reading
 	number     spot
 	shown      uint64
-	answered   spot
 	stands     spot
 	reach      uint64
 	more       bool
@@ -81,9 +80,8 @@ func (m *mailbox) moved(store string) bool {
 		return false
 	}
 	m.enters(store)
-	m.otherStore = false
 	m.connected()
-	m.answered, m.stands, m.reach, m.sentMost = spot{}, spot{}, 0, 0
+	m.stands, m.reach, m.sentMost = spot{}, 0, 0
 	m.more, m.until = false, time.Time{}
 	return true
 }
@@ -125,13 +123,13 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 		return alreadyKnown
 	}
 	m.hears(c.Seq)
-	if !c.isGap && c.id != "" && c.Seq > m.answered.Seq {
+	if !c.isGap && c.id != "" && (c.Seq > m.answered() || m.hasEnded(c.id)) {
 		m.isTold(c.id, m.store, c.spot, read)
 	}
 	return dropped
 }
 
-func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read uint64, isHeld func(string) bool) (fresh []native.SessionMailCopy, err error) {
+func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read, asked uint64, isHeld func(string) bool) (fresh []native.SessionMailCopy, err error) {
 	through, named := p.Through[m.session]
 	switch {
 	case !named && !p.More && p.RetryAfterMs == 0:
@@ -167,8 +165,8 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 		}
 		m.shows(c.MessageID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
 	}
-	m.more, m.until, m.otherStore = p.More, until, false
-	if m.reach <= m.number.Seq || !m.rests() {
+	m.more, m.until = p.More, until
+	if m.reach <= m.number.Seq || !m.rests() && m.reach <= asked {
 		m.reach = 0
 	}
 	return fresh, nil
@@ -198,12 +196,8 @@ func (m *mailbox) standsBelow(p native.SessionMailPage) {
 	if m.shown == 0 || low < m.shown {
 		m.shown = low
 	}
-	own := m.placeBelow(low)
-	if low <= m.answered.Seq {
-		m.answered = own
-	}
 	if low <= m.stands.Seq {
-		m.stands = own
+		m.stands = m.placeBelow(low)
 	}
 }
 
@@ -216,10 +210,11 @@ func (m *mailbox) isWithin(at spot) bool {
 	return m.reading != noReading && at.Seq <= m.number.Seq && (at == m.number || m.hasPlace(at))
 }
 
-func (m *mailbox) confirmed(at spot) {
-	m.stands = at
-	if own, _ := m.place(); own.Seq < at.Seq {
-		at = own
+func (m *mailbox) ownPlace() spot {
+	if m.reading == noReading {
+		return m.placeBelow(m.ownEnd())
 	}
-	m.answered = at
+	return m.placeWithin(m.number)
 }
+
+func (m *mailbox) answered() uint64 { return min(m.stands.Seq, m.ownPlace().Seq) }

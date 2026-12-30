@@ -31,6 +31,7 @@ type boxItem struct {
 
 type boxCall struct {
 	number uint64
+	went   time.Time
 	tries  int
 	at     time.Time
 	beat   bool
@@ -40,7 +41,7 @@ type boxCall struct {
 }
 
 func (c *boxCall) goes(number uint64, now time.Time, least, most time.Duration, spread func(time.Duration) time.Duration) {
-	c.number, c.until, c.stale, c.isLeft = number, time.Time{}, false, false
+	c.number, c.went, c.until, c.stale, c.isLeft = number, now, time.Time{}, false, false
 	c.at = now.Add(spread(doubled(least, c.tries, most)))
 	c.tries++
 }
@@ -60,6 +61,7 @@ func (c *boxCall) earliest(at time.Time) time.Time {
 type boxRefusal struct {
 	boxCall
 	store  string
+	seq    uint64
 	reason native.SessionRefuseReason
 }
 
@@ -261,6 +263,7 @@ func (b *inbox) put(c native.SessionMailCopy, page bool, now time.Time) {
 }
 
 func (b *inbox) refuse(i *boxItem, reason native.SessionRefuseReason, now time.Time) {
+	b.isNoLongerHad(i.key)
 	b.refusals[i.key] = &boxRefusal{boxCall: boxCall{at: now}, store: b.store, reason: reason}
 }
 
@@ -322,7 +325,7 @@ func (b *inbox) owes() bool {
 		}
 	}
 	_, owes := b.confirms()
-	return owes || b.reading == noReading && b.placeBelow(b.ownEnd()).Seq > b.stands.Seq
+	return owes || b.reading == noReading && b.ownPlace().Seq > b.stands.Seq
 }
 
 func (b *inbox) isMore() bool {
@@ -346,6 +349,7 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 			r.boxCall, r.store = boxCall{at: r.earliest(now), until: r.until}, b.store
 		}
 		if seq != 0 && r.isDue(now) {
+			r.seq = seq
 			due.refusals = append(due.refusals, native.SessionRefuseRequest{
 				RequestID: callID(b.call(&r.boxCall, now)), MailboxID: b.store, Session: b.session, Seq: seq, Reason: r.reason,
 			})
@@ -563,10 +567,13 @@ func (b *inbox) savesGap(id native.SessionGapID) {
 	}
 }
 
-func (b *inbox) answerGapIsSaved(id native.SessionGapID, _ time.Time) {
+func (b *inbox) answerGapIsSaved(id native.SessionGapID) {
 	b.savesGap(id)
 	b.sent.Gaps = slices.DeleteFunc(slices.Clone(b.sent.Gaps), func(sent native.SessionGapID) bool { return sent == id })
 	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return b.isSaved(i) && i.state != open })
+	if b.reading == readingStands && b.count(putOff) == 0 {
+		b.restUntil = time.Time{}
+	}
 }
 
 func (b *inbox) putsOff(i *boxItem, now time.Time) {
@@ -574,8 +581,9 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 	b.pauses[i.key] = now.Add(b.limits.putOff)
 	if i.copy != nil {
 		seq := b.numberOf(i.key)
-		if seq == 0 {
+		if !b.isShownHere(i.key) {
 			b.items = slices.DeleteFunc(b.items, func(old *boxItem) bool { return old == i })
+			b.readsWhatIsHeardOf(now)
 			return
 		}
 		b.hears(seq)
@@ -603,8 +611,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
-		b.read.tries = 0
-		if b.read.isLeft || b.moves(r.MailboxID, now) || stale {
+		if b.isElsewhere(&b.read, r.MailboxID, now) || stale {
 			b.read.at = now
 		}
 		return false, nil
@@ -630,17 +637,12 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		}
 		return false, nil
 	}
-	reach, other := b.reach, b.otherStore
 	store := b.store
-	fresh, err := b.page(*a.Result, b.readAfter, b.waitUntil(a.Result.RetryAfterMs, now), number, b.isHeld)
+	fresh, err := b.page(*a.Result, b.readAfter, b.waitUntil(a.Result.RetryAfterMs, now), number, b.readReach, b.isHeld)
 	if err != nil {
 		return false, err
 	}
 	b.readWanted, b.readForOther = false, false
-	if reach > b.readReach && store == b.store {
-		b.reach = max(b.reach, reach)
-	}
-	b.otherStore = other
 	if store != "" && store != b.store {
 		b.entersStore(now)
 	}
@@ -669,7 +671,7 @@ func (b *inbox) isReadToTheEnd() bool {
 
 func (b *inbox) forget() {
 	if b.read.number == 0 && b.reading == readingStands {
-		b.forgets(b.answered.Seq, b.isHeld)
+		b.forgets(b.answered(), b.isHeld)
 	}
 }
 
@@ -705,7 +707,21 @@ func (b *inbox) moves(store string, now time.Time) (moved bool) {
 	if !b.moved(store) {
 		return false
 	}
+	b.otherStore = false
 	b.entersStore(now)
+	return true
+}
+
+func (b *inbox) isOutdated(asked time.Time) bool {
+	return asked.Before(b.enteredAt) || !b.until.IsZero() && asked.Before(b.pagedAt)
+}
+
+func (b *inbox) isElsewhere(c *boxCall, store string, now time.Time) (goesAgain bool) {
+	c.tries = 0
+	if !c.isLeft && !b.isOutdated(c.went) {
+		return b.moves(store, now)
+	}
+	b.otherStore = b.otherStore || store != b.store
 	return true
 }
 
@@ -726,9 +742,7 @@ func (b *inbox) receipted(number uint64, a *native.SessionCallAnswer[native.Sess
 	stale := b.receipt.stale
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
-		b.receipt.tries = 0
-		b.otherStore = b.otherStore || stale && r.MailboxID != b.store
-		if stale || b.moves(r.MailboxID, now) {
+		if b.isElsewhere(&b.receipt, r.MailboxID, now) {
 			b.receipt.at = now
 		}
 	case r != nil:
@@ -742,6 +756,7 @@ func (b *inbox) receipted(number uint64, a *native.SessionCallAnswer[native.Sess
 
 func (b *inbox) isReceived(p native.SessionPlaces, now time.Time) {
 	b.receipts++
+	b.gapHeard = false
 	if b.sent.Handled != nil {
 		b.toldHandled = b.sent.Handled
 	}
@@ -751,7 +766,7 @@ func (b *inbox) isReceived(p native.SessionPlaces, now time.Time) {
 		if b.shown != 0 && b.shown <= place.Seq {
 			place = b.placeBelow(b.shown)
 		}
-		b.confirmed(place)
+		b.stands = place
 		b.forget()
 	}
 	if at, _ := b.place(); place.Seq < max(at.Seq, b.sent.Places[b.session].Seq) {
@@ -768,15 +783,14 @@ func (b *inbox) refusalAnswered(id string, number uint64, a *native.SessionCallA
 	}
 	switch refusal := a.Refusal; {
 	case refusal != nil && refusal.Code == native.SessionCallRefusalOtherMailbox:
-		r.tries = 0
-		if b.moves(refusal.MailboxID, now) {
+		if b.isElsewhere(&r.boxCall, refusal.MailboxID, now) {
 			r.at = now
 		}
 	case refusal != nil:
 		r.refused(*refusal, now, b.limits.spread)
 	default:
 		delete(b.refusals, id)
-		b.isRefused(id)
+		b.isRefused(id, r.seq)
 	}
 }
 
@@ -815,7 +829,7 @@ func (b *inbox) beats(h boxBeat, now time.Time) {
 	case h.store == b.store:
 	case b.store == "":
 		b.enters(h.store)
-	case h.at.Before(b.enteredAt), !b.until.IsZero() && h.at.Before(b.pagedAt):
+	case b.isOutdated(h.at):
 		b.otherStore = true
 		return
 	default:

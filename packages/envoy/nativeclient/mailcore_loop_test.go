@@ -360,8 +360,8 @@ func TestMailCore_EN4_OnceTheEndIsOutNothingElseCounts(t *testing.T) {
 		w := isOut(t)
 		receipts := len(w.receipts)
 		w.confirmReceipt()
-		if w.c.box.answered.Seq != 1 || len(w.receipts) != receipts || w.c.isBusy() {
-			t.Fatalf("the answered place is %+v, %d receipts have gone since, the core is busy %t, want place 1 and nothing more", w.c.box.answered, len(w.receipts)-receipts, w.c.isBusy())
+		if w.c.box.answered() != 1 || len(w.receipts) != receipts || w.c.isBusy() {
+			t.Fatalf("the answered place is %+v, %d receipts have gone since, the core is busy %t, want place 1 and nothing more", w.c.box.answered(), len(w.receipts)-receipts, w.c.isBusy())
 		}
 	})
 	t.Run("the host stops the program", func(t *testing.T) {
