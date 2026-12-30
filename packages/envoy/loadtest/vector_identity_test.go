@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -76,7 +78,7 @@ func TestARunWhoseServersDropTheCopysVectorsIsVoid(t *testing.T) {
 	}
 	add("EX-4", own)
 	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, created_at) values ('issue', 'EX-5', 'new words', 'h', clock_timestamp())`)
-	exec(`update embeddings set text_snapshot = 'edited', content_hash = 'h2' where id = 'EX-1'`)
+	exec(`update embeddings set text_snapshot = 'edited', content_hash = 'h2', pending_since = clock_timestamp() where id in ('EX-1', 'EX-3')`)
 	if m := after(); m.State != measurePass || m.Value == nil || *m.Value != 0 {
 		t.Errorf("after the replay's own writes the line is %+v (%v), want none dropped", m, shown(m.Value))
 	}
@@ -98,7 +100,100 @@ func TestARunWhoseServersDropTheCopysVectorsIsVoid(t *testing.T) {
 	if m := after(); m.State != measureFail || m.Value == nil || *m.Value != 1 {
 		t.Errorf("after it embedded that row again under its own identity the line is %+v (%v), want one", m, shown(m.Value))
 	}
-	if _, err := count(t.TempDir(), "before"); err == nil || !strings.Contains(err.Error(), "2 identities") || strings.Contains(err.Error(), "example") {
-		t.Errorf("a copy of two identities ended with %v, want it refused with no host named", err)
+	refused := func(want ...string) {
+		t.Helper()
+		said, err := count(t.TempDir(), "before")
+		if err == nil || said != "" || strings.Contains(err.Error(), "example") || strings.Contains(err.Error(), "bedrock-model") {
+			t.Errorf("the copy was told %q (%v), want it refused with no embedder named", said, err)
+			return
+		}
+		for _, w := range want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("the refusal is %q, want it to give %q", err, w)
+			}
+		}
+	}
+	refused("2 identities", "2 of "+identityHash(own), "1 of "+identityHash("azure:other.example.test/embed-v-4-0"))
+	exec(`update embeddings set model = 'bedrock-model' where embedding is not null`)
+	refused("3 of "+identityHash("bedrock-model"), "no azure:HOST/DEPLOYMENT")
+}
+
+type namedEmbedder struct {
+	embed.Embedder
+	identity string
+}
+
+func (n namedEmbedder) Identity() string { return n.identity }
+
+type unansweredEmbedder struct{ embed.Embedder }
+
+func (unansweredEmbedder) Embed(context.Context, []string, embed.InputType) ([][]float32, error) {
+	return nil, errors.New("no credential")
+}
+
+func TestTheServersQueueDropsTheVectorsOfAnotherHostAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	pgFile := credentialFileAt(t, "pg-url", database.Pool.Config().ConnString())
+	if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', 'EX-' || n, 'words', 'h', 'h', 'azure:models.example.test/embed-v-4-0', array_fill(0.1::real, array[1536])::vector, now() from generate_series(1, 3) n`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, pending_since)
+		select 'issue', 'EX-4', 'edited before the run', 'h2', 'h', model, embedding, embedded_at, now() - interval '1 hour' from embeddings where id = 'EX-1'
+		union all select 'issue', 'EX-5', 'waiting before the run', 'h', null, null, null, null, now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	step := t.TempDir()
+	count := func(phase string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := copyVectorsCommand(ctx, []string{"-pg-file", pgFile, "-step", step, "-phase", phase}, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	host, deployment, _ := strings.Cut(strings.TrimSpace(count("before")), " ")
+	identityAt := func(host string) string {
+		t.Helper()
+		client, err := embed.NewAzure(embed.AzureConfig{Endpoint: "https://" + host, Deployment: deployment, TokensPerMinute: 1000000, APIKey: "k"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.Identity()
+	}
+	for _, c := range []struct {
+		what     string
+		embedder embed.Embedder
+		embeds   bool
+		state    measureState
+		want     float64
+	}{
+		{"a server given no embedder, whose calls no credential signs", namedEmbedder{unansweredEmbedder{embed.NewDev()}, embed.BedrockModel}, true, measurePass, 0},
+		{"a server given the vectors' own host", namedEmbedder{embed.NewDev(), identityAt(host)}, false, measurePass, 0},
+		{"a server given the stand-in's own name", namedEmbedder{embed.NewDev(), identityAt("stub-embed.loadtest.svc")}, false, measureFail, 4},
+		{"that server once it embedded every waiting row", namedEmbedder{embed.NewDev(), identityAt("stub-embed.loadtest.svc")}, true, measureFail, 5},
+	} {
+		deps := embedqueue.Deps{Store: database, Embedder: c.embedder}
+		if err := embedqueue.Cover(ctx, deps); err != nil {
+			t.Fatal(err)
+		}
+		if c.embeds {
+			if _, err := database.Pool.Exec(ctx, `update embeddings set next_attempt_at = now()`); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, _, err := embedqueue.ProcessBatch(ctx, deps); err != nil {
+				t.Fatal(err)
+			}
+		}
+		count("after")
+		r, err := readCopyVectors(step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := r.measure(); m.State != c.state || m.Value == nil || *m.Value != c.want {
+			t.Errorf("after a pass of %s the line is %+v (%v), want %s at %g", c.what, m, shown(m.Value), c.state, c.want)
+		}
 	}
 }

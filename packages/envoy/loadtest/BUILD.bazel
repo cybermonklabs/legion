@@ -1776,6 +1776,7 @@ go_test(
         "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/legion",

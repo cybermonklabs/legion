@@ -20,12 +20,16 @@ def quantity(v):
     return float(n) * (UNITS[unit] if unit else 1)
 
 def pod(spec):
-    assert all(c.get("restartPolicy") == "Always" for c in spec.get("initContainers", [])), "a plain init container"
+    first = [c for c in spec.get("initContainers", []) if c.get("restartPolicy") != "Always"]
+    beside = [c for c in spec.get("initContainers", []) if c.get("restartPolicy") == "Always"]
     out = {"requests.cpu": 0, "requests.memory": 0, "requests.ephemeral-storage": 0}
-    for c in spec["containers"] + spec.get("initContainers", []):
+    for c in spec["containers"] + beside:
         asks = c["resources"]["requests"]
         for line in out:
             out[line] += quantity(asks[line.removeprefix("requests.")])
+    for c in first:
+        asks = c["resources"]["requests"]
+        assert all(quantity(asks[line.removeprefix("requests.")]) <= v for line, v in out.items()), "a container that ends before the others asks for more than they do"
     out["requests.cpu"], out["requests.memory"] = max(out["requests.cpu"], 0.5), max(out["requests.memory"], 512 * 1024**2)
     return out
 

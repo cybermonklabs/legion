@@ -9,13 +9,14 @@ sql_proxy_pod() {
   doc_of "$1" "$2" "$3" | PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin)["spec"]["template"]["spec"]))'
 }
 
-# The pod POD carries the sidecar of CPU CPUs and 4Gi on the instance CONNECTION, in production's form.
+# The pod POD carries the sidecar of CPU CPUs and 4Gi on the instance CONNECTION, in production's form, behind nothing but
+# the check of a server's embedder host.
 sql_proxy_sidecar() {
   local what=$1 pod=$2 cpu=$3 connection=$4
   jq -e --arg i "$sql_proxy_image" --arg cpu "$cpu" --arg c "$connection" '
     .serviceAccountName == "example-proxy" and .automountServiceAccountToken == false and (has("priorityClassName") | not)
     and any(.hostAliases[]; . == {ip: "192.0.2.8", hostnames: ["sqladmin.googleapis.com"]})
-    and (.initContainers | length == 1) and (.initContainers[0]
+    and ([.initContainers[].name] - ["embedder-host"] == ["cloud-sql-proxy"]) and (.initContainers[-1]
       | .name == "cloud-sql-proxy" and .image == $i and .restartPolicy == "Always"
       and (.args | sort) == (["--private-ip", "--structured-logs", "--address=127.0.0.1", "--port=5432", $c, "--health-check", "--http-address=0.0.0.0", "--http-port=9801"] | sort)
       and .startupProbe.httpGet == {path: "/startup", port: 9801}
@@ -26,7 +27,7 @@ sql_proxy_sidecar() {
 
 sql_proxy_direct() {
   local what=$1 pod=$2
-  jq -e --arg h "$scratch_addr" '(has("initContainers") or has("serviceAccountName") | not) and (tostring | contains("sslmode=disable") | not)
+  jq -e --arg h "$scratch_addr" '([.initContainers[]?.name] - ["embedder-host"] == []) and (has("serviceAccountName") | not) and (tostring | contains("sslmode=disable") | not)
     and any(.containers[0].env[]; . == {name: "DSN_HOST", value: $h})' <<<"$pod" >/dev/null ||
     fail "$what does not connect directly: $(jq -c '{serviceAccountName, initContainers, env: [.containers[0].env[] | select(.name | startswith("DSN_"))]}' <<<"$pod")"
 }
@@ -80,6 +81,7 @@ run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -ty
 
 jobs=$(sql_proxy_pod Deployment dispatch "$fake/applied.yaml")
 sql_proxy_sidecar "the replay's Dispatch" "$jobs" 4 "$connection"
+embedder_waits "shape through the Auth Proxy" dispatch
 jq -e --arg i "$inst" '[.containers[0].env[] | select(.name | startswith("DSN_")) | "\(.name)=\(.value // .valueFrom.secretKeyRef.name)"] | sort
     == ["DSN_HOST=127.0.0.1", "DSN_PASSWORD=\($i)-login", "DSN_PORT=5432", "DSN_USER=\($i)-login"]' <<<"$jobs" >/dev/null &&
   jq -e '.containers[0].args[0] | contains("sslmode=disable") and (contains("sslmode=require") | not)' <<<"$jobs" >/dev/null ||
