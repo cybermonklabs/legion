@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -36,8 +37,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&server{Server: s}).takeCommentDelivery,
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"accepted": commentTakeInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"accepted": reflect.TypeFor[commentTakeInput](),
 		}},
 		Shape:          core.RouteShape{Status: http.StatusOK, Response: core.AcceptedCommentDelivery{}},
 		Scope:          core.ScopeSessionForAPI,
