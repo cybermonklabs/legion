@@ -84,6 +84,7 @@ go_test(
         "plan_dependency_graph_test.go",
         "plan_dependency_review_test.go",
         "plan_document_authority_test.go",
+        "plan_document_hidden_queue_test.go",
         "plan_document_holder_lock_test.go",
         "plan_document_routes_test.go",
         "plan_recorded_test.go",
