@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -593,7 +594,8 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 
 // Each read waits behind a lock while the client closes its socket. The first subscription of a
 // server starts the event relay, whose own reads run on past their client, so the live socket's row
-// subscribes once before its own read waits.
+// subscribes once before its own read waits. A second client stays in the document's room: the last
+// one to leave has its document settled before its socket ends, which would wait behind the same lock.
 //
 // Control: a live socket's context without its mark (accesslog.EndsWithItsClient in liveSocket)
 // closes the connection of the subscription's read, and a check's context without it
@@ -631,7 +633,12 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 			(*api.ServerSocketCheckBoundForTest(rig.Served)) = time.Hour
 			server := httptest.NewServer(rig.Handler)
 			testcleanup.Add(t, server.Close)
-			peer := apitest.OpenRigRoom(t, server, rig.Public.Document, apitest.AsUser(apitest.BrokerTestPerson), apitest.BrokerTestPerson)
+			open := func() *docstest.Peer {
+				return apitest.OpenRigRoom(t, server, rig.Public.Document, apitest.AsUser(apitest.BrokerTestPerson), apitest.BrokerTestPerson)
+			}
+			leaving := open()
+			fake.Set(opened.Add(time.Second))
+			open()
 			return socket{
 				database: rig.Database, table: "artifacts", statement: "from public.artifacts a cross join current_viewer",
 				read: func() {
@@ -639,7 +646,7 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 					apitest.AwaitArmedAt(t, fake, "the socket's first read of its project", due)
 					fake.Set(due)
 				},
-				leave: peer.Close,
+				leave: leaving.Close,
 			}
 		}},
 	} {
