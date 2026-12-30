@@ -750,12 +750,27 @@ export function exclusiveBlock(
         phase_start timestamptz := clock_timestamp();
         ${parts.declare}
       BEGIN
+        -- No copy of this block after each line it raises: the server writes the statement after
+        -- each message it ranks at log_min_error_statement (ERROR by default) or above, and in
+        -- the server log's ranking LOG is above ERROR, so each LOG line below would be followed
+        -- by the whole block. set_config's third argument makes the setting this transaction's
+        -- alone, and the block is one transaction, so the next statement on the session logs as
+        -- it did before. Only a superuser may set it (the harness's own Postgres signs in as
+        -- one); a login that may not keeps the copies.
         BEGIN
           PERFORM set_config('log_min_error_statement', 'panic', true);
         EXCEPTION WHEN insufficient_privilege THEN
           NULL;
         END;
+        -- No wait of this block has a bound of its own, whatever the session set: a table that is
+        -- never let go ends the row at the row's own deadline, after the line naming its holders.
         PERFORM set_config('lock_timeout', '0', true);
+        -- The foreign-key checks below are planned for the tables as they are now. A session
+        -- keeps one generic plan for a query it ran five times, such as a foreign-key check of a
+        -- delete, until something invalidates it, and a worker's psql is one session for the
+        -- whole run: a plan kept from an earlier block, made when the tables held a few rows and
+        -- a sequential scan was cheaper, would scan a table once for each row a delete after a
+        -- large copy takes.
         EXECUTE 'DISCARD PLANS';
         BEGIN
           EXECUTE 'LOAD ''auto_explain''';
@@ -766,15 +781,23 @@ export function exclusiveBlock(
         EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
           RAISE LOG '${name}: no statement plans: %', SQLERRM;
         END;
+        -- The backends an earlier row left running: a row that met its deadline can leave its
+        -- block running on the server, holding its table locks. Each harness psql opens its
+        -- session under harnessApplicationName (e2e/psql.ts), and a worker runs one row at a time,
+        -- whose first statement is this block, so every other backend under that name is one
+        -- such. A terminate returns once its signal is sent; the lock loop below waits for the
+        -- backend to let go of its locks as it ends.
         SELECT coalesce(array_agg(pid), '{}') INTO others FROM pg_stat_activity
           WHERE datname = current_database() AND pid <> pg_backend_pid()
             AND application_name = ${sqlLiteral(harnessApplicationName)};
         FOREACH other IN ARRAY others LOOP
           BEGIN
+            -- False for a pid that ended on its own before the terminate reached it.
             IF pg_terminate_backend(other) THEN
               ended := ended || other;
             END IF;
           EXCEPTION WHEN insufficient_privilege THEN
+            -- Another login's backend under this name: the lock loop names it if it holds a table.
             RAISE WARNING '${name}: may not end the backend %: %', other, SQLERRM;
           END;
         END LOOP;
@@ -784,8 +807,12 @@ export function exclusiveBlock(
         ${parts.prelude}
         LOOP
           tries := tries + 1;
+          -- A failed try rolls back this block, releasing every lock it took.
           BEGIN
             IF contended IS NOT NULL THEN
+              -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
+              -- this wait holds none of the tables' locks, since the failed try before it let go
+              -- of every one, so no cycle can run through it.
               EXECUTE format('LOCK TABLE %s IN %s MODE', contended, contended_mode);
             END IF;
             lock_mode := 'ACCESS EXCLUSIVE';
@@ -801,6 +828,10 @@ export function exclusiveBlock(
             contended := target;
             contended_mode := lock_mode;
           END;
+          -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table this
+          -- try met is one that blocked it; on a table of rowLocked the list can also name a lock
+          -- that ROW EXCLUSIVE does not conflict with. A relation's oid names it within its
+          -- database alone.
           SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
                    left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
                    coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
@@ -832,10 +863,20 @@ async function resetDatabaseOnce(): Promise<void> {
         held bigint;
         counts text[] := '{}';
         restarted int := 0;`,
-      prelude: `${truncated()}
+      prelude: `-- The closure the deletes below reach (truncated, above this function).
+        ${truncated()}
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
+        -- Every table this block empties, which is the closure plus the store's own two, and every
+        -- row it writes back: the locks cover what the scoped deletes and the write-backs below
+        -- touch as well, so nothing writes a node or a tuple between the projection's delete and
+        -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
+        -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead: the
+        -- server builds each meaning_vectors partition's index with CREATE INDEX CONCURRENTLY,
+        -- which waits for every older snapshot, and ACCESS EXCLUSIVE on the parent locks every
+        -- partition, so the block and the build would each wait for the other.
         locked := targets || ${scopedTables()};`,
-      body: `        targets := targets || ${recordedTables(rowLocked)};
+      body: `        -- The deletes below empty the tables of rowLocked as they empty the closure's.
+        targets := targets || ${recordedTables(rowLocked)};
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
