@@ -40,9 +40,10 @@ type meInboxQuery struct {
 const meInboxShapeCounts = "counts"
 
 type meInbox struct {
-	Items  []meInboxEntry `json:"items"`
-	Counts meInboxCounts  `json:"counts"`
-	Total  *int           `json:"total,omitempty"`
+	Items    []meInboxEntry `json:"items"`
+	Counts   meInboxCounts  `json:"counts"`
+	Total    *int           `json:"total,omitempty"`
+	MuteHeld *bool          `json:"mute_held,omitempty"`
 }
 
 type meInboxEntry struct {
@@ -152,7 +153,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 const meInboxChunkEntries = 32
 
 func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInbox) {
-	empty, err := json.Marshal(meInbox{Items: []meInboxEntry{}, Counts: body.Counts, Total: body.Total})
+	empty, err := json.Marshal(meInbox{Items: []meInboxEntry{}, Counts: body.Counts, Total: body.Total, MuteHeld: body.MuteHeld})
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("encode the inbox answer: %w", err))
 		return
@@ -221,6 +222,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	total := page.Total
 	body.Total = &total
+	body.MuteHeld = new(!s.Deps.InboxMuteEnabled)
 	if len(page.Entries) == 0 {
 		return body, nil
 	}
