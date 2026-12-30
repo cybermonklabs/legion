@@ -587,18 +587,20 @@ class RecorderTest(LocalBuildStep):
             cls.build_and_test, f"real deadline, {client}", deadline=3, BAZEL_EXIT_test_build=client,
             full=("test-build.timeout", "test-build.exit")) for client in ("stops-on-term", "ignores-term")}
         dangling = 'mkdir -p "$state" && ln -sfn "$RUNNER_TEMP/absent/test.expired" "$state/test.expired"; '
+        # The tests are the route's only command, so a busy machine cannot spend their budget on a build before them.
+        alone = dict(deadline=6, LEGION_PACKAGE_TESTS="required")
         cls.killed_unmarked = background.submit(cls.build_and_test, "real deadline, ignores-term, unmade marker",
-                                                before=dangling, deadline=3, BAZEL_EXIT_test="ignores-term")
+                                                before=dangling, BAZEL_EXIT_test="ignores-term", **alone)
         # A write of 124 that fails after its truncation, as on a full disk.
         failing = "printf() { if [[ $1 == '124\\n' ]]; then return 1; fi; builtin printf \"$@\"; }; "
         cls.term_unmarked = background.submit(
             cls.build_and_test, "real deadline, stops-on-term, unmade marker, failed write", before=dangling + failing,
-            deadline=3, BAZEL_EXIT_test="stops-on-term")
+            BAZEL_EXIT_test="stops-on-term", **alone)
         # The status write of 124 fails after its truncation, as on a full disk, and leaves test.exit empty.
         unwritten = "printf() { if [[ $1 == '%s\\n' && $2 == 124 ]]; then return 1; fi; builtin printf \"$@\"; }; "
         cls.status_unwritten = background.submit(
             cls.build_and_test, "real deadline, stops-on-term, unmade marker, failed status write",
-            before=dangling + unwritten, deadline=3, BAZEL_EXIT_test="stops-on-term")
+            before=dangling + unwritten, BAZEL_EXIT_test="stops-on-term", **alone)
         cls.both, ran = cls.build_and_test("both", **BOTH)
         cls.both_exit = ran.returncode
 
@@ -819,32 +821,60 @@ class RecorderTest(LocalBuildStep):
         # Review round 19: writing 124 again truncates test.exit first, so a write that then failed left it empty, and
         # the record said interrupted with no exit code.
         runner, ran = self.term_unmarked.result()
+        self.assertTrue((runner / "test.args").exists(), "the tests did not start before the deadline")
         self.assertEqual(ran.returncode, 124, ran.stderr)
         self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), ["TERM"])
         self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
-        self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
         self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", 124))
 
     def test_a_marker_that_cannot_be_made_rewrites_a_status_whose_write_failed(self):
         # Review round 20: the guard read the status in memory, which was 124, so it left the emptied test.exit as it
         # was, and the record said interrupted with no exit code. It now reads the file.
         runner, ran = self.status_unwritten.result()
+        self.assertTrue((runner / "test.args").exists(), "the tests did not start before the deadline")
         self.assertEqual(ran.returncode, 124, ran.stderr)
         self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), ["TERM"])
         self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
-        self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
         self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", 124))
 
     def test_a_kill_at_a_real_deadline_with_a_marker_that_cannot_be_made_records_the_timeout(self):
         # Review round 18: timeout returns 137 after its KILL. Without the marker, test.exit holds 124 instead, so the
         # record does not read the kill as an interruption.
         runner, ran = self.killed_unmarked.result()
+        self.assertTrue((runner / "test.args").exists(), "the tests did not start before the deadline")
         self.assertEqual(ran.returncode, 124, ran.stderr)
         self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), ["TERM", "KILL"])
         self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
         self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
-        self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
         self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", 124))
+
+    def test_a_first_build_that_ran_out_of_time_keeps_its_record_with_no_status_or_event_file(self):
+        # Review round 21: the first build got a record only for an event file or a status other than 0, so one that ran
+        # out of time and could write neither had no record, although its marker said that it timed out.
+        unwritable = ('mkdir -p "$state" "$BEP_DIR" && ln -sfn "$RUNNER_TEMP/absent/test-build.exit" '
+                      '"$state/test-build.exit" && ln -sfn "$RUNNER_TEMP/absent/test-build.json" "$BEP_DIR/test-build.json"; ')
+        runner, ran = self.build_and_test("first build out of time, no status or events", before=unwritable,
+                                          BAZEL_EXIT_test_build="124")
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        self.assertTrue((runner / "ci-build-and-test/test-build.expired").exists())
+        self.assertFalse((runner / "ci-build-and-test/test-build.exit").exists())
+        self.assertFalse((runner / "bazel-bep/test-build.json").exists())
+        records = self.record(runner)
+        self.assertIn("ci-failed-targets-test-build", records, "the first build has no record")
+        self.assertEqual(records["ci-failed-targets-test-build"][:3], ("build", "timed_out", None))
+        self.assertEqual(records["ci-failed-targets"][1], "not_started")
+
+    def test_a_status_that_cannot_be_read_keeps_the_timeout_of_its_marker(self):
+        # Review round 21: a test.exit that held something but could not be read gave the recorder an empty exit code,
+        # which it refused, so the tests had no record. A directory in its place cannot be read, also by root.
+        runner, ran = self.build_and_test("unreadable status", BAZEL_EXIT_test="124")
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        status = runner / "ci-build-and-test/test.exit"
+        self.assertEqual(status.read_text(), "124\n")
+        status.unlink()
+        status.mkdir()
+        self.assertTrue((runner / "ci-build-and-test/test.expired").exists())
+        self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", None))
 
     def test_a_disk_under_the_floor_stops_bazel_and_fails_the_step_with_the_reason(self):
         for client, step_exit in (("stops-on-term", 143), ("bazelisk", 8)):
@@ -1067,6 +1097,14 @@ class ExitTest(LocalBuildStep):
                 self.assertIn(TERM, ran.stderr)
                 self.assertIn(KILL, ran.stderr)
                 self.assertNotIn("budget expired", ran.stderr)
+
+    def test_a_base_without_ci_bazel_exit_keeps_the_step_s_old_exit(self):
+        # A pull request's own run sources the script from its comparison base, which has no ci_bazel_exit until this
+        # change is on main. The step then exits with its first failure, as before.
+        _, ran = self.build_and_test("an old base", before="unset -f ci_bazel_exit; ", BAZEL_EXIT_test="3",
+                                     BAZEL_EXIT_build="124")
+        self.assertEqual(ran.returncode, 3, ran.stderr)
+        self.assertIn("ci_bazel_exit: command not found", ran.stderr)
 
 
 if __name__ == "__main__":

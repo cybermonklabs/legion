@@ -145,8 +145,12 @@ record_phase() {
     test) events=bep ;;
     guard) events=go-work-sum-bep command=test ;;
   esac
-  if [[ -s "$state/$phase.exit" ]]; then
-    status=$(<"$state/$phase.exit")
+  # The status counts only as an integer read from a regular file. One that could not be written or read leaves the
+  # command interrupted, or timed out when its marker says so.
+  local recorded=''
+  if [[ -f "$state/$phase.exit" ]]; then recorded=$(cat -- "$state/$phase.exit" 2> /dev/null) || recorded=''; fi
+  if [[ $recorded =~ ^[0-9]+$ ]]; then
+    status=$recorded
     args+=(--exit-code "$status")
     case $status in
       8 | 12[4-9] | 1[3-9]? | 2??) termination=interrupted ;;
@@ -186,7 +190,14 @@ record() {
     record_phase build "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@"
     return
   fi
-  if [[ -f "$BEP_DIR/test-build.json" || $(cat "$state/test-build.exit" 2> /dev/null || echo 0) != 0 ]]; then
+  # A first build that passed has a status of 0 and no event file (ci.yaml removes it). Any other first build that
+  # started gets a record: one that failed, ran out of time (its marker comes with 124, 137 or no status), or left a
+  # status that could not be written or read.
+  local first_build=''
+  if [[ -f "$state/test-build.exit" ]]; then
+    first_build=$(cat -- "$state/test-build.exit" 2> /dev/null) || first_build=''
+  fi
+  if [[ -f "$BEP_DIR/test-build.json" ]] || { phase_started test-build && [[ $first_build != 0 ]]; }; then
     record_phase test-build "$BEP_DIR/test-build.json" "$BEP_DIR/ci-failed-targets-test-build.json" "$@" || status=$?
   fi
   if phase_started guard; then
