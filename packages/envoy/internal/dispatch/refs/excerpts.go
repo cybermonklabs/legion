@@ -185,10 +185,9 @@ var queueRecordExcerptsStatement = `
 		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
-// e brings the keys of the source too, as cut does in recordRuleWrites, and for the same reason.
 const recordDifferingExcerptsStatement = `
-	with e(from_kind, from_id, kind, id, block_id, text) as materialized (
-		select 'artifact'::text, $1::text, s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
+	with e(kind, id, block_id, text) as (
+		select s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
 		from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bool[]) as s(kind, id, block_id, text, cleared)
 	),
 	document as (select ` + freshnessBelowVersion + ` as unchecked),
@@ -196,7 +195,7 @@ const recordDifferingExcerptsStatement = `
 		update refs r
 		set excerpt_version = $2, excerpt_block_id = e.block_id, excerpt_text = e.text
 		from e
-		where r.from_kind = e.from_kind and r.from_id = e.from_id and r.to_kind = e.kind and r.to_id = e.id
+		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = e.kind and r.to_id = e.id
 		  and (r.excerpt_version is null
 		       or (r.excerpt_version < $2 and (select unchecked from document)
 		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (e.block_id, e.text)))
