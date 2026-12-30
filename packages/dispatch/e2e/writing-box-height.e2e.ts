@@ -132,9 +132,9 @@ test("comment: Tab on a last line that then takes two lines keeps the caret's li
       box.value = before + text;
       return box.scrollHeight;
     };
-    let line = "- m";
+    let line = "- i";
     const one = heightWith(line);
-    while (heightWith(`${line}m`) === one) line += "m";
+    while (heightWith(`${line}i`) === one) line += "i";
     box.value = own;
     return line;
   }, above);
