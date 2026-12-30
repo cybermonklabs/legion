@@ -155,8 +155,8 @@ func leanPositiveSetting(name string) (int, error) {
 
 func (e *leanEnv) close() error { return os.RemoveAll(e.work) }
 
-func (e *leanEnv) resolve(ctx context.Context, read *repoRead, commit string) resolvedLeanEnv {
-	key, err := e.commitEnvironmentKey(ctx, read.dir, commit)
+func (e *leanEnv) resolve(ctx context.Context, read *repoRead, commit string, known map[string]leanEnvKey) resolvedLeanEnv {
+	key, err := e.commitEnvironmentKey(ctx, read.dir, commit, known)
 	if err != nil {
 		slog.WarnContext(ctx, "merge proofs: cannot read the environment key", "commit", commit, "error", err)
 		return resolvedLeanEnv{reason: leanEnvironmentUnavailable}
@@ -171,7 +171,7 @@ func (e *leanEnv) resolve(ctx context.Context, read *repoRead, commit string) re
 		if entry.Repository != read.repo.name || !entry.matches(key) {
 			continue
 		}
-		startKey, err := e.commitEnvironmentKey(ctx, read.dir, entry.StartCommit)
+		startKey, err := e.commitEnvironmentKey(ctx, read.dir, entry.StartCommit, known)
 		if err != nil {
 			slog.WarnContext(ctx, "merge proofs: cannot read the start commit of a Lean registry entry", "repository", read.repo.name, "start_commit", entry.StartCommit, "error", err)
 			continue
@@ -212,7 +212,22 @@ func (entry leanRegistryEntry) packageIdentity() string {
 	return string(pin)
 }
 
-func (e *leanEnv) commitEnvironmentKey(ctx context.Context, dir, commit string) (leanEnvKey, error) {
+func (e *leanEnv) commitEnvironmentKey(ctx context.Context, dir, commit string, known map[string]leanEnvKey) (leanEnvKey, error) {
+	key, ok := known[commit]
+	if !ok {
+		var err error
+		if key, err = e.readCommitEnvironmentKey(ctx, dir, commit); err != nil {
+			return leanEnvKey{}, err
+		}
+		if known != nil {
+			known[commit] = key
+		}
+	}
+	key.Lakefiles = slices.Clone(key.Lakefiles)
+	return key, nil
+}
+
+func (e *leanEnv) readCommitEnvironmentKey(ctx context.Context, dir, commit string) (leanEnvKey, error) {
 	var key leanEnvKey
 	if !commitid.Valid(commit) {
 		return key, fmt.Errorf("invalid commit object ID %q", commit)

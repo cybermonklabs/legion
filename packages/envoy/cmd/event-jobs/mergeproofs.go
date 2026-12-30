@@ -172,25 +172,10 @@ func (e *leanEnv) readMergeProofRows(ctx context.Context, read *repoRead, input 
 		}
 		pairs = append(pairs, pair)
 	}
-	keys := map[string]leanEnvKey{}
-	environments := map[string]resolvedLeanEnv{}
-	for _, pair := range pairs {
-		if len(objects) == 0 {
-			break
-		}
-		for _, commit := range [...]string{pair.FirstParent, pair.SHA} {
-			if commit == "" {
-				continue
-			}
-			if _, ok := environments[commit]; ok {
-				continue
-			}
-			resolved := e.resolve(ctx, read, commit)
-			if resolved.reason == "" {
-				keys[commit] = resolved.key
-			}
-			environments[commit] = resolved
-		}
+	var keys map[string]leanEnvKey
+	var environments map[string]resolvedLeanEnv
+	if len(objects) > 0 {
+		keys, environments = e.resolvePairs(ctx, read, pairs)
 	}
 	results := map[string]map[string]leanSide{}
 	for _, commit := range planCommits(pairs, keys, e.trees) {
@@ -235,6 +220,30 @@ func (e *leanEnv) readMergeProofRows(ctx context.Context, read *repoRead, input 
 		}
 	}
 	return rows, nil
+}
+
+func (e *leanEnv) resolvePairs(ctx context.Context, read *repoRead, pairs []mergePair) (map[string]leanEnvKey, map[string]resolvedLeanEnv) {
+	keys, environments := map[string]leanEnvKey{}, map[string]resolvedLeanEnv{}
+	var known map[string]leanEnvKey
+	if shallow, err := e.git.gitOutput(ctx, read.dir, "rev-parse", "--is-shallow-repository"); err == nil && strings.TrimSpace(string(shallow)) == "false" {
+		known = map[string]leanEnvKey{}
+	}
+	for _, pair := range pairs {
+		for _, commit := range [...]string{pair.FirstParent, pair.SHA} {
+			if commit == "" {
+				continue
+			}
+			if _, ok := environments[commit]; ok {
+				continue
+			}
+			resolved := e.resolve(ctx, read, commit, known)
+			if resolved.reason == "" {
+				keys[commit] = resolved.key
+			}
+			environments[commit] = resolved
+		}
+	}
+	return keys, environments
 }
 
 func (e *leanEnv) proofChanges(ctx context.Context, read *repoRead, pair mergePair) ([]rawChange, error) {
