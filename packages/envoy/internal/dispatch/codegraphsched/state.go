@@ -80,8 +80,7 @@ const noCurrentBuild = `not exists (
 const eligibleOpenBuild = `r.test = c.test and r.work_key = 'build:' || c.chain_id::text and r.state = 'open'
 	and r.request->'Source'->>'repo' = s.repo
 	and r.request->'Source'->'repositoryId' = to_jsonb(s.repository_id)
-	and r.request->'Source'->>'defaultBranch' = s.default_branch
-	and r.request->'Engine'->'version' = to_jsonb(e.version)`
+	and r.request->'Source'->>'defaultBranch' = s.default_branch`
 
 const noCurrentIndexInitializer = `not exists (
 	select 1 from codegraph_runs r where r.test = c.test and r.chain_id = c.chain_id
