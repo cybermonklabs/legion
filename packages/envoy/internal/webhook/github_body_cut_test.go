@@ -86,7 +86,13 @@ func cutPublished(t *testing.T, publisher Publisher, sent *mockPublisher, event 
 	}) {
 		t.Fatalf("published on %q, want the delivery's own envelopes and then its body copy", topics)
 	}
-	return published[:n-1], published[n-1], delivery
+	own := slices.DeleteFunc(published[:n-1], func(item contracts.Envelope) bool {
+		return item.Topic == "notifications.github.repository_cache"
+	})
+	if len(own) == 0 {
+		t.Fatalf("published on %q, want at least one of the delivery's own envelopes", topics)
+	}
+	return own, published[n-1], delivery
 }
 
 // ctxSlim is ctx-memory v0.4.32-3's test of a body it builds no record from

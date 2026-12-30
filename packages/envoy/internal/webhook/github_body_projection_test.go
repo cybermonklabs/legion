@@ -196,7 +196,7 @@ func TestTheRouteProjectsABranchPushWithoutChangingRawCommits(t *testing.T) {
 	if got := publisher.published[2].Topic; got != "notifications.github.acme.widgets.body" {
 		t.Fatalf("last topic = %s, want the body copy", got)
 	}
-	own, copied := publisher.published[0], publisher.published[1]
+	own, copied := publisher.published[0], publisher.published[2]
 	fields := bodyObject(t, []byte(copied.GithubBody))
 	if string(fields["action"]) != `"test"` || string(fields["commits"]) != commits {
 		t.Error("the body copy's projection changed the action or the bytes of the commits")
