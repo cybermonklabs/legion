@@ -80,6 +80,7 @@ func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	step(true)
 	lines, end := finalLines(t, logged)
 	want := []string{
+		"# HELP " + accesslog.OverloadRefusalsMetric + " ", "# TYPE " + accesslog.OverloadRefusalsMetric + " counter",
 		"# HELP " + accesslog.RequestDurationMetric + " ", "# TYPE " + accesslog.RequestDurationMetric + " histogram",
 		"# HELP " + accesslog.PrioritiesRequestDurationMetric + " ", "# TYPE " + accesslog.PrioritiesRequestDurationMetric + " histogram",
 	}
