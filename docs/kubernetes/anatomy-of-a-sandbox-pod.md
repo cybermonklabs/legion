@@ -808,7 +808,7 @@ The image probe runs as a Sandbox of its own, `legion-probe-<project>-<digest12>
 ## Kept branches
 
 A controller pushes copies of a pod's unpushed commits as `legion/<KEY>-kept-*` branches.
-In a clone that holds no such ref when a provision starts, the issue pod's refspecs, in the provision's fetch and in its `remote.origin.fetch`, end with one more negative refspec, excluding `legion/<KEY>-kept-*`.
+When a provision starts with no `refs/remotes/origin/legion/<KEY>-kept-*` ref in the clone, and neither GitHub's default branch nor a recorded default branch that GitHub still has is named `legion/<KEY>-kept-*`, its fetch and the clone's `remote.origin.fetch` include one more negative refspec, excluding `legion/<KEY>-kept-*`, after the ten that exclude `legion/<KEY>0*` through `legion/<KEY>9*`.
 A clone that holds a `refs/remotes/origin/legion/<KEY>-kept-*` ref when a provision starts uses the list without the kept exclusion, as before it was added, in the provision's fetch and in its `remote.origin.fetch`: its kept refs follow GitHub, and `--prune` deletes one that GitHub deleted.
 So does a clone whose default branch or recorded default branch is named `legion/<KEY>-kept-*`, since git would not fetch a default branch that the exclusion matches.
 The next provision that starts with no kept ref in the clone and no such default writes the kept exclusion.
