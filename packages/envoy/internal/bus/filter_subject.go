@@ -127,7 +127,7 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 			case TokensContain(b.tokens, a.tokens):
 				subjects = slices.Delete(subjects, i, i+1)
 				j = i + 1
-			case strings.HasPrefix(a.subject, contracts.PrivatePrefix) && strings.HasPrefix(b.subject, contracts.PrivatePrefix):
+			case strings.HasPrefix(a.subject, contracts.PrivatePrefix+"!") && strings.HasPrefix(b.subject, contracts.PrivatePrefix):
 				j++
 			default:
 				var fed []int
