@@ -9,6 +9,7 @@ import { selectionMembers } from "../activity";
 import {
   claimContext,
   claimsFor,
+  issueCountClaim,
   type OverviewSources,
   pullsRefused,
   readOverviewSources,
@@ -282,6 +283,11 @@ class CheckinRead {
       checkpoint: Date.parse(this.checkpoint.at),
       retainedFrom: this.retainedFrom,
     });
+  }
+
+  /** Why the selection's issue counts are not proved complete, if they are not. */
+  get issueGap() {
+    return this.sources.issueGap;
   }
 
   hosts(): Coverage[] {
@@ -719,6 +725,9 @@ export function readCheckin(
   // The rows read the agent hours, which state their own source, so they come before the claims.
   const doneByIssue = read.doneByIssue();
   const claims = read.claims();
+  // Issues done counts the selection's issues, so a 0 no receipt proves is unknown.
+  const counts = read.counts();
+  const finished = issueCountClaim(claims.finished, read.issueGap, counts?.finished ?? 0);
   return {
     checkpoint: read.checkpoint,
     asOf: iso(selection.to),
@@ -729,7 +738,7 @@ export function readCheckin(
       hosts: claims.hosts,
       merged: claims.merged,
       production: claims.production,
-      finished: claims.finished,
+      finished,
       doneThrough: claims.doneThrough,
       agentHours: claims.agentHours,
       openPulls: claims.openPulls,
@@ -739,7 +748,10 @@ export function readCheckin(
       checkpoint: claims.checkpoint,
     },
     coverage: [...(pullLists?.coverage ?? []), ...read.hosts()],
-    counts: read.counts(),
+    counts: counts && {
+      ...counts,
+      finished: finished.state === "unknown" ? null : counts.finished,
+    },
     pullCounts:
       claims.openPulls.state === "unknown" && claims.merged.state === "unknown"
         ? null

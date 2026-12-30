@@ -119,6 +119,7 @@ async function scopeFixture(
     membershipsComplete = false,
     membershipsPartial = false,
     omitMembershipReceipts = false,
+    issueCoverage,
     includeEmptyChild = false,
     includeUnmeasuredSubagent = false,
     recordedWork,
@@ -128,6 +129,14 @@ async function scopeFixture(
     membershipsComplete?: boolean;
     membershipsPartial?: boolean;
     omitMembershipReceipts?: boolean;
+    /**
+     * The issue evidence of an empty-root read. "absent" removes the issue-snapshot receipt;
+     * "partial" makes it partial; "missing ancestry" drops the recorded issue's snapshot, and with
+     * it the issue's link to the root, so the refresh writes its own partial receipt; "complete"
+     * keeps the issue outside the root and "populated" puts it under the root, each with the
+     * complete receipt the refresh writes.
+     */
+    issueCoverage?: "absent" | "partial" | "missing ancestry" | "complete" | "populated";
     includeEmptyChild?: boolean;
     includeUnmeasuredSubagent?: boolean;
     recordedWork?: "own" | "subagent";
@@ -143,7 +152,12 @@ async function scopeFixture(
         project: "SAMPLE",
         title: "Test issue",
         status: null,
-        ancestors: missingParent ? null : [],
+        ancestors:
+          missingParent || issueCoverage === "missing ancestry"
+            ? null
+            : issueCoverage === "populated"
+              ? [emptyRoot]
+              : [],
       };
       if (includeEmptyChild)
         yield {
@@ -262,6 +276,18 @@ async function scopeFixture(
       expect(response.status).toBe(200);
       return response.json();
     };
+    if (issueCoverage === "absent")
+      model.db.run("DELETE FROM coverage WHERE source = 'issue snapshots'");
+    if (issueCoverage === "partial")
+      model.db.run(
+        `UPDATE coverage SET state = 'partial', through = NULL, complete_through = NULL,
+          detail = 'Some selected issue snapshots could not be read.' WHERE source = 'issue snapshots'`
+      );
+    if (issueCoverage === "missing ancestry")
+      // The issue stays in the read model; only its link to the root is unknown.
+      expect(
+        model.db.query("SELECT issue_key FROM issues WHERE issue_key = ?").get(recordedIssue)
+      ).toEqual({ issue_key: recordedIssue });
     const page = timelineSchema.parse(await get("/api/timeline", query));
     if (!recordedWork) return { page, issueRoles: null };
     const params = new URLSearchParams(query);
@@ -363,7 +389,7 @@ test.each([
     result.receipt.coverage.find((item) => item.source === source);
   expect(coverage("issue links")?.state).toBe(linksComplete ? "complete" : "unknown");
   expect(coverage("memberships")?.state).toBe(membershipsComplete ? "complete" : "unknown");
-  expect(coverage("issue snapshots")?.state).toBe(missingParent ? "partial" : undefined);
+  expect(coverage("issue snapshots")?.state).toBe(missingParent ? "partial" : "complete");
 
   const fetchMock = mockTimelineFetch({ [query]: () => Response.json(result) });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -371,7 +397,7 @@ test.each([
     const { container } = render(view(client, scope));
     const screen = within(container);
     const empty = await screen.findByTestId("timeline-empty");
-    const summary = container.querySelector<HTMLElement>(".scope-summary")!;
+    const summary = container.querySelector<HTMLElement>(".scope-summary") ?? expect.unreachable();
     const figures = [...summary.children].map((figure) => figure.textContent).join(" ");
     if (issueReason) {
       expect(figures).not.toMatch(/\b0 issues?\b/i);
@@ -408,6 +434,78 @@ test.each([
 });
 
 test.each([
+  {
+    issueCoverage: "absent",
+    receipt: null,
+    reason: /^Activity could not verify issue snapshots for this selection\.$/,
+    count: 0,
+  },
+  {
+    issueCoverage: "partial",
+    receipt: "partial",
+    reason: /\bSome selected issue snapshots could not be read\.$/,
+    count: 0,
+  },
+  {
+    issueCoverage: "missing ancestry",
+    receipt: "partial",
+    reason: /\b1 issue in the read model has no retained snapshot\..*ancestors are unknown\.$/,
+    count: 0,
+  },
+  { issueCoverage: "complete", receipt: "complete", reason: null, count: 0 },
+  { issueCoverage: "populated", receipt: "complete", reason: null, count: 1 },
+] as const)(
+  "Timeline empty root issue count with $issueCoverage issue evidence",
+  async (fixture) => {
+    const query = timelineQuery(emptyRoot);
+    const result = await scopePage(query, {
+      issueCoverage: fixture.issueCoverage,
+      linksComplete: true,
+      membershipsComplete: true,
+    });
+    const snapshots = result.receipt.coverage.filter(({ source }) => source === "issue snapshots");
+    expect(snapshots.map(({ state }) => state)).toEqual(fixture.receipt ? [fixture.receipt] : []);
+    expect(result.totals.issues).toBe(fixture.count);
+    const fetchMock = mockTimelineFetch({ [query]: () => Response.json(result) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const chart = spyOn(minimapChunk, "load").mockRejectedValue(
+      new Error("No canvas in this DOM test.")
+    );
+    try {
+      const { container } = render(view(client, emptyScope));
+      const screen = within(container);
+      if (fixture.count === 1)
+        await screen.findByRole("button", { name: `Inspect ${recordedIssue}` });
+      else await screen.findByTestId("timeline-empty");
+      const figure = container.querySelector(".scope-summary > span:first-child");
+      const text = figure?.textContent ?? "";
+      if (fixture.reason !== null) {
+        const reason = fixture.reason;
+        expect(text).toMatch(/^Issue count unknown\b/);
+        expect(text).not.toMatch(/\b0 issues?\b/);
+        const notes = [...(figure?.querySelectorAll(".work-coverage-note") ?? [])].map((note) =>
+          (note.textContent ?? "").replace(/^ · /, "")
+        );
+        expect(notes.some((note) => reason.test(note))).toBe(true);
+        expect(screen.queryByRole("heading", { name: /no issues in this scope/i })).toBeNull();
+        expect(screen.getByRole("heading", { name: /issue list incomplete/i })).toBeDefined();
+      } else if (fixture.count === 0) {
+        expect(text).toMatch(/^0 issues · /);
+        expect(text).not.toMatch(/recorded|unknown|could not verify/i);
+        expect(screen.getByRole("heading", { name: /no issues in this scope/i })).toBeDefined();
+      } else {
+        expect(text).toMatch(/^1 issue · /);
+        expect(text).not.toMatch(/recorded|unknown|could not verify/i);
+      }
+    } finally {
+      client.clear();
+      chart.mockRestore();
+      fetchMock.mockRestore();
+    }
+  }
+);
+
+test.each([
   { root: emptyRoot, issues: [] },
   { root: recordedIssue, issues: [recordedIssue] },
 ])(
@@ -415,7 +513,10 @@ test.each([
   async ({ root, issues }) => {
     const scope: Scope = { kind: "roots", roots: [root] };
     const query = timelineQuery(root);
-    const result = await scopePage(query, { omitMembershipReceipts: true });
+    const result = await scopePage(query, {
+      omitMembershipReceipts: true,
+      issueCoverage: "absent",
+    });
     expect(result.receipt.scope).toEqual(scope);
     expect(result.issues.rows.map(({ key }) => key)).toEqual([...issues]);
     expect(
@@ -435,14 +536,17 @@ test.each([
         const empty = await screen.findByTestId("timeline-empty");
         const issueFigure = container.querySelector(".scope-summary > span:first-child");
         expect(issueFigure?.textContent).toMatch(/\bissue count unknown\b/i);
-        expect(issueFigure?.querySelector(".work-coverage-note")?.textContent).toMatch(
-          /could not (?:verify|establish).+issues/i
+        expect(issueFigure?.querySelector(".work-coverage-note")?.textContent).toBe(
+          " · Activity could not verify issue snapshots for this selection."
         );
         expect(empty.textContent).not.toMatch(/\bno issues\b/i);
       } else {
         await screen.findByRole("button", { name: `Inspect ${issues[0]}` });
         const issueFigure = container.querySelector(".scope-summary > span:first-child");
-        expect(issueFigure?.textContent).toMatch(/\b1 issue\b/i);
+        expect(issueFigure?.textContent).toMatch(/^1 issue recorded · /);
+        expect(issueFigure?.textContent).toContain(
+          "Activity could not verify issue snapshots for this selection."
+        );
       }
     } finally {
       client.clear();
@@ -472,7 +576,7 @@ test("Timeline explains an empty experiment when its membership cannot establish
     const { container } = render(view(client, scope));
     const screen = within(container);
     const empty = await screen.findByTestId("timeline-empty");
-    const summary = container.querySelector<HTMLElement>(".scope-summary")!;
+    const summary = container.querySelector<HTMLElement>(".scope-summary") ?? expect.unreachable();
     expect(empty.textContent).not.toMatch(/\bno experiments\b/i);
     const experiments = within(summary).getByText(/^experiment count\b[^.]*\bunknown\b/i);
     const sessions = within(summary).getByText(/^(?:linked )?session count\b[^.]*\bunknown\b/i);

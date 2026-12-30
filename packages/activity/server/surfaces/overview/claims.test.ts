@@ -771,7 +771,8 @@ test("the Overview API refuses an empty issue count and open list when issue sna
     });
     expect(empty.overview.work.counts).toBeNull();
     expect(empty.overview.work.issues).toEqual({ rows: [], next: null, total: null });
-    expect(empty.overview.work.history).toEqual({ basis: "scope-at-end", points: [] });
+    expect(empty.overview.work.claims.series).toMatchObject({ state: "unknown", detail: reason });
+    expect(empty.overview.work.history).toBeNull();
     expect(empty.overview.work.forecast?.status).toBe("unavailable");
   }));
 

@@ -121,7 +121,8 @@ export function OverviewPage({
               >
                 {(issues) => (
                   <>
-                    {formatCount(issues)} issues at <Timestamp at={work.asOf} />
+                    {formatCount(issues)} {issues === 1 ? "issue" : "issues"} at{" "}
+                    <Timestamp at={work.asOf} />
                   </>
                 )}
               </Claimed>

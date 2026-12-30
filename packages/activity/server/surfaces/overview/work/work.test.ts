@@ -158,6 +158,12 @@ async function modelWith(
       observed_at = ?, published_at = ?`,
       [from, to, cut.observedAt, cut.observedAt]
     );
+    // The receipt the read model's refresh writes when it holds every issue's snapshot.
+    model.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
+      [to]
+    );
     model.db.run(
       "INSERT OR REPLACE INTO surface_preparations VALUES ('overview', 'sample', ?, NULL, NULL, NULL)",
       [cut.observedAt]

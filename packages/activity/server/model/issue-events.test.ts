@@ -111,9 +111,46 @@ test("a refresh after a full one reads only the changed issues and keeps the new
       ],
       note: {
         detail:
-          "1 issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.",
+          "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown.",
       },
     });
+  } finally {
+    model.close();
+  }
+});
+
+test("the read model proves its issue snapshots only when it holds the snapshot of every issue", async () => {
+  const model = openModel(":memory:");
+  const receipt = () =>
+    model.db
+      .query("SELECT state, through, detail, complete_through FROM coverage WHERE source = ?")
+      .all("issue snapshots");
+  try {
+    // Every issue has a snapshot, and with it its ancestors: a complete receipt through the cut.
+    await model.refresh(
+      sources(() => full.filter(({ key }) => key !== "DEMO-3")),
+      first,
+      signal()
+    );
+    expect(receipt()).toEqual([
+      { state: "complete", through: first.to, detail: null, complete_through: first.to },
+    ]);
+    // One issue has no snapshot, so its link to any tree is unknown: a partial receipt and no
+    // complete one.
+    await model.refresh(
+      sources(() => full),
+      second,
+      signal()
+    );
+    expect(receipt()).toEqual([
+      {
+        state: "partial",
+        through: null,
+        detail:
+          "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown.",
+        complete_through: null,
+      },
+    ]);
   } finally {
     model.close();
   }

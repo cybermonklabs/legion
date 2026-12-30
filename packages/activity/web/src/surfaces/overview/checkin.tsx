@@ -364,6 +364,8 @@ export function DoneFigure({
   const known =
     claims !== undefined &&
     (claims.merged.state !== "unknown" || claims.finished.state !== "unknown");
+  // An unknown merge count ends with its reason, so the issues done start a line of their own.
+  const mergedShown = claims?.merged.state !== "unknown" && checkin?.pullCounts != null;
   return (
     <Kpi
       label="Done since the checkpoint"
@@ -372,11 +374,18 @@ export function DoneFigure({
         checkin && claims ? (
           <>
             <Claimed figure="merged" claim={claims.merged} value={checkin.pullCounts}>
-              {({ merged }) => `${formatCount(merged)} pull requests merged`}
+              {({ merged }) =>
+                `${formatCount(merged)} ${merged === 1 ? "pull request" : "pull requests"} merged`
+              }
             </Claimed>
-            ,{" "}
-            <Claimed figure="finished" claim={claims.finished} value={checkin.counts}>
-              {({ finished }) => `${formatCount(finished)} issues done`}
+            {mergedShown ? ", " : <br />}
+            <Claimed
+              figure="finished"
+              claim={claims.finished}
+              value={checkin.counts?.finished}
+              unknownLabel="Unknown count of issues done"
+            >
+              {(finished) => `${formatCount(finished)} ${finished === 1 ? "issue" : "issues"} done`}
             </Claimed>
           </>
         ) : pending ? (

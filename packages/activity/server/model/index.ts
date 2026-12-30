@@ -2520,15 +2520,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           unknownSnapshots++;
         });
         if (!readProofs) await readCoverage();
+        // Only a receipt proves an issue count complete, so the read model says so when it holds
+        // a snapshot, and with it the ancestors, of every issue it read.
         if (unknownSnapshots > 0) {
           coverage.run(
             "issue snapshots",
             null,
             null,
             "partial",
-            `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`,
+            unknownSnapshots === 1
+              ? "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown."
+              : `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`,
             null
           );
+        } else {
+          coverage.run("issue snapshots", null, to, "complete", null, to);
         }
         const spans = new Map<string, TranscriptSpan>();
         const stagePreviousWork = createWorkStager(db, from, to, "stage_previous_work_hours");

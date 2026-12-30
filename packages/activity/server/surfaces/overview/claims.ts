@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Coverage } from "../../../shared/contract";
+import { issueCoverageGap } from "../../../shared/issue-coverage";
 import {
   sessionMembershipGapReason,
   unverifiedSessionMembershipReason,
@@ -46,6 +47,9 @@ export interface OverviewSources {
   hosts: readonly Coverage[];
   /** S8: the latest refresh's failure. */
   refreshError: string | null;
+  /** Why the selection's issue counts are not proved complete: unset only when a complete
+   * issue-snapshot receipt proves them, so an absent receipt is a gap too. */
+  issueGap?: string;
   /** S5: the pull requests linked to the selection whose state at the cutoff is unknown, once the
    * Pulls reader has answered. They are in no list, so the lists can miss some. */
   pullsUnknown?: number;
@@ -163,6 +167,7 @@ export function readOverviewSources(
         .get(population.bindings)?.count ?? 0,
     membershipComplete: sessionMembershipGapReason(read.receipt) === undefined,
   };
+  const issueGap = issueCoverageGap(read.receipt);
   return {
     sessions,
     overview: preparationState(preparation, read, observedAt),
@@ -170,6 +175,7 @@ export function readOverviewSources(
     deploys: preparationState(surfacePreparation(db, deploysSurface), read, observedAt),
     sessionCount,
     hosts: hostPopulation ? readHostCoverage(db, read, hostPopulation) : [],
+    ...(issueGap === undefined ? {} : { issueGap }),
     refreshError: read.receipt.refreshError,
   };
 }
@@ -231,22 +237,18 @@ function through(sources: readonly SourceState[], to: number) {
   return new Date(Math.min(to, ...times)).toISOString();
 }
 
+/**
+ * The claim of an issue count of `recorded` issues when the issue snapshots may not prove it: a
+ * recorded 0 is unknown with the reason, as no receipt proves it is a 0. `claimsFor` already made
+ * a positive count partial with that reason.
+ */
 export function issueCountClaim(
   claim: Coverage,
-  coverage: readonly Coverage[],
+  issueGap: string | undefined,
   recorded: number
 ): Coverage {
-  const gap = coverage.find(
-    ({ source, state }) => source === "issue snapshots" && state !== "complete"
-  );
-  if (!gap) return claim;
-  const reason = gap.detail?.trim() || "Issue snapshots could not be verified.";
-  if (recorded === 0) return { ...claim, state: "unknown", through: null, detail: reason };
-  return {
-    ...claim,
-    state: "partial",
-    detail: claim.detail ? `${claim.detail} ${reason}` : reason,
-  };
+  if (issueGap === undefined || recorded !== 0 || claim.state === "unknown") return claim;
+  return { ...claim, state: "unknown", through: null, detail: issueGap };
 }
 
 /**
@@ -374,9 +376,18 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     checkinData,
     early,
   ]);
+  // The forecast test reads every prepared snapshot at the cut, not the selection's issues.
   const workFigure = figure(work, [overview], noIssues ?? missing(overview, workData), [workData]);
+  // A figure that counts the selection's issues is complete only when the issue-snapshot
+  // receipt proves which issues belong to it.
+  const issueGap = noIssues === null ? (sources.issueGap ?? null) : null;
+  const scopedWork = figure(work, [overview], noIssues ?? missing(overview, workData), [
+    workData,
+    issueGap,
+  ]);
   return {
     issues: figure("Dispatch issues", [], null, [
+      issueGap,
       workData && `${workData} The count may include issues created after ${time(to)}.`,
     ]),
     sessions: figure("session periods", [sessions], unknownSessionCount, [
@@ -400,7 +411,11 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         null,
       [pullLists, productionData, unknownPulls, notPlaced]
     ),
-    finished: pageRecords,
+    finished: figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
+      checkinData,
+      early,
+      issueGap,
+    ]),
     records: pageRecords,
     checkpoint: figure(
       checkin,
@@ -415,8 +430,8 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       ...open.gaps,
       workData && `The open prerequisites are not known. ${workData}`,
     ]),
-    counts: workFigure,
-    series: workFigure,
+    counts: scopedWork,
+    series: scopedWork,
     forecast: workFigure,
     shouldMove: figure(
       work,
@@ -428,6 +443,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
           : null),
       [
         workData,
+        issueGap,
         sources.priorityUnknown
           ? `${count(sources.priorityUnknown)} ${sources.priorityUnknown === 1 ? "issue of the selection has" : "issues of the selection have"} no known priority at ${time(to)}, so this list can miss some of them.`
           : null,

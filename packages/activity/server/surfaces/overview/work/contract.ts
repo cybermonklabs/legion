@@ -40,7 +40,8 @@ const counts = z.strictObject({
   done: count,
   closedOther: count,
   unknown: count,
-  blocked: count,
+  /** Null when the selection's issues are not proved and no recorded one is blocked. */
+  blocked: count.nullable(),
   unresolved: count,
 });
 const history = z.strictObject({

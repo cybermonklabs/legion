@@ -31,17 +31,31 @@ export function rangeText(range: NonNullable<WorkRow["range"]>) {
   return from === to ? from : `${from} – ${to}`;
 }
 
-/** The third figure: the open issues with recorded activity, and how many of them are blocked. */
+/**
+ * The third figure: the open issues with recorded activity, and how many of them are blocked. A
+ * blocked count the server could not prove shows as unknown with the reason, beside the open count.
+ */
 export function OpenWorkFigure({ work }: { work: Work }) {
+  const claim = work.claims.counts;
   return (
     <Kpi
       label="Open work"
       href="#open-work"
       value={
-        <Claimed figure="counts" claim={work.claims.counts} value={work.counts}>
-          {({ open, blocked }) =>
-            `${formatCount(open)} open issues with recorded activity, ${formatCount(blocked)} blocked`
-          }
+        <Claimed figure="counts" claim={claim} value={work.counts}>
+          {({ open, blocked }) => (
+            <>
+              {formatCount(open)} open {open === 1 ? "issue" : "issues"} with recorded activity,{" "}
+              {blocked === null ? (
+                <span data-figure="blocked" data-claim="unknown">
+                  blocked count unknown
+                  {claim.detail && <span className="overview-gap">{claim.detail}</span>}
+                </span>
+              ) : (
+                `${formatCount(blocked)} blocked`
+              )}
+            </>
+          )}
         </Claimed>
       }
       detail={
@@ -71,7 +85,9 @@ export function ShouldMoveFigure({ work }: { work: Work }) {
       href="#should-move"
       value={
         <Claimed figure="shouldMove" claim={work.claims.shouldMove} value={shouldMove.count}>
-          {(count) => `${formatCount(count)} critical or high issues nobody moves`}
+          {(count) =>
+            `${formatCount(count)} critical or high ${count === 1 ? "issue" : "issues"} nobody moves`
+          }
         </Claimed>
       }
       detail={

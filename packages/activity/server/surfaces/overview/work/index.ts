@@ -196,12 +196,20 @@ export function readWork(
   const context = claimContext(read);
   const claims = claimsFor(known, context);
   const tables = { db, read, observedAt: tablesObserved(known, observedAt), dispatchOrigin };
-  const { issues, ...work } = readWorkFirst(tables, claims);
-  const countsClaim =
-    work.counts?.open === 0
-      ? issueCountClaim(claims.counts, read.receipt.coverage, work.counts.open)
-      : claims.counts;
+  const { issues, history, ...work } = readWorkFirst(tables, claims);
+  // Without a receipt that proves the selection's issues, a recorded 0 is not a 0: each figure
+  // below that counts them is unknown at 0, and partial, from `claimsFor`, above it.
+  const { issueGap } = known;
+  const countsClaim = issueCountClaim(claims.counts, issueGap, work.counts?.open ?? 0);
   const countsKnown = countsClaim.state !== "unknown";
+  const counts =
+    countsKnown && work.counts
+      ? {
+          ...work.counts,
+          blocked: issueGap !== undefined && work.counts.blocked === 0 ? null : work.counts.blocked,
+        }
+      : null;
+  const seriesClaim = issueCountClaim(claims.series, issueGap, history?.points.at(-1)?.done ?? 0);
   const checkpoint = checkpointOf(read, since);
   const { rows, last, beforeFirstEvent, ...card } = readShouldMove(
     tables,
@@ -210,18 +218,21 @@ export function readWork(
   );
   // The card's own claim names what only its read can see: the issues whose priority is not
   // known, and a checkpoint that reaches back before the oldest issue event these records hold.
-  const shouldMove = shouldMoveClaim(known, context, {
+  const cardClaim = shouldMoveClaim(known, context, {
     priorityUnknown: card.priorityUnknown ?? 0,
     beforeFirstEvent,
   });
+  const shouldMove = issueCountClaim(cardClaim, issueGap, card.count ?? 0);
+  const cardKnown = shouldMove === cardClaim;
   return {
     ...work,
-    counts: countsKnown ? work.counts : null,
+    counts,
+    history: seriesClaim.state === "unknown" ? null : history,
     asOf: iso(read.to),
     observedAt: iso(observedAt),
     claims: {
       counts: countsClaim,
-      series: claims.series,
+      series: seriesClaim,
       forecast: claims.forecast,
       shouldMove,
       workThrough: claims.workThrough,
@@ -232,10 +243,12 @@ export function readWork(
       total: countsKnown ? issues.total : null,
     },
     shouldMove: {
-      ...card,
+      ...(cardKnown
+        ? card
+        : { count: null, unclaimed: null, priorityUnknown: null, basis: null, note: null }),
       checkpoint: iso(checkpoint),
-      rows,
-      next: encodeShouldMoveCursor(read, observedAt, checkpoint, last),
+      rows: cardKnown ? rows : [],
+      next: cardKnown ? encodeShouldMoveCursor(read, observedAt, checkpoint, last) : null,
     },
   };
 }

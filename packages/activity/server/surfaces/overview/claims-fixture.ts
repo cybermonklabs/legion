@@ -200,13 +200,16 @@ const records = [
   }),
 ];
 
-function overviewStore(failing: () => boolean): StoreReader {
+function overviewStore(
+  failing: () => boolean,
+  workSnapshots: typeof snapshots = snapshots
+): StoreReader {
   return async function* (sql, params, decode) {
     if (failing()) throw new Error("The fixture store refused the read.");
     const number = (name: string) => Number(params[name]);
     if (sql === workSnapshotsSql || sql === workSnapshotChangesSql) {
       const changes = sql === workSnapshotChangesSql;
-      for (const row of snapshots)
+      for (const row of workSnapshots)
         if (
           row.at <= number("to") &&
           row.observedAt <= number("observedAt") &&
@@ -341,25 +344,50 @@ function changing(
  * refresh: six issues under DEMO-1 (one with no snapshot, one created after the cut), two
  * linked sessions on two hosts, one merged and one open pull request, and check-in records.
  * Each `flip` changes one source's state in place, keeps the data rows, and returns its undo.
+ * `unlinked` issues come from Dispatch with no snapshot, so their parents, and their link to
+ * DEMO-1, are unknown, while their own records stay. `urgent` issues carry critical priority, so
+ * an unclaimed one that waits on nothing is on the should-move card.
  */
 export async function overviewFixture(
   path = ":memory:",
-  { experimentSource = false }: { experimentSource?: boolean } = {}
+  {
+    experimentSource = false,
+    unlinked = [],
+    urgent = [],
+  }: {
+    experimentSource?: boolean;
+    unlinked?: readonly string[];
+    urgent?: readonly string[];
+  } = {}
 ) {
   const model = openModel(path, [...pullsMigrations, ...timelineMigrations, ...migrations]);
   const failing = { overview: false, pulls: false };
-  const store = overviewStore(() => failing.overview);
+  const store = overviewStore(
+    () => failing.overview,
+    snapshots.map((row) =>
+      urgent.includes(row.key) ? { ...row, priority: 0, resolvedPriority: 0 } : row
+    )
+  );
   const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
+  const issueSources: Sources = {
+    ...sources,
+    async *issues(cut, signal) {
+      for await (const row of sources.issues(cut, signal))
+        yield unlinked.includes(row.key)
+          ? { ...row, title: null, status: null, ancestors: null }
+          : row;
+    },
+  };
   const fixtureSources: Sources = experimentSource
     ? {
-        ...sources,
+        ...issueSources,
         async *experiments() {},
         async coverage(cut, signal, links) {
           const rows = await sources.coverage(cut, signal, links);
           return rows.filter(({ source }) => source !== "experiment membership");
         },
       }
-    : sources;
+    : issueSources;
   const generation = () =>
     model.db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
   // The Timeline prepares the agent time of each issue tree, and stamps it with the generation
@@ -570,3 +598,6 @@ export async function overviewFixture(
     close: () => model.close(),
   };
 }
+
+/** A published Overview fixture: its database, its route reader and its source flips. */
+export type OverviewFixture = Awaited<ReturnType<typeof overviewFixture>>;

@@ -45,7 +45,7 @@ export function readActivitySummary(
         `${issuesAtCut(read, sources.overview.state !== "missing")} SELECT count(*) AS count FROM work`
       )
       .get({ ...read.bindings, observedAt: tablesObserved(sources, observedAt) })?.count ?? 0;
-  const issuesClaim = issueCountClaim(claims.issues, read.receipt.coverage, recordedIssues);
+  const issuesClaim = issueCountClaim(claims.issues, sources.issueGap, recordedIssues);
   return {
     activity: {
       issues: issuesClaim.state === "unknown" ? null : recordedIssues,

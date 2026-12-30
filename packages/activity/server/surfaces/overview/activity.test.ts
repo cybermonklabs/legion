@@ -63,15 +63,17 @@ test("Overview counts each linked session once, only while it belongs to the sco
       summary: { issues: 2, linkedSessions: 2 },
       hosts: ["one", "two"],
     });
+    // No issue-snapshot receipt proves the empty root, so its 0 is unknown.
     expect(summary({ kind: "roots", roots: ["TEST-999"] })).toEqual({
-      summary: { issues: 0, linkedSessions: null },
+      summary: { issues: null, linkedSessions: null },
       hosts: null,
     });
     model.db.run(
       `INSERT INTO coverage (source, host, through, state, detail, complete_through) VALUES
-        ('issue links', NULL, ?, 'complete', NULL, ?),
-        ('memberships', NULL, ?, 'complete', NULL, ?)`,
-      [to, to, to, to]
+        ('issue links', NULL, ?1, 'complete', NULL, ?1),
+        ('memberships', NULL, ?1, 'complete', NULL, ?1),
+        ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
+      [to]
     );
     expect(summary({ kind: "roots", roots: ["TEST-999"] })).toEqual({
       summary: { issues: 0, linkedSessions: 0 },

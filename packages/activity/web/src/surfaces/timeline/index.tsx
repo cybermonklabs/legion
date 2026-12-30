@@ -21,6 +21,7 @@ import {
   sessionsBeingAddedSource,
   type Window,
 } from "../../../../shared/contract";
+import { issueCoverageGap } from "../../../../shared/issue-coverage";
 import {
   sessionMembershipGapReason,
   sessionMembershipGaps,
@@ -824,12 +825,12 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   const groupCount = experimentScope
     ? (first?.totals.experiments ?? 0)
     : (first?.totals.issues ?? 0);
-  const rootCoverageUnproved =
-    groupCount === 0 &&
-    groupGap === undefined &&
-    first?.receipt.scope.kind === "roots" &&
-    sessionMembershipGapReason(first.receipt) !== undefined;
-  const groupCountUnknown = groupCount === 0 && (groupGap !== undefined || rootCoverageUnproved);
+  // Only a complete issue-snapshot receipt proves the issue count, so a 0 without one is unknown.
+  const issueGap =
+    first && readScope !== "experiments" ? issueCoverageGap(first.receipt) : undefined;
+  const issueCoverageUnproved =
+    groupCount === 0 && groupGap === undefined && issueGap !== undefined;
+  const groupCountUnknown = groupCount === 0 && (groupGap !== undefined || issueCoverageUnproved);
   const sessionCountIncomplete = Boolean(groupGap || pendingMembers);
   const sessionReadGap = sessionCoverage.find(({ state }) => state === "unknown");
   const membershipReason =
@@ -897,10 +898,11 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               {groupCountUnknown
                 ? `${words(groupNoun)} count unknown`
                 : countLabel(groupCount, groupNoun)}
-              {!groupCountUnknown && groupGap && " recorded"}
-              {rootCoverageUnproved && (
+              {!groupCountUnknown && (groupGap || issueGap) && " recorded"}
+              {issueGap !== undefined && snapshotGap === undefined && (
                 <small className="work-coverage-note">
-                  {" · "}Activity could not verify which issues belong to this selection.
+                  {" · "}
+                  {issueGap}
                 </small>
               )}
               {readScope === "roots" && (

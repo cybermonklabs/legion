@@ -244,7 +244,8 @@ export const checkinSchema = z.strictObject({
       changes: z.int().nonnegative(),
       comments: z.int().nonnegative(),
       stateChanges: z.int().nonnegative(),
-      finished: z.int().nonnegative(),
+      /** Issues done since the checkpoint; null when no receipt proves a recorded 0. */
+      finished: z.int().nonnegative().nullable(),
       deployed: z.int().nonnegative(),
       summaries: z.int().nonnegative(),
       decisions: z.int().nonnegative(),

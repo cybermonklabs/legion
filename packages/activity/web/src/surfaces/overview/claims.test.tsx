@@ -51,13 +51,14 @@ const pages = await (async () => {
   };
   const issueSnapshotCoverage = (state: "complete" | "partial") => {
     const through = state === "complete" ? fixtureCut.to : null;
-    f.db.run(
+    const { lastInsertRowid } = f.db.run(
       `INSERT INTO coverage (source, host, through, state, detail, complete_through)
       VALUES ('issue snapshots', NULL, ?1, ?2, ?3, ?1)`,
       [through, state, state === "partial" ? unreadableSnapshots : null]
     );
+    // Only the added receipt goes: the refresh's own receipt stays for later pages.
     return () => {
-      f.db.run("DELETE FROM coverage WHERE source = 'issue snapshots'");
+      f.db.run("DELETE FROM coverage WHERE rowid = ?", [lastInsertRowid]);
     };
   };
   const issueCountPage = (state: "complete" | "partial", root: string) =>
