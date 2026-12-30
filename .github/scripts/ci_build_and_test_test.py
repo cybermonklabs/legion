@@ -568,11 +568,13 @@ class PackageResultsTest(LocalBuildStep):
         self.assertIn("--flaky_test_attempts=1", (runner / "test.args").read_text().splitlines())
 
     def test_only_a_complete_empty_selection_can_pass_without_running_bazel(self):
-        for marker, expected in ((HEAD, 0), ("", 1), ("e" * 40, 1)):
-            runner, ran = self.build_and_test(f"empty-{marker}", labels="", LEGION_PACKAGE_TESTS="required",
-                                              LEGION_SELECTION_COMPLETE=marker)
-            self.assertEqual(ran.returncode, expected, ran.stderr)
-            self.assertFalse(list((runner / "ci-build-and-test").glob("*.exit")))
+        for mode in ("required", "larger"):
+            for marker, expected in ((HEAD, 0), ("", 1), ("e" * 40, 1)):
+                with self.subTest(mode=mode, marker=marker):
+                    runner, ran = self.build_and_test(f"empty-{mode}-{marker}", labels="", LEGION_PACKAGE_TESTS=mode,
+                                                      LEGION_SELECTION_COMPLETE=marker)
+                    self.assertEqual(ran.returncode, expected, ran.stderr)
+                    self.assertFalse(list((runner / "ci-build-and-test").glob("*.exit")))
 
 
 class RecorderTest(LocalBuildStep):

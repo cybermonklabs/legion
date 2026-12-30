@@ -323,6 +323,10 @@ _CI_REQUIRED_PARTS = [
             "ci_required_test.SelectionGuardTest",
         ],
     ),
+    (
+        "ci_required_larger_parts_test",
+        ["ci_required_test.LargerPartsTest"],
+    ),
 ]
 
 # keep

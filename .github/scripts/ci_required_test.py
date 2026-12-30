@@ -1075,13 +1075,24 @@ sh_test rule //pkg/new:moved
         self.assertEqual(['python3 .github/scripts/full-ci-earlier-run.py'],
                          [step['run'] for step in finder['steps'] if 'run' in step])
         larger = full['jobs']['larger']
-        self.assertEqual('Larger package tests', larger['name'])
+        self.assertEqual('Larger package tests (part ${{ matrix.part }} of ${{ strategy.job-total }})', larger['name'])
         self.assertEqual('earlier-run', larger['needs'])
         self.assertEqual('./.github/workflows/ci.yaml', larger['uses'])
-        self.assertEqual({'selection': 'larger'}, larger['with'])
-        self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
+        self.assertEqual({'fail-fast': False, 'matrix': {'part': [1, 2, 3, 4, 5, 6, 7, 8]}}, larger['strategy'])
+        self.assertEqual({'selection': 'larger', 'part': '${{ matrix.part }}', 'parts': '${{ strategy.job-total }}'},
+                         larger['with'])
+        inputs = required[True]['workflow_call']['inputs']
+        for name in ('part', 'parts'):
+            self.assertEqual({'required': False, 'type': 'number'}, inputs[name])
+        self.assertIn("format('{0}{1}-', inputs.selection, inputs.part && format('-{0}', inputs.part) || '')",
+                      required['concurrency']['group'])
         job = required['jobs']['ci']
-        self.assertEqual("${{ inputs.selection == 'larger' && '-larger' || '' }}", job['env']['LEGION_REPORT_SUFFIX'])
+        self.assertEqual("${{ inputs.selection == 'larger' && format('-larger{0}', inputs.part && format('-{0}', inputs.part) || '') || '' }}",
+                         job['env']['LEGION_REPORT_SUFFIX'])
+        self.assertEqual("${{ inputs.part || '' }}", job['env']['LEGION_LARGER_PART'])
+        self.assertEqual("${{ inputs.parts || '' }}", job['env']['LEGION_LARGER_PARTS'])
+        for name in ('LEGION_LARGER_PART', 'LEGION_LARGER_PARTS'):
+            self.assertNotIn(name, required['jobs']['package-part']['env'])
         self.assertEqual('bazel-bep${{ env.LEGION_REPORT_SUFFIX }}', job['steps'][-1]['with']['name'])
         for name in ('Build and test', 'Record failed targets and how Bazel ended'):
             step, = [step for step in job['steps'] if step.get('name') == name]
@@ -1152,16 +1163,25 @@ sh_test rule //pkg/new:moved
         self.assertEqual('ci-full.yaml', script.WORKFLOW)
         self.assertEqual('Find an earlier Full CI run', finder['name'])
         self.assertEqual(finder['name'], script.FINDER)
-        self.assertEqual(larger['name'], script.CALLER)
+        find, = [step for step in finder['steps'] if step.get('id') == 'find']
+        self.assertEqual('python3 .github/scripts/full-ci-earlier-run.py', find['run'])
+        self.assertEqual({'run': '${{ steps.find.outputs.run }}'}, finder['outputs'])
+        self.assertTrue(larger['name'].startswith(f'{script.CALLER} ('))
         self.assertEqual(f'./{script.TESTED_WORKFLOW}', larger['uses'])
         name = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['name']
+        parts = larger['strategy']['matrix']['part']
         for draft_value, shown in [(False, 'ci'), (True, 'ci (not run)')]:
             with self.subTest(draft=draft_value):
                 event = {'github': {'event_name': 'pull_request', 'event': {'pull_request': {'draft': draft_value}}}}
                 self.assertEqual(shown, github_value(name, event))
-                if not draft_value:
-                    self.assertEqual('Larger package tests / ci', f"{larger['name']} / {github_value(name, event)}")
-        self.assertEqual('Larger package tests / ci', script.TESTS)
+                if draft_value:
+                    continue
+                for part in parts:
+                    leg = {'matrix': {'part': part}, 'strategy': {'job-total': len(parts)}}
+                    caller = re.sub(r'\$\{\{(.*?)\}\}', lambda match: str(github_value(match[1], leg)), larger['name'])
+                    check = f'{caller} / {github_value(name, event)}'
+                    self.assertEqual(f'Larger package tests (part {part} of {len(parts)}) / ci', check)
+                    self.assertEqual((part, len(parts)), script.part({'name': check}))
         self.assertIn(f"github.event.label.name == '{script.LABEL}'", finder['if'])
 
     def test_the_expression_evaluator_follows_github(self):
@@ -1263,3 +1283,70 @@ sh_test rule //pkg/new:moved
                     self.assertEqual(['//:trusted', '//zeta:trusted'], labels)
                 self.assertIn('^small$' if mode == 'required' else '^(medium|large|enormous)$',
                               (self.root / 'query').read_text())
+
+
+class LargerPartsTest(unittest.TestCase):
+    """Full CI's part K of N keeps every Nth label of the sorted larger selection, from the Kth on."""
+
+    DAEMON = [f'//packages/daemon/internal/daemon:daemon_test{"" if shard == 1 else f"_shard_{shard}"}'
+              for shard in range(1, 113)]
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
+        self.select, = [step['run'] for step in steps if step.get('id') == 'affected']
+        selector = self.root / 'base/.github/scripts/ci-required.py'
+        selector.parent.mkdir(parents=True)
+        selector.write_text('import os\nimport sys\nsys.stdout.write(open(os.environ["LABELS"]).read())\n')
+
+    def run_part(self, labels, part, parts, mode='larger', package_parts=''):
+        runner = Path(tempfile.mkdtemp(dir=self.root))
+        (runner / 'labels').write_text(''.join(f'{label}\n' for label in labels))
+        env = dict(os.environ, LABELS=str(runner / 'labels'), GITHUB_WORKSPACE=str(self.root / 'base'),
+                   RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'), LEGION_PACKAGE_TESTS=mode,
+                   LEGION_PACKAGE_PARTS=package_parts, LEGION_BASE_SHA='b' * 40, TESTED_SHA='c' * 40,
+                   LEGION_LARGER_PART=str(part), LEGION_LARGER_PARTS=str(parts))
+        result = subprocess.run(['bash', '-c', self.select], cwd=self.root, env=env, text=True, capture_output=True)
+        marked = (runner / 'env').read_text() if (runner / 'env').exists() else ''
+        selected = runner / 'affected-targets.txt'
+        return result, selected.read_text().splitlines() if selected.exists() else [], marked
+
+    def test_the_parts_test_each_label_once_and_share_the_shards_evenly(self):
+        others = ['//packages/daemon/internal/daemon:daemon_kept_property_test', '//packages/daemon/cmd/legion:legion_test',
+                  '//packages/daemon/internal/workspace:workspace_test']
+        for labels in ([], ['//pkg:only_test'], [f'//pkg:t{n}_test' for n in range(5)], self.DAEMON + others):
+            given = labels[len(labels) // 2:][::-1] + labels[:len(labels) // 2]
+            for parts in (1, 2, 3, 8, 9):
+                with self.subTest(labels=len(labels), parts=parts):
+                    runs = [self.run_part(given, part, parts) for part in range(1, parts + 1)]
+                    for result, _, _ in runs:
+                        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    kept = [selected for _, selected, _ in runs]
+                    self.assertEqual(sorted(labels), sorted(label for selected in kept for label in selected))
+                    for share in ([len(selected) for selected in kept],
+                                  [len(set(selected) & set(self.DAEMON)) for selected in kept]):
+                        self.assertLessEqual(max(share) - min(share), 1, share)
+                    for part, (result, selected, marked) in enumerate(runs, 1):
+                        self.assertEqual(sorted(labels)[part - 1::parts], selected)
+                        self.assertEqual(f'LEGION_SELECTION_COMPLETE={"c" * 40}\n', marked)
+                        self.assertIn(f'Part {part} of {parts}: {len(selected)} of the selected targets.', result.stdout)
+
+    def test_without_parts_the_job_keeps_the_whole_selection(self):
+        labels = ['//pkg:b_test', '//pkg:a_test']
+        result, selected, marked = self.run_part(labels, '', '')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(labels, selected)
+        self.assertNotIn('Part ', result.stdout)
+        self.assertEqual(f'LEGION_SELECTION_COMPLETE={"c" * 40}\n', marked)
+
+    def test_a_part_outside_its_parts_or_outside_full_ci_fails(self):
+        for part, parts, mode in [(0, 8, 'larger'), (9, 8, 'larger'), ('', 8, 'larger'), (1, '', 'larger'),
+                                  ('x', 8, 'larger'), (1, '08', 'larger'), (1, 2, 'required'), (1, 2, '')]:
+            with self.subTest(part=part, parts=parts, mode=mode):
+                result, _, marked = self.run_part(['//pkg:a_test'], part, parts, mode=mode,
+                                                  package_parts='["web"]' if mode == 'required' else '')
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn('::error::Expected part K of N parts of the larger selection', result.stdout)
+                self.assertEqual('', marked)

@@ -22,12 +22,16 @@ The first `package-part` job of the required check, or `ci` when the plan has no
 A failed inventory check stops that job before its tests.
 The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
-It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
-Its first job, `Find an earlier Full CI run`, removes that label (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
+It runs them in eight parts, the matrix in `.github/workflows/ci-full.yaml`, each on a runner of its own and each with its own check, `Larger package tests (part <K> of 8) / ci`.
+Part K tests the Kth, (K+8)th, (K+16)th label and so on of the sorted selection, so the parts test each label once; a part left with no label passes.
+A runner runs a package's exclusive tests one at a time.
+The 112 shards of `//packages/daemon/internal/daemon:daemon_test` sort next to each other, so each part gets 14 of them; eight parts are sized so that each part's `Build and test` ends within its 60 minutes.
+`Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
+Its first job, `Find an earlier Full CI run`, removes that label (if it cannot, its log warns; remove the label and add it again) and skips every part of `Larger package tests` when each part of an earlier run of the same merge commit of the head and base has a result or is still running, and names that run; if it cannot read the earlier runs, the tests run.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from the `Full CI` run whose `Larger package tests` tested that head.
+On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger-<K>` for each part K from the `Full CI` run whose `Larger package tests` tested that head.
 On a staging push or a push to `main`, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.

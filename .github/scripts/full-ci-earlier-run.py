@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -10,8 +11,7 @@ WORKFLOW = "ci-full.yaml"
 LABEL = "full-ci"
 FINDER = "Find an earlier Full CI run"
 CALLER = "Larger package tests"
-LARGER = CALLER + " / "
-TESTS = LARGER + "ci"
+TESTS = re.compile(re.escape(CALLER) + r" \(part ([1-9][0-9]*) of ([1-9][0-9]*)\) / ci")
 TESTED_WORKFLOW = ".github/workflows/ci.yaml"
 VERDICTS = {"success", "failure", "timed_out"}
 DECIDED = {"success", "failure"}
@@ -60,16 +60,28 @@ def listed(call, path, key):
         page += 1
 
 
+def part(job):
+    match = TESTS.fullmatch(job["name"])
+    return (int(match[1]), int(match[2])) if match else None
+
+
 def covers(run, jobs):
-    if any(job["name"] == TESTS and job["conclusion"] in VERDICTS for job in jobs):
+    tests = [(part(job), job) for job in jobs if part(job)]
+    totals = {total for (_, total), _ in tests}
+    every = set(range(1, totals.pop() + 1)) if len(totals) == 1 else set()
+    decided = {number for (number, _), job in tests if job["conclusion"] in VERDICTS}
+    if every and every <= decided:
         return True
     if run["status"] == "completed":
         return False
     current = {job["name"]: job for job in jobs if job["run_attempt"] == run["run_attempt"]}
-    if CALLER in current:
+    if any(name.startswith(CALLER) and " / " not in name for name in current):
         return False
-    if TESTS in current:
-        return current[TESTS]["status"] != "completed"
+    live = [(part(job)[0], job) for job in current.values() if part(job)]
+    if any(job["status"] == "completed" and number not in decided for number, job in live):
+        return False
+    if any(job["status"] != "completed" for _, job in live):
+        return True
     finder = current.get(FINDER)
     if finder and (finder["status"] != "completed" or finder["conclusion"] in DECIDED):
         return True

@@ -9,6 +9,14 @@ job succeeded. A run whose every job is skipped still joins its workflow-level g
 above and takes no runner. A pull request whose head conflicts with its base gets no pull_request
 run, but its pull_request_target runs still start.
 
+Each combination of a literal matrix on a job that calls a reusable workflow, or that has a group of
+its own, starts a job of its own, with its `matrix` and `strategy` contexts; a matrix read from an
+expression stays one job. Each entry names its holder: the run, the job or the called workflow that
+takes the group. The replay does not let two holders of one run conflict, though GitHub does: it
+cancels a running caller whose called workflow takes the same group with cancel-in-progress
+("Reusing workflow configurations", the note on jobs.<job_id>.concurrency). So a test checks that
+the called workflows of one run hold different groups.
+
 Each push's runs take their groups before the next push's events arrive. GitHub does not promise
 that order, and the replay does not model a later push's run that takes its group first: on
 cybermonklabs/legion from 2026-12-25 to 2026-12-29 no such reordering showed in run creation times
@@ -17,6 +25,7 @@ cybermonklabs/legion from 2026-12-25 to 2026-12-29 no such reordering showed in 
 
 import copy
 import functools
+import itertools
 import re
 import unittest
 from pathlib import Path
@@ -296,37 +305,57 @@ def job_runs(job, context):
         return True
 
 
+def legs(job):
+    """The (matrix, strategy) contexts of each job that a job starts: one per combination of a matrix of
+    literal lists on a job that calls a reusable workflow or has a group of its own, else (None, None)."""
+    matrix = (job.get("strategy") or {}).get("matrix")
+    literal = (isinstance(matrix, dict) and matrix and not {"include", "exclude"} & matrix.keys() and
+               all(isinstance(values, list) for values in matrix.values()))
+    if not literal or not (job.get("uses") or job.get("concurrency")):
+        return [(None, None)]
+    combinations = [dict(zip(matrix, values)) for values in itertools.product(*matrix.values())]
+    return [(combination, {"job-index": index, "job-total": len(combinations)})
+            for index, combination in enumerate(combinations)]
+
+
 def shown_name(job, job_id, context):
     try:
-        return text(interpolate(job.get("name", job_id), context))
+        name = text(interpolate(job.get("name", job_id), context))
     except ValueError:
         return job_id
+    if context.get("matrix") and "matrix." not in str(job.get("name", "")):
+        name += f" ({', '.join(text(value) for value in context['matrix'].values())})"
+    return name
 
 
 def groups(workflow, context, workflows, prefix="", label=""):
-    """The (group, cancel-in-progress, queue: max) entries a run holds, the jobs that start, and the
-    check names they post (a called workflow's job shows as `<caller job name> / <job name>`)."""
+    """The (group, cancel-in-progress, queue: max, holder) entries a run holds, the jobs that start, and
+    the check names they post (a called workflow's job shows as `<caller job name> / <job name>`). The
+    holder of a called workflow's group is the path of the job that calls it, ending in `/`."""
     jobs = workflow.get("jobs", {})
-    entries = [entry(workflow["concurrency"], context)] if workflow.get("concurrency") else []
+    entries = [(*entry(workflow["concurrency"], context), prefix)] if workflow.get("concurrency") else []
     job_context = dict(context, needs={name: {"result": "success", "outputs": {}} for name in jobs})
     started, checks = [], []
     for name, job in jobs.items():
         if not job_runs(job, job_context):
             continue
-        started.append(prefix + name)
-        if job.get("concurrency"):
-            entries.append(entry(job["concurrency"], job_context))
-        uses = job.get("uses", "")
-        if uses.startswith("./.github/workflows/"):
-            called = workflows[uses.removeprefix("./.github/workflows/")]
-            inner, inner_started, inner_checks = groups(
-                called, dict(context, inputs=inputs_of(job, context)), workflows, f"{prefix}{name}/",
-                f"{label}{shown_name(job, name, job_context)} / ")
-            entries.extend(inner)
-            started.extend(inner_started)
-            checks.extend(inner_checks)
-        else:
-            checks.append(label + shown_name(job, name, job_context))
+        for matrix, strategy in legs(job):
+            leg_context = job_context if matrix is None else dict(job_context, matrix=matrix, strategy=strategy)
+            leg = name if matrix is None else f"{name} ({', '.join(text(value) for value in matrix.values())})"
+            started.append(prefix + leg)
+            if job.get("concurrency"):
+                entries.append((*entry(job["concurrency"], leg_context), prefix + leg))
+            uses = job.get("uses", "")
+            if uses.startswith("./.github/workflows/"):
+                called = workflows[uses.removeprefix("./.github/workflows/")]
+                inner, inner_started, inner_checks = groups(
+                    called, dict(context, inputs=inputs_of(job, leg_context)), workflows, f"{prefix}{leg}/",
+                    f"{label}{shown_name(job, name, leg_context)} / ")
+                entries.extend(inner)
+                started.extend(inner_started)
+                checks.extend(inner_checks)
+            else:
+                checks.append(label + shown_name(job, name, leg_context))
     return entries, started, checks
 
 
@@ -337,14 +366,14 @@ class Repository:
         self.runs = {}
         self.next_id = 1000
 
-    def start(self, name, github):
+    def start(self, name, github, attempt="1"):
         self.next_id += 1
         run_id = str(self.next_id)
-        context = {"github": dict(github, run_id=run_id, run_attempt="1"), "inputs": {}, "vars": {}}
+        context = {"github": dict(github, run_id=run_id, run_attempt=attempt), "inputs": {}, "vars": {}}
         entries, jobs, checks = groups(self.workflows[name], context, self.workflows)
         self.runs[run_id] = {"workflow": name, "state": "running", "jobs": jobs, "checks": checks}
-        for group, cancel, queue in entries:
-            mine = {"run": run_id, "group": group, "state": "running"}
+        for group, cancel, queue, holder in entries:
+            mine = {"run": run_id, "holder": holder, "group": group, "state": "running"}
             for other in self.entries:
                 if (other["group"].casefold() != group.casefold() or other["run"] == run_id or
                         other["state"] not in ("running", "pending")):
@@ -369,7 +398,8 @@ class Repository:
     def cancel(self, run_id):
         self.end(run_id, "cancelled")
 
-    def pull_request(self, action, number, head, before=None, conflict=False, target_first=False, draft=False):
+    def pull_request(self, action, number, head, before=None, conflict=False, target_first=False, draft=False,
+                     attempt="1"):
         """Deliver one pull request event; return {workflow file: run id} of the runs it starts."""
         event = {"action": action, "number": number,
                  "pull_request": {"number": number, "draft": draft, "head": {"sha": head, "ref": f"pr-{number}"}}}
@@ -383,7 +413,8 @@ class Repository:
             for name, workflow in sorted(self.workflows.items()):
                 if triggered(workflow, {"name": event_name, "action": action}):
                     started[name] = self.start(name, {"event_name": event_name, "event": event,
-                                                      "workflow": workflow.get("name"), "ref": f"refs/pull/{number}/merge"})
+                                                      "workflow": workflow.get("name"), "ref": f"refs/pull/{number}/merge"},
+                                               attempt)
         return started
 
     def push(self, ref, sha, before="0" * 40):
@@ -401,6 +432,11 @@ class Repository:
 def current_workflows(replace=None):
     replace = replace or {}
     return {path.name: load(path.name, replace.get(path.name, ())) for path in sorted(WORKFLOWS.glob("*.y*ml"))}
+
+
+def full_ci_parts(workflows):
+    """The values of the matrix of Full CI's larger tests, one per part."""
+    return workflows["ci-full.yaml"]["jobs"]["larger"]["strategy"]["matrix"]["part"]
 
 
 def old_workflows():
@@ -496,8 +532,8 @@ class ReplacedHeadTest(unittest.TestCase):
 
     def current_head_gets_its_required_checks(self, workflows, target_first):
         """ci.yaml's `ci` job starts and posts the required check `ci` for every event that readies a
-        head. Full CI starts, and posts `Larger package tests / ci`, when a pull request opens or becomes
-        ready for review, and not on a reopen or a push."""
+        head. Full CI starts, and posts `Larger package tests (part K of N) / ci` for each of its N parts,
+        when a pull request opens or becomes ready for review, and not on a reopen or a push."""
         for action, before in (("opened", None), ("synchronize", CLEAN_BEFORE), ("reopened", None),
                                ("ready_for_review", None)):
             with self.subTest(action=action):
@@ -512,8 +548,26 @@ class ReplacedHeadTest(unittest.TestCase):
                     continue
                 self.assertIn("ci-full.yaml", started)
                 self.assertEqual("running", repo.state(started["ci-full.yaml"]))
-                self.assertIn("larger/ci", repo.runs[started["ci-full.yaml"]]["jobs"])
-                self.assertIn("Larger package tests / ci", repo.runs[started["ci-full.yaml"]]["checks"])
+                parts = full_ci_parts(workflows)
+                self.assertGreater(len(parts), 1)
+                for part in parts:
+                    self.assertIn(f"larger ({part})/ci", repo.runs[started["ci-full.yaml"]]["jobs"])
+                    self.assertIn(f"Larger package tests (part {part} of {len(parts)}) / ci",
+                                  repo.runs[started["ci-full.yaml"]]["checks"])
+
+    def full_ci_parts_hold_groups_of_their_own(self, workflows, target_first):
+        """Each part of a Full CI run calls ci.yaml, and each call holds ci.yaml's group. GitHub cancels a
+        running holder when another holder of the same run takes its group with cancel-in-progress, so
+        every holder of one run attempt, each part among them, holds a group no other holder of it holds."""
+        for attempt in ("1", "2"):
+            with self.subTest(attempt=attempt):
+                repo = Repository(workflows)
+                run = repo.pull_request("ready_for_review", PR, CLEAN_AFTER, target_first=target_first,
+                                        attempt=attempt)["ci-full.yaml"]
+                held = [(entry["holder"], entry["group"].casefold()) for entry in repo.entries if entry["run"] == run]
+                parts = {f"larger ({part})/" for part in full_ci_parts(workflows)}
+                self.assertLessEqual(parts, {holder for holder, _ in held})
+                self.assertEqual(len(held), len({group for _, group in held}), held)
 
     def force_push_back_keeps_the_restored_heads_runs(self, workflows, target_first):
         """A -> B -> A: the CI runs of A's first push and of B end, and the run of A's second push goes on."""
@@ -538,6 +592,9 @@ class ReplacedHeadTest(unittest.TestCase):
         again = repo.pull_request("ready_for_review", PR, CLEAN_AFTER, target_first=target_first)
         self.assertEqual("cancelled", repo.state(first["ci-full.yaml"]))
         self.assertEqual("running", repo.state(again["ci-full.yaml"]))
+
+    def test_the_parts_of_a_full_ci_run_hold_groups_of_their_own(self):
+        self.check_both_orders(self.full_ci_parts_hold_groups_of_their_own, current_workflows())
 
     def test_a_conflicting_push_cancels_the_replaced_heads_ci_run(self):
         self.check_both_orders(self.conflicting_push_cancels_the_replaced_head, current_workflows())
@@ -572,7 +629,7 @@ class ReplacedHeadTest(unittest.TestCase):
         self.assertNotIn("ci-full.yaml", draft)
         marked = repo.pull_request("ready_for_review", PR, CLEAN_AFTER)
         self.assertIn("ci", repo.runs[marked["ci.yaml"]]["jobs"])
-        self.assertIn("larger/ci", repo.runs[marked["ci-full.yaml"]]["jobs"])
+        self.assertIn("larger (1)/ci", repo.runs[marked["ci-full.yaml"]]["jobs"])
         self.assertEqual("cancelled", repo.state(ready["ci-full.yaml"]))
         self.assertEqual("running", repo.state(marked["ci-full.yaml"]))
 
@@ -628,6 +685,21 @@ class ReplacedHeadTest(unittest.TestCase):
         self.assertEqual("running", repo.state(second["ci.yaml"]))
 
 
+class ReportNameTest(unittest.TestCase):
+    def test_each_part_of_full_ci_reports_under_a_name_of_its_own(self):
+        """The parts of a Full CI run share the run, and upload-artifact refuses a second artifact of the
+        same name in a run, so each part's LEGION_REPORT_SUFFIX, the end of `bazel-bep<suffix>`, differs.
+        The suffix also ends the run_id of the part's record of failed targets."""
+        workflows = current_workflows()
+        suffix = workflows["ci.yaml"]["jobs"]["ci"]["env"]["LEGION_REPORT_SUFFIX"]
+        parts = full_ci_parts(workflows)
+        shown = [interpolate(suffix, {"inputs": {"selection": "larger", "part": part, "parts": len(parts)}})
+                 for part in parts]
+        self.assertEqual([f"-larger-{part}" for part in parts], shown)
+        self.assertEqual("-larger", interpolate(suffix, {"inputs": {"selection": "larger"}}))
+        self.assertEqual("", interpolate(suffix, {"inputs": {}}))
+
+
 class MutationTest(unittest.TestCase):
     """Each check above fails on a configuration that breaks the property it guards."""
 
@@ -681,7 +753,7 @@ class MutationTest(unittest.TestCase):
     def test_a_canceller_aimed_at_the_full_ci_group_would_cancel_full_ci(self):
         self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
             "ci-replaced-head.yaml": [("ci-pr-${{ github.event.pull_request.number }}-${{ github.event.before }}",
-                                       "larger-ci-pr-${{ github.event.pull_request.number }}")],
+                                       "larger-1-ci-pr-${{ github.event.pull_request.number }}")],
         })
 
     def test_a_canceller_aimed_at_the_release_group_would_cancel_the_release(self):
@@ -699,6 +771,18 @@ class MutationTest(unittest.TestCase):
     def test_full_ci_with_a_group_per_head_is_not_replaced_when_marked_ready_again(self):
         self.fails(ReplacedHeadTest.full_ci_keeps_one_group_per_pull_request, {
             "ci.yaml": [("inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || ", "")],
+        })
+
+    def test_parts_in_one_group_would_cancel_each_other(self):
+        self.fails(ReplacedHeadTest.full_ci_parts_hold_groups_of_their_own, {
+            "ci.yaml": [("format('{0}{1}-', inputs.selection, inputs.part && format('-{0}', inputs.part) || '')",
+                         "format('{0}-', inputs.selection)")],
+        })
+
+    def test_parts_named_without_part_k_of_n_post_checks_the_earlier_run_gate_cannot_read(self):
+        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
+            "ci-full.yaml": [("name: Larger package tests (part ${{ matrix.part }} of ${{ strategy.job-total }})",
+                              "name: Larger package tests")],
         })
 
     def test_a_ci_job_that_never_starts_leaves_the_head_without_its_required_check(self):

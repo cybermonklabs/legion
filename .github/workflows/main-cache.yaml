@@ -409,6 +409,14 @@ jobs:
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_LARGER_PARTS:-}${LEGION_LARGER_PART:-} ]]; then
+            if [[ ${LEGION_PACKAGE_TESTS:-} != larger || ! ${LEGION_LARGER_PARTS:-} =~ ^[1-9][0-9]{0,2}$ ||
+                  ! ${LEGION_LARGER_PART:-} =~ ^[1-9][0-9]{0,2}$ ]] || (( LEGION_LARGER_PART > LEGION_LARGER_PARTS )); then
+              printf '::error::Expected part K of N parts of the larger selection, 1 <= K <= N; got part "%s" of "%s".\n' \
+                "${LEGION_LARGER_PART:-}" "${LEGION_LARGER_PARTS:-}"
+              exit 1
+            fi
+          fi
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
               if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
@@ -426,6 +434,12 @@ jobs:
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
               LC_ALL=C sort -u -o "$selected" "$selected"
+            fi
+            if [[ -n ${LEGION_LARGER_PARTS:-} ]]; then
+              LC_ALL=C sort -u -- "$selected" |
+                awk -v part="$LEGION_LARGER_PART" -v parts="$LEGION_LARGER_PARTS" '(NR - 1) % parts == part - 1' > "$selected.part"
+              mv -- "$selected.part" "$selected"
+              printf 'Part %s of %s: %s of the selected targets.\n' "$LEGION_LARGER_PART" "$LEGION_LARGER_PARTS" "$(wc -l < "$selected")"
             fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0

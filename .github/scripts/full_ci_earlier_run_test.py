@@ -23,8 +23,8 @@ OTHER_MERGE = "d" * 40
 REPOSITORY = "owner/repo"
 FINDER = "Find an earlier Full CI run"
 CALLER = "Larger package tests"
-TESTS = "Larger package tests / ci"
-PREPARE = "Larger package tests / prepare-packages"
+PARTS = 3
+PREPARE = f"{CALLER} (part 1 of {PARTS}) / prepare-packages"
 
 
 def job(name, status="completed", conclusion=None, attempt=1):
@@ -39,8 +39,9 @@ def run(identifier, status="completed", head=HEAD, attempt=1, merge=MERGE, path=
             "html_url": f"https://github.com/{REPOSITORY}/actions/runs/{identifier}"}
 
 
-def tests(conclusion, status="completed", attempt=1):
-    return job(TESTS, status, conclusion, attempt)
+def tests(conclusion, status="completed", attempt=1, parts=range(1, PARTS + 1)):
+    """The test jobs of the given parts of a Full CI run in PARTS parts."""
+    return [job(f"{CALLER} (part {part} of {PARTS}) / ci", status, conclusion, attempt) for part in parts]
 
 
 def finder(status="completed", conclusion="success", attempt=1):
@@ -89,18 +90,18 @@ class CoversTest(unittest.TestCase):
     def test_a_completed_run_with_a_verdict_covers_the_head(self):
         for conclusion in ("success", "failure", "timed_out"):
             with self.subTest(conclusion=conclusion):
-                self.assertTrue(earlier.covers(run(1), [finder(), tests(conclusion)]))
+                self.assertTrue(earlier.covers(run(1), [finder(), *tests(conclusion)]))
 
     def test_a_completed_run_without_a_verdict_does_not_cover_the_head(self):
-        for jobs in ([finder(), tests("cancelled")], SKIPPED_RUN, [], [finder(conclusion="failure")]):
+        for jobs in ([finder(), *tests("cancelled")], SKIPPED_RUN, [], [finder(conclusion="failure")]):
             with self.subTest(jobs=jobs):
                 self.assertFalse(earlier.covers(run(1), jobs))
 
     def test_a_verdict_from_an_earlier_attempt_covers_the_head(self):
-        self.assertTrue(earlier.covers(run(1), [finder(), tests("success"), tests("cancelled", attempt=2)]))
+        self.assertTrue(earlier.covers(run(1), [finder(), *tests("success"), *tests("cancelled", attempt=2)]))
 
     def test_a_live_run_that_will_test_the_head_covers_it(self):
-        helpers = [job(PREPARE, conclusion="skipped"), job("Larger package tests / package-part", conclusion="skipped")]
+        helpers = [job(PREPARE, conclusion="skipped"), job(f"{CALLER} (part 1 of {PARTS}) / package-part", conclusion="skipped")]
         live = [
             (1, [finder("in_progress", None)]),
             (1, [finder("queued", None)]),
@@ -108,28 +109,64 @@ class CoversTest(unittest.TestCase):
             (1, [finder(conclusion="failure")]),
             (1, [finder(), *helpers]),
             (1, [finder(), job(PREPARE, "in_progress")]),
-            (1, [finder(), *helpers, tests(None, "queued")]),
-            (2, [finder(), tests("cancelled"), tests(None, "queued", attempt=2)]),
-            (2, [finder(), *helpers, tests("cancelled"), finder("queued", None, attempt=2)]),
+            (1, [finder(), *helpers, *tests(None, "queued")]),
+            (2, [finder(), *tests("cancelled"), *tests(None, "queued", attempt=2)]),
+            (2, [finder(), *helpers, *tests("cancelled"), finder("queued", None, attempt=2)]),
         ]
         for attempt, jobs in live:
             with self.subTest(attempt=attempt, jobs=jobs):
                 self.assertTrue(earlier.covers(run(1, "in_progress", attempt=attempt), jobs))
 
     def test_a_live_run_with_nothing_left_to_test_does_not_cover_the_head(self):
-        helpers = [job(PREPARE, conclusion="skipped"), job("Larger package tests / package-part", conclusion="skipped")]
-        for attempt, jobs in [(1, []), (1, SKIPPED_RUN), (1, [finder(), *helpers, tests("cancelled")]),
+        helpers = [job(PREPARE, conclusion="skipped"), job(f"{CALLER} (part 1 of {PARTS}) / package-part", conclusion="skipped")]
+        for attempt, jobs in [(1, []), (1, SKIPPED_RUN), (1, [finder(), *helpers, *tests("cancelled")]),
                               (1, [finder(conclusion="cancelled")]), (1, [finder(conclusion="skipped")]),
                               (2, [finder(), finder(conclusion="cancelled", attempt=2)])]:
             with self.subTest(attempt=attempt, jobs=jobs):
                 self.assertFalse(earlier.covers(run(1, "in_progress", attempt=attempt), jobs))
+
+    def test_every_part_needs_a_verdict(self):
+        mixed = [*tests("success", parts=[1]), *tests("failure", parts=[2]), *tests("timed_out", parts=[3])]
+        self.assertTrue(earlier.covers(run(1), [finder(), *mixed]))
+        later = [*tests("success", parts=[1, 2]), *tests("cancelled", parts=[3]), *tests("success", attempt=2, parts=[3])]
+        self.assertTrue(earlier.covers(run(1, attempt=2), [finder(), *later]))
+        missing = [[finder(), *tests("success", parts=[1, 2])],
+                   [finder(), *tests("success", parts=[1, 2]), *tests("success", attempt=2, parts=[1])],
+                   [finder(), *tests("success", parts=[1, 2]), job(f"{CALLER} (part 4 of {PARTS}) / ci", conclusion="success")],
+                   [finder(), *tests("success", parts=[1, 2]), job(f"{CALLER} (part 3 of 4) / ci", conclusion="success")]]
+        for jobs in missing:
+            with self.subTest(jobs=jobs):
+                self.assertFalse(earlier.covers(run(1, attempt=2), jobs))
+        for conclusion in ("cancelled", "skipped"):
+            for status in ("completed", "in_progress"):
+                with self.subTest(conclusion=conclusion, status=status):
+                    ended = [finder(), *tests("success", parts=[1, 2]), *tests(conclusion, parts=[3])]
+                    self.assertFalse(earlier.covers(run(1, status), ended))
+
+    def test_a_live_run_covers_the_head_while_each_part_without_a_verdict_still_runs(self):
+        running = [*tests("success", parts=[1]), *tests(None, "in_progress", parts=[2]), *tests(None, "queued", parts=[3])]
+        self.assertTrue(earlier.covers(run(1, "in_progress"), [finder(), *running]))
+        again = [*tests("success", parts=[1, 2]), *tests("cancelled", parts=[3]), finder(attempt=2),
+                 *tests(None, "queued", attempt=2, parts=[3])]
+        self.assertTrue(earlier.covers(run(1, "in_progress", attempt=2), [finder(), *again]))
+        for starting in ([*tests(None, "in_progress", parts=[1])], [*tests("success", parts=[1, 2])]):
+            with self.subTest(starting=starting):
+                self.assertTrue(earlier.covers(run(1, "in_progress"), [finder(), *starting]))
+        ended = [*tests("success", parts=[1]), *tests(None, "in_progress", parts=[2]), *tests("cancelled", parts=[3])]
+        self.assertFalse(earlier.covers(run(1, "in_progress"), [finder(), *ended]))
+
+    def test_a_skipped_caller_covers_nothing_whatever_name_github_shows_for_it(self):
+        for name in (CALLER, CALLER + " (part ${{ matrix.part }} of ${{ strategy.job-total }})", CALLER + " (part  of )"):
+            for status in ("completed", "in_progress"):
+                with self.subTest(name=name, status=status):
+                    self.assertFalse(earlier.covers(run(1, status), [finder(), job(name, conclusion="skipped")]))
 
 
 class EarlierRunTest(unittest.TestCase):
     def test_only_earlier_runs_of_the_same_head_count(self):
         github = FakeGitHub(
             [run(5), run(9), run(3, head=OTHER)],
-            {5: SKIPPED_RUN, 9: [tests("success")], 3: [tests("success")]},
+            {5: SKIPPED_RUN, 9: [*tests("success")], 3: [*tests("success")]},
         )
         self.assertIsNone(earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 9))
         self.assertEqual(9, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 10)["id"])
@@ -137,7 +174,7 @@ class EarlierRunTest(unittest.TestCase):
     def test_only_earlier_runs_of_the_same_merge_count(self):
         github = FakeGitHub(
             [run(4), run(5, merge=OTHER_MERGE), run(6, merge=None), run(7, path=".github/workflows/other.yaml")],
-            {identifier: [tests("success")] for identifier in (4, 5, 6, 7)},
+            {identifier: [*tests("success")] for identifier in (4, 5, 6, 7)},
         )
         self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 8)["id"])
         self.assertIsNone(earlier.earlier_run(github, REPOSITORY, HEAD, "e" * 40, 8))
@@ -145,17 +182,17 @@ class EarlierRunTest(unittest.TestCase):
         self.assertEqual({f"/repos/{REPOSITORY}/actions/runs/4/jobs?filter=all&per_page=100&page=1"}, read)
 
     def test_a_cancelled_run_does_not_hide_an_older_verdict(self):
-        github = FakeGitHub([run(4), run(7)], {4: [tests("failure")], 7: [tests("cancelled")]})
+        github = FakeGitHub([run(4), run(7)], {4: [*tests("failure")], 7: [*tests("cancelled")]})
         self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 8)["id"])
 
     def test_a_cancelled_rerun_does_not_hide_an_earlier_attempts_verdict(self):
-        attempts = [finder(), tests("success"), finder(attempt=2), tests("cancelled", attempt=2)]
+        attempts = [finder(), *tests("success"), finder(attempt=2), *tests("cancelled", attempt=2)]
         github = FakeGitHub([run(4)], {4: attempts})
         self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 8)["id"])
 
     def test_every_page_of_runs_is_read(self):
         runs = [run(identifier) for identifier in range(1, 151)]
-        github = FakeGitHub(runs, {1: [tests("success")]})
+        github = FakeGitHub(runs, {1: [*tests("success")]})
         self.assertEqual(1, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 200)["id"])
         pages = [path for method, path in github.calls if "/workflows/" in path]
         self.assertEqual(2, len(pages))
@@ -225,23 +262,23 @@ class MainTest(unittest.TestCase):
         return self.output.read_text(), printed.getvalue()
 
     def test_a_covered_head_starts_no_tests_and_names_the_run(self):
-        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}))
+        output, printed = self.main(FakeGitHub([run(6)], {6: [*tests("success")]}))
         self.assertEqual("run=false\n", output)
         self.assertIn(f"https://github.com/{REPOSITORY}/actions/runs/6", printed)
 
     def test_a_head_without_a_covering_run_is_tested(self):
-        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("cancelled")]}))
+        output, printed = self.main(FakeGitHub([run(6)], {6: [*tests("cancelled")]}))
         self.assertEqual("run=true\n", output)
         self.assertNotIn("::warning::", printed)
 
     def test_a_verdict_on_another_base_does_not_stop_the_tests(self):
-        output, printed = self.main(FakeGitHub([run(6, merge=OTHER_MERGE)], {6: [tests("success")]}))
+        output, printed = self.main(FakeGitHub([run(6, merge=OTHER_MERGE)], {6: [*tests("success")]}))
         self.assertEqual("run=true\n", output)
         self.assertNotIn("::warning::", printed)
 
     def test_a_run_that_does_not_know_its_merge_tests_the_head(self):
         del self.env["GITHUB_SHA"]
-        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}))
+        output, printed = self.main(FakeGitHub([run(6)], {6: [*tests("success")]}))
         self.assertEqual("run=true\n", output)
         self.assertIn("::warning::Could not read the earlier Full CI runs", printed)
 
@@ -250,7 +287,7 @@ class MainTest(unittest.TestCase):
                       urllib.error.URLError("timed out"), TimeoutError("GitHub did not answer within 120 s")):
             with self.subTest(error=error):
                 self.output.unlink(missing_ok=True)
-                output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}, fail=error))
+                output, printed = self.main(FakeGitHub([run(6)], {6: [*tests("success")]}, fail=error))
                 self.assertEqual("run=true\n", output)
                 self.assertIn("::warning::Could not read the earlier Full CI runs", printed)
 
@@ -267,7 +304,7 @@ class MainTest(unittest.TestCase):
 
     def test_a_refused_label_removal_still_decides(self):
         refused = urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
-        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}, label=refused))
+        output, printed = self.main(FakeGitHub([run(6)], {6: [*tests("success")]}, label=refused))
         self.assertEqual("run=false\n", output)
         self.assertIn(f"::warning::Could not remove the {earlier.LABEL} label", printed)
 

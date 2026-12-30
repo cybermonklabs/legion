@@ -6,6 +6,12 @@ on:
       selection:
         required: true
         type: string
+      part:
+        required: false
+        type: number
+      parts:
+        required: false
+        type: number
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
@@ -18,11 +24,12 @@ permissions:
   id-token: write
 
 # Each ready CI head has a group, which ci-replaced-head.yaml cancels when a push replaces the head.
-# Full CI has one group per pull request. Reruns have their own group: GitHub replaces a waiting
-# run even where it cancels no running one.
+# Full CI has one group per pull request and part. Each part of a Full CI run calls this workflow, and
+# each call holds this group on its own, so two parts of one run in one group would cancel each other.
+# Reruns have their own group: GitHub replaces a waiting run even where it cancels no running one.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
+  group: ${{ inputs.selection && format('{0}{1}-', inputs.selection, inputs.part && format('-{0}', inputs.part) || '') || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -104,7 +111,9 @@ jobs:
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
       LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
-      LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
+      LEGION_LARGER_PART: ${{ inputs.part || '' }}
+      LEGION_LARGER_PARTS: ${{ inputs.parts || '' }}
+      LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && format('-larger{0}', inputs.part && format('-{0}', inputs.part) || '') || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
       # Empty: this job neither restores nor saves a repository cache, so Bazel would keep each archive
       # it downloads for no reader, beside the repository unpacked from it.
@@ -508,6 +517,14 @@ jobs:
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_LARGER_PARTS:-}${LEGION_LARGER_PART:-} ]]; then
+            if [[ ${LEGION_PACKAGE_TESTS:-} != larger || ! ${LEGION_LARGER_PARTS:-} =~ ^[1-9][0-9]{0,2}$ ||
+                  ! ${LEGION_LARGER_PART:-} =~ ^[1-9][0-9]{0,2}$ ]] || (( LEGION_LARGER_PART > LEGION_LARGER_PARTS )); then
+              printf '::error::Expected part K of N parts of the larger selection, 1 <= K <= N; got part "%s" of "%s".\n' \
+                "${LEGION_LARGER_PART:-}" "${LEGION_LARGER_PARTS:-}"
+              exit 1
+            fi
+          fi
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
               if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
@@ -525,6 +542,12 @@ jobs:
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
               LC_ALL=C sort -u -o "$selected" "$selected"
+            fi
+            if [[ -n ${LEGION_LARGER_PARTS:-} ]]; then
+              LC_ALL=C sort -u -- "$selected" |
+                awk -v part="$LEGION_LARGER_PART" -v parts="$LEGION_LARGER_PARTS" '(NR - 1) % parts == part - 1' > "$selected.part"
+              mv -- "$selected.part" "$selected"
+              printf 'Part %s of %s: %s of the selected targets.\n' "$LEGION_LARGER_PART" "$LEGION_LARGER_PARTS" "$(wc -l < "$selected")"
             fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
