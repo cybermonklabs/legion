@@ -320,3 +320,20 @@ func TestTextInAngleBracketsIsKeptAsWords(t *testing.T) {
 		t.Fatalf("the answer %q draws %v", outcome.Answer, outside)
 	}
 }
+
+func TestTwoSessionsOfOneTitleKeepTheOneTheAnswerLinks(t *testing.T) {
+	a := newAnswer(ferryRun(), Request{Words: "which agent is on call"})
+	for _, id := range []string{"s-1", "s-2"} {
+		a.cite(Item{Kind: "session", ID: id, Title: "Release agent", Href: "/agents/" + id + "/live"}, "agent session \"Release agent\" ("+id+")")
+	}
+	for written, want := range map[string]string{
+		"Ask [Release agent](1), not [Release agent](2).": "Ask [Release agent](/agents/s-1/live), not [Release agent](/agents/s-2/live).",
+		"Ask [Release agent](/agents/s-2/live).":          "Ask [Release agent](/agents/s-2/live).",
+		"Ask the Release agent.":                          "Ask the Release agent.",
+		"Ask [Release agent](9).":                         "Ask Release agent.",
+	} {
+		if got, safe := a.linker().all(written); !safe || got != want {
+			t.Errorf("%q is drawn as %q (safe %v), want %q", written, got, safe, want)
+		}
+	}
+}
