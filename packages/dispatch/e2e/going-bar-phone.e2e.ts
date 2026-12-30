@@ -173,7 +173,7 @@ function readingOf(card: Locator): Reading {
         const whole = shows(row.top) && shows(row.bottom);
         marks.set(
           row.id,
-          row.bottom - row.top <= room + 2
+          row.bottom - row.top <= room + 1
             ? seen(row.id) || whole
               ? { bottom: true, top: true }
               : (was ?? { bottom: false, top: false })

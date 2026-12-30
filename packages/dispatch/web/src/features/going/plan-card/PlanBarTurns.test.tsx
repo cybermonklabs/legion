@@ -1763,6 +1763,28 @@ test("a request sent alone after an earlier result names that result, and only i
   }
 });
 
+test("a request sent alone after a result whose run Dispatch deleted names that result's words, since no turn of it is left above", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({ lines: [], run: "run-1" }));
+  try {
+    await madeThree(bar);
+    const starts = bar.answers.get("POST /api/v2/going-runs");
+    if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+    bar.answers.set("POST /api/v2/going-runs", (body: unknown) => {
+      if (Reflect.get(body as object, "continues") === "run-1") {
+        throw new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "The run was not found." });
+      }
+      return starts(body);
+    });
+    await sendWords(bar, "and set DEMO-16 to P2");
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(runView().querySelectorAll("[data-plan-earlier]")).toHaveLength(0);
+    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("words typed after a failed Try again of a request Dispatch has keep that request in the heading", async () => {
   const bar = openBar();
   const starts = bar.answers.get("POST /api/v2/going-runs");
