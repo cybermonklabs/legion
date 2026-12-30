@@ -1191,24 +1191,14 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		worker.shim.send(shimwire.PromptResult{ID: worker.prompt.ID, AgentInvoked: true})
 	}
 	var aState supervise.ClaimState
-	unconfirmed := -1
+	var aPending *supervise.Delivery
 	var aWait *report.TaskWait
 	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
 		aClaim, found, err := built.store.ReadClaim(ctx, a.request.ClaimToken)
 		if err != nil || !found {
 			t.Fatalf("read A's claim %s: found %t, error %v", a.request.ClaimToken, found, err)
 		}
-		aState = aClaim.State
-		count, err := store.ReadOnly(ctx, built.store.Pool(), "read A's unconfirmed deliveries", func(ctx context.Context, tx pgx.Tx) (int, error) {
-			var count int
-			err := tx.QueryRow(ctx, `select count(*) from pending_task_deliveries where claim_token = $1 and confirmed_at is null`,
-				string(a.request.ClaimToken)).Scan(&count)
-			return count, err
-		})
-		if err != nil {
-			t.Fatalf("read A's unconfirmed deliveries: %v", err)
-		}
-		unconfirmed = count
+		aState, aPending = aClaim.State, aClaim.Pending
 		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
 		if err != nil {
 			t.Fatalf("read the workflow of %s: %v", issue.Key, err)
@@ -1219,11 +1209,16 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 				aWait = &wait
 			}
 		}
-		return aState == supervise.StateIdle && unconfirmed == 0 && aWait != nil && aWait.EndedAt == nil &&
-			aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch
+		return aState == supervise.StateIdle && aPending != nil && aPending.ID == a.prompt.DeliveryID &&
+			!aPending.ConfirmedAt.IsZero() && aPending.Ran &&
+			aWait != nil && aWait.Current && aWait.EndedAt == nil && aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch
 	}) {
-		t.Fatalf("A did not become idle with its delivery confirmed while its wait %s stands and B works: claim %s, unconfirmed deliveries %d, wait %+v",
-			waitID, aState, unconfirmed, aWait)
+		pending := "none"
+		if aPending != nil {
+			pending = fmt.Sprintf("%s confirmed %s ran %t", aPending.ID, aPending.ConfirmedAt, aPending.Ran)
+		}
+		t.Fatalf("A did not become idle with the result of its delivery %s recorded while its wait %s stands and B works: claim %s, pending delivery %s, wait %+v",
+			a.prompt.DeliveryID, waitID, aState, pending, aWait)
 	}
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/task",
 		api.ClaimTaskRequest{ClaimToken: a.request.ClaimToken, SessionID: a.request.SessionID, Secret: a.request.Secret}, false)
