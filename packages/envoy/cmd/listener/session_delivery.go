@@ -188,6 +188,54 @@ func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
 	}
 }
 
+type pendingAdmission struct {
+	admissions *edgeAdmissions
+	sessionID  string
+	projects   []string
+	previous   edgeAdmission
+	had        bool
+	grant      uint64
+	settled    bool
+}
+
+// admitRegistration records the admission of a registration as admitHeld does where it carries no
+// interest order. A numbered registration can still be refused as superseded up to its row's
+// compare-and-swap, so until then its admission adds its token's projects to the ones the session
+// holds: the relay drops no frame of the newer call's projects meanwhile, and the registration
+// narrows the admission once its write wins (won) or puts back the one it found (lost), each only
+// where no other request admitted the session since.
+func (d *sessionDelivery) admitRegistration(r *http.Request, sessionID string, order uint64) *pendingAdmission {
+	if order == 0 {
+		d.admitHeld(r, sessionID)
+		return nil
+	}
+	if d == nil {
+		return nil
+	}
+	projects, held := heldProjects(r)
+	if !held {
+		return nil
+	}
+	previous, had, grant := d.admissions.widen(sessionID, projects)
+	return &pendingAdmission{admissions: &d.admissions, sessionID: sessionID, projects: projects, previous: previous, had: had, grant: grant}
+}
+
+func (p *pendingAdmission) won() {
+	if p == nil || p.settled {
+		return
+	}
+	p.settled = true
+	p.admissions.narrow(p.sessionID, p.grant, p.projects)
+}
+
+func (p *pendingAdmission) lost() {
+	if p == nil || p.settled {
+		return
+	}
+	p.settled = true
+	p.admissions.restore(p.sessionID, p.grant, p.previous, p.had)
+}
+
 func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 	if d == nil || d.relay == nil {
 		return

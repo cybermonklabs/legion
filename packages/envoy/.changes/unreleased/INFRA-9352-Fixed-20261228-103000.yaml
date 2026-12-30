@@ -6,7 +6,8 @@ body: |-
   `interest_order`; the session's interest row stores the newest one applied, in the
   compare-and-swap that writes its topics, and a call below it is refused `409` with reason
   `interest_order_superseded` and the stored number in `stored_order`. An unsubscribe that carries
-  a number and takes no topic off the row stores its number all the same. A call whose
+  a number and takes no topic off the row stores its number all the same, in a write that changes
+  the number alone. A call whose
   `interest_order` is above 2^53-1 (`listenerwire.MaxInterestOrder`), the largest integer every
   JSON reader holds exactly, and no larger than the largest uint64, is refused `400` naming
   `interest_order` before anything is stored, a registration under the refusal cause
@@ -14,14 +15,20 @@ body: |-
   a registration under the cause `invalid_json`, as for every other unsigned number of these
   bodies. A registration that carries a number is planned from a read of its session's row from
   the bucket stream's leader, on the full path and the unchanged path alike, so a listener whose
-  copy of the row lags a newer write still refuses it, before it records the request's edge
-  admission, writes the row or calls the session's consumer. A write that lands between that read
-  and the row's compare-and-swap still refuses the registration there, and the full path can have
-  changed the consumer by then, since it calls the consumer before it writes the row. Under an
-  edge or private-project hold, a role claim of a project the token no longer lists is released
-  before that judgement. An unsubscribe that carries a number is judged on a read of the row from
-  the bucket stream's leader before it releases any role claim, and refused only on such a read,
-  and a read that gets no answer is answered `503` with `Retry-After: 1` before any release. An
+  copy of the row lags a newer write still refuses it before it writes the row or calls the
+  session's consumer. A write that lands between that read and the row's compare-and-swap still
+  refuses the registration there; the full path calls the consumer before it writes the row, so
+  the consumer's filter can change until the listener sets it back to the row the bucket holds.
+  While such a registration runs, its edge admission adds its token's projects to those the
+  session holds; once its write wins the admission narrows to the token's projects, and a refused
+  registration puts back the admission it found. It releases the role claims of projects its token
+  does not list only once its write wins, and a refusal of a private project's topic judges its
+  number first, so a refused registration drops no stored topic. A registration with no number
+  records its admission and releases those claims before either path, as before. An unsubscribe
+  that carries a number is judged on a read of the row from the bucket stream's leader before it
+  releases any role claim, refused only on such a read, and reads every row it writes from the
+  leader, so it stores no number in a row the leader cannot decode; a read that gets no answer is
+  answered `503` with `Retry-After: 1` before any release. An
   equal number is a retry of the same call and is applied, and a call with no number, as every
   client of this release sends, is applied unchanged, from the listener's copy of the row as
   before. A registration whose number is above the stored one takes the full path, which stores

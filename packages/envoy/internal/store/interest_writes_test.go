@@ -8,11 +8,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -400,6 +402,7 @@ func TestANumberedRemovalThatTakesNoTopicStoresItsOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s's row from the leader: %v", holder, err)
 			}
+			rig.clock.Set(rig.clock.Now().Add(time.Minute))
 			if _, err := rig.reg.RemoveOrdered(t.Context(), holder, removes, tc.order, release, nil); err != nil {
 				t.Fatalf("%s answered %v, want no error", tc.name, err)
 			}
@@ -408,8 +411,65 @@ func TestANumberedRemovalThatTakesNoTopicStoresItsOrder(t *testing.T) {
 				t.Fatalf("after %s the leader holds %s's row at order %d with topics %v (%v); want order %d and the topics %v",
 					tc.name, holder, after.InterestOrder, after.Topics, err, tc.want, before.Topics)
 			}
+			if after.UpdatedAt != before.UpdatedAt {
+				t.Fatalf("%s moved %s's updated_at from %d to %d; want it kept, since the write changes the order alone", tc.name, holder, before.UpdatedAt, after.UpdatedAt)
+			}
 			if tc.order == 0 && afterRevision != beforeRevision {
 				t.Fatalf("%s rewrote %s's row from revision %d to %d; want no write", tc.name, holder, beforeRevision, afterRevision)
+			}
+		})
+	}
+}
+
+// A numbered unsubscribe stores no order in a row the bucket stream's leader cannot decode, here a
+// chunked row that lost its chunks while the registry's copy, whose watch has stopped, still holds
+// it whole at the same head revision: the removal of a topic, and the order-only write of a
+// hand-back of a held role's lane, read the leader first and leave the row as it is.
+func TestANumberedUnsubscribeStoresNoOrderInARowTheLeaderCannotDecode(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "damaged-row-role"
+		holder = "ses_unsubscribe_over_a_damaged_row"
+	)
+	lane := contracts.RoleTopicPrefix + role
+	topics := kvchunktest.Topics("damaged", 400)
+	for _, tc := range []struct {
+		name    string
+		removes []string
+	}{
+		{name: "the unsubscribe of one of its topics", removes: topics[:1]},
+		{name: "a hand-back of a held role's lane", removes: []string{lane}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			reg := openRegistry(t, conn)
+			if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "m1", InterestOrder: 5}, topics); err != nil {
+				t.Fatalf("register %s at order 5: %v", holder, err)
+			}
+			claimRoleAs(t, reg, holder, "m1", role, roleClaimInstance)
+			if cached, _ := reg.Cached(holder); !slices.Contains(cached.Topics, lane) {
+				t.Fatalf("UNKNOWN: the registry's copy of %s's row holds %d topics without %s once the role is claimed, so the row tests no hand-back", holder, len(cached.Topics), lane)
+			}
+			kv := rawInterests(t, conn)
+			chunks := kvchunktest.LiveChunkKeys(t, kv)
+			if len(chunks) == 0 {
+				t.Fatalf("UNKNOWN: %s's row of %d topics was stored with no chunk, so the row tests no damaged record", holder, len(topics))
+			}
+			stopInterestCache(reg)
+			for _, chunk := range chunks {
+				if err := kv.Delete(chunk); err != nil {
+					t.Fatalf("delete the chunk %s of %s's row: %v", chunk, holder, err)
+				}
+			}
+			if _, _, err := reg.FromLeader(t.Context(), holder); !errors.Is(err, ErrMalformedInterest) {
+				t.Fatalf("UNKNOWN: the leader's read of %s after its chunks were deleted answered %v, want ErrMalformedInterest", holder, err)
+			}
+			if _, err := reg.RemoveOrdered(t.Context(), holder, tc.removes, 6, RoleReleaseAuthority{}, nil); err != nil {
+				t.Fatalf("%s at order 6 answered %v, want no error", tc.name, err)
+			}
+			if row, _, err := reg.FromLeader(t.Context(), holder); !errors.Is(err, ErrMalformedInterest) {
+				t.Fatalf("after %s at order 6 the leader holds %s's row at order %d with %d topics (%v); want the damaged row left as it was", tc.name, holder, row.InterestOrder, len(row.Topics), err)
 			}
 		})
 	}
@@ -434,7 +494,7 @@ func TestAnUnnumberedDeregistrationThatKeepsALaneKeepsTheStoredOrder(t *testing.
 	if err != nil || row.InterestOrder != 5 || !slices.Equal(row.Topics, []string{lane}) {
 		t.Fatalf("after the deregistration the leader holds %s's row at order %d with topics %v (%v); want order 5 and the topics [%s]", holder, row.InterestOrder, row.Topics, err, lane)
 	}
-	plan, err := rig.reg.PlanInterestAfterConflict(t.Context(), holder, []string{releaseKeptTopic})
+	plan, err := rig.reg.PlanOrderedInterest(t.Context(), holder, []string{releaseKeptTopic}, 4)
 	if err != nil {
 		t.Fatalf("plan a registration of %s at order 4: %v", holder, err)
 	}
@@ -447,11 +507,11 @@ func TestAnUnnumberedDeregistrationThatKeepsALaneKeepsTheStoredOrder(t *testing.
 // A numbered registration whose order is below the order the bucket stream's leader stores is not
 // applied through a registry whose copy and direct get both stand one write behind that leader: a
 // second registry writes the unsubscribe, and the first registry's copy is then put back to the row
-// before it. The test makes the calls the listener's full path makes for a registration (a plan,
-// SupersededOrder, UpsertPlanned, and on a plan conflict PlanInterestAfterConflict), planning first
-// from the copy, and wants the refusal at the leader's order 11. Controls: with a copy that holds
-// the newer row, and with a copy that lags over a current direct get, the same registration is
-// refused.
+// before it. The test makes the calls the listener's full path makes for a registration
+// (PlanOrderedInterest, SupersededOrder, UpsertPlanned, and on a plan conflict
+// PlanInterestAfterConflict) and wants the refusal at the leader's order 11. Controls: with a copy
+// that holds the newer row, and with a copy that lags over a current direct get, the same
+// registration is refused.
 func TestANumberedRegistrationBelowTheLeadersOrderIsNotAppliedThroughALaggingCopy(t *testing.T) {
 	t.Parallel()
 	const (
@@ -521,7 +581,7 @@ func TestANumberedRegistrationBelowTheLeadersOrderIsNotAppliedThroughALaggingCop
 			for attempt := 1; attempt <= 3; attempt++ {
 				var plan InterestPlan
 				if attempt == 1 {
-					plan, err = rig.reg.PlanInterest(ctx, sessionID, []string{removed, kept})
+					plan, err = rig.reg.PlanOrderedInterest(ctx, sessionID, []string{removed, kept}, 10)
 				} else {
 					plan, err = rig.reg.PlanInterestAfterConflict(ctx, sessionID, []string{removed, kept})
 				}

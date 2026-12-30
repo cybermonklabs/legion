@@ -189,6 +189,12 @@ func interestOrderRefusal(superseded *store.InterestOrderSuperseded) listenerwir
 	}
 }
 
+func writeOrderSuperseded(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, logger *logging.Logger, sessionID string, superseded *store.InterestOrderSuperseded) {
+	logger.Warn("listener refused a registration below the interest order the session's row stores",
+		slog.String("session_id", sessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
+	refusals.writeJSON(w, r, refusedInterestOrderSuperseded, http.StatusConflict, interestOrderRefusal(superseded))
+}
+
 func interestOrderBoundRefusal(order uint64) string {
 	if order <= listenerwire.MaxInterestOrder {
 		return ""
@@ -2939,7 +2945,6 @@ func (d *listenerDeps) registerSession(
 	hold *edgeTopicHold,
 	notice *registrationGap,
 	move *registrationMove,
-	admit func(),
 	logger *logging.Logger,
 ) (registeredSession, *deliveryRefusal, error) {
 	gap, wasStopped := false, false
@@ -2991,7 +2996,6 @@ func (d *listenerDeps) registerSession(
 			err = store.SupersededOrder(body.SessionID, plan.Order, body.InterestOrder)
 		}
 		if err == nil {
-			admit()
 			plan, dropped, err = hold.holdPlan(ctx, plan)
 		}
 		if err != nil {
@@ -3375,6 +3379,18 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			attrs := []slog.Attr{slog.String("session_id", body.SessionID), slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused)}
 			if hold.private != nil {
 				line = "listener refused a registration following a topic of a private project its token does not name"
+				if body.InterestOrder != 0 {
+					stored, _, err := d.registry.FromLeader(ctx, body.SessionID)
+					if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, store.ErrMalformedInterest) {
+						refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
+						return
+					}
+					var superseded *store.InterestOrderSuperseded
+					if errors.As(store.SupersededOrder(body.SessionID, stored.InterestOrder, body.InterestOrder), &superseded) {
+						writeOrderSuperseded(w, r, refusals, logger, body.SessionID, superseded)
+						return
+					}
+				}
 				narrowing, refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger)
 				if refusal != nil {
 					refusal(w, r, refusals)
@@ -3430,20 +3446,34 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		released, err := hold.releaseRefusedRoles(ctx, d.registry)
+		var released []string
+		releaseTried := false
+		releaseRefused := func() bool {
+			if releaseTried {
+				return true
+			}
+			releaseTried = true
+			var err error
+			released, err = hold.releaseRefusedRoles(ctx, d.registry)
+			if err != nil {
+				logger.Warn("listener could not release a role claim of a project the session's token does not list; the registration is refused 503",
+					slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+				writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
+				return false
+			}
+			return true
+		}
 		defer func() {
 			if hold != nil && hold.scanCause != nil {
 				logger.LogEvent(registrationLogLevel(unchanged), "role registry fell back to a scan of the role bucket to release a session's claims of roles it may not hold; its claim view cannot be served",
 					slog.String("session_id", body.SessionID), slog.String("reason", hold.scanCause.Error()))
 			}
 		}()
-		if err != nil {
-			logger.Warn("listener could not release a role claim of a project the session's token does not list; the registration is refused 503",
-				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
-			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
+		if body.InterestOrder == 0 && !releaseRefused() {
 			return
 		}
-		admit := func() { d.consumers.admitHeld(r, body.SessionID) }
+		edgeAdmit := d.consumers.admitRegistration(r, body.SessionID, body.InterestOrder)
+		defer edgeAdmit.lost()
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
 		projects := registeringProjects(r)
 		notice := d.consumers.registrationGap(body.SessionID)
@@ -3479,7 +3509,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
 			refusals.writeJSON(w, r, refusal.Reason, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)})
 		}
-		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice, admit)
+		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)
@@ -3492,6 +3522,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if registered.unchanged {
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
+			}
+			if !releaseRefused() {
+				return
 			}
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 			rolesRenewed = true
@@ -3508,6 +3541,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 				notice.answeredOK()
 				move.answeredOK()
+				edgeAdmit.won()
 				writeToldAnswer(w, r, answer, told)
 				accepted = true
 				return
@@ -3524,7 +3558,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, admit, logger)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)
@@ -3532,13 +3566,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		var superseded *store.InterestOrderSuperseded
 		if errors.As(err, &superseded) {
-			logger.Warn("listener refused a registration below the interest order the session's row stores",
-				slog.String("session_id", body.SessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
-			refusals.writeJSON(w, r, refusedInterestOrderSuperseded, http.StatusConflict, interestOrderRefusal(superseded))
+			writeOrderSuperseded(w, r, refusals, logger, body.SessionID, superseded)
 			return
 		}
 		if err != nil {
 			answerFailure(err)
+			return
+		}
+		edgeAdmit.won()
+		if !releaseRefused() {
 			return
 		}
 		if d.afterRegistrationUnlock != nil {

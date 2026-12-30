@@ -79,6 +79,24 @@ func requireOrderSuperseded(t *testing.T, recorder *httptest.ResponseRecorder, w
 	}
 }
 
+func (r *edgeRig) projectsToken(sessionID, name string, projects ...string) string {
+	token := "access-token-of-" + sessionID + "-" + name
+	answer := sessionAnswer(sessionID, "outside@example.com", r.caller.JKT())
+	answer.Projects = projects
+	r.broker.Says(token, answer)
+	return token
+}
+
+func orderedRegistration(t *testing.T, sessionID string, order uint64, topics ...string) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"session_id": sessionID, "self_subscribed": true, "topics": topics,
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "interest_order": order})
+	if err != nil {
+		t.Fatalf("encode the registration at order %d: %v", order, err)
+	}
+	return string(body)
+}
+
 func (rig *interestRig) requireTopics(t *testing.T, what string, topics ...string) {
 	t.Helper()
 	stored, err := rig.deps.registry.Get(testwait.Context(t), interestSession)
@@ -411,28 +429,13 @@ func TestAnOlderRegistrationTheEdgeRefusesLeavesTheNewerOnesAdmissionStanding(t 
 	const sessionID = "ses_edge_order_admission"
 	const privIssues, secondIssues = "notifications.dispatch.issue.PRIV.>", "notifications.dispatch.issue.SECOND.>"
 	rig := newEdgeRigServing(t, []string{"PRIV", "SECOND"})
-	token := func(name string, projects ...string) string {
-		token := "access-token-of-" + sessionID + "-" + name
-		answer := sessionAnswer(sessionID, "outside@example.com", rig.caller.JKT())
-		answer.Projects = projects
-		rig.broker.Says(token, answer)
-		return token
-	}
-	ordered := func(order uint64, topics ...string) string {
-		body, err := json.Marshal(map[string]any{"session_id": sessionID, "self_subscribed": true, "topics": topics,
-			"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "interest_order": order})
-		if err != nil {
-			t.Fatalf("encode the registration at order %d: %v", order, err)
-		}
-		return string(body)
-	}
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	hold := &heldFirstDecode{reached: make(chan struct{}), resume: make(chan struct{})}
 	records := newTestCensusRecords(t, io.Discard)
 	records.hooks = hold
 	rig.deps.records = records
 
-	older := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token("older", "PRIV"), ordered(5, privIssues))
+	older := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", rig.projectsToken(sessionID, "older", "PRIV"), orderedRegistration(t, sessionID, 5, privIssues))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
@@ -440,7 +443,7 @@ func TestAnOlderRegistrationTheEdgeRefusesLeavesTheNewerOnesAdmissionStanding(t 
 		answered <- recorder
 	}()
 	testwait.Receive(t, "the older registration at order 5 to wait before the registration lock", hold.reached)
-	requireStatus(t, rig.call(t, http.MethodPost, token("newer", "PRIV", "SECOND"), "/v1/interests/subscribe", ordered(6, privIssues, secondIssues)),
+	requireStatus(t, rig.call(t, http.MethodPost, rig.projectsToken(sessionID, "newer", "PRIV", "SECOND"), "/v1/interests/subscribe", orderedRegistration(t, sessionID, 6, privIssues, secondIssues)),
 		http.StatusOK, "the newer registration at order 6, whose token holds PRIV and SECOND")
 	close(hold.resume)
 	requireOrderSuperseded(t, testwait.Receive(t, "the older registration's answer", answered), "the older registration at order 5, whose token holds PRIV alone", 6)
@@ -452,6 +455,113 @@ func TestAnOlderRegistrationTheEdgeRefusesLeavesTheNewerOnesAdmissionStanding(t 
 			first.item.EventID, first.item.Topic, event.EventID)
 	}
 	standIn.noneBefore(t, marker)
+}
+
+// On an edge listener, a registration at order 5, whose token holds PRIV alone, passes its first
+// plan, and a numbered unsubscribe at order 6 of another of the session's topics commits before that
+// plan's compare-and-swap: the second plan refuses the registration 409, and the session keeps the
+// admission of its registration at order 4, whose token holds PRIV and SECOND, so SECOND's event,
+// sent after both answers, reaches it before a marker.
+func TestARegistrationRefusedOnItsSecondPlanLeavesTheEdgeAdmissionItFound(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_edge_order_second_plan"
+	const privIssue, privOther, secondIssues = "notifications.dispatch.issue.PRIV.PRIV-1.>", "notifications.dispatch.issue.PRIV.PRIV-2.>", "notifications.dispatch.issue.SECOND.>"
+	rig := newEdgeRigServing(t, []string{"PRIV", "SECOND"})
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	requireStatus(t, rig.call(t, http.MethodPost, rig.projectsToken(sessionID, "at-4", "PRIV", "SECOND"), "/v1/interests/subscribe", orderedRegistration(t, sessionID, 4, privIssue, privOther, secondIssues)),
+		http.StatusOK, "the registration at order 4, whose token holds PRIV and SECOND")
+
+	var unsubscribed atomic.Bool
+	var unsubscribeErr error
+	rig.deps.consumers.afterRegisterFilter = func() {
+		if unsubscribed.CompareAndSwap(false, true) {
+			_, unsubscribeErr = rig.deps.registry.RemoveOrdered(testwait.Context(t), sessionID, []string{privOther}, 6, store.RoleReleaseAuthority{}, nil)
+		}
+	}
+	refused := rig.call(t, http.MethodPost, rig.projectsToken(sessionID, "at-5", "PRIV"), "/v1/interests/subscribe", orderedRegistration(t, sessionID, 5, privIssue, privOther))
+	rig.deps.consumers.afterRegisterFilter = nil
+	if !unsubscribed.Load() || unsubscribeErr != nil {
+		t.Fatalf("UNKNOWN: the unsubscribe at order 6 between the first plan and its compare-and-swap ran %t and answered %v, so the row tests no second plan", unsubscribed.Load(), unsubscribeErr)
+	}
+	requireOrderSuperseded(t, refused, "the registration at order 5, refused on its second plan", 6)
+
+	event, _ := rig.storeEvent(t, "notifications.dispatch.issue.SECOND.SECOND-1.comment.created")
+	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	if first := standIn.receive(t, 1)[0]; first.item.EventID != event.EventID {
+		t.Fatalf("the session's first frame after the registration refused on its second plan is %s on %s, want SECOND's event %s: the refused registration narrowed the admission of the one at order 4",
+			first.item.EventID, first.item.Topic, event.EventID)
+	}
+	standIn.noneBefore(t, marker)
+}
+
+// On an edge listener, a registration at order 5 whose token holds PRIV alone, below the order 6
+// the session's row stores, is refused 409 and releases no role claim: INFRA's role, which the
+// session claimed with the token of its registration at order 6, which holds PRIV and INFRA, stays
+// the session's.
+func TestARegistrationRefusedAsSupersededReleasesNoRoleOfAProjectItsTokenLacks(t *testing.T) {
+	t.Parallel()
+	const sessionID, privIssues, infraRole = "ses_edge_order_role_release", "notifications.dispatch.issue.PRIV.>", "legion-infra-infra-9-reviewer"
+	rig := newEdgeRigServing(t, []string{"INFRA", "PRIV"})
+	onStillClock(rig.deps, rig.harness.sessionClock)
+	wide := rig.projectsToken(sessionID, "at-6", "INFRA", "PRIV")
+	requireStatus(t, rig.call(t, http.MethodPost, wide, "/v1/interests/subscribe", orderedRegistration(t, sessionID, 6, privIssues)),
+		http.StatusOK, "the registration at order 6, whose token holds PRIV and INFRA")
+	requireStatus(t, rig.call(t, http.MethodPost, wide, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, infraRole)),
+		http.StatusOK, "the claim of "+infraRole)
+	requireOrderSuperseded(t, rig.call(t, http.MethodPost, rig.projectsToken(sessionID, "at-5", "PRIV"), "/v1/interests/subscribe", orderedRegistration(t, sessionID, 5, privIssues)),
+		"the registration at order 5, whose token holds PRIV alone", 6)
+	if claim, err := rig.deps.registry.RoleClaim(t.Context(), infraRole); err != nil || claim.HolderSessionID != sessionID {
+		t.Fatalf("after the registration refused at order 5 %s's claim reads %+v (%v), want %s's: the refused registration released it", infraRole, claim, err, sessionID)
+	}
+}
+
+// A registration at order 5 that asks for a topic of a private project its token does not name,
+// below the order 6 the session's row stores, is refused 409 before it drops anything: the row
+// keeps that project's stored topic, and the session keeps the project's role.
+func TestARegistrationRefusedAsSupersededDropsNoTopicOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const sessionID = privIntruder
+	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+	token := rig.namedToken(sessionID, "INFRA")
+	requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", orderedRegistration(t, sessionID, 6, stored, public)),
+		http.StatusOK, "the registration at order 6 while PRIV is public")
+	requireStatus(t, rig.claimAs(t, token, sessionID, privRole), http.StatusOK, "the claim of PRIV's role while PRIV is public")
+	rig.makePrivate(t, "PRIV")
+	requireOrderSuperseded(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", orderedRegistration(t, sessionID, 5, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")),
+		"the registration at order 5 asking for a PRIV topic", 6)
+	row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), sessionID)
+	if err != nil || !slices.Contains(row.Topics, stored) || !slices.Contains(row.Topics, public) {
+		t.Fatalf("after the registration refused at order 5 the leader's row holds %v (%v), want %s and %s kept", row.Topics, err, stored, public)
+	}
+	if holder := rig.holder(t, privRole); holder != sessionID {
+		t.Fatalf("after the registration refused at order 5 %s is held by %q, want %s", privRole, holder, sessionID)
+	}
+}
+
+// A numbered heartbeat at the order the session's row stores takes the full path, and is applied,
+// while this listener's copy of the row lags a rewrite another listener made at that same order:
+// an unsubscribe with no order keeps the row's order and moves its revision, and the heartbeat, a
+// retry of the call that drew its order, names the removed topic again.
+func TestANumberedHeartbeatAtTheStoredOrderTakesTheFullPathOnceTheLeadersRevisionMoved(t *testing.T) {
+	t.Parallel()
+	const kept, removed = "notifications.team.moved-kept", "notifications.team.moved-removed"
+	c := newCauseCase(t, causeRigConfig{})
+	s := newCauseSession(t, "order_moved_revision", kept, removed)
+	s.body = s.body.with("interest_order", 10)
+	c.keep(t, s)
+	c.a.harness.registry.StopWatch()
+	b := c.second(t, causeRigConfig{})
+	requireApplied(t, b.unsubscribeOrdered(t, s, 0, removed), "the unsubscribe of "+removed+" with no order through a second listener")
+	if cached, _ := c.a.harness.registry.Cached(s.id); !slices.Contains(cached.Topics, removed) {
+		t.Fatalf("UNKNOWN: the first listener's copy of %s's row is %v once its watch stopped, without %s, so the row tests no copy that lags", s.id, cached.Topics, removed)
+	}
+	c.register(t, s, "the heartbeat at order 10, the order the row still stores", wantFullPath)
+	row, _, err := b.harness.registry.FromLeader(testwait.Context(t), s.id)
+	if err != nil || row.InterestOrder != 10 || !slices.Contains(row.Topics, removed) {
+		t.Fatalf("after the heartbeat the leader holds %s's row at order %d with %v (%v); want order 10 with %s again", s.id, row.InterestOrder, row.Topics, err, removed)
+	}
 }
 
 func TestARoleClaimsAnswerCarriesNoInterestOrder(t *testing.T) {

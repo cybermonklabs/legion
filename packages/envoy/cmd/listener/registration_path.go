@@ -36,7 +36,7 @@ func (m *sessionDelivery) bindingHeld() bool {
 	return ok && relay.owned.Load()
 }
 
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap, admit func()) (registeredSession, *deliveryRefusal, error) {
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -65,7 +65,6 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if err != nil || (body.InterestOrder != 0 && (body.InterestOrder != plan.Order || plan.Revision != kept.registered.rowRevision)) {
 		return registeredSession{}, nil, nil
 	}
-	admit()
 	plan, dropped, err := hold.holdPlan(ctx, plan)
 	if err != nil {
 		return registeredSession{}, nil, nil
