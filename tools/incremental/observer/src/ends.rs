@@ -225,6 +225,20 @@ mod tests {
     }
 
     #[test]
+    fn a_process_below_an_ended_one_is_read_anew_also_where_that_number_is_kept_of_another() {
+        let (three, other, mut ends) = (Three::new(), Three::new(), Ends::new());
+        let [_, middle, last] = three.pids;
+        assert!(ends.parents(last, |_, _| false).1);
+        three.end_middle();
+        wait_for(&mut ends, middle);
+        // The kernel gave the number of the ended one to another process, and somebody asked for that one first.
+        assert!(ends.parents(other.pids[2], |_, _| false).1);
+        let there = ends.all.remove(&other.pids[2]).unwrap();
+        ends.all.insert(middle, there);
+        assert_eq!(numbers(&ends.parents(last, |_, _| false).0), numbers(&mem::parents(last)));
+    }
+
+    #[test]
     fn a_program_that_can_be_another_one_is_read_each_time() {
         let (three, mut ends) = (Three::new(), Ends::new());
         let [_, middle, last] = three.pids;
