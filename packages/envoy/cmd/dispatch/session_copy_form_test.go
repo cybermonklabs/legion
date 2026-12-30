@@ -1,14 +1,25 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestTheSessionCopyFormIsOffUnlessOn(t *testing.T) {
@@ -41,8 +52,81 @@ func TestTheSessionCopyFormIsOffUnlessOn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := (&startupState{boot: boot}).roleHolderDeps(nil).SessionCopyForm; bool(got) != row.on {
-				t.Errorf("the outbox stores session copies on Dispatch's form: %t, want %t", got, row.on)
+			if got := boot.SessionCopyForm; bool(got) != row.on {
+				t.Errorf("session copies go on Dispatch's form: %t, want %t", got, row.on)
+			}
+		})
+	}
+}
+
+func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testing.T) {
+	t.Parallel()
+	const direct, holder, role = "ses_form_direct", "ses_form_holder", "form-role"
+	for _, row := range []struct{ setting, prefix string }{
+		{setting: "", prefix: "notifications.agent."},
+		{setting: "on", prefix: "notifications.dispatch.agent.TT."},
+	} {
+		t.Run(fmt.Sprintf("the setting is %q", row.setting), func(t *testing.T) {
+			t.Parallel()
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_SESSION_COPY_FORM": row.setting}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, url := testnats.Start(t)
+			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+			admin := bustest.Fixture(testnats.Connect(t, url))
+			t.Cleanup(admin.Close)
+			seedRoleHolder(t, admin, holder, "form-host", role)
+			database := storetest.Open(t)
+			seedIssues(t, database,
+				`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+				`insert into issues (key, project_key, number, title, route, created_by, rank) values
+					('T-1', 'TT', 1, 'Routed to a session', 'session:`+direct+`', '{"kind":"user","id":"alice"}', 'U'),
+					('T-2', 'TT', 2, 'Routed to a role', 'role:`+role+`', '{"kind":"user","id":"alice"}', 'V')`,
+			)
+			ctx, cancel := context.WithCancel(t.Context())
+			serving := make(chan struct{})
+			close(serving)
+			startup := &startupState{
+				ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil),
+				boot: bootConfig{MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, OutboxLaneWindow: boot.OutboxLaneWindow},
+				met:  metrics.New(), database: database, broker: events.NewBroker(), serving: serving,
+				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}},
+			}
+			closeStream, closeNATS := startup.connectMessageBus()
+			t.Cleanup(func() {
+				cancel()
+				closeStream()
+				closeNATS()
+			})
+			testwait.Until(t, "the outbox's reply path confirmed", func() (bool, bool) {
+				connected := startup.replyPath.Connected()
+				return connected, connected
+			})
+			startup.startOutbox(startup.openOutboxPools())
+			t.Cleanup(func() {
+				cancel()
+				testwait.Receive(t, "the outbox stopped", startup.outboxStopped)
+			})
+
+			written := make([]model.Event, 2)
+			for index, key := range []string{"T-1", "T-2"} {
+				written[index] = model.Event{IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: model.Message{ID: key + "-form", IssueKey: new(key), Body: "A message."}}
+			}
+			appendEvents(t, database, startup.broker, written)
+			testwait.Until(t, "both events published", func() ([]int64, bool) {
+				published := publishedOf(t, database, written)
+				return published, len(published) == len(written)
+			})
+			copies := streamBySubject(t, url)
+			maps.DeleteFunc(copies, func(subject string, _ []string) bool { return !strings.Contains(subject, ".agent.") })
+			want := map[string][]string{
+				row.prefix + direct: {fmt.Sprint(written[0].ID)},
+				row.prefix + holder: {fmt.Sprint(written[1].ID)},
+			}
+			if !reflect.DeepEqual(copies, want) {
+				t.Errorf("the stream holds the sessions' copies of events %v, want %v", copies, want)
 			}
 		})
 	}

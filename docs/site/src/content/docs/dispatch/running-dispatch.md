@@ -840,6 +840,7 @@ Before you roll the image back on a stream that allows fast batches, set it to `
 A stopped run's rest goes again at once, one publish at a time.
 So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
 A copy for one session goes alone too while `DISPATCH_SESSION_COPY_FORM` is `on`: it goes on Dispatch's own form of the session's subject under the message id of the agent subject, which a fast batch cannot give it.
+A copy that this form cannot name goes alone too, on the agent subject, with one WARN line for each such copy.
 In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
 After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
