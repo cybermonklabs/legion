@@ -324,8 +324,8 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 				}
 				replicaKey = source.project + "-" + strconv.Itoa(source.issueNumber+r*span)
 			}
-			repo := strings.ToLower(source.head.Repo)
-			largest[repo]++
+			repo := source.head.Repo
+			largest[repo] = max(largest[repo], source.head.Number) + 1
 			number := largest[repo]
 			sha := githubfake.HeadSHA(source.head.Repo, number)
 			row := make(map[string]any, len(source.row))
