@@ -3,8 +3,12 @@
 # must fail: TestLossResolutionUsesAdmittedAuthority/member-loss
 --- a/packages/envoy/internal/login/people/cuts.go
 +++ b/packages/envoy/internal/login/people/cuts.go
-@@ -177,3 +177,3 @@
+@@ -187,7 +187,7 @@
+ 		}
  	case KindMember:
--		return r.ofPerson(row.Record, r.limited, func(c connection) bool { return c.member != rights.MemberLimited })
-+		return func(string, []string) bool { return false }
+ 		judge = func(c connection) bool {
+-			return fold.EqualASCII(c.subject.Person, row.Record) && view.Judged(c.subject).Member != c.subject.Member
++			return false && fold.EqualASCII(c.subject.Person, row.Record) && view.Judged(c.subject).Member != c.subject.Member
+ 		}
  	case KindContact:
+ 		lost := !r.now.Usable && row.Record == strconv.FormatInt(r.now.Epoch, 10)

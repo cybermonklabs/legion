@@ -3,10 +3,13 @@
 # must fail: TestUnknownListUsesCurrentMemberAndProjectRights/full-keeps-public
 --- a/packages/envoy/internal/login/people/cuts.go
 +++ b/packages/envoy/internal/login/people/cuts.go
-@@ -260,5 +260,5 @@
- 			return loss.forKind(c.member)
- 		}
--		return c.member == rights.MemberLimited || fullDefault
-+		return c.member == rights.MemberLimited || fullDefault || true
+@@ -213,6 +213,9 @@
+ 		return true
  	}
+ 	c.subject.Granted = []string{project}
++	if !c.listed {
++		c.subject.Member = rights.MemberLimited
++	}
+ 	loss := view.Losses(c.subject)
+ 	return loss.Hold || len(loss.Projects) != 0
  }

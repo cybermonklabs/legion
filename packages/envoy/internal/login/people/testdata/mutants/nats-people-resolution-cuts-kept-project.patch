@@ -3,9 +3,12 @@
 # must fail: TestLossResolutionUsesAdmittedAuthority/other-person-P-kept
 --- a/packages/envoy/internal/login/people/cuts.go
 +++ b/packages/envoy/internal/login/people/cuts.go
-@@ -254,4 +254,4 @@
- 		case c.list != nil:
--			return held[c.list].forKind(c.member)
-+			return held[c.list].forKind(c.member) || true
- 		case c.personLabel == "":
- 			return true
+@@ -214,7 +214,7 @@
+ 	}
+ 	c.subject.Granted = []string{project}
+ 	loss := view.Losses(c.subject)
+-	return loss.Hold || len(loss.Projects) != 0
++	return c.listed || loss.Hold || len(loss.Projects) != 0
+ }
+ 
+ // FinishCuts changes no held authority and has no admission authority. A changed rights hash or

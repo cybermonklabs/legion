@@ -19,10 +19,17 @@ type Right struct {
 	unread  error
 }
 
+// SubjectOf is the authority of a session for the person or the service behind it, without anybody's
+// member kind or hold. A sign-in and the list that its session holds have the same one.
+func SubjectOf(person, service, scope string, projects []string) rights.Subject {
+	return rights.Subject{Person: person, Service: service, Scope: scope, Granted: projects,
+		SharedMachine: person == "" && record.ValidService(service)}
+}
+
 // RightOf maps an already verified answer without inferring omitted projects or membership.
 func RightOf(ctx context.Context, answer oauthwire.Introspection, member MemberOf) Right {
-	r := Right{Subject: rights.Subject{Person: answer.Person, Service: answer.Service, Scope: answer.ProjectScope, Granted: answer.Projects,
-		SharedMachine: answer.Person == "" && record.ValidService(answer.Service)}}
+	r := Right{Subject: SubjectOf(answer.Person, answer.Service, answer.ProjectScope, answer.Projects)}
+	r.Subject.HoldPerson = answer.HoldPerson
 	if answer.Person == "" {
 		return r
 	}
