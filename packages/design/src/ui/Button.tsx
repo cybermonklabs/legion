@@ -9,6 +9,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
+export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:opacity-60 ${CONTROL_FOCUS_RING}`;
 
@@ -59,7 +60,7 @@ export function PressButton({
   ...props
 }: Omit<PressProps, "variant"> &
   (
-    | { readonly square: true; readonly variant?: StandardButtonVariant }
+    | { readonly square: true; readonly variant?: IconButtonVariant }
     | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();
@@ -81,7 +82,8 @@ export function PressButton({
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            if (type === "submit") event.currentTarget.form?.reportValidity();
+            const form = type === "submit" ? event.currentTarget.form : null;
+            if (form !== null && !form.noValidate) form.reportValidity();
             return;
           }
           onClick?.(event);
