@@ -290,4 +290,16 @@ func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
 	if _, err := editCall(row, map[string]json.RawMessage{"include": json.RawMessage(`{"kind":"blocks"}`)}); err == nil {
 		t.Error("a review put a record in a query value")
 	}
+	shadowed := Row{Tool: agentwire.ToolDispatch, Editable: []string{"title"},
+		Arguments: json.RawMessage(`{"method":"POST","path":"/api/v2/projects/DEMO/searches","query":{"title":"Old"},"body":{"title":"Old"}}`),
+		Values: []goingapi.Value{
+			{In: "body", Name: "title", Type: "string", Editable: true},
+			{In: "query", Name: "title", Type: "string"},
+		}}
+	if edited, err = editCall(shadowed, map[string]json.RawMessage{"title": json.RawMessage(`"New"`)}); err != nil {
+		t.Fatalf("edit a body member a query key shares its name with: %v", err)
+	}
+	if call, err = goingapi.ParseCall(edited.Arguments); err != nil || call.Body["title"] != "New" || call.Query["title"] != "Old" {
+		t.Errorf("an edit of the body member title sends body %v and query %v (%v), want the body changed and the query kept", call.Body, call.Query, err)
+	}
 }
