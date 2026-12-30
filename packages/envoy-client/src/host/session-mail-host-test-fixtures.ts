@@ -267,6 +267,7 @@ export class World {
   readonly read: string[] = [];
   readonly shown: HostMessage[] = [];
   readonly commands: string[] = [];
+  readonly asked: string[] = [];
   readonly posts: { readonly id: string; readonly result: DeliveryReplyArgs }[] = [];
   readonly keys = new Set<string | undefined>();
   readonly taken = new Set<string>();
@@ -281,7 +282,7 @@ export class World {
   onPlace: () => void = () => undefined;
   isNeverShown = false;
   wasRead = true;
-  mayHaveSeen = false;
+  mayHaveSeen: boolean | Promise<boolean> = false;
   takesBack: "as it is" | "not-known" = "as it is";
   mailTimes: MailTimes = {};
   readonly slow = new Map<string, Promise<void>>();
@@ -355,9 +356,13 @@ export class World {
   async start(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
     this.#process?.end();
     this.mailTimes = {};
+    this.#waiting = [];
+    return this.openBeside(options);
+  }
+
+  async openBeside(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
     const process = new Process(this);
     this.#process = process;
-    this.#waiting = [];
     await process.open(options, () => {
       this.#ids += 1;
       return `id-${this.#ids}`;
@@ -433,7 +438,7 @@ export class Process {
 
   end(): void {
     this.#isAlive = false;
-    this.#mail?.close();
+    void this.#mail?.close();
   }
 
   get isAlive(): boolean {
@@ -565,20 +570,21 @@ export class Process {
         rendered.delivery !== undefined && rendered.envelope?.source === "dispatch",
       isCommand: (text) => text.startsWith("!"),
       accept: async (delivery, signal) => {
+        if (delivery.mode === "btw") return { kind: "card" };
         const word = await world.accept(delivery, signal);
         if (word.kind === "taken") world.taken.add(attemptOf(delivery));
         return word;
       },
       carryOut: ({ identity, delivery, lines }, begin) => {
-        if (delivery.mode === "btw")
-          return {
-            admitted: Promise.resolve(),
-            effect: Promise.resolve({
-              kind: "answered-side-question" as const,
-              result: { body: `answer to ${delivery.body}` },
-            }),
-            takeBack: async () => "seen",
+        if (delivery.mode === "btw") {
+          world.asked.push(delivery.body);
+          const answer = async () => {
+            await world.slow.get(delivery.body);
+            const result = { body: `answer to ${delivery.body}` };
+            return { kind: "answered-side-question" as const, result };
           };
+          return { admitted: Promise.resolve(), effect: answer(), takeBack: async () => "seen" };
+        }
         if (!delivery.body.startsWith("!")) {
           const placed = this.#place(identity, wordsOf(lines, `turn: ${delivery.body}`));
           return {

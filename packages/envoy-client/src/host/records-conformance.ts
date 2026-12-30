@@ -165,7 +165,7 @@ async function startMailHost(
         saved.then(() => "saved"),
         reached.promise.then(() => "stopped"),
       ]);
-      mail.close();
+      void mail.close();
       expect(first).toBe("stopped");
     },
   };
@@ -716,7 +716,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         await second.host.save(removed);
         const given = await second.host.wholeList();
         expect(given === "not-known" ? given : topicsOf(given)).toEqual([kept]);
-        second.close();
+        await second.close();
         expect(await savedOn(harness, topic)).toEqual({
           waiting: [kept],
           follows: [kept],
@@ -730,7 +730,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       await third.host.wholeList();
       const reason = "changed_elsewhere";
       await third.host.save({ ...noNews, takenOff: [{ topic, reason }] });
-      third.close();
+      await third.close();
       expect(await savedOn(harness, topic)).toMatchObject({
         waiting: [kept, topic],
         follows: [kept, topic],
@@ -749,7 +749,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           made = changes;
         });
         await first.host.save({ ...noNews, takenOff: [removal] });
-        first.close();
+        await first.close();
         expect(await savedOn(harness, topic)).toEqual({
           waiting: [topic, topic],
           follows: [kept, topic],
@@ -764,7 +764,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           answered: made.map(({ id }) => id),
           refused: end === "refused" ? [removal] : [],
         });
-        second.close();
+        await second.close();
         expect(await savedOn(harness, topic)).toEqual(
           end === "refused"
             ? {
@@ -801,7 +801,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         });
         expect(await first.host.wholeList()).toBe("not-known");
         await first.host.save({ ...noNews, followsGone: true });
-        first.close();
+        await first.close();
 
         const second = await startMailHost(harness);
         expect(second.options.savedList).toEqual({
@@ -810,7 +810,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         });
         expect(second.options.changes).toEqual(made);
         expect(await second.host.wholeList()).toEqual(made);
-        second.close();
+        await second.close();
         expect(await savedOn(harness, FOLLOWS_GONE)).toEqual({
           waiting: [...wished],
           follows: [...wished],
@@ -828,7 +828,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         const given = await asked;
         expect(given === "not-known" ? given : topicsOf(given)).toEqual([kept]);
       }
-      mail.close();
+      await mail.close();
     });
     const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" as const });
     const changeOf = async (mail: OpenSessionMail, topic: string, kind: TopicChange["kind"]) => {
@@ -857,7 +857,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           lines: [refusedWords(elsewhere(topic))],
         });
         await second.host.save({ ...listOf(kept, topic), answered: made.map(({ id }) => id) });
-        second.close();
+        await second.close();
       }
     });
     register("removals that name a topic twice, or one of another program", async (harness) => {
@@ -872,7 +872,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         mail.host.save({ ...noNews, takenOff: [removalOf(twice), removalOf(unknown)] }),
       ]);
       expect(given === "not-known" ? given : topicsOf(given)).toEqual([kept, twice]);
-      mail.close();
+      await mail.close();
       expect(await savedOn(harness, "notifications.team.")).toEqual({
         waiting: [kept],
         follows: [kept],
@@ -890,7 +890,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         mail.host.save({ ...noNews, takenOff: [removal] }),
         mail.host.save({ ...listOf(kept, topic), takenOn: [elsewhere(topic)] }),
       ]);
-      mail.close();
+      await mail.close();
       expect(made).toMatchObject([{ topic, wasFollowed: true }]);
       expect(await savedOn(harness, topic)).toEqual({
         waiting: [],
@@ -914,7 +914,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
             ...(isFollow ? { takenOff: [elsewhere(topic)] } : { takenOn: [elsewhere(topic)] }),
           }),
         ]);
-        mail.close();
+        await mail.close();
         expect(await savedOn(harness, topic)).toEqual({
           waiting: [],
           follows: later,
@@ -938,7 +938,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           when === "before" ? [kept, topic] : [kept]
         );
         await second.host.save(answer);
-        second.close();
+        await second.close();
 
         const third = await startMailHost(harness);
         expect(third.options.changes).toEqual([made]);
@@ -949,7 +949,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           lines: [],
         });
         await third.host.save({ ...listOf(kept, topic), answered: [made.id] });
-        third.close();
+        await third.close();
         expect(await savedOn(harness, topic)).toEqual({
           waiting: [],
           follows: [kept, topic],
@@ -969,7 +969,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         const saved = first.host.save(answer);
         const ended = await (early ?? changeOf(first, topic, "unfollow"));
         await saved;
-        first.close();
+        await first.close();
         expect(await savedOn(harness, topic)).toEqual({
           waiting: [topic, topic],
           follows: [kept],
@@ -987,7 +987,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           lines: [],
         });
         await second.host.save({ ...listOf(kept), answered: ended.map(({ id }) => id) });
-        second.close();
+        await second.close();
         expect(await savedOn(harness, topic)).toEqual({
           waiting: [],
           follows: [kept],
@@ -1026,7 +1026,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         expect(await first.give(refused)).toBe("never");
         const waiting = first.give(open);
         await first.reached;
-        first.close();
+        await first.close();
         expect(await waiting).toBe("not-now");
 
         const second = await start();
@@ -1034,7 +1034,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         expect(await second.give(refused)).toBe("never");
         const again = second.give(open);
         await second.reached;
-        second.close();
+        await second.close();
         expect(await again).toBe("not-now");
         expect(handedOver).toEqual(["shown", "refused", "open", "open"]);
       }
@@ -1059,7 +1059,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         return rowOf(harness, message);
       });
       expect(await second.give(item)).toBe("handled");
-      second.close();
+      await second.close();
       expect(handOvers).toBe(0);
     });
     if (factory.family === "entries") {

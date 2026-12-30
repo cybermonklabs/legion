@@ -27,11 +27,17 @@ This package has no `AGENTS.md`.
   It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies only the mechanics that `SessionMailHarness` names.
   Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
   An append that got no answer is looked for in the store by its record id before it is tried again, since an older build applies each copy of a record and could so follow an ended topic again.
+  A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
+  One place says whether the agent has a message: its row in the conversation, then an answer that is owed, then a saved end.
+  A start, a repeat and a Stop all ask it.
+  So a command whose card stood when a crash came before its answer is still answered, and a Stop never says of a message with a row that it did not run.
+  Dispatch gives no take for a side question, so the host asks for none and saves a `hand-over` before the question runs: one with that record and no answer is a card at the next start, and does not run again.
   Mail of a session that this one replaced is read as that session's own, and a line says that it may be a repeat, except where this process ended that session itself.
   A command in such mail does not run, since Dispatch lets no session take an attempt of another: the host answers in its own session's name, as a follow-up without an outcome.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
   That line has the id of each of them, so a kill before the write shows none twice.
-  At a start the library gets back the saved list and the changes that have no answer yet.
+
+- At a start the library gets back the saved list and the changes that have no answer yet.
   It always gets a time from which mail can be missing too: the last saved one at which Envoy confirmed the session's list, also without a saved list.
   Before any such time it is the one at which the host noticed that its record was lost, or else that at which the session first opened its mail: each can be too early, and never too late.
   The host saves that first time before it opens the mail, and does not open it while the save fails: a program that stopped before its first list would otherwise leave a later time to its next start.
@@ -469,7 +475,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 
 - `takeBack`: `taken` is out of the harness's queue and unseen, `seen` is in the conversation, and `not-known` can still come.
 
-- `accept` asks Dispatch until it answers or `signal` is aborted.
+- `accept` is called for a Send and an Aside alone, and asks Dispatch until it answers or `signal` is aborted.
   An attempt that this session took before is `taken`, also where an earlier process or another copy asked for it.
   `card` means that another take stands: the message shows, and nothing of it runs.
 
@@ -477,6 +483,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   Where `begin` rejects, nothing starts, and `effect` rejects with the same error.
 
 - `mayHaveSeen` also counts a step that has no saved end, and for a Retry such a step of an earlier attempt (`mayRepeat`).
+  Where it is true, a Stop says that it does not know whether the agent had the message.
 
 - `wasRead` is true on Claude Code only for a row that a request carried.
 
@@ -494,6 +501,11 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - `change` resolves once the changes are saved and handed on, after each earlier write of the host.
   Until then a change counts neither here nor at Envoy.
   A plugin that answers its agent sooner puts its limit on this one promise, from the call on: the wait for an earlier change of the same topic is then part of it.
+  It resolves with the empty topics of the call as `refused`: they are neither saved nor handed on, and the plugin tells its agent.
+
+- `close` takes back what waits in the harness's queue, starts no new write, and resolves once the write that was under way has ended.
+  A plugin opens the next host of the session only after that.
+  It lasts as long as the store gives no answer, so a program that ends sets its own limit.
 
 - No subagent may send before `firstList` resolves.
 

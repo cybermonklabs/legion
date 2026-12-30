@@ -18,6 +18,7 @@ import type {
 } from "./records";
 import {
   ConfirmedOutcomeSchema,
+  decodeHostRecord,
   hostRecord,
   projectRecords,
   receiptCoversRow,
@@ -183,7 +184,15 @@ export function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
   return waiting;
 }
 
+export class InvalidRecordError extends Error {
+  override readonly name = "InvalidRecordError";
+}
+
 export function savesOnce(store: HostRecords, binding: Binding, records: readonly HostRecord[]) {
+  for (const record of records) {
+    const decoded = decodeHostRecord(record);
+    if (decoded.kind === "unavailable") throw new InvalidRecordError(decoded.reason);
+  }
   let unsaved = records;
   let mayBeSaved = false;
   return async (): Promise<{ readonly kind: "committed" | "written" } | Unavailable> => {

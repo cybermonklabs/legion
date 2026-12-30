@@ -806,7 +806,7 @@ describe("what the agent reads of a role's silence", () => {
     const { mail } = await world.start();
     mail.host.tell(ROLE, { kind: "silent", since: T0 });
     await world.pass(MINUTE);
-    mail.close();
+    await mail.close();
     await world.pass(MINUTE);
     expect(world.read).toEqual([]);
   });
@@ -1400,6 +1400,47 @@ describe("a person's message", () => {
     expect(await (await world.start()).handle(question)).toBe("handled-before");
     expect(world.read).toEqual([]);
     expect(world.posts).toEqual([{ id: POST, result: { body: "answer to why?" } }]);
+    expect((await world.view()).attempts.size).toBe(0);
+  });
+
+  test("a side question runs at most once, and is one card where the program ended before its answer was saved", async () => {
+    const question = personsMessage("m-1", "why?", {}, { mode: "btw" });
+    const clean = new World();
+    const first = await clean.start();
+    const opened = clean.writes;
+    await first.handle(question);
+    const writes = clean.writes - opened;
+    expect(writes).toBe(3);
+    for (let at = 1; at <= writes; at += 1) {
+      for (const when of ["before", "after"] as const) {
+        const world = new World();
+        const killed = await world.start();
+        world.kill = { at: world.writes + at, when };
+        await killed.handle(question);
+        expect(killed.isAlive).toBe(false);
+        for (let start = 0; start < 2; start += 1)
+          expect(await (await world.start()).handle(question)).toMatch(/^handled/);
+        const isCutOff = (at === 1 && when === "after") || (at === 2 && when === "before");
+        const answers = new Set(world.posts.map(({ result }) => result.body));
+        expect({ at, when, read: world.read, answers: [...answers] }).toEqual({
+          at,
+          when,
+          read: isCutOff ? [`${MAY_BE_A_REPEAT}\nwhy?`] : [],
+          answers: isCutOff ? [] : ["answer to why?"],
+        });
+        expect(world.asked.length).toBeLessThanOrEqual(1);
+        expect((await world.view()).owed).toEqual([]);
+      }
+    }
+  });
+
+  test("a side question whose words look like a command is asked, and runs no command", async () => {
+    const world = new World();
+    const question = personsMessage("m-1", "!deploy", {}, { mode: "btw" });
+    expect(await (await world.start()).handle(question)).toBe("handled");
+    expect(world.asked).toEqual(["!deploy"]);
+    expect(world.commands).toEqual([]);
+    expect(world.posts).toEqual([{ id: POST, result: { body: "answer to !deploy" } }]);
   });
 
   test("what another take has is a card, and what Dispatch has ended shows nowhere", async () => {
@@ -1616,6 +1657,41 @@ describe("a person's message", () => {
     expect(owed).toEqual([]);
   });
 
+  test("a command that is a card has one answer, at whichever write the program ends, and for all its copies", async () => {
+    const card = (id: string) => personsMessage(id, "!deploy", { handledElsewhere: "maybe" });
+    for (const at of [1, 2]) {
+      for (const when of ["before", "after"] as const) {
+        const world = new World();
+        const killed = await world.start();
+        world.kill = { at: world.writes + at, when };
+        await killed.handle(card("m-1"));
+        expect(killed.isAlive).toBe(false);
+        expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\n!deploy`]);
+        const both = [card("m-1"), card("m-2")];
+        world.refusePost = () => AWAY;
+        const next = await world.start();
+        for (const copy of both) next.give(copy);
+        await world.settle();
+        world.refusePost = () => undefined;
+        const last = await world.start();
+        for (const copy of both) expect(await last.handle(copy)).toMatch(/^handled/);
+        const answers = new Set(
+          world.posts.map(({ id, result }) => JSON.stringify({ id, ...result }))
+        );
+        expect({ at, when, answers: [...answers] }).toEqual({
+          at,
+          when,
+          answers: [JSON.stringify({ id: POST, body: COMMAND_NOT_RUN, followUp: true })],
+        });
+        expect(world.keys.size).toBe(1);
+        expect(world.read).toHaveLength(1);
+        const { completions, owed } = await world.view();
+        expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["conversation"]);
+        expect(owed).toEqual([]);
+      }
+    }
+  });
+
   test("an answer that the relay left goes out with the copy that comes, and nothing runs again", async () => {
     const world = new World();
     world.refusePost = () => AWAY;
@@ -1662,10 +1738,15 @@ describe("a person's message", () => {
     expect((await world.view()).owed).toEqual([]);
   });
 
-  const answered = async (world: World, target: string, from?: string) => {
+  const answered = async (
+    world: World,
+    target: string,
+    from?: string,
+    [words, mode]: readonly [string, "btw" | "steer"] = ["!deploy", "steer"]
+  ) => {
     const process = await world.start({ endedHere: [target] });
     const item = from === undefined ? {} : { from };
-    const key = process.give(personsMessage("m-1", "!deploy", item, { to: target }));
+    const key = process.give(personsMessage("m-1", words, item, { to: target, mode }));
     let view = await world.view();
     await turnsUntil("the answer to be settled", () => view.completions.length > 0, {
       turn: async () => {
@@ -1709,6 +1790,21 @@ describe("a person's message", () => {
       expect(world.read).toEqual(["!deploy"]);
     }
   );
+
+  test("a side question to a session that this one replaced has its answer in this one's own name", async () => {
+    const world = new World(native({ replaces: [{ session: "old-b", path: "native" }] }));
+    const route = new ReplyRoute("old-b");
+    world.replyRoute = route;
+    await route.during(() => answered(world, "old-b", "old-b", ["why?", "btw"]));
+    expect(route.requests.map(({ path, body }) => ({ path, body }))).toEqual([
+      {
+        path: `/api/v1/messages/${POST}/reply?follow_up=true`,
+        body: { actor: { kind: "session", id: SESSION }, attempt: 1, body: "answer to why?" },
+      },
+    ]);
+    expect(world.asked).toEqual(["why?"]);
+    expect(world.read).toEqual([]);
+  });
 
   test("a refusal of that answer is final, and the agent gets its text", async () => {
     const world = new World();
@@ -1755,6 +1851,81 @@ describe("a person's message", () => {
     expect(await next.handle(personsMessage("m-2", "look"))).toBe("handled-before");
     await next.handle(personsMessage("m-2", "look", { givenAgain: true, givenAt: T0 }));
     expect(world.read).toEqual(["from a session"]);
+  });
+
+  test("a Stop says nothing of a message whose row a kill left without its end, and the message counts as shown", async () => {
+    for (const isCommand of [false, true]) {
+      const world = new World();
+      const item = isCommand
+        ? personsMessage("m-1", "!deploy", { handledElsewhere: "maybe" })
+        : personsMessage("m-1", "look");
+      const killed = await world.start();
+      world.kill = { at: world.writes + (isCommand ? 1 : 2), when: "before" };
+      await killed.handle(item);
+      expect(killed.isAlive).toBe(false);
+      expect(world.read).toHaveLength(1);
+      const next = await world.start();
+      world.isBusy = true;
+      next.give(message("m-2", "first"));
+      const key = next.give(item);
+      await world.settle();
+      const stopping = next.mail.stop();
+      await world.settle();
+      expect(await stopping).toEqual([]);
+      await world.becomeFree();
+      expect(next.answerTo(key)).toBe("handled");
+      expect(world.read).toHaveLength(2);
+      const [first] = (await world.view()).completions.filter(
+        ({ identity }) => identity.person !== undefined
+      );
+      expect(first?.outcome.kind).toBe("conversation");
+      expect(world.posts.map(({ result }) => result.body)).toEqual(
+        isCommand ? [COMMAND_NOT_RUN] : []
+      );
+    }
+  });
+
+  test("a Stop does not know of a message that an earlier process may have shown, before the harness has it and after", async () => {
+    for (const isPlaced of [false, true]) {
+      const world = new World();
+      const process = await world.start();
+      world.isBusy = true;
+      world.mayHaveSeen = true;
+      if (!isPlaced) process.give(message("m-0", "first"));
+      const key = process.give(personsMessage("m-1", "look"));
+      await world.settle();
+      const stopping = process.mail.stop();
+      await world.settle();
+      expect((await stopping).map(({ end }) => end)).toEqual(["not-known"]);
+      await world.becomeFree();
+      expect(process.answerTo(key)).toMatch(/^handled/);
+      expect(world.read).toEqual(isPlaced ? [] : [`${MAY_BE_A_REPEAT}\nfirst`]);
+      const { completions } = await world.view();
+      expect(completions.map(({ outcome }) => outcome.kind)).toContain("stop-not-known");
+    }
+  });
+
+  test("a Stop says nothing of a message that the session before had handled", async () => {
+    const world = new World(replaced());
+    const process = await world.start({ handledBefore: ["m-1"], endedHere: ["old-a"] });
+    const key = process.give(personsMessage("m-1", "look", { from: "old-a" }));
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect(await stopping).toEqual([]);
+    expect(process.answerTo(key)).toBe("handled-before");
+    expect(world.read).toEqual([]);
+  });
+
+  test("a message whose first look never ends is put off once the session may not see it", async () => {
+    const world = new World();
+    const process = await world.start();
+    world.mayHaveSeen = noWord();
+    const key = process.give(message("m-1", "secret", { mail: { origin_project: "SECRET" } }));
+    await world.settle();
+    expect(process.answerTo(key)).toBeUndefined();
+    process.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
+    await world.settle();
+    expect(process.answerTo(key)).toBe("not-now");
   });
 
   test("a Stop says that it does not know of a message that the harness may still have", async () => {
@@ -1824,7 +1995,7 @@ describe("the end of the host", () => {
     world.isBusy = true;
     const waiting = process.give(open);
     await world.settle();
-    process.mail.close();
+    await process.mail.close();
     await world.settle();
     expect(process.answerTo(waiting)).toBe("not-now");
     world.isBusy = false;
@@ -1855,6 +2026,125 @@ describe("the end of the host", () => {
       expect(world.read).toEqual(["m-1"]);
     }
   );
+});
+
+describe("a second host in one program", () => {
+  const refusedPresence = { kind: "presence-refused", code: "too_old" } as const;
+
+  test("shows what the first one had queued once, and no line of the first", async () => {
+    const world = new World();
+    const first = await world.start();
+    world.isBusy = true;
+    const command = personsMessage("m-2", "!deploy");
+    const waiting = [first.give(message("m-1")), first.give(command)];
+    first.mail.host.tellSession(refusedPresence);
+    await world.settle();
+    await first.mail.close();
+    first.mail.host.tellSession(refusedPresence);
+    await world.settle();
+    expect(waiting.map((key) => first.answerTo(key))).toEqual(["not-now", "not-now"]);
+    const second = await world.openBeside();
+    const again = [second.give(message("m-1")), second.give(command)];
+    await world.becomeFree();
+    expect(again.map((key) => second.answerTo(key))).toEqual(["handled", "handled"]);
+    expect(world.read).toEqual(["m-1"]);
+    expect(world.commands).toEqual(["!deploy"]);
+    expect(world.posts).toHaveLength(1);
+  });
+
+  test("finds no answer that the first one saved after its end", async () => {
+    const world = new World();
+    const first = await world.start();
+    const answered = Promise.withResolvers<void>();
+    world.slow.set("why?", answered.promise);
+    const question = personsMessage("m-1", "why?", {}, { mode: "btw" });
+    const waiting = first.give(question);
+    await world.settle();
+    expect(world.asked).toEqual(["why?"]);
+    await first.mail.close();
+    const second = await world.openBeside();
+    const { writes } = world;
+    answered.resolve();
+    await world.settle();
+    expect(world.writes).toBe(writes);
+    expect(first.answerTo(waiting)).toBe("not-now");
+    expect(await second.handle(question)).toBe("handled");
+    expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nwhy?`]);
+    expect(world.asked).toEqual(["why?"]);
+    expect((await world.view()).owed).toEqual([]);
+  });
+
+  test("opens after the write that was under way, and what it saved counts", async () => {
+    const world = new World();
+    const first = await world.start();
+    const free = Promise.withResolvers<void>();
+    world.holdWrite = (batch) =>
+      batch.some(({ kind }) => kind === "completion") ? free.promise : undefined;
+    const waiting = first.give(message("m-1"));
+    await world.settle();
+    let isClosed = false;
+    const closing = first.mail.close().then(() => {
+      isClosed = true;
+    });
+    await world.settle();
+    expect(first.answerTo(waiting)).toBe("not-now");
+    expect(isClosed).toBe(false);
+    free.resolve();
+    await world.settle();
+    expect(isClosed).toBe(true);
+    await closing;
+    const second = await world.openBeside();
+    expect(await second.handle(message("m-1"))).toBe("handled-before");
+    expect(world.read).toEqual(["m-1"]);
+  });
+});
+
+describe("a record that its schema refuses", () => {
+  test("is not made for an empty topic, and the other topics of the call go on", async () => {
+    const world = new World(follows("alerts"));
+    const process = await world.start();
+    const { writes } = world;
+    const handed: (readonly string[])[] = [];
+    const words: unknown[] = [];
+    const change = (...topics: readonly string[]) => {
+      const wanted = topics.map((topic) => ({ topic, kind: "follow" as const }));
+      const handOn = (changes: readonly TopicChange[]) =>
+        handed.push(changes.map(({ topic }) => topic));
+      void process.mail.change(wanted, handOn).then((word) => words.push(word));
+    };
+    change("");
+    change("deploys", "", "builds");
+    await world.settle();
+    expect(handed).toEqual([["deploys", "builds"]]);
+    expect(words).toEqual([{ refused: [""] }, { refused: [""] }]);
+    expect(world.writes).toBe(writes + 1);
+    const { topics = [] } = savedFollows(await world.view()).state ?? {};
+    expect([...topics].sort()).toEqual(["alerts", "builds", "deploys"]);
+    expect(await process.handle(message("m-1", "behind"))).toBe("handled");
+  });
+
+  test("is not saved again and again, and holds back no mail", async () => {
+    const world = new World();
+    const process = await world.start();
+    const { writes } = world;
+    const cut = endOf(process.mail.host.save(news({ list: list("alerts", "") })));
+    const behind = process.give(message("m-1", "behind"));
+    await world.pass(MINUTE);
+    expect(process.answerTo(behind)).toBe("handled");
+    expect(world.writes).toBe(writes + 1);
+    expect(await cut).toBe("InvalidRecordError");
+    expect((await world.view()).native.list).toBeUndefined();
+  });
+
+  test("ends its message for good, and the next one arrives", async () => {
+    const world = new World();
+    const process = await world.start();
+    const wrong = process.give(message("", "one"));
+    const behind = process.give(message("m-2", "two"));
+    await world.pass(MINUTE);
+    expect([wrong, behind].map((key) => process.answerTo(key))).toEqual(["never", "handled"]);
+    expect(world.logged).toEqual([expect.stringContaining("fits no record")]);
+  });
 });
 
 describe("a message that an operator gives again", () => {
