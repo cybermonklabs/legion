@@ -1164,7 +1164,7 @@ function sql(project: string, statement: string) {
 function sql0(project: string, statement: string) {
   const db = new Database(database(project));
   try {
-    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = OFF;");
     db.exec(statement);
   } finally {
     db.close();
