@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -702,5 +705,56 @@ func TestAKeptDocumentPastTheLimitClosesOnceTheNextEditEnds(t *testing.T) {
 			}
 			awaitOnlyOpen(t, service, "the kept document to close within its 30 minutes", ids[0])
 		})
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAPageOnAKeptDocumentIsJudgedByTheNewSchema(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	service, _, loads, id := newPreloadService(t, ":::callout{#c1}\n- the first item\n- the second item\n:::\n\nOutside paragraph.\n")
+	server := newTestServer(t, service)
+	edit := func(find, with string) error {
+		t.Helper()
+		loaded, release, err := service.LoadBeforeLock(t.Context(), id, false)
+		if err != nil {
+			t.Fatalf("the edit's load before the lock: %v", err)
+		}
+		defer release()
+		before := loads.loads.Load()
+		_, _, err = applyLoadedEdit(service, loaded, id, replaceOp(find, with), nil, func() {})
+		if under := loads.loads.Load() - before; under != 0 {
+			t.Errorf("the edit to %q loaded the document %d times under the lock, want none", with, under)
+		}
+		return err
+	}
+	if err := edit("Outside paragraph.", "Outside paragraph, edited once."); err != nil {
+		t.Fatalf("the agent's edit: %v", err)
+	}
+	settleCurrentGeneration(t, service, id)
+	requireOpen(t, service, id, "after the agent's edit and its save")
+
+	installNow(t, service, pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs))
+	page, response, err := documentDialer(t).Dial(socketURL(server.URL, id), http.Header{"X-Dispatch-User": []string{"alice"}})
+	if err != nil {
+		t.Fatalf("open a page under a schema whose callout holds paragraphs alone: response=%v err=%v, want an upgrade the server closes", response, err)
+	}
+	testcleanup.Add(t, func() { _ = page.Close() })
+	_ = page.SetReadDeadline(socketDeadline(t))
+	_, frame, err := page.ReadMessage()
+	var closed *gws.CloseError
+	if !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
+		t.Fatalf("the page's first frame = %q (%v), want the close of a document outside the schema", frame, err)
+	}
+	if err := edit("edited once", "edited under the narrow schema"); !errors.Is(err, ErrDocOutsideSchema) {
+		t.Errorf("an edit under the schema that the document is outside of answered %v, want %v", err, ErrDocOutsideSchema)
+	}
+
+	installNow(t, service, pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentBlocks))
+	admitSocket(t, server.URL, id, "a page once a callout may hold a list again")
+	if err := edit("edited once", "edited twice"); err != nil {
+		t.Errorf("an edit once a callout may hold a list again: %v", err)
+	}
+	if stored := storedMarkdown(t, service.store, id); !strings.Contains(stored, "edited twice") || strings.Contains(stored, "narrow") {
+		t.Errorf("the store holds %q, want only the edits that their schema allows", stored)
 	}
 }
