@@ -95,6 +95,11 @@ Neither does a restricted member's search of every project, whose label names ev
 Repeat a partial index's predicate in the scan that names it, even where another test implies it: PostgreSQL chooses a partial index only for a query that states its predicate.
 Keep the project-label test written as `(…) is true`: PostgreSQL takes a bare `project_key = 'X'` as an equivalence class and adds it back behind the scan's other tests, among them the read of the row's vector.
 Names have `bm25` indexes of their own because in an index of the whole text a name is a few words of a longer text, and BM25's length normalisation then lets a two-word message that holds the word score level with an issue titled with it.
+
+Keep each `offset 0` of the search statements.
+Without the one in the count's test of a hit, the planner can read `search_items` whole once the meaning arms make the hits look many.
+Without those around a hit's text, PostgreSQL copies the expression into each place that names the text and runs each copy.
+Without those in the near-copy and related-item matches, it reads a small project's rows once and tests each against each word, and every test decompresses the row's whole vector.
 Keep the rescore (`searchBM25RescoreDepth`) below pg_textsearch 1.7.0: a repack of `search_items` removes the HOT-chain defect that can corrupt multi-word index scores only until the next `bm25` build over rows that have such chains.
 Measure from 1.7.0 on whether it is still needed.
 Rescoring cannot recover a candidate that an incorrect index score leaves outside the scan's limit.
@@ -198,28 +203,24 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 ### Waiting for the query embedding
 
 A search of the present that a caller waits on gives its query embedding `searchEmbedBudget`, or until its keyword read answers where that is later, and then answers by keywords marked `degraded: embedder_unavailable`.
-The answerer's search has no such budget, because keyword hits in place of meaning hits would go to the model without a sign of it.
+The answerer's search has no such budget.
 A search at a past time has none either: it embeds before its statement.
 
 Each query embedding sends two calls to the model service at once and takes the first answer, so that one slow call does not decide how long the search waits.
 So query calls take twice the quota that their number suggests.
 `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT` sends the second call to another deployment; it must be of the same model and version, because its vectors are compared as the first deployment's.
-A failing second deployment shows in no search's answer, only in one warning until a call to it answers again.
+A failing second deployment shows in no search's answer: one warning names it until a call to it answers again, and each search record names the deployment and the outcome of each embedding call.
 With `DISPATCH_EMBED_KEEP_WARM_INTERVAL` set, any call to the endpoint's host restarts the interval, so a busy process sends no keep-warm call.
 To compare searches with either setting on and off, tell them apart by `pipeline_version` in their [records](#search-records).
 
 ### The time a search has
 
-A search fixes its deadline as it starts, and PostgreSQL ends each of its reads under a `statement_timeout` of what is left.
-On a connection that has not prepared a statement yet, PostgreSQL parses it before that timeout is set, so a parse that waits for a table lock ends at the role's own limit of 30 s.
-What is left is counted before a read waits for a free connection, so on a full pool a read can end later than the search's deadline by the length of that wait.
+The keyword transaction and the meaning transaction of a search each take a bound of their own, counted from their start, and set it before their first read.
+The reads around the page share one deadline, fixed as the search starts, and PostgreSQL ends each of them under a `statement_timeout` of what is left.
+Each goes as a batch on the pool, and on a connection that has not prepared its statement yet, PostgreSQL parses it before that timeout is set, so a parse that waits for a table lock ends at the role's own limit of 30 s.
+What is left is counted before such a read waits for a free connection, so on a full pool it can end later than the search's deadline by the length of that wait.
 The reads that complete a found page have at least `searchAfterPageBound` of their own, so that a page found at the last moment is still answered.
 They read the caller's access again in their own snapshot: an item that the caller lost during the search stays on the page as it was found and gets nothing newer.
-
-Keep each `offset 0` of the search statements.
-Without the one in the count's test of a hit, the planner can read `search_items` whole once the meaning arms make the hits look many.
-Without those around a hit's text, PostgreSQL copies the expression into each place that names the text and runs each copy.
-Without those in the near-copy and related-item matches, it reads a small project's rows once and tests each against each word, and every test decompresses the row's whole vector.
 
 ### Ranking and paging
 
@@ -292,12 +293,12 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 ### Search records
 
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
-Records whose `pipeline_version` differs come from another build, embedder or embedded-text version.
+Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
 In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding at `searchEmbedBudget`, or to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.
 An interactive search whose wait for a meaning slot ran out has no `fallback_reason`; its `shape` is `keyword-busy`.
-Its `degraded_cause` is `slots_busy`.
+Where its keyword read found a page, its `degraded_cause` is `slots_busy`; a search refused with `SEARCH_BUSY` has the same shape and a null cause.
 `degraded` and `degraded_cause` are null in every record stored before migration `20261223070200`, whatever its search answered.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
@@ -339,10 +340,10 @@ Both weigh a word by the counts kept on `search_items` (`search_word_counts`), w
 Send the match of the chosen words and the read of the counts unnamed, so that no run takes a generic plan: one does not know the project, and the other makes the vector of the chosen words again for each row of the checked item.
 A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check of a release before the kept word counts takes each older item of its own issue or document as counted and subtracts it.
-The two checks of a write read `search_word_counts` in their place.
 The `missing` message remains beside `outcome` so older clients can still distinguish a check not made from a search that found nothing.
 The check waits for the cross-project search only within the meaning stage's deadline, so that the wait costs no caller who still waits the own-project meaning result.
-A write's check gives its meaning stage `relatedWriteSearchBudget`, counted with the near-copy check's time, so that a slow model service does not hold the write's response; past it the check answers by keywords.
+A write's check gives its meaning stage `relatedWriteSearchBudget`, counted with the near-copy check's time, so that a slow model service does not hold the write's response; past it the first stage to answer decides, and the meaning answer wins where both are there.
 So the embedding starts as soon as the create's request is read, and a create that is refused after that still costs the call.
-When a wait for a stage ends, the check reads the stage's channel once more: Go picks at random between an answer and an ended wait that are ready together.
+When the wait for the meaning stage or for the cross-project leg ends, the check reads that channel once more: Go picks at random between an answer and an ended wait that are ready together.
+The wait for the keyword stage has no such second read.
 

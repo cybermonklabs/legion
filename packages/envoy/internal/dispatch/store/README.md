@@ -301,7 +301,9 @@ The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
-A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete the `schema_migrations` row of `20261228150500`: that migration grants the role the columns of both, its grants can be repeated, and while its row stays the next deploy makes the columns again and leaves them unreadable to the role.
+A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
+One is the file's own, or the next deploy skips that migration and the columns stay gone.
+The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
@@ -453,7 +455,7 @@ with rows as (
 ), kept as (
   select project_key, '' as word, items from search_word_projects where not listed and items <> 0
   union all
-  select c.project_key, c.word, c.items from search_word_counts c join search_word_projects p using (project_key) where not p.listed
+  select c.project_key, c.word, c.items from search_word_counts c left join search_word_projects p using (project_key) where p.listed is not true
 )
 select project_key, word, o.items as rows_hold, k.items as kept
   from owed o full join kept k using (project_key, word)
@@ -467,10 +469,10 @@ An index expression or predicate's columns count as indexed columns when decidin
 
 The queue worker and a search's own drain must each take the same exclusive transaction advisory lock before they read source rows, so a write from an older read cannot overwrite a newer result.
 The worker makes each item's vector from the item's own text and reads no `search` column, so a later release can drop those columns; `document_search` still names the version of a document that search reads.
-A document's name and slug stay out of its vector, because with them the vector can pass the 1,048,575 bytes PostgreSQL allows where the text's alone does not, and `search_vector` would then keep only the first half of the text.
+A document's name and slug stay out of its vector, because with them the vector can pass the 1,048,575 bytes PostgreSQL allows where the text's alone does not, and `search_vector` would then keep at most the first half of the text.
 
 **How long the keyword index took to answer a write** is read from two log lines, `dispatch: committed a searchable write` and `dispatch: the keyword index took a write`, each stamped once its commit returned.
-Pair a write with the first taken line of its item whose `read_at` is after the write's `committed_at`, and where there is none, with the last whose own `committed_at` is; the lag is the difference of the two `committed_at`.
+Pair a write with the first taken line of its item whose `read_at` is after the write's `committed_at`, and where there is none, once `search_items_queue` holds no row of the item, with the last whose own `committed_at` is; the lag is the difference of the two `committed_at`.
 An item edited again after a batch read its text pairs with a later batch, though the first one commits after the edit, so this rule can read a lag too long and never too short.
 A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
 

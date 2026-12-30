@@ -1831,7 +1831,7 @@ check, embeds its own text and waits for the vector up to its bound (`internal/d
 `embedQuery`). Answered as fast as a hash, that wait costs a run nothing, which production never
 sees. `-query-delays <file>` names production's query embedding times, one a line in whole
 microseconds: the `embed_us` of each record of `GET /api/v2/search-records` in the window read,
-leaving out the records whose `embed_us` is null, which made no call; the route answers at most
+leaving out the records whose `embed_us` is null, which hold no time; the route answers at most
 500 records a page, so a whole window is every page of it (`jq -r '.items[].embed_us // empty'`
 over each page's body). The stub answers each query call that it would answer with vectors after
 a time drawn from those times, or until its caller gives up, and the call's log line ends
@@ -1870,16 +1870,17 @@ otherwise it is a first. The deployment does not decide it, because both calls n
 when `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT` is unset, and then nothing on the wire tells them
 apart. Each query call's line names the role before the delay, as `, query role first` or
 `, query role second`, so the first calls less the second calls are the calls that found no partner.
-A later search of the text starts a new pair, whose first call takes the first draw again.
+A later search of the text starts a new pair, whose first call takes the first draw again in the two
+text modes and a new one in the others.
 
 Four limits follow, and a comparison has to allow for them:
 
 - **Overlapping searches of one text.** When a second search of a text sends its calls while a call
   of the first search has no partner yet, the stub can pair calls of different searches. A Dispatch
-  that sends one call for each search has no second calls, so there any search that overlaps another
-  of its text is taken for that search's second call.
+  that sends one call for each search has no second calls, so there a search that overlaps another of
+  its text is taken for that search's second call, and a third one starts a new pair.
 - **A late second call.** A second call that arrives after its first was answered takes the first's
-  draw (in `by-search`, a new random one) and is logged as a first. Dispatch has its answer by then.
+  draw in the two text modes, a new random one in the others, and is logged as a first. Dispatch has its answer by then.
 - **A refused call.** With `-throttle-every`, a call answered 429 takes no role, so its partner
   counts as a call that found none.
 - **Which call is first.** The first call is the one that arrives first, not the primary
