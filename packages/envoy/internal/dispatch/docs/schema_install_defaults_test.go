@@ -89,19 +89,18 @@ func installBeforeSettlementsVersionRead(t *testing.T, service *Service, install
 	})
 }
 
-func requireMovedDefaults(t *testing.T, service *Service, id, stored string) {
+func requireMovedDefaults(t *testing.T, service *Service, id, kind, stored string) {
 	t.Helper()
 	want, _, err := renderTreeWithOffsets(liveTree(t, service, id))
 	if err != nil {
 		t.Fatalf("render the room under the installed schema: %v", err)
 	}
-	if stored != want || strings.Count(stored, ` kind="warning"`) != 2 || strings.Count(stored, ` title="Draft"`) != 2 {
-		t.Errorf("the version holds\n%s\nwant the room's text under the installed schema alone\n%s", stored, want)
+	if stored != want || strings.Count(stored, ` kind="`+kind+`"`) != 2 || strings.Count(stored, ` title="Draft"`) != 2 {
+		t.Errorf("the version holds\n%s\nwant the room's text under the installed schema alone, its callouts of the kind %s and titled Draft\n%s", stored, kind, want)
 	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-
 func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T) {
 	named := func(ctx context.Context, service *Service, id string) error {
 		_, err := service.NamedVersion(ctx, id, "Named across an install", reuseAgent)
@@ -111,11 +110,21 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 	for _, test := range []struct {
 		name  string
 		check int32
+		kind  string
 		write func(ctx context.Context, service *Service, id string) error
 	}{
-		{"a named version, before its first read", 0, named},
-		{"a named version, after its first read", 1, named},
-		{"an edit's version", 2, func(ctx context.Context, service *Service, id string) error {
+		{"a named version, before its first read", 0, "warning", named},
+		{"a named version, after its first read", 1, "warning", named},
+		{"an upload's version", 1, "warning", func(ctx context.Context, service *Service, id string) error {
+			stored, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
+			if err != nil {
+				return err
+			}
+			ledger := ledgerFrom(ctx)
+			_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{reuseAgent}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
+			return err
+		}},
+		{"an edit's version, whose edit wrote the first schema's kind", 2, "note", func(ctx context.Context, service *Service, id string) error {
 			if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line."}}, reuseAgent, nil); err != nil {
 				return err
 			}
@@ -146,7 +155,7 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 				t.Errorf("the write left %d versions, want one after the %d before it", got, versions)
 			}
 			number, stored := newestVersion(t, service, id)
-			requireMovedDefaults(t, service, id, stored)
+			requireMovedDefaults(t, service, id, test.kind, stored)
 			if token, held := versionTokens(t, service, id, number); token != held {
 				t.Errorf("version %d holds the token %q, want the one of the document at that version, %s", number, token, held)
 			}
@@ -155,14 +164,13 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-
 func TestAnInstallThatMovesADefaultUnderASettlementsVersionHasItsDocumentReadAgain(t *testing.T) {
 	for _, test := range []struct {
-		name, line string
-		edit       func(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node
+		name, line, kind string
+		edit             func(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node
 	}{
-		{"after a stamp", askingFor("Which queue holds the drained jobs?"), appendUnidentifiedBlocks},
-		{"after no repair", "Bob's line.\n", appendBlocks},
+		{"after a stamp", askingFor("Which queue holds the drained jobs?"), "note", appendUnidentifiedBlocks},
+		{"after no repair", "Bob's line.\n", "warning", appendBlocks},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
@@ -181,7 +189,7 @@ func TestAnInstallThatMovesADefaultUnderASettlementsVersionHasItsDocumentReadAga
 			if got, _ := documentRowCounts(t, service, id); got != versions+1 {
 				t.Errorf("the settlement left %d versions, want one after the %d before it", got, versions)
 			}
-			requireMovedDefaults(t, service, id, stored)
+			requireMovedDefaults(t, service, id, test.kind, stored)
 			if token, held := versionTokens(t, service, id, number); token != held {
 				t.Errorf("version %d holds the token %q, want the one of the document at that version, %s", number, token, held)
 			}
@@ -236,7 +244,7 @@ func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgai
 		if got, _ := documentRowCounts(t, service, id); got != versions+1 || strings.Count(stored, "Which cache TTL?") != 1 {
 			t.Errorf("the settlement left %d versions, the newest\n%s\nwant %d, the newest with the question", got, stored, versions+1)
 		}
-		requireMovedDefaults(t, service, id, stored)
+		requireMovedDefaults(t, service, id, "warning", stored)
 		authors := versionAuthors(t, service.store, id, number)
 		waitForLandedAppends(t, service, id)
 		settleNow(service, id)
@@ -279,7 +287,7 @@ func TestACloseThatWritesNothingReadsItsDocumentAgainAfterAnInstallMovesADefault
 	if _, got := documentRowCounts(t, service, id); got != updates {
 		t.Fatalf("the close stored %d updates, want none, so that it renders the tree it read", got-updates)
 	}
-	requireMovedDefaults(t, service, id, latestVersionMarkdown(t, service, id))
+	requireMovedDefaults(t, service, id, "warning", latestVersionMarkdown(t, service, id))
 	var tokens int
 	if err := service.store.Pool.QueryRow(t.Context(), `
 		select count(*) from artifact_versions where artifact_id = $1 and document_token is not null

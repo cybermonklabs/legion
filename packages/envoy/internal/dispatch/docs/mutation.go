@@ -1291,16 +1291,37 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 }
 
 func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
-	read, tree, err := s.readDocument(ctx, artifactID)
-	switch {
-	case err != nil:
+	text, err := s.renderedRead(ctx, artifactID, func(tree *pmdoc.Node) (renderedDocument, error) {
+		markdown, err := documentMarkdown(tree)
+		return renderedDocument{markdown: markdown}, err
+	})
+	if text == nil {
 		return "", err
-	case read != nil:
-		return read.markdown, nil
-	case tree == nil:
-		return "", nil
 	}
-	return documentMarkdown(tree)
+	return text.markdown, nil
+}
+
+func (s *Service) renderedRead(ctx context.Context, artifactID string, render func(*pmdoc.Node) (renderedDocument, error)) (*renderedDocument, error) {
+	return underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (*renderedDocument, error) {
+		read, tree, err := s.readDocument(ctx, artifactID)
+		if err != nil {
+			return nil, err
+		}
+		if s.afterDocumentRead != nil {
+			s.afterDocumentRead(artifactID)
+		}
+		switch {
+		case read != nil:
+			return &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks}, nil
+		case tree == nil:
+			return nil, nil
+		}
+		text, err := render(tree)
+		if err != nil {
+			return nil, err
+		}
+		return &text, nil
+	})
 }
 
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
@@ -1318,26 +1339,18 @@ func (s *Service) latestText(ctx context.Context, artifactID string, withToken b
 	if err != nil || served {
 		return stored, token, err
 	}
-	read, tree, err := s.readDocument(ctx, artifactID)
-	switch {
-	case err != nil:
-		return versions.Stored{}, "", err
-	case read != nil:
-		return versions.Stored{Text: read.markdown}, read.token, nil
-	case tree == nil:
-		return versions.Stored{}, "", nil
-	case !withToken:
-		markdown, err := documentMarkdown(tree)
-		if err != nil {
-			return versions.Stored{}, "", err
+	text, err := s.renderedRead(ctx, artifactID, func(tree *pmdoc.Node) (rendered renderedDocument, err error) {
+		if withToken {
+			rendered.markdown, rendered.token, err = renderTokenTree(tree)
+		} else {
+			rendered.markdown, err = documentMarkdown(tree)
 		}
-		return versions.Stored{Text: markdown}, "", nil
-	}
-	markdown, token, err := renderTokenTree(tree)
-	if err != nil {
+		return rendered, err
+	})
+	if text == nil {
 		return versions.Stored{}, "", err
 	}
-	return versions.Stored{Text: markdown}, token, nil
+	return versions.Stored{Text: text.markdown}, text.token, nil
 }
 
 type documentReadMode uint8
@@ -1455,33 +1468,19 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 }
 
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
-	read, tree, err := s.readDocument(ctx, artifactID)
-	switch {
-	case err != nil:
+	text, err := s.renderedRead(ctx, artifactID, renderDocumentTree)
+	if text == nil {
 		return "", nil, err
-	case read != nil:
-		return read.markdown, slices.Clone(read.blocks), nil
-	case tree == nil:
-		return "", nil, nil
 	}
-	return documentBlocks(tree)
+	return text.markdown, slices.Clone(text.blocks), nil
 }
 
 func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
-	read, tree, err := s.readDocument(ctx, artifactID)
-	switch {
-	case err != nil:
-		return "", nil, false, err
-	case read != nil:
-		return read.markdown, artifactBlockOffsets(read.blocks), true, nil
-	case tree == nil:
-		return "", nil, false, nil
-	}
-	rendered, err := renderDocumentTree(tree)
-	if err != nil {
+	text, err := s.renderedRead(ctx, artifactID, renderDocumentTree)
+	if text == nil {
 		return "", nil, false, err
 	}
-	return rendered.markdown, rendered.offsets, true, nil
+	return text.markdown, artifactBlockOffsets(text.blocks), true, nil
 }
 
 func artifactBlockOffsets(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
@@ -1496,23 +1495,17 @@ func artifactBlockOffsets(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
 }
 
 func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error) {
-	read, tree, err := s.readDocument(ctx, artifactID)
-	switch {
-	case err != nil:
-		return "", "", nil, err
-	case read != nil:
-		return read.markdown, read.token, slices.Clone(read.blocks), nil
-	case tree == nil:
-		return "", "", nil, nil
-	}
-	rendered, err := renderDocumentTree(tree)
-	if err != nil {
+	text, err := s.renderedRead(ctx, artifactID, func(tree *pmdoc.Node) (renderedDocument, error) {
+		rendered, err := renderDocumentTree(tree)
+		if err == nil {
+			err = rendered.tokenErr
+		}
+		return rendered, err
+	})
+	if text == nil {
 		return "", "", nil, err
 	}
-	if rendered.tokenErr != nil {
-		return "", "", nil, rendered.tokenErr
-	}
-	return rendered.markdown, rendered.token, rendered.blocks, nil
+	return text.markdown, text.token, slices.Clone(text.blocks), nil
 }
 
 func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {

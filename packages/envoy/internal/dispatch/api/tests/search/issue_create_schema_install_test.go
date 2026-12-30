@@ -113,7 +113,7 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 		versions int
 		key      string
 	}
-	create := func(installs ...int) (stored, int) {
+	create := func(route string, installs ...int) (stored, int) {
 		t.Helper()
 		handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
 		apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
@@ -129,10 +129,10 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 			}
 		})
 		testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
-		issue := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+		issue := testserver.RequireAnsweredCreate(t, apitest.DispatchRequest(t, handler, http.MethodPost, route, map[string]any{
 			"project": "SCHEMA", "title": "Astrolabe calibration drifts after a reseat",
 			"spec": apitest.DuplicateSpecAstrolabe + "\n\n:::callout{#c1}\nRecord each offset.\n:::\n",
-		}))
+		}, "alice"))
 		rows := apitest.IssueCreateRowCounts(t, database)
 		for table := range rows {
 			rows[table] -= before[table]
@@ -142,16 +142,18 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 			versions: len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID)), key: issue.Key,
 		}, gateRuns
 	}
-	got, gates := create(1, pmdoc.BuiltSchemaVersion()+1)
-	if gates != 3 {
-		t.Errorf("the create two installs overtook ran its duplicate gate %d times, want 3", gates)
-	}
-	want, undisturbed := create()
-	if undisturbed != 1 || want.rows["issues"] != 1 || want.rows["near_copy_checks"] != 1 || want.versions != 1 {
-		t.Fatalf("the create after the installs ran %d gates and stored %+v, want one gate, issue, near-copy check and version", undisturbed, want)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the create two installs overtook stored\n  %+v\nwant what the create after them stores\n  %+v", got, want)
+	for _, route := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		got, gates := create(route, 1, pmdoc.BuiltSchemaVersion()+1)
+		if gates != 3 {
+			t.Errorf("POST %s that two installs overtook ran its duplicate gate %d times, want 3", route, gates)
+		}
+		want, undisturbed := create(route)
+		if undisturbed != 1 || want.rows["issues"] != 1 || want.rows["near_copy_checks"] != 1 || want.versions != 1 {
+			t.Fatalf("POST %s after the installs ran %d gates and stored %+v, want one gate, issue, near-copy check and version", route, undisturbed, want)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("POST %s that two installs overtook stored\n  %+v\nwant what the create after them stores\n  %+v", route, got, want)
+		}
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -169,7 +170,7 @@ func TestAnAskedTextReadAnInstallOvertakesAnswersTheInstalledSchemasRead(t *test
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument+"\n:::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::\n")
 	installed := false
-	service.afterAskedRead = func(string) {
+	service.afterDocumentRead = func(string) {
 		if !installed {
 			installed = true
 			installRespellingSchema(t)
@@ -310,5 +311,167 @@ func TestAnEditATighteningInstallOvertakesBeforeItReadsItsChangeIsRefusedAsOutsi
 	}
 	if err := joinedWrite(service, edit); !errors.Is(err, ErrDocOutsideSchema) {
 		t.Errorf("the same edit sent after the install answered %v, want %v", err, ErrDocOutsideSchema)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestATextReadOfATreeAnInstallOvertakesAnswersUnderOneSchema(t *testing.T) {
+	type read struct {
+		markdown, token string
+		blocks          any
+	}
+	readers := []struct {
+		name string
+		read func(ctx context.Context, service *Service, id string) (read, error)
+	}{
+		{"Text", func(ctx context.Context, service *Service, id string) (got read, err error) {
+			got.markdown, err = service.Text(ctx, id)
+			return got, err
+		}},
+		{"TextWithSchemaVersion", func(ctx context.Context, service *Service, id string) (read, error) {
+			stored, err := service.TextWithSchemaVersion(ctx, id)
+			return read{markdown: stored.Text}, err
+		}},
+		{"TextWithToken", func(ctx context.Context, service *Service, id string) (got read, err error) {
+			got.markdown, got.token, err = service.TextWithToken(ctx, id)
+			return got, err
+		}},
+		{"TextWithBlocks", func(ctx context.Context, service *Service, id string) (read, error) {
+			markdown, blocks, err := service.TextWithBlocks(ctx, id)
+			return read{markdown: markdown, blocks: blocks}, err
+		}},
+		{"TextWithTokenAndBlocks", func(ctx context.Context, service *Service, id string) (read, error) {
+			markdown, token, blocks, err := service.TextWithTokenAndBlocks(ctx, id)
+			return read{markdown: markdown, token: token, blocks: blocks}, err
+		}},
+		{"indexedRead", func(ctx context.Context, service *Service, id string) (read, error) {
+			markdown, blocks, _, err := service.indexedRead(ctx, id)
+			return read{markdown: markdown, blocks: blocks}, err
+		}},
+	}
+	requireOneSchema := func(ctx context.Context, service *Service, id, newest string) {
+		t.Helper()
+		for _, reader := range readers {
+			installCalloutDefaults(t, "note", nil)
+			installed := false
+			service.afterDocumentRead = func(string) {
+				if !installed {
+					installed = true
+					installCalloutDefaults(t, "warning", "Draft")
+				}
+			}
+			overtaken, err := reader.read(ctx, service, id)
+			if err != nil || !installed {
+				t.Fatalf("%s across the install answered %v, installed %t", reader.name, err, installed)
+			}
+			fresh, err := reader.read(ctx, service, id)
+			if err != nil {
+				t.Fatalf("%s after the install: %v", reader.name, err)
+			}
+			if strings.Count(fresh.markdown, ` kind="warning"`) != 2 || !strings.Contains(fresh.markdown, newest) {
+				t.Fatalf("%s after the install answered %q, want both callouts of the kind warning, and %q", reader.name, fresh.markdown, newest)
+			}
+			if !reflect.DeepEqual(overtaken, fresh) {
+				t.Errorf("%s across the install answered\n  %+v\nwant the read after the install\n  %+v", reader.name, overtaken, fresh)
+			}
+		}
+	}
+	t.Run("a room behind the stored head", func(t *testing.T) {
+		pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+		database := storetest.Open(t)
+		id := createDocument(t, database, "a room behind the head")
+		history := newProofHistory(t, 731)
+		appendUpdates(t, NewPgVersioned(database), id, history.write(calloutsDocument))
+		reader := newBehindReader(t, database)
+		reader.open(t, id)
+		appendUpdates(t, NewPgVersioned(database), id, history.write(calloutsDocument+"\nFrom the other process.\n"))
+		requireOneSchema(t.Context(), reader.Service, id, "From the other process.")
+		if !roomBehind(t, reader.Service, id) {
+			t.Error("the reader's room caught up with the head, so the reads took no tree of its own")
+		}
+	})
+	t.Run("the copy of an open write", func(t *testing.T) {
+		pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+		service, id := newResidentReadService(t, calloutsDocument)
+		if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+			if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line."}}, reuseAgent, nil); err != nil {
+				return err
+			}
+			requireOneSchema(ctx, service, id, "The agent's line.")
+			return nil
+		}); err != nil {
+			t.Fatalf("the write whose document was read answered %v, want it stored", err)
+		}
+	})
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditsGuardIsJudgedAgainAfterAnInstall(t *testing.T) {
+	type tokens struct{ callout, paragraph string }
+	for _, test := range []struct {
+		name  string
+		guard func(earlier, later tokens, paragraph string) model.EditBlockPrecondition
+		fits  func(error) bool
+	}{
+		{"the token under the installed schema", func(_, later tokens, _ string) model.EditBlockPrecondition {
+			return model.EditBlockPrecondition{ID: "c1", Token: later.callout}
+		}, func(err error) bool { return err == nil }},
+		{"the token under the schema before", func(earlier, _ tokens, _ string) model.EditBlockPrecondition {
+			return model.EditBlockPrecondition{ID: "c1", Token: earlier.callout}
+		}, func(err error) bool {
+			var failed *ErrPreconditionFailed
+			return errors.As(err, &failed)
+		}},
+		{"no token of the block that the edit removes", func(earlier, _ tokens, paragraph string) model.EditBlockPrecondition {
+			return model.EditBlockPrecondition{ID: paragraph, Token: earlier.paragraph}
+		}, func(err error) bool {
+			var invalid *ErrInvalidPrecondition
+			return errors.As(err, &invalid)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+			service, id := newResidentReadService(t, calloutsDocument)
+			read := func() (held tokens, paragraph string) {
+				_, blocks, err := service.TextWithBlocks(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, block := range blocks {
+					switch {
+					case block.ID == "c1":
+						held.callout = block.Token
+					case block.Type == "paragraph" && paragraph == "":
+						held.paragraph, paragraph = block.Token, block.ID
+					}
+				}
+				return held, paragraph
+			}
+			installCalloutDefaults(t, "warning", "Draft")
+			later, _ := read()
+			installCalloutDefaults(t, "note", nil)
+			earlier, paragraph := read()
+			if earlier.callout == later.callout || earlier.callout == "" || later.callout == "" || earlier.paragraph != later.paragraph || paragraph == "" {
+				t.Fatalf("the two schemas give the tokens %+v and %+v, paragraph %q; want one that moves and one that stays", earlier, later, paragraph)
+			}
+			installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "warning", "Draft") })
+
+			err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				_, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "delete", Block: "c1"}}, reuseAgent,
+					&model.EditPrecondition{Blocks: []model.EditBlockPrecondition{test.guard(earlier, later, paragraph)}})
+				return err
+			})
+
+			if !test.fits(err) {
+				t.Errorf("the guarded edit across the install answered %v", err)
+			}
+			markdown, readErr := service.Text(t.Context(), id)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if held := strings.Contains(markdown, "Inside the first callout."); held != (err != nil) {
+				t.Errorf("after the edit that answered %v the document holds the block %t:\n%s", err, held, markdown)
+			}
+		})
 	}
 }

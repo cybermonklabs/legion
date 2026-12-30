@@ -206,7 +206,7 @@ type Service struct {
 	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
-	afterAskedRead              func(artifactID string)
+	afterDocumentRead           func(artifactID string)
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
