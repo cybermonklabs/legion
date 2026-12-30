@@ -74,6 +74,7 @@ type seedFinisher struct {
 	timeout, poll           time.Duration
 	embedTimeout, embedPoll time.Duration
 	skipTreeFill            bool
+	newDatabase             bool
 	embedDrain              time.Duration
 	coverage                coverageReader
 	embedProgress           string
@@ -91,6 +92,7 @@ type seedFinishFlags struct {
 	embedDrain            time.Duration
 	embedProgress         string
 	skipTreeFill          bool
+	newDatabase           bool
 }
 
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
@@ -103,6 +105,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
 	fs.BoolVar(&f.skipTreeFill, "skip-tree-fill", false, "do not wait for the display tree fill (boot work "+treeFillWork+"): the run waits for it before its window (cluster.sh --tree-fill-wait)")
+	fs.BoolVar(&f.newDatabase, "new-database", false, "the database held no row before its schema was complete: mark each fill of the rows stored before a trigger done instead of waiting for it, since a server that no longer runs the fill never does")
 	fs.DurationVar(&f.embedDrain, "embed-drain", 0, "with it, seed-finish then waits, bounded by it, until the embedding queue holds no pending row, so a template taken next holds the seed's vectors")
 }
 
@@ -147,7 +150,7 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-skip-tree-fill] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]] [-embed-drain <duration>]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-skip-tree-fill] [-new-database] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]] [-embed-drain <duration>]")
 		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; counts the search")
 		_, _ = fmt.Fprintln(fs.Output(), "words of each project the server's walk still owes; for each boot fill,")
 		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
@@ -178,7 +181,7 @@ func runSeedFinish(args []string) error {
 	}
 	defer conn.Close(context.Background())
 	fin := seedFinisher{
-		timeout: f.timeout, poll: seedFinishPoll, skipTreeFill: f.skipTreeFill,
+		timeout: f.timeout, poll: seedFinishPoll, skipTreeFill: f.skipTreeFill, newDatabase: f.newDatabase,
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress, embedDrain: f.embedDrain,
 		now:   time.Now,
 		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
@@ -286,6 +289,17 @@ func (f seedFinisher) waitOwed(ctx context.Context, owed func(context.Context) (
 	}
 }
 
+var newDatabaseFills = map[string]string{
+	"document_search_backfill":        "update public.document_search_backfill set done = true",
+	"session_titles_backfill":         "delete from public.session_titles_backfill",
+	"embeddings_project_key_backfill": "update public.embeddings_project_key_backfill set done = true",
+	"priority_members_fill":           "update public.priority_members_fill set done = true, completed_at = now()",
+	"issue_resolved_fill":             "update public.issue_resolved_fill set done = true, completed_at = now()",
+	"priority_members_fields_fill":    "update public.priority_members_fields_fill set done = true, completed_at = now()",
+	"priority_members_order_fill":     "update public.priority_members_order_fill set done = true, completed_at = now()",
+	"search_coverage_filled":          "insert into public.search_coverage_filled (id, done_at) values (true, now()) on conflict do nothing",
+}
+
 func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	for _, work := range bootwork.Works {
 		if f.skipTreeFill && work.Name == treeFillWork {
@@ -298,6 +312,13 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 		}
 		if !present {
 			f.lg.Printf("no %s (a build older than its migration): nothing of it to wait for", work.Name)
+			continue
+		}
+		if mark, fill := newDatabaseFills[work.Name]; fill && f.newDatabase {
+			f.lg.Printf("-new-database: marking %s done: every row was written after its trigger", work.Name)
+			if _, err := db.Exec(ctx, mark); err != nil {
+				return fmt.Errorf("mark %s done: %w", work.Name, err)
+			}
 			continue
 		}
 		f.lg.Printf("waiting for Dispatch's %s: %s", work.Name, work.What)

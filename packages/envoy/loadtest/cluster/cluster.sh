@@ -7472,7 +7472,7 @@ seed_run() {
   rc=$(runner_wait seed-refs 5400)
   [ "$rc" = 0 ] || die "loadgen seed-refs ended with $rc; see $RUN_DIR/logs/seed-refs.log"
   endpoints seed-finish
-  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 30m ${drain_args[@]+"${drain_args[@]}"}
+  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 30m -new-database ${drain_args[@]+"${drain_args[@]}"}
   rc=$(runner_wait seed-finish "$finish_wait")
   [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc: $(tail -n 1 "$RUN_DIR/logs/seed-finish.log" 2>/dev/null) (see $RUN_DIR/logs/seed-finish.log)"
   pg_stage_log seed "$started"

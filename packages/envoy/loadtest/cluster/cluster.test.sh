@@ -3311,6 +3311,7 @@ for job in seed seed-refs seed-finish; do
   for want in "${wants[@]}"; do
     [[ "$start " =~ \ $want ]] || fail "loadgen $job is not given '$want': $start"
   done
+  [ "$job" != seed-finish ] || [[ $start == *' -new-database '* ]] || fail "the seed's loadgen seed-finish waits for the fills of rows that a new database never held: $start"
   [ "$job" != seed-finish ] || [[ $start != *-skip-tree-fill* ]] || fail "the seed's loadgen seed-finish leaves the display tree fill unwaited: $start"
   for gone in "-token " "-listener-token " "-pg "; do
     [[ "$start " != *" $gone"* ]] || fail "loadgen $job is still given ${gone% } as a value: $start"
@@ -5246,6 +5247,8 @@ grep -qxF 'cluster.sh: copy: multiplying the copy (-multiple 10, private project
 ! grep -q -- '-max-multiple' "$fake/runner-starts" || fail "a run whose claim up sized for no multiple passed -max-multiple"
 grep -qE '/work/loadgen copy -probe-projects .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the probe call is not loadgen copy -probe-projects through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
+! grep -E '/work/loadgen seed-finish .* -new-database' "$fake/runner-starts" ||
+  fail "copy's seed-finish marks fills done on a copy, whose rows can be older than their triggers"
 grep -qE '/work/loadgen seed-finish -pg-file .* -skip-tree-fill' "$fake/runner-starts" ||
   fail "the seed-finish call is not loadgen seed-finish -pg-file -skip-tree-fill, which leaves the display tree fill to the run's wait: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -qE '/work/loadgen copy -rank -rank-side copy .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||

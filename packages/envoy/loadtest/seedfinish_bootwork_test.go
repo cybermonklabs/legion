@@ -160,6 +160,47 @@ func TestSeedFinishLeavesTheDisplayTreeFillToTheRunWhenTold(t *testing.T) {
 	}
 }
 
+// TestSeedFinishMarksTheFillsOfANewDatabaseDone: with -new-database, each fill of the rows stored
+// before a trigger is marked done and not waited for, although no server runs it any more; without it,
+// the same fill fails at the bound. A Work that is no such fill keeps its wait.
+func TestSeedFinishMarksTheFillsOfANewDatabaseDone(t *testing.T) {
+	t.Parallel()
+	for name, mark := range newDatabaseFills {
+		work, known := bootWorkNamed(name)
+		if !known {
+			t.Errorf("%s is no Work of bootwork.Works", name)
+			continue
+		}
+		db := newOneWorkDB(work)
+		db.reads = []int64{0}
+		f, clock := fakeFinisher(10*time.Second, &logtest.Buffer{})
+		f.newDatabase = true
+		start := *clock
+		if err := f.finish(context.Background(), db); err != nil {
+			t.Errorf("seed-finish -new-database refused %s: %v", name, err)
+		}
+		if count(db.ran, mark) != 1 || clock.Sub(start) != 0 {
+			t.Errorf("seed-finish -new-database marked %s done %d times and waited %s, want once and no wait", name, count(db.ran, mark), clock.Sub(start))
+		}
+
+		db = newOneWorkDB(work)
+		db.reads = []int64{1}
+		f, _ = fakeFinisher(10*time.Second, &logtest.Buffer{})
+		if err := f.finish(context.Background(), db); err == nil || !strings.Contains(err.Error(), name+" (1)") || count(db.ran, mark) != 0 {
+			t.Errorf("without -new-database, %s gave %v, want it refused at the bound and nothing marked", name, err)
+		}
+	}
+
+	work, _ := bootWorkNamed("search_items_queue")
+	db := newOneWorkDB(work)
+	db.reads = []int64{3}
+	f, _ := fakeFinisher(10*time.Second, &logtest.Buffer{})
+	f.newDatabase = true
+	if err := f.finish(context.Background(), db); err == nil || !strings.Contains(err.Error(), "search_items_queue (3)") {
+		t.Errorf("seed-finish -new-database gave %v for a queue still owed, want it refused at the bound", err)
+	}
+}
+
 // TestSeedFinishRefusesABootWorkStillOwedAfterTheBound: once it has waited -timeout and a Work is
 // still owed, seed-finish fails naming the Work and how much of it, and nothing after it runs.
 func TestSeedFinishRefusesABootWorkStillOwedAfterTheBound(t *testing.T) {
