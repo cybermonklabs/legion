@@ -4,46 +4,49 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/_test/read-check/{kind}/{id}",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightDeployment,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightDeploymentForAPI,
 	Description: "Test hook: answer whether the read check of the write routes of a message, comment, ask or result admits the caller to the row {id} of {kind} (message, comment, ask or result): {admitted: true|false}. " +
 		"It resolves the caller as those routes resolve it and reads the sight rule of that kind for it, as they do; it writes nothing and answers nothing of the row. " +
 		"An id no row holds answers admitted false. Any other {kind} answers 404 NOT_FOUND. An approve-only token may call it.",
-	Handler:     (*server).getReadCheck,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getReadCheck(arg0, arg1)
+	},
 	TestHook:    true,
-	ID:          &idRoute{Reason: "a test hook's row id, which the read check reads whole"},
-	Read:        readNoHistory,
+	ID:          &core.IdRoute{Reason: "a test hook's row id, which the read check reads whole"},
+	Read:        core.ReadNoHistory,
 	ApproveOnly: true,
-	Shape:       routeShape{Status: http.StatusOK, Response: readCheckAnswer{}},
+	Shape:       core.RouteShape{Status: http.StatusOK, Response: readCheckAnswer{}},
 })
 
 type readCheckAnswer struct {
 	Admitted bool `json:"admitted"`
 }
 
-var readCheckRows = map[string]projectPath{
-	"ask": projectPathAsk, "comment": projectPathComment, "message": projectPathMessage, "result": projectPathResult,
+var readCheckRows = map[string]core.ProjectPathForAPI{
+	"ask": core.ProjectPathAskForAPI, "comment": core.ProjectPathCommentForAPI, "message": core.ProjectPathMessageForAPI, "result": core.ProjectPathResultForAPI,
 }
 
 func (s *server) getReadCheck(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	of, known := readCheckRows[r.PathValue("kind")]
 	if !known {
-		writeError(w, r, apicode.NotFound, "kind must be message, comment, ask or result")
+		core.WriteError(w, r, apicode.NotFound, "kind must be message, comment, ask or result")
 		return
 	}
-	admitted, err := s.callerReadsRow(r, caller, of)
+	admitted, err := s.CallerReadsRow(r, caller, of)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, readCheckAnswer{Admitted: admitted})
+	core.WriteJSON(w, http.StatusOK, readCheckAnswer{Admitted: admitted})
 }

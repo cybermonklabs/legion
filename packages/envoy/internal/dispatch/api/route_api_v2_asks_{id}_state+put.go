@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/asks/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/asks/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Move an ask to a state, its body by state. state: answered" +
 			" answers it, which needs the person scope, and the approve scope for an approval request: " +
 			"expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 " +
@@ -18,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's " +
 			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
 			"a reference inside code names nobody, and an approve-only token's answer names nobody. " +
-			projectNamesDescription + limitedLinkMentionDescription + "state: resolved " +
+			core.ProjectNamesDescription + core.LimitedLinkMentionDescription + "state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
 			"and any other ask by any caller. " +
@@ -41,24 +42,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"state refuses, 409 ISSUE_CLOSED on a closed issue. 404 ASK_NOT_FOUND for an id no ask has and, before " +
 			"every rule over what the stored ask holds, for an ask the caller may not read: one of a project it does " +
 			"not read, or of an agent's conversation that the conversation's rule does not let it read.",
-		Handler:  s.putAskStateV2,
-		Resource: "state", Kind: kindState,
-		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
+		Handler:  (&server{Server: s}).putAskStateV2,
+		Resource: "state", Kind: core.KindStateForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
 			"answered":  answerAskStateInput{},
 			"resolved":  resolveAskStateInput{},
 			"retracted": resolveAskStateInput{},
 			"declined":  declineAskStateInput{},
 		}},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: askWriteV2{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.AskWriteV2{},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
-		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
-		Scope:       scopeProject, ProjectOf: projectPathAsk, HidesRow: missingAskV2,
+		Authorities: []core.AuthorityRuleForAPI{askAnsweredAuthority, askDeclinedAuthority},
+		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
-		Refusals: documentRefusals(
-			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,
-			valuePastBoundRefusal, askBlockMissingRefusal,
+		Refusals: core.DocumentRefusals(
+			core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
+			core.ValuePastBoundRefusal, askBlockMissingRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},
@@ -71,8 +72,8 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AnswerInvalid, Code: apicode.InvalidAnswer},
 			apicode.Refusal{Condition: apicode.ResolutionInvalid, Code: apicode.InvalidResolution},
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
-			reasonMissingRefusal,
-			specFormBrokenRefusal,
+			core.ReasonMissingRefusal,
+			core.SpecFormBrokenRefusal,
 		),
 		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 	}

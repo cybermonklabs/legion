@@ -8,26 +8,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type capabilityCheckAnswer struct {
-	Command  string                 `json:"command"`
-	Decision string                 `json:"decision" enum:"allowed,denied,at-call"`
-	Steps    []capabilityStepAnswer `json:"steps"`
-	Gaps     []capabilityGapAnswer  `json:"gaps"`
-}
-
-type capabilityStepAnswer struct {
-	Method  string     `json:"method"`
-	Route   string     `json:"route"`
-	Path    string     `json:"path,omitempty"`
-	Verdict string     `json:"verdict" enum:"allowed,denied,at-call"`
-	Code    string     `json:"code,omitempty"`
-	Reason  stepReason `json:"reason,omitempty" enum:"TARGET_NOT_READABLE,INPUT_REFUSED,INPUT_NOT_RESOLVED,RULE_AT_CALL"`
-	Input   string     `json:"input,omitempty"`
-	Message string     `json:"message,omitempty"`
+	Command  string                      `json:"command"`
+	Decision string                      `json:"decision" enum:"allowed,denied,at-call"`
+	Steps    []core.CapabilityStepAnswer `json:"steps"`
+	Gaps     []capabilityGapAnswer       `json:"gaps"`
 }
 
 type capabilityGapAnswer struct {
@@ -39,66 +29,66 @@ type capabilityGapAnswer struct {
 func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 	caller, err := s.callerOf(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	request := v2Body[capabilityCheckRequest](r)
+	request := core.V2Body[capabilityCheckRequest](r)
 	if request.Command == "" {
-		writeError(w, r, apicode.InvalidBody, "command is required")
+		core.WriteError(w, r, apicode.InvalidBody, "command is required")
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := store.WithRun(r.Context(), "")
 	tx, err := pool.BeginTx(asof.WithoutCut(ctx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("begin the capability check's transaction: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("begin the capability check's transaction: %w", err))
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if caller, err = caller.withViewer(ctx, tx); err != nil {
-		s.writeHandlerError(w, r, err)
+	if caller, err = caller.WithViewer(ctx, tx); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	planned, gaps, err := s.planCapabilitySteps(caller, request)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if gaps == nil {
 		gaps = []capabilityGapAnswer{}
 	}
 	answer := capabilityCheckAnswer{
-		Command: request.Command, Steps: make([]capabilityStepAnswer, 0, len(planned)), Gaps: gaps,
+		Command: request.Command, Steps: make([]core.CapabilityStepAnswer, 0, len(planned)), Gaps: gaps,
 	}
 	for _, step := range planned {
-		verdict, err := s.judgeStep(ctx, tx, r, caller, step, judgedRoutes[step.route.Method+" "+step.route.Pattern].judge)
+		verdict, err := s.judgeStep(ctx, tx, r, caller, step, core.JudgedRoutes[step.route.Method+" "+step.route.Pattern].Judge)
 		if errors.Is(err, errCallNotMade) {
 			continue
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		answer.Steps = append(answer.Steps, stepAnswerOf(step, verdict))
 	}
 	if err := tx.Rollback(ctx); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("end the capability check's transaction: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("end the capability check's transaction: %w", err))
 		return
 	}
 	answer.Decision = capabilityDecision(answer.Steps, len(gaps) > 0)
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func stepAnswerOf(step plannedStep, verdict capabilityStepAnswer) capabilityStepAnswer {
+func stepAnswerOf(step plannedStep, verdict core.CapabilityStepAnswer) core.CapabilityStepAnswer {
 	verdict.Method, verdict.Route = step.route.Method, step.route.Pattern
 	return verdict
 }
 
-func capabilityDecision(steps []capabilityStepAnswer, gapped bool) string {
+func capabilityDecision(steps []core.CapabilityStepAnswer, gapped bool) string {
 	decision := verdictAllowed
 	if gapped {
 		decision = verdictAtCall

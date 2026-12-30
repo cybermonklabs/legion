@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	apiMoveContext "context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,93 +10,44 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var (
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/asks", (*server).judgeAskCreate)
-	_ = declareCapabilityJudge("POST /api/v2/artifacts/{id}/asks", (*server).judgeAskCreate)
-	_ = declareCapabilityJudge("PATCH /api/v2/asks/{id}", (*server).judgeAskEdit)
-	_ = declareCapabilityJudge("PUT /api/v2/asks/{id}/state", (*server).judgeAskState)
-	_ = declareCapabilityJudge("PUT /api/v2/asks/{id}/followers/{session_id}", (*server).judgeAskFollower)
-	_ = declareCapabilityJudge("DELETE /api/v2/asks/{id}/followers/{session_id}", (*server).judgeAskFollower)
+	_ = core.DeclareCapabilityJudge("PATCH /api/v2/asks/{id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeAskEdit(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/state", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeAskState(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/followers/{session_id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeAskFollower(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("DELETE /api/v2/asks/{id}/followers/{session_id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeAskFollower(arg0, arg1, arg2, arg3)
+	})
 )
 
-func (s *server) judgeAskCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(createAskInput)
-	own := issueOwner(step.path.PathValue("key"))
-	if step.path.PathValue("key") == "" {
-		_, document, err := s.documentOwnerOf(ctx, q, step.path.PathValue("id"), apiV2, refusesDeleted)
-		if err != nil {
-			return nil, err
-		}
-		own = document
-	}
-	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
-		return nil, err
-	}
-	if _, err := normalizeAskKind(input.Kind); err != nil {
-		return nil, err
-	}
-	if sent := step.memberSent("question"); sent {
-		if err := validateAskInputLength(input.Question, "question"); err != nil {
-			return nil, err
-		}
-	}
-	question, options := pmdoc.LineFeeds(input.Question), askLineFed(input.Options)
-	sent := step.memberSent("question")
-	if sent {
-		if err := validateAskQuestion(question); err != nil {
-			return nil, err
-		}
-	}
-	if err := validateAskOptions(options); err != nil {
-		return nil, err
-	}
-	if sent {
-		if err := validateAskWording(question, options); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := normalizeAskUrgency(input.Urgency); err != nil {
-		return nil, err
-	}
-	if input.AskedOf != nil {
-		if _, err := allowedProjectLogin(ctx, q, *input.AskedOf, askOwnerProject(ctx, q, step.path, own)); err != nil {
-			return nil, err
-		}
-	}
-	if err := openOwnerRefusal(ctx, q, own, refusedWhenClosed); err != nil {
-		return nil, err
-	}
-	if input.Anchor != nil {
-		return s.anchorAtCall(ctx, q, own, input.Anchor, false)
-	}
-	_, err := visiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID},
-		bodyPersonMentions(question, s.deps.Origins), nil)
-	return nil, err
-}
-
-func (s *server) judgeAskEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(editAskV2Input)
+func (s *server) judgeAskEdit(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	input := step.Decoded.Body.(editAskV2Input)
 	if err := askEditShapeRefusal(input); err != nil {
 		return nil, err
 	}
-	id := step.path.PathValue("id")
+	id := step.Path.PathValue("id")
 	if input.AskedOf != nil {
 		return nil, s.judgeAskHandOn(ctx, q, caller, step, id, *input.AskedOf)
 	}
 	return s.judgeAskReword(ctx, q, caller, step, id, input.editAskInput)
 }
 
-func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, id, named string) error {
+func (s *server) judgeAskHandOn(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, id, named string) error {
 	if _, err := stepActingPerson(ctx, q, caller, step); err != nil {
 		return err
 	}
-	if err := personPodRefusal(caller.credential, "handing the ask to another person"); err != nil {
+	if err := personPodRefusal(caller.Credential, "handing the ask to another person"); err != nil {
 		return err
 	}
 	if err := askedOfRefusal(named); err != nil {
@@ -105,13 +57,13 @@ func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCalle
 	if err != nil {
 		return err
 	}
-	if _, err := allowedProjectLogin(ctx, q, named, func() (string, error) {
+	if _, err := core.AllowedProjectLogin(ctx, q, named, func() (string, error) {
 		project, _, err := askProject(ctx, q, id)
 		return project, err
 	}); err != nil {
 		return err
 	}
-	if err := openOwnerRefusal(ctx, q, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), refusedWhenClosed); err != nil {
+	if err := core.OpenOwnerRefusal(ctx, q, core.OwnerOf(unlocked.IssueKey, unlocked.ArtifactID), core.RefusedWhenClosed); err != nil {
 		return err
 	}
 	ask, _, _, err := s.readAskForTransition(ctx, q, id)
@@ -121,38 +73,38 @@ func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCalle
 	return handOnRefusal(ask)
 }
 
-func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, id string, input editAskInput) (*ruleAtCall, error) {
+func (s *server) judgeAskReword(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, id string, input editAskInput) (*core.RuleAtCall, error) {
 	if err := rewordInputRefusal(input); err != nil {
 		return nil, err
 	}
 	input = input.lineFed()
-	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
+	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
 	if input.Question != nil {
-		if err := validateAskQuestion(*input.Question); err != nil {
+		if err := core.ValidateAskQuestion(*input.Question); err != nil {
 			return nil, err
 		}
 	}
 	if input.Options != nil {
-		if err := validateAskOptions(*input.Options); err != nil {
+		if err := core.ValidateAskOptions(*input.Options); err != nil {
 			return nil, err
 		}
 	}
 	var urgency string
 	if input.Urgency != nil {
-		if urgency, err = normalizeAskUrgency(*input.Urgency); err != nil {
+		if urgency, err = core.NormalizeAskUrgency(*input.Urgency); err != nil {
 			return nil, err
 		}
 	}
 	var asThePerson *model.Actor
-	if caller.credential.IsPerson() {
+	if caller.Credential.IsPerson() {
 		person, err := stepActingPerson(ctx, q, caller, step)
 		if err != nil {
 			return nil, err
 		}
-		if person, err = actSessionOf(ctx, q, person, input.Actor); err != nil {
+		if person, err = core.ActSessionOf(ctx, q, person, input.Actor); err != nil {
 			return nil, err
 		}
 		asThePerson = &person
@@ -165,26 +117,26 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 	if err != nil {
 		return nil, err
 	}
-	if _, err := rewordRefusal(ask, writer.actor, caller.credential.Holds(model.ScopePerson), asThePerson); err != nil {
+	if _, err := rewordRefusal(ask, writer.Actor, caller.Credential.Holds(model.ScopePerson), asThePerson); err != nil {
 		return nil, err
 	}
 	edited := input.wording(urgency).applyTo(ask)
-	if err := validateAskWording(edited.Question, edited.Options); err != nil {
+	if err := core.ValidateAskWording(edited.Question, edited.Options); err != nil {
 		return nil, err
 	}
 	if ask.BlockID != nil {
-		return ruleAtCallOf(apicode.AskBlockText,
+		return core.RuleAtCallOf(apicode.AskBlockText,
 			"a block ask's wording is written into its `:::ask` block by the document service, which only the call itself writes"), nil
 	}
 	return nil, nil
 }
 
-func (s *server) judgeAskState(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	ask, err := s.loadAsk(ctx, q, step.path.PathValue("id"))
+func (s *server) judgeAskState(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	ask, err := s.loadAsk(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
-	switch body := step.decoded.body.(type) {
+	switch body := step.Decoded.Body.(type) {
 	case answerAskStateInput:
 		return s.judgeAskAnswer(ctx, q, caller, step, ask, body)
 	case resolveAskStateInput:
@@ -192,57 +144,57 @@ func (s *server) judgeAskState(ctx context.Context, q queryer, caller ruleCaller
 	case declineAskStateInput:
 		return s.judgeAskDecline(ctx, q, caller, step, ask, body)
 	}
-	return nil, fmt.Errorf("the check of PUT /api/v2/asks/{id}/state decoded a body of state %s, which no state of an ask is", step.decoded.members["state"])
+	return nil, fmt.Errorf("the check of PUT /api/v2/asks/{id}/state decoded a body of state %s, which no state of an ask is", step.Decoded.Members["state"])
 }
 
-func (s *server) judgeAskUnderOwner(ctx context.Context, q queryer, ask model.Ask) (model.Ask, error) {
-	if err := openOwnerRefusal(ctx, q, ownerOf(ask.IssueKey, ask.ArtifactID), refusedWhenClosed); err != nil {
+func (s *server) judgeAskUnderOwner(ctx context.Context, q core.Queryer, ask model.Ask) (model.Ask, error) {
+	if err := core.OpenOwnerRefusal(ctx, q, core.OwnerOf(ask.IssueKey, ask.ArtifactID), core.RefusedWhenClosed); err != nil {
 		return model.Ask{}, err
 	}
 	locked, document, _, err := s.readAskForTransition(ctx, q, ask.ID)
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := document.deletedError(); err != nil {
+	if err := document.DeletedError(); err != nil {
 		return model.Ask{}, err
 	}
 	return locked, nil
 }
 
-func (s *server) judgeAskTransition(ctx context.Context, q queryer, ask model.Ask, eventType string, replacesAnswer *time.Time) (model.Ask, error) {
+func (s *server) judgeAskTransition(ctx context.Context, q core.Queryer, ask model.Ask, eventType string, replacesAnswer *time.Time) (model.Ask, error) {
 	locked, err := s.judgeAskUnderOwner(ctx, q, ask)
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := askStateRefusal(locked.State, eventType, replacesAnswer); err != nil {
+	if err := core.AskStateRefusal(locked.State, eventType, replacesAnswer); err != nil {
 		return model.Ask{}, err
 	}
 	return locked, nil
 }
 
-func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body resolveAskStateInput) (*ruleAtCall, error) {
-	writer, err := issueWriterOf(ctx, q, caller, body.Actor)
+func (s *server) judgeAskResolve(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask model.Ask, body resolveAskStateInput) (*core.RuleAtCall, error) {
+	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
-	if askCloserActsAsPerson(writer.actor, caller.credential.IsPerson()) && !ask.Author.SameAs(writer.actor) {
+	if askCloserActsAsPerson(writer.Actor, caller.Credential.IsPerson()) && !ask.Author.SameAs(writer.Actor) {
 		person, err := stepActingPerson(ctx, q, caller, step)
 		if err != nil {
 			return nil, err
 		}
-		if person, err = actSessionOf(ctx, q, person, body.Actor); err != nil {
+		if person, err = core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 			return nil, err
 		}
-		writer.actor = person
+		writer.Actor = person
 	}
-	reasonSent := step.memberSent("reason")
-	if reasonSent && resolveChangesNothing(ask, body, writer.actor) {
+	reasonSent := step.MemberSent("reason")
+	if reasonSent && resolveChangesNothing(ask, body, writer.Actor) {
 		return nil, nil
 	}
 	if !reasonSent && ask.Resolution != nil {
 		stored := body
 		stored.Reason = ask.Resolution.Reason
-		if resolveChangesNothing(ask, stored, writer.actor) {
+		if resolveChangesNothing(ask, stored, writer.Actor) {
 			return s.judgeAskSetterAtCall(ctx, q, ask)
 		}
 	}
@@ -255,58 +207,58 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	if err := approvalCloseRefusal(locked, writer.actor, caller.personPod()); err != nil {
+	if err := approvalCloseRefusal(locked, writer.Actor, caller.PersonPod()); err != nil {
 		return nil, err
 	}
 	return blockStateAtCall(locked), nil
 }
 
-func blockStateAtCall(ask model.Ask) *ruleAtCall {
+func blockStateAtCall(ask model.Ask) *core.RuleAtCall {
 	if ask.BlockID == nil {
 		return nil
 	}
-	return ruleAtCallOf(apicode.CapExceededTooLarge,
+	return core.RuleAtCallOf(apicode.CapExceededTooLarge,
 		"a block ask's state is written into its `:::ask` block in the live document, which only the call itself writes")
 }
 
-func (s *server) judgeAskSetterAtCall(ctx context.Context, q queryer, ask model.Ask) (*ruleAtCall, error) {
+func (s *server) judgeAskSetterAtCall(ctx context.Context, q core.Queryer, ask model.Ask) (*core.RuleAtCall, error) {
 	const detail = "the setter's repeat is a no-op only where it sends the reason the ask holds, which the check leaves out"
 	locked, err := s.judgeAskUnderOwner(ctx, q, ask)
 	if err != nil {
 		return askOwnerAtCall(err, detail)
 	}
-	if err := askStateRefusal(locked.State, "ask.resolved", nil); err != nil {
+	if err := core.AskStateRefusal(locked.State, "ask.resolved", nil); err != nil {
 		if locked.State != "resolved" {
 			return nil, err
 		}
-		return ruleAtCallOf(apicode.AskResolved, detail), nil
+		return core.RuleAtCallOf(apicode.AskResolved, detail), nil
 	}
 	return nil, nil
 }
 
-func askOwnerAtCall(err error, detail string) (*ruleAtCall, error) {
-	var deleted *artifactDeletedRefusal
+func askOwnerAtCall(err error, detail string) (*core.RuleAtCall, error) {
+	var deleted *core.ArtifactDeletedRefusal
 	switch {
-	case errors.Is(err, errIssueClosed):
-		return ruleAtCallOf(apicode.IssueClosed, detail), nil
+	case errors.Is(err, core.ErrIssueClosed):
+		return core.RuleAtCallOf(apicode.IssueClosed, detail), nil
 	case errors.As(err, &deleted):
-		return ruleAtCallOf(apicode.ArtifactDeleted, detail), nil
+		return core.RuleAtCallOf(apicode.ArtifactDeleted, detail), nil
 	}
 	return nil, err
 }
 
-func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body declineAskStateInput) (*ruleAtCall, error) {
+func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask model.Ask, body declineAskStateInput) (*core.RuleAtCall, error) {
 	person, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
 	}
-	if err := personPodRefusal(caller.credential, "a decline"); err != nil {
+	if err := personPodRefusal(caller.Credential, "a decline"); err != nil {
 		return nil, err
 	}
 	if declineChangesNothing(ask, body, person) {
 		return nil, nil
 	}
-	if _, err := actSessionOf(ctx, q, person, body.Actor); err != nil {
+	if _, err := core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
 	}
 	if err := askEventBodyRefusal("note", declineNote(body.Reason)); err != nil {
@@ -322,15 +274,15 @@ func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCall
 	return blockStateAtCall(locked), nil
 }
 
-func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body answerAskStateInput) (*ruleAtCall, error) {
+func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask model.Ask, body answerAskStateInput) (*core.RuleAtCall, error) {
 	person, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
 	}
-	if err := personPodRefusal(caller.credential, "an answer"); err != nil {
+	if err := personPodRefusal(caller.Credential, "an answer"); err != nil {
 		return nil, err
 	}
-	approveOnly := caller.credential != nil && caller.credential.ApproveOnly
+	approveOnly := caller.Credential != nil && caller.Credential.ApproveOnly
 	if ask.State == "answered" && ask.Answer != nil {
 		if err := approveOnlyAnswerRefusal(approveOnly, ask.Kind); err != nil {
 			return nil, err
@@ -342,7 +294,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 			return nil, nil
 		}
 	}
-	if person, err = actSessionOf(ctx, q, person, body.Actor); err != nil {
+	if person, err = core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
 	}
 	text, err := answerTextOf(body.Text)
@@ -363,19 +315,19 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 	if err := approvalAnswerRefusal(locked, person); err != nil {
 		return nil, err
 	}
-	if err := answerRefusal(locked, person, body.Selected, text, &answerRevision{EditedAt: editedAt}, replacesAnswer); err != nil {
+	if err := core.AnswerRefusal(locked, person, body.Selected, text, &core.AnswerRevision{EditedAt: editedAt}, replacesAnswer); err != nil {
 		return nil, err
 	}
-	named := answerPartiesOf(text, approveOnly, s.deps.Origins)
-	if _, err := visiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: locked.IssueKey, ArtifactID: locked.ArtifactID}, named.people, nil); err != nil {
+	named := answerPartiesOf(text, approveOnly, s.Deps.Origins)
+	if _, err := core.VisiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: locked.IssueKey, ArtifactID: locked.ArtifactID}, named.People, nil); err != nil {
 		return nil, err
 	}
 	if locked.Kind == "approval" {
-		state, _, err := reviewFromAnswer(body.Selected, text)
+		state, _, err := core.ReviewFromAnswer(body.Selected, text)
 		if err != nil {
 			return nil, err
 		}
-		artifact, err := s.loadArtifact(ctx, q, locked.Approval.ArtifactID)
+		artifact, err := s.LoadArtifact(ctx, q, locked.Approval.ArtifactID)
 		if err != nil {
 			return nil, err
 		}
@@ -383,7 +335,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 		if lead == nil {
 			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", locked.ID, artifact.ID)
 		}
-		if _, err := s.deps.SpecForm.onSnapshot().approvalDocuments(ctx, q, locked.Approval, *lead, state); err != nil {
+		if _, err := s.Deps.SpecForm.OnSnapshot().ApprovalDocuments(ctx, q, locked.Approval, *lead, state); err != nil {
 			return nil, err
 		}
 		if cited, err := judgeTaskSpecCitations(ctx, q, artifact); err != nil || cited != nil {
@@ -393,25 +345,25 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 	return blockStateAtCall(locked), nil
 }
 
-func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	askID := step.path.PathValue("id")
-	sessionID, refusal := followerSessionOf(step.path.PathValue("session_id"), step.route.Method != http.MethodDelete)
+func (s *server) judgeAskFollower(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	askID := step.Path.PathValue("id")
+	sessionID, refusal := core.FollowerSessionOf(step.Path.PathValue("session_id"), step.Route.Method != http.MethodDelete)
 	if refusal != nil {
 		return nil, refusal
 	}
-	if !caller.human {
-		input, _ := step.decoded.body.(actorInput)
+	if !caller.Human {
+		input, _ := step.Decoded.Body.(core.ActorInput)
 		named := input.Actor
-		asTheSession, sessionErr := sessionActorOf(ctx, q, caller.actor, named)
-		if askFollowerActsAsPerson(asTheSession, sessionErr, caller.credential.Holds(model.ScopePerson), sessionID) {
+		asTheSession, sessionErr := core.SessionActorOf(ctx, q, caller.Actor, named)
+		if core.AskFollowerActsAsPerson(asTheSession, sessionErr, caller.Credential.Holds(model.ScopePerson), sessionID) {
 			acting, err := stepActingPerson(ctx, q, caller, step)
 			if err != nil {
 				return nil, err
 			}
-			if err := pathSessionPersonRefusal(ctx, q, acting, sessionID); err != nil {
+			if err := core.PathSessionPersonRefusal(ctx, q, acting, sessionID); err != nil {
 				return nil, err
 			}
-			if _, err := actSessionOf(ctx, q, acting, named); err != nil {
+			if _, err := core.ActSessionOf(ctx, q, acting, named); err != nil {
 				return nil, err
 			}
 		} else if sessionErr != nil {
@@ -421,7 +373,7 @@ func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCal
 	if _, _, err := s.loadAskOwnerAndScope(ctx, q, askID); err != nil {
 		return nil, missingTargetUnreadable(err)
 	}
-	if step.route.Method != http.MethodDelete {
+	if step.Route.Method != http.MethodDelete {
 		return nil, nil
 	}
 	followers, err := asks.Followers(ctx, q, askID)

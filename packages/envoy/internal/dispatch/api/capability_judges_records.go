@@ -2,87 +2,105 @@ package api
 
 import (
 	"context"
+	apiMoveContext "context"
 	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var (
-	_ = declareCapabilityJudge("PUT /api/v2/results/{id}/state", (*server).judgeResultRetraction)
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/results", (*server).judgeResultRecord)
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/result-carries", (*server).judgeResultCarry)
-	_ = declareCapabilityJudge("POST /api/v2/deploys", (*server).judgeDeploy)
-	_ = declareCapabilityJudge("POST /api/v2/projects", (*server).judgeProjectCreate)
-	_ = declareCapabilityJudge("POST /api/v2/projects/{key}/architecture-syncs", (*server).judgeArchitectureSync)
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/handoffs", (*server).judgeIssueHandoff, judgeReadsTargets)
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/lenses", (*server).judgeLensInvocation)
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/results/{id}/state", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeResultRetraction(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("POST /api/v2/issues/{key}/results", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeResultRecord(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("POST /api/v2/issues/{key}/result-carries", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeResultCarry(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("POST /api/v2/deploys", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeDeploy(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("POST /api/v2/projects", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeProjectCreate(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("POST /api/v2/projects/{key}/architecture-syncs", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeArchitectureSync(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("POST /api/v2/issues/{key}/handoffs", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeIssueHandoff(arg0, arg1, arg2, arg3)
+	}, core.JudgeReadsTargets)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/issues/{key}/lenses", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeLensInvocation(arg0, arg1, arg2, arg3)
+	})
 )
 
-func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	body := step.decoded.body.(retractResultStateInput)
-	writer, err := issueWriterOf(ctx, q, caller, body.Actor)
+func (s *server) judgeResultRetraction(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	body := step.Decoded.Body.(retractResultStateInput)
+	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
-	reasonSent := step.memberSent("reason")
+	reasonSent := step.MemberSent("reason")
 	body.Reason = retractionReason(body.Reason)
 	if reasonSent {
 		if err := retractionReasonRefusal(body.Reason); err != nil {
 			return nil, err
 		}
 	}
-	id := step.path.PathValue("id")
+	id := step.Path.PathValue("id")
 	result, err := readRetractedResult(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRetractionOfUncoveredCheck(ctx, q, caller.project, result.CheckIssueKey); err != nil {
+	if err := refuseRetractionOfUncoveredCheck(ctx, q, caller.Project, result.CheckIssueKey); err != nil {
 		return nil, err
 	}
-	if err := s.refuseRetractionBy(ctx, q, writer.actor, caller.credential.Holds(model.ScopePerson), result); err != nil {
+	if err := s.refuseRetractionBy(ctx, q, writer.Actor, caller.Credential.Holds(model.ScopePerson), result); err != nil {
 		return nil, err
 	}
 	setter := false
-	unchanged := retractionUnchangedBy(body, writer.actor)
+	unchanged := retractionUnchangedBy(body, writer.Actor)
 	_, err = repeatsStandingRetraction(ctx, q, id, func(standing model.CheckResultRetracted) bool {
 		if !reasonSent {
-			setter = actorIdentity(standing.Actor) == actorIdentity(writer.actor)
+			setter = core.ActorIdentity(standing.Actor) == core.ActorIdentity(writer.Actor)
 			return false
 		}
 		return unchanged(standing)
 	})
 	if err != nil && setter {
-		return ruleAtCallOf(apicode.ResultRetracted,
+		return core.RuleAtCallOf(apicode.ResultRetracted,
 			"the caller retracted this result, and only the reason the call names says whether it repeats that retraction"), nil
 	}
 	return nil, err
 }
 
-func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(checkResultInput)
-	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
+func (s *server) judgeResultRecord(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	input := step.Decoded.Body.(core.CheckResultInput)
+	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	if err := input.refusal(); err != nil {
+	if err := input.Refusal(); err != nil {
 		return nil, err
 	}
-	key := step.path.PathValue("key")
+	key := step.Path.PathValue("key")
 	check, checkErr := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
 	if checkErr != nil {
 		return resultIndexAtCall(checkErr)
 	}
-	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+	if err := refuseUncoveredCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
-	if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+	if err := refuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
 	if check.pin == 0 && check.approvedDocumentVersion == 0 {
-		return ruleAtCallOf(apicode.CheckProvedByCI,
+		return core.RuleAtCallOf(apicode.CheckProvedByCI,
 			"the ci_check of an unpinned check that no approved Verification version holds is the check block's live attribute, which only the call reads through the document service"), nil
 	}
 	ci, ciErr := isCIResultCheck(ctx, q, check)
@@ -94,27 +112,27 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 		if subjectErr != nil {
 			return nil, subjectErr
 		}
-		event, modeErr := s.deps.eventCIServing(ctx, q)
+		event, modeErr := s.Deps.EventCIServing(ctx, q)
 		if modeErr != nil {
 			return nil, modeErr
 		}
 		if !event {
-			_, _, problem := ciRecordReadInput(s.deps.CIRecords,
-				checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
+			_, _, problem := core.CiRecordReadInput(s.Deps.CIRecords,
+				core.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
 			if problem != "" {
-				if err := s.requireListenerCIAbsence(ctx, q, check, tested, headCIRecords{problem: problem}); err != nil {
+				if err := s.requireListenerCIAbsence(ctx, q, check, tested, core.HeadCIRecords{Problem: problem}); err != nil {
 					return nil, err
 				}
 			}
 		}
-		if !event || !s.deps.storedCIEvidence() {
-			return ruleAtCallOf(apicode.CheckProvedByCI,
+		if !event || !s.Deps.StoredCIEvidence() {
+			return core.RuleAtCallOf(apicode.CheckProvedByCI,
 				"the call verifies the CI job's absence through the listener's CI record or the configured external CI reader"), nil
 		}
 		if err := s.requireStoredCIAbsence(ctx, q, check, tested); err != nil {
 			return nil, err
 		}
-		if err := refuseSupersededCIResult(ctx, q, check, tested.repo, input.Commit); err != nil {
+		if err := refuseSupersededCIResult(ctx, q, check, tested.Repo, input.Commit); err != nil {
 			return nil, err
 		}
 	}
@@ -124,7 +142,7 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 			return nil, err
 		}
 		if lookup.asksGitHub {
-			return ruleAtCallOf(apicode.ResultCommitUnknown, "GitHub answers whether a repository holds the commit, which only the call asks"), nil
+			return core.RuleAtCallOf(apicode.ResultCommitUnknown, "GitHub answers whether a repository holds the commit, which only the call asks"), nil
 		}
 	}
 	recordingOpen, checkOpen, openErr := issuesOpenForResult(ctx, q, key, check.IssueKey)
@@ -134,40 +152,40 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
 		return nil, err
 	}
-	if err := refuseMissingNegativeControl(check.BlockID, resultWrite{checkResultInput: input}); err != nil {
+	if err := refuseMissingNegativeControl(check.BlockID, core.ResultWrite{CheckResultInput: input}); err != nil {
 		return nil, err
 	}
 	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
 }
 
-func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	body := step.decoded.body.(carryCheckResultInput)
-	input, err := body.resultWrite(step.decoded.raw)
+func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	body := step.Decoded.Body.(core.CarryCheckResultInput)
+	input, err := body.ResultWrite(step.Decoded.Raw)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
+	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	if err := input.refusal(); err != nil {
+	if err := input.Refusal(); err != nil {
 		return nil, err
 	}
-	key := step.path.PathValue("key")
+	key := step.Path.PathValue("key")
 	check, err := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
 	if err != nil {
 		return resultIndexAtCall(err)
 	}
-	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+	if err := refuseUncoveredCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
 	if check.pin == 0 && check.approvedDocumentVersion == 0 {
-		if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+		if err := refuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 			return nil, err
 		}
-		return ruleAtCallOf(apicode.CheckProvedByCI,
+		return core.RuleAtCallOf(apicode.CheckProvedByCI,
 			"the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes, which only the call reads through the document service; they decide CHECK_PROVED_BY_CI and CHECK_CANNOT_BE_CARRIED"), nil
 	}
-	if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+	if err := refuseHiddenResultCheck(ctx, q, caller.Project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
 	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, q, key, check.IssueKey)
@@ -186,20 +204,20 @@ func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCal
 	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
 }
 
-func resultIndexAtCall(err error) (*ruleAtCall, error) {
-	var refusal *apiError
-	if errors.As(err, &refusal) && refusal.code == apicode.BlockIndexOwed {
-		return ruleAtCallOf(apicode.BlockIndexOwed,
+func resultIndexAtCall(err error) (*core.RuleAtCall, error) {
+	var refusal *core.ApiError
+	if errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed {
+		return core.RuleAtCallOf(apicode.BlockIndexOwed,
 			"the result write retries a check whose block index is owed, and only that retry determines whether the index is ready"), nil
 	}
 	return nil, err
 }
 
-func (s *server) resolveResultCheckForStep(ctx context.Context, q queryer, caller ruleCaller, key, value string) (resolvedCheck, error) {
-	if caller.project == "" || viewerReads(caller.viewer, caller.project) {
-		return s.resolveCheckRows(ctx, q, key, caller.project, value)
+func (s *server) resolveResultCheckForStep(ctx context.Context, q core.Queryer, caller core.RuleCaller, key, value string) (resolvedCheck, error) {
+	if caller.Project == "" || core.ViewerReads(caller.Viewer, caller.Project) {
+		return s.resolveCheckRows(ctx, q, key, caller.Project, value)
 	}
-	read, readErr := s.resolveCheckRows(withHeldViewer(ctx, caller.viewer), q, key, caller.project, value)
+	read, readErr := s.resolveCheckRows(core.WithHeldViewer(ctx, caller.Viewer), q, key, caller.Project, value)
 	var readRefusal handlerRefusal
 	if readErr != nil {
 		readRefusal = s.handlerRefusalOf(nil, readErr)
@@ -207,7 +225,7 @@ func (s *server) resolveResultCheckForStep(ctx context.Context, q queryer, calle
 			return resolvedCheck{}, readErr
 		}
 	}
-	check, err := s.resolveCheckRows(ctx, q, key, caller.project, value)
+	check, err := s.resolveCheckRows(ctx, q, key, caller.Project, value)
 	if readErr == nil && err == nil && read.checkBlockRef == check.checkBlockRef {
 		return check, nil
 	}
@@ -220,11 +238,11 @@ func (s *server) resolveResultCheckForStep(ctx context.Context, q queryer, calle
 			return resolvedCheck{}, readErr
 		}
 	}
-	return resolvedCheck{}, errStepTargetUnreadable
+	return resolvedCheck{}, core.ErrStepTargetUnreadable
 }
 
-func (s *server) judgeDeploy(_ context.Context, _ queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(deployInput)
+func (s *server) judgeDeploy(_ context.Context, _ core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	input := step.Decoded.Body.(deployInput)
 	repo, err := deployRepository(input.Repo)
 	if err != nil {
 		return nil, err
@@ -232,7 +250,7 @@ func (s *server) judgeDeploy(_ context.Context, _ queryer, caller ruleCaller, st
 	if err := deployBuildRefusal(input.Program, input.Commit); err != nil {
 		return nil, err
 	}
-	if err := s.deps.DeployRecorderRows.refusal(caller.actor, repo, input.Program); err != nil {
+	if err := s.Deps.DeployRecorderRows.Refusal(caller.Actor, repo, input.Program); err != nil {
 		return nil, err
 	}
 	if err := deployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
@@ -241,16 +259,16 @@ func (s *server) judgeDeploy(_ context.Context, _ queryer, caller ruleCaller, st
 	if err := deployFingerprintRefusal(input.ConfigFingerprint); err != nil {
 		return nil, err
 	}
-	if _, err := deployTimeOf(input.DeployedAt, s.clock().Now().UTC()); err != nil {
+	if _, err := deployTimeOf(input.DeployedAt, s.Clock().Now().UTC()); err != nil {
 		return nil, err
 	}
-	return ruleAtCallOf(apicode.DeployCommitUnknown,
+	return core.RuleAtCallOf(apicode.DeployCommitUnknown,
 		"GitHub answers whether the repository holds the commit, which only the call asks"), nil
 }
 
-func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(createProjectInput)
-	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
+func (s *server) judgeProjectCreate(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	input := step.Decoded.Body.(createProjectInput)
+	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -258,21 +276,21 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 	if err := projectKeyRefusal(input.Key); err != nil {
 		return nil, err
 	}
-	if step.memberSent("name") {
+	if step.MemberSent("name") {
 		if err := projectNameRefusal(input.Name); err != nil {
 			return nil, err
 		}
 	}
-	candidate, err := projectDefaultAssigneeCandidate(writer.actor, input.DefaultAssignee)
+	candidate, err := projectDefaultAssigneeCandidate(writer.Actor, input.DefaultAssignee)
 	if err != nil {
 		return nil, err
 	}
 	return nil, projectCreateRefusal(access.ProjectRefusal(ctx, q, access.NewProject{Key: input.Key, DefaultAssignee: candidate}))
 }
 
-func (s *server) judgeArchitectureSync(ctx context.Context, q queryer, _ ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	key := step.path.PathValue("key")
-	repos := step.decoded.body.(architectureSyncV2Input).Repos
+func (s *server) judgeArchitectureSync(ctx context.Context, q core.Queryer, _ core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	key := step.Path.PathValue("key")
+	repos := step.Decoded.Body.(architectureSyncV2Input).Repos
 	if len(repos) == 0 {
 		return nil, projectSourcesRefusal(ctx, q, key)
 	}
@@ -280,69 +298,69 @@ func (s *server) judgeArchitectureSync(ctx context.Context, q queryer, _ ruleCal
 	return nil, err
 }
 
-func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
+func (s *server) judgeIssueHandoff(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		return nil, err
 	}
-	input := step.decoded.body.(createHandoffV2Input)
+	input := step.Decoded.Body.(createHandoffV2Input)
 	if err := handoffPhaseRefusal(input.Phase); err != nil {
 		return nil, err
 	}
-	author, err := sessionActorOf(ctx, q, caller.actor, input.Actor)
+	author, err := core.SessionActorOf(ctx, q, caller.Actor, input.Actor)
 	if err != nil {
 		return nil, err
 	}
-	key := step.path.PathValue("key")
-	if _, err := handoffStepSession(caller.actor, key, author, input.StepSession); err != nil {
+	key := step.Path.PathValue("key")
+	if _, err := handoffStepSession(caller.Actor, key, author, input.StepSession); err != nil {
 		return nil, err
 	}
-	if step.memberSent("body") {
+	if step.MemberSent("body") {
 		if _, err := handoffBodyText(input.Body); err != nil {
 			return nil, err
 		}
 	}
-	return nil, openOwnerRefusal(ctx, q, issueOwner(key), refusedWhenClosed)
+	return nil, core.OpenOwnerRefusal(ctx, q, core.IssueOwner(key), core.RefusedWhenClosed)
 }
 
-func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(lensInvocationInput)
-	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
+func (s *server) judgeLensInvocation(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	input := step.Decoded.Body.(lensInvocationInput)
+	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	if err := lensInvocationRefusal(input.Kind, input.On, input.Findings, apiV2); err != nil {
+	if err := lensInvocationRefusal(input.Kind, input.On, input.Findings, core.ApiV2); err != nil {
 		return nil, err
 	}
-	if _, err := graphstore.VisibilityFor(input.Visibility, caller.actor); err != nil {
+	if _, err := graphstore.VisibilityFor(input.Visibility, caller.Actor); err != nil {
 		return nil, err
 	}
-	key, reader := step.path.PathValue("key"), boundReader(ctx, caller.actor, caller.viewer).Reader()
+	key, reader := step.Path.PathValue("key"), boundReader(ctx, caller.Actor, caller.Viewer).Reader()
 	invocation, err := readLensInvocation(ctx, q, reader, key, input)
 	if err != nil {
 		return nil, missingNodeUnreadable(err)
 	}
-	visibility, err := graphstore.VisibilityFor(invocation.visibility, caller.actor)
+	visibility, err := graphstore.VisibilityFor(invocation.visibility, caller.Actor)
 	if err != nil {
 		return nil, err
 	}
-	if err := reasoningWriteRefusal(ctx, q, reasoningWrite{issue: key, nodes: invocation.nodes, farEnds: invocation.farEnds}); err != nil {
+	if err := core.ReasoningWriteRefusal(ctx, q, core.ReasoningWrite{Issue: key, Nodes: invocation.nodes, FarEnds: invocation.farEnds}); err != nil {
 		return nil, err
 	}
-	for _, tuple := range invocation.nodes[0].tuples {
+	for _, tuple := range invocation.nodes[0].Tuples {
 		if err := graphstore.CheckTupleEnds(tuple); err != nil {
 			return nil, err
 		}
 	}
 	if invocation.on.Visibility == graphstore.VisibilityAuthor && visibility != graphstore.VisibilityAuthor {
-		return ruleAtCallOf(apicode.VisibilityWiderThanParent,
+		return core.RuleAtCallOf(apicode.VisibilityWiderThanParent,
 			"the node the lens stands on is reserved for its author, and the store's write refuses a lens wider than it"), nil
 	}
 	return nil, nil
 }
 
 func missingNodeUnreadable(err error) error {
-	var refusal *apiError
-	if errors.As(err, &refusal) && refusal.code.Status() == http.StatusNotFound {
-		return errStepTargetUnreadable
+	var refusal *core.ApiError
+	if errors.As(err, &refusal) && refusal.Code.Status() == http.StatusNotFound {
+		return core.ErrStepTargetUnreadable
 	}
 	return err
 }

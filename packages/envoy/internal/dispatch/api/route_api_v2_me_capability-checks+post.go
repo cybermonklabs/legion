@@ -6,13 +6,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight:    sightOwn,
-		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true, NoRequestKey: true, NoSession: true,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:    core.SightOwnForAPI,
+		Resource: "capability-checks", Kind: core.KindComputationForAPI, CallerIntrospection: true, NoRequestKey: true, NoSession: true,
 		Description: "Ask whether this request's credential may make one command's call. command is a tool spec's " +
 			"name (dispatch_issue_update) or a route's command binding path (a path with a space); targets maps the " +
 			"call's arguments that name an object to the reference the caller would send, unresolved; policy maps its " +
@@ -51,12 +52,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"issue that external imports, since the call then takes that reference as the title. " +
 			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +
 			"nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
-		Handler: s.postCapabilityCheck,
-		Body:    requestBody{Kind: bodyJSON, Type: capabilityCheckRequest{}},
-		Shape:   routeShape{Status: http.StatusOK, Response: capabilityCheckAnswer{}},
-		Scope:   scopeSession,
+		Handler: (&server{Server: s}).postCapabilityCheck,
+		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: capabilityCheckRequest{}},
+		Shape:   core.RouteShape{Status: http.StatusOK, Response: capabilityCheckAnswer{}},
+		Scope:   core.ScopeSessionForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal,
 			{Condition: apicode.CapabilityCallInvalid, Code: apicode.InvalidBody},
 		},
 	}

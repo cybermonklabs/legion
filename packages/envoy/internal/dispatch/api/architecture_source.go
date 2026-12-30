@@ -9,60 +9,60 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	sources, err := querySources(r.Context(), s.deps.Store.Pool, `order by project_key, id`)
+	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `order by project_key, id`)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	for _, source := range sources {
-		successorValue(r, "key", source.Project)
+		core.SuccessorValue(r, "key", source.Project)
 	}
-	WriteJSON(w, http.StatusOK, sources)
+	core.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id`, key)
+	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(sources) == 0 {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	WriteJSON(w, http.StatusOK, sources)
+	core.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	s.log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
-	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
+	s.Log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
+	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(sources) == 0 {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusOK, nil)
+		core.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
-	WriteJSON(w, http.StatusOK, sources[0])
+	core.WriteJSON(w, http.StatusOK, sources[0])
 }
 
-func querySources(ctx context.Context, q queryer, tail string, args ...any) ([]model.ArchitectureSource, error) {
+func querySources(ctx context.Context, q core.Queryer, tail string, args ...any) ([]model.ArchitectureSource, error) {
 	rows, err := q.Query(ctx, `select `+architecture.SourceColumns+` from architecture_sources `+tail, args...)
 	if err != nil {
 		return nil, err
@@ -77,8 +77,8 @@ type putArchitectureSourceInput struct {
 
 func (s *server) putArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	var input putArchitectureSourceInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.putArchitectureSourceFrom(w, r, input, nil)
@@ -86,50 +86,50 @@ func (s *server) putArchitectureSource(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Request, input putArchitectureSourceInput, unchanged func(stored model.ArchitectureSource, input putArchitectureSourceInput) bool) {
 	key := r.PathValue("key")
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	owner, name, err := sourcePathRepo(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	input.Branch = strings.TrimSpace(input.Branch)
 	if input.Branch == "" {
-		writeError(w, r, apicode.SourceInput, "branch is required")
+		core.WriteError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if unchanged != nil {
-		stored, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 and repo = $2`, key, owner+"/"+name)
+		stored, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 and repo = $2`, key, owner+"/"+name)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if len(stored) == 1 && unchanged(stored[0], input) {
-			WriteJSON(w, http.StatusOK, stored[0])
+			core.WriteJSON(w, http.StatusOK, stored[0])
 			return
 		}
 	}
 
 	installationID, err := s.checkSourceAccess(r.Context(), owner, name, input.Branch)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 
-	actorJSON, err := encodeJSON(actor)
+	actorJSON, err := core.EncodeJSON(actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -148,34 +148,34 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		returning `+architecture.SourceColumns,
 		key, owner+"/"+name, input.Branch, installationID, actorJSON))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event(
+	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
 		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": false},
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
-	WriteJSON(w, http.StatusOK, source)
+	s.Publish(r.Context(), event)
+	core.WriteJSON(w, http.StatusOK, source)
 }
 
 func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
-	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
+	check, err := s.Deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
 		return 0, sourceAccessError(err)
 	}
-	token, err := s.deps.GitHub.Token(ctx, check.InstallationID)
+	token, err := s.Deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
 		return 0, sourceAccessError(err)
 	}
-	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
+	if _, err := s.Deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
 		return 0, sourceAccessError(err)
 	}
 	return check.InstallationID, nil
@@ -183,17 +183,17 @@ func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch stri
 
 func sourceAccessError(err error) error {
 	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-		return errorf(apicode.SourceAccess, "%s", err.Error())
+		return core.Errorf(apicode.SourceAccess, "%s", err.Error())
 	}
 	return err
 }
 
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	var input actorInput
-	if !s.decodeOptionalJSON(w, r, &input) {
+	var input core.ActorInput
+	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -204,13 +204,13 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 	key := r.PathValue("key")
 	owner, name, err := sourcePathRepo(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -220,28 +220,28 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		key, repo))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			s.writeHandlerError(w, r, sourceNotFoundError(key, repo))
+			s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 			return
 		}
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := architecture.DeleteOrphanComponentFacts(r.Context(), tx, source.Project); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event(
+	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
 		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": true},
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.Publish(r.Context(), event)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -249,22 +249,22 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	key := r.PathValue("key")
 	owner, name, err := sourcePathRepo(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	repo := owner + "/" + name
-	source, err := s.deps.Architecture.Sync(r.Context(), key, repo)
+	source, err := s.Deps.Architecture.Sync(r.Context(), key, repo)
 	switch {
 	case err == nil:
-		WriteJSON(w, http.StatusOK, source)
+		core.WriteJSON(w, http.StatusOK, source)
 	case errors.Is(err, architecture.ErrNoSource):
-		s.writeHandlerError(w, r, sourceNotFoundError(key, repo))
+		s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 	case source.Project == "":
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
-		writeError(w, r, apicode.SourceAccess, err.Error())
+		core.WriteError(w, r, apicode.SourceAccess, err.Error())
 	default:
-		WriteJSON(w, http.StatusOK, source)
+		core.WriteJSON(w, http.StatusOK, source)
 	}
 }
 
@@ -273,11 +273,11 @@ func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, sources)
+	core.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	s.log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
+	s.Log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {
 		return
@@ -289,24 +289,24 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 			break
 		}
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
 	key := r.PathValue("key")
-	results, err := s.deps.Architecture.SyncProject(r.Context(), key)
+	results, err := s.Deps.Architecture.SyncProject(r.Context(), key)
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
-		s.writeHandlerError(w, r, projectSourceMissingError(key))
+		s.WriteHandlerError(w, r, projectSourceMissingError(key))
 		return nil, false
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
 	sources := make([]model.ArchitectureSource, 0, len(results))
 	for _, result := range results {
 		if result.Err != nil && result.Source.Project == "" {
-			s.writeHandlerError(w, r, result.Err)
+			s.WriteHandlerError(w, r, result.Err)
 			return nil, false
 		}
 		sources = append(sources, result.Source)
@@ -314,22 +314,14 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	return sources, true
 }
 
-func projectSourceMissingError(key string) *apiError {
-	return errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
+func projectSourceMissingError(key string) *core.ApiError {
+	return core.Errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
 }
 
-func sourceNotFoundError(key, repo string) *apiError {
-	return errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
+func sourceNotFoundError(key, repo string) *core.ApiError {
+	return core.Errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	return parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
-}
-
-func parseSourceRepo(raw string) (owner, name string, err error) {
-	owner, name, err = refs.ParseGitHubRepo(strings.TrimSpace(raw))
-	if err != nil {
-		return "", "", errorf(apicode.SourceInput, "repository must be owner/name, got %q", raw)
-	}
-	return owner, name, nil
+	return core.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }

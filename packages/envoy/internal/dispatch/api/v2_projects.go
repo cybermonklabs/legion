@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,11 +35,10 @@ var (
 	projectInputRefusal              = apicode.Refusal{Condition: apicode.ProjectInputInvalid, Code: apicode.InvalidProject}
 	projectKeyHeldRefusal            = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
 	excludeIssueInvalidRefusal       = apicode.Refusal{Condition: apicode.ExcludeIssueInvalid, Code: apicode.ExcludeIssueInput}
-	repositoryPathInvalidRefusal     = apicode.Refusal{Condition: apicode.RepositoryPathInvalid, Code: apicode.InvalidRepository}
-	gitHubAppKeyMissingRefusal       = apicode.Refusal{Condition: apicode.GitHubAppKeyMissing, Code: apicode.GitHubAppUnconfigured}
-	priorityInputRefusal             = apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}
-	priorityIDHeldRefusal            = apicode.Refusal{Condition: apicode.PriorityIDHeld, Code: apicode.PriorityExists}
-	priorityWrittenRefusal           = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
+
+	priorityInputRefusal   = apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}
+	priorityIDHeldRefusal  = apicode.Refusal{Condition: apicode.PriorityIDHeld, Code: apicode.PriorityExists}
+	priorityWrittenRefusal = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
 )
 
 const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
@@ -56,8 +56,8 @@ const projectProvenSessionsText = "true while the project's proven-sessions sett
 	"credential that proves it"
 
 type projectListV2Query struct {
-	pageQuery
-	Include []string `query:"include,comma" enum:"default_assignee"`
+	core.PageQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"default_assignee"`
 }
 
 type projectV2 struct {
@@ -79,7 +79,7 @@ const projectV2Query = `
 		limit $2 offset $3`
 
 func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
-	rows, err := s.deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 			return projectV2{}, err
 		}
 		// kept for one release: check-narrowings
-		project.GatedSteps = gatedStepsWithout(project.GatedSteps)
+		project.GatedSteps = core.GatedStepsWithout(project.GatedSteps)
 		if withDefault {
 			project.DefaultAssignee = &assignee
 		}
@@ -99,26 +99,26 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 }
 
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[projectListV2Query](r)
+	query := core.V2Query[projectListV2Query](r)
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects`).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects`).Scan(&total); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	projects, err := s.readProjectsV2(r, nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(projects, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
 }
 
 func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
-	created, ok := s.createProjectFrom(w, r, v2Body[createProjectInput](r))
+	created, ok := s.createProjectFrom(w, r, core.V2Body[createProjectInput](r))
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusCreated, projectV2{
+	core.WriteJSON(w, http.StatusCreated, projectV2{
 		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
 		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
 		DefaultAssignee: &created.DefaultAssignee,
@@ -136,30 +136,30 @@ type patchProjectV2Input struct {
 
 func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	project, err := s.loadProject(r.Context(), s.deps.Store.Pool, key)
+	project, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	body := v2Body[patchProjectV2Input](r)
-	covers, scoped, err := s.callerProject(r)
+	body := core.V2Body[patchProjectV2Input](r)
+	covers, scoped, err := s.CallerProject(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if scoped && len(body.DefaultRepository) > 0 {
-		writeError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
+		core.WriteError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
 			"this request's credential names project %s, and a project's default_repository belongs to the deployment rather than to a project",
 			covers))
 		return
 	}
-	repo, repoNamed, err := parseIssueRepo(body.DefaultRepository, "default_repository", apicode.InvalidProject)
+	repo, repoNamed, err := core.ParseIssueRepo(body.DefaultRepository, "default_repository", apicode.InvalidProject)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if body.DefaultAssignee == nil && body.GatedSteps == nil && !repoNamed && body.ProvenSessions == nil {
-		writeError(w, r, apicode.InvalidProject, "a patch of a project names default_assignee, gated_steps, default_repository, proven_sessions or more than one of them")
+		core.WriteError(w, r, apicode.InvalidProject, "a patch of a project names default_assignee, gated_steps, default_repository, proven_sessions or more than one of them")
 		return
 	}
 	var actor model.Actor
@@ -167,7 +167,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if body.DefaultAssignee != nil || (body.ProvenSessions != nil && !*body.ProvenSessions) {
 		actor, ok = s.settingsWriter(w, r, body.Actor)
 	} else {
-		actor, ok = s.requireActor(w, r, body.Actor)
+		actor, ok = s.RequireActor(w, r, body.Actor)
 	}
 	if !ok {
 		return
@@ -185,15 +185,15 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
 	if body.ProvenSessions != nil {
 		if err := lockProvenSessions(r.Context(), tx, key); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
@@ -201,7 +201,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if body.DefaultAssignee != nil {
 		event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		events = append(events, event)
@@ -209,7 +209,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if body.ProvenSessions != nil {
 		event, err := s.writeProjectProvenSessions(r.Context(), tx, actor, &project, *body.ProvenSessions)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if event != nil {
@@ -219,7 +219,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if body.GatedSteps != nil {
 		event, err := s.writeProjectGatedSteps(r.Context(), tx, actor, &project, steps)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if event != nil {
@@ -229,7 +229,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if repoNamed {
 		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if event != nil {
@@ -237,28 +237,28 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
+	s.Publish(r.Context(), events...)
 	if repoNamed {
 		s.recordProjectRepository(r.Context(), repo)
 	}
 	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(patched) == 0 {
-		s.writeHandlerError(w, r, errorf(apicode.ProjectNotFound, "project not found"))
+		s.WriteHandlerError(w, r, core.Errorf(apicode.ProjectNotFound, "project not found"))
 		return
 	}
-	WriteJSON(w, http.StatusOK, patched[0])
+	core.WriteJSON(w, http.StatusOK, patched[0])
 }
 
 func (s *server) requireProjectV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	return true
@@ -272,7 +272,7 @@ func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type projectPlansV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 	From           *time.Time `query:"from"`
 	To             *time.Time `query:"to"`
 	PlannedOrRated bool       `query:"planned_or_rated"`
@@ -283,21 +283,21 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProjectV2(w, r, key) {
 		return
 	}
-	query := v2Query[projectPlansV2Query](r)
+	query := core.V2Query[projectPlansV2Query](r)
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		writeError(w, r, apicode.InvalidQuery, "from must be before to")
+		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
+	finished, err := projectFinishedIssues(r.Context(), s.Deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(finished.Issues, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(finished.Issues, query.PageQuery))
 }
 
 type architectureSourcesV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http.Request) {
@@ -305,19 +305,19 @@ func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http
 	if !s.requireProjectV2(w, r, key) {
 		return
 	}
-	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id`, key)
+	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(sources, v2Query[architectureSourcesV2Query](r).pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[architectureSourcesV2Query](r).PageQuery))
 }
 
 func (s *server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
-	actor, ok := s.requireActor(w, r, v2Body[actorInput](r).Actor)
+	actor, ok := s.RequireActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
@@ -328,12 +328,12 @@ func (s *server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request)
 	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.putArchitectureSourceFrom(w, r, v2Body[putArchitectureSourceInput](r), architectureSourceSaveChangesNothing)
+	s.putArchitectureSourceFrom(w, r, core.V2Body[putArchitectureSourceInput](r), architectureSourceSaveChangesNothing)
 }
 
 func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
 	return stored.Enabled &&
-		putChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, noSetterRecorded, "")
+		core.PutChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, core.NoSetterRecorded, "")
 }
 
 type architectureSyncV2Input struct {
@@ -345,37 +345,37 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProjectV2(w, r, key) {
 		return
 	}
-	repos := v2Body[architectureSyncV2Input](r).Repos
+	repos := core.V2Body[architectureSyncV2Input](r).Repos
 	if len(repos) == 0 {
 		sources, ok := s.syncProjectSources(w, r)
 		if !ok {
 			return
 		}
-		WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
+		core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 		return
 	}
-	held, err := namedArchitectureSources(r.Context(), s.deps.Store.Pool, key, repos)
+	held, err := namedArchitectureSources(r.Context(), s.Deps.Store.Pool, key, repos)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
-		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
+		synced, err := s.Deps.Architecture.Sync(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):
-			s.writeHandlerError(w, r, sourceNotFoundError(key, source.Repo))
+			s.WriteHandlerError(w, r, sourceNotFoundError(key, source.Repo))
 			return
 		case err != nil && synced.Project == "":
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		sources = append(sources, synced)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }
 
-func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
+func projectSourcesRefusal(ctx context.Context, q core.Queryer, key string) error {
 	var held bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
 		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
@@ -386,10 +386,10 @@ func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
 	return nil
 }
 
-func namedArchitectureSources(ctx context.Context, q queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
+func namedArchitectureSources(ctx context.Context, q core.Queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
 	named := make([]string, 0, len(repos))
 	for _, raw := range repos {
-		owner, name, err := parseSourceRepo(raw)
+		owner, name, err := core.ParseSourceRepo(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -417,23 +417,23 @@ func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
-	request := v2Body[relatedRequest](r)
+	request := core.V2Body[core.RelatedRequest](r)
 	if length := text.Units16(request.Title); length > contracts.IssueTitleMax {
-		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
+		core.CapExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
-	s.answerRelated(w, r, request, slices.Contains(v2Query[relatedSearchV2Query](r).Include, "other_projects"))
+	s.answerRelated(w, r, request, slices.Contains(core.V2Query[relatedSearchV2Query](r).Include, "other_projects"))
 }
 
 type nearCopyChecksV2Query struct {
-	pageQuery
-	From *time.Time `query:"from"`
-	To   *time.Time `query:"to"`
+	core.PageQuery `dispatch:"private"`
+	From           *time.Time `query:"from"`
+	To             *time.Time `query:"to"`
 }
 
 const (
 	nearCopyChecksV2PageQuery = `
-select ` + nearCopyCheckColumns + `, null::text
+select ` + core.NearCopyCheckColumns + `, null::text
   from near_copy_checks
  where project_key = $1
    and ($2::timestamptz is null or created_at >= $2)
@@ -449,50 +449,50 @@ select count(*)
 )
 
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
 	if !s.requireProjectV2(w, r, key) {
 		return
 	}
-	query := v2Query[nearCopyChecksV2Query](r)
+	query := core.V2Query[nearCopyChecksV2Query](r)
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		writeError(w, r, apicode.InvalidQuery, "from must be before to")
+		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
 	var total int
 	if err := pool.QueryRow(r.Context(), nearCopyChecksV2CountQuery, key, query.From, query.To).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	rows, err := pool.Query(r.Context(), nearCopyChecksV2PageQuery, key, query.From, query.To, query.Limit, query.Offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.NearCopyCheck, error) {
 		var check model.NearCopyCheck
-		err := scanNearCopyCheck(row, &check)
+		err := core.ScanNearCopyCheck(row, &check)
 		return check, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := projectNearCopyParents(r.Context(), pool, checks); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.ProjectNearCopyParents(r.Context(), pool, checks); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(checks, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
 }
 
 func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	id := r.PathValue("id")
@@ -502,27 +502,27 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 		check, err = readNearCopyCheck(r.Context(), pool, id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, r, apicode.NearCopyCheckNotFound, "no near-copy check has the id "+id)
+		core.WriteError(w, r, apicode.NearCopyCheckNotFound, "no near-copy check has the id "+id)
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, check)
+	core.WriteJSON(w, http.StatusOK, check)
 }
 
 type prioritiesV2Query struct {
-	pageQuery
-	Project []string `query:"project"`
-	Include []string `query:"include,comma" enum:"fault_issues"`
+	core.PageQuery `dispatch:"private"`
+	Project        []string `query:"project"`
+	Include        []string `query:"include,comma" enum:"fault_issues"`
 }
 
 type prioritiesV2 struct {
-	page[displaymodel.PriorityRow]
-	WorkUnderNoPriority workUnderNoPriorityV2 `json:"work_under_no_priority"`
-	PriorityWorkParked  priorityWorkParkedV2  `json:"priority_work_parked"`
-	Empty               string                `json:"empty,omitempty"`
+	core.Page[displaymodel.PriorityRow] `dispatch:"private"`
+	WorkUnderNoPriority                 workUnderNoPriorityV2 `json:"work_under_no_priority"`
+	PriorityWorkParked                  priorityWorkParkedV2  `json:"priority_work_parked"`
+	Empty                               string                `json:"empty,omitempty"`
 }
 
 type workUnderNoPriorityV2 struct {
@@ -538,7 +538,7 @@ type priorityWorkParkedV2 struct {
 }
 
 func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[prioritiesV2Query](r)
+	query := core.V2Query[prioritiesV2Query](r)
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
 		if named := strings.TrimSpace(project); named != "" {
@@ -550,17 +550,17 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))
 	body, live, err := s.readPriorities(r.Context(), projects, summary)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := prioritiesV2{
-		page:                newPage[displaymodel.PriorityRow](nil, live, query.pageQuery),
+		Page:                core.NewPage[displaymodel.PriorityRow](nil, live, query.PageQuery),
 		WorkUnderNoPriority: workUnderNoPriorityV2{Count: body.WorkUnderNoPriority.Count},
 		PriorityWorkParked:  priorityWorkParkedV2{Count: body.PriorityWorkParked.Count},
 		Empty:               body.Empty,
 	}
 	if query.Limit > 0 {
-		answer.page = pageOf(body.Priorities, query.pageQuery)
+		answer.Page = core.PageOf(body.Priorities, query.PageQuery)
 		s.readPriorityTrees(r, answer.Items)
 		s.readPriorityReferences(r, answer.Items)
 	}
@@ -572,22 +572,22 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		answer.WorkUnderNoPriority.Issues = &body.WorkUnderNoPriority.Issues
 		answer.PriorityWorkParked.Issues = &body.PriorityWorkParked.Issues
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
-	s.createPriorityFrom(w, r, v2Body[createPriorityInput](r))
+	s.createPriorityFrom(w, r, core.V2Body[createPriorityInput](r))
 }
 
 // refused with the same code by the store itself (refusePriorityWrite).
 func (s *server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
+	_, held, err := prioritystore.Read(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	if !held {
-		writeError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
+		core.WriteError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
 	}
 	return held
 }
@@ -596,7 +596,7 @@ func (s *server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok := s.requireActor(w, r, v2Body[actorInput](r).Actor)
+	actor, ok := s.RequireActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
@@ -607,12 +607,12 @@ func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
 		return
 	}
-	s.patchPriorityFrom(w, r, v2Body[patchPriorityInput](r))
+	s.patchPriorityFrom(w, r, core.V2Body[patchPriorityInput](r))
 }
 
 type priorityActsV2Query struct {
-	pageQuery
-	Sort QuerySort `query:"sort" enum:"at" default:"-at"`
+	core.PageQuery `dispatch:"private"`
+	Sort           core.QuerySort `query:"sort" enum:"at" default:"-at"`
 }
 
 func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
@@ -620,20 +620,20 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePriorityV2(w, r, id) {
 		return
 	}
-	query := v2Query[priorityActsV2Query](r)
-	acts, err := priorityActsOf(r.Context(), s.deps.Store.Pool, id)
+	query := core.V2Query[priorityActsV2Query](r)
+	acts, err := priorityActsOf(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !query.Sort.Descending {
 		slices.Reverse(acts)
 	}
-	page := pageOf(acts, query.pageQuery)
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	page := core.PageOf(acts, query.PageQuery)
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	shapePriorityActs(reader, page.Items)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, page)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, page)
 }
 
 type relatedCheckStatsV2Query struct {
@@ -661,12 +661,12 @@ type relatedCheckStatsV2 struct {
 }
 
 func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[relatedCheckStatsV2Query](r)
+	query := core.V2Query[relatedCheckStatsV2Query](r)
 	projects := []string{}
 	for _, project := range query.Project {
 		project = strings.TrimSpace(project)
-		if !projectKeyPattern.MatchString(project) {
-			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
+		if !core.ProjectKeyPattern.MatchString(project) {
+			core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
 			return
 		}
 		if !slices.Contains(projects, project) {
@@ -674,7 +674,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		writeError(w, r, apicode.InvalidQuery, "from must be before to")
+		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
 	report := model.RelatedChecksReport{From: query.From, To: query.To}
@@ -686,10 +686,10 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 		filter = projects
 	}
 	if err := s.relatedChecksReportOf(r.Context(), &report, filter); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, relatedCheckStatsV2{
+	core.WriteJSON(w, http.StatusOK, relatedCheckStatsV2{
 		Project: projects, SourceKind: report.SourceKind, From: report.From, To: report.To,
 		Total: report.Total, BySourceKind: report.BySourceKind, ByOutcome: report.ByOutcome, BySearch: report.BySearch,
 		ByReason: report.ByReason, Completed: report.Completed, SkippedForTime: report.SkippedForTime,

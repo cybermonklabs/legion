@@ -2,19 +2,21 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
+
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,20 +35,13 @@ type projectControllerState struct {
 	publishedStatusSession *string
 }
 
-type projectControllerInput struct {
-	Session       json.RawMessage `json:"session" required:"true"`
-	StatusSession json.RawMessage `json:"status_session"`
-	Revision      json.RawMessage `json:"revision"`
-	Actor         *model.Actor    `json:"actor"`
-}
-
 type projectControllerChange struct {
 	PreviousSession *string   `json:"previous_session"`
 	Session         *string   `json:"session"`
 	WrittenAt       time.Time `json:"written_at"`
 }
 
-func readProjectController(ctx context.Context, q queryer, key string) (projectControllerState, error) {
+func readProjectController(ctx context.Context, q core.Queryer, key string) (projectControllerState, error) {
 	var state projectControllerState
 	err := q.QueryRow(ctx, `
 		select c.session, c.status_session, c.written_at, c.publication_revision,
@@ -56,175 +51,73 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 	`, key).Scan(&state.Session, &state.StatusSession, &state.WrittenAt, &state.Revision,
 		&state.publishedSession, &state.publishedStatusSession)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return projectControllerState{}, errProjectNotFound()
+		return projectControllerState{}, core.ErrProjectNotFound()
 	}
 	return state, err
 }
 
-func (writer issueWriter) provesProjectDaemon(project string) bool {
-	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		writer.actor.ID == legionDaemonSessionPrefix+project && writer.callerProject == project &&
-		writer.credential.Holds(model.ScopeLegionStatus) && writer.credential.Session == writer.actor.ID &&
-		!writer.credential.Holds(model.ScopePerson)
-}
-
-const (
-	controllerStatusSessionSelect = `select 1 from project_controllers where project_key = $1 and status_session = $2`
-	controllerP0SessionSelect     = `select 1 from project_controllers where project_key = $1 and session = $2`
-)
-
-func projectStatusControllerMatches(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect)
-}
-
-func lockProjectStatusControllerMatch(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect+` for share`)
-}
-
-func projectP0ControllerMatches(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, q, writer, project, controllerP0SessionSelect)
-}
-
-func lockProjectP0ControllerMatch(ctx context.Context, q queryer, project, session string) (bool, error) {
-	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect+` for share`, project, session)
-}
-
-func readProjectP0ControllerMatch(ctx context.Context, q queryer, project, session string) (bool, error) {
-	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect, project, session)
-}
-
-func projectControllerMatches(ctx context.Context, q queryer, writer issueWriter, project, statement string) (bool, error) {
-	if !writer.actor.Proven || !credentialProvesSession(writer.actor) ||
-		(writer.callerProject != "" && writer.callerProject != project) {
-		return false, nil
-	}
-	return queryProjectControllerMatch(ctx, q, statement, project, writer.actor.ID)
-}
-
-func queryProjectControllerMatch(ctx context.Context, q queryer, statement, project, session string) (bool, error) {
-	var matched int
-	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("check the controller of %s: %w", project, err)
-	}
-	return true, nil
-}
-
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !slices.Contains(viewer.Sees, key) {
-		s.writeHandlerError(w, r, errProjectNotFound())
+		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 		return
 	}
 	state, err := readProjectController(ctx, tx, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	WriteJSON(w, http.StatusOK, state.projectControllerRecord)
-}
-
-const controllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
-
-func controllerSessions(r *http.Request, input projectControllerInput) (session, statusSession *string, invalid string) {
-	session, valid := controllerSessionInput(r, "session", input.Session)
-	if !valid {
-		return nil, nil, "session must be a non-empty session ID or null"
-	}
-	statusSession = session
-	if len(input.StatusSession) != 0 {
-		if statusSession, valid = controllerSessionInput(r, "status_session", input.StatusSession); !valid {
-			return nil, nil, "status_session must be a non-empty session ID or null"
-		}
-	}
-	if session != nil && statusSession != nil && *session != *statusSession {
-		return nil, nil, "session and status_session must name the same controller when both are non-null"
-	}
-	return session, statusSession, ""
-}
-
-func controllerClears(r *http.Request, input projectControllerInput) bool {
-	session, statusSession, invalid := controllerSessions(r, input)
-	return invalid == "" && session == nil && statusSession == nil
-}
-
-func refuseControllerWriter(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
-	message := controllerPublicationRefusal
-	if decoded, ok := decodedV2(r); ok && decoded.bodyRead {
-		if input, ok := decoded.body.(projectControllerInput); ok && controllerClears(r, input) {
-			message = "only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the " +
-				model.ScopePerson + " scope, can clear its controller"
-		}
-	}
-	writeError(w, r, callerRuleRefusalCode(rule), message)
-}
-
-func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (*string, bool) {
-	var session *string
-	if err := json.Unmarshal(raw, &session); err != nil {
-		return nil, false
-	}
-	if session != nil {
-		warnOfALoneCR(r, field, *session)
-		trimmed := strings.TrimSpace(*session)
-		if trimmed == "" || trimmed != *session {
-			return nil, false
-		}
-	}
-	return session, true
+	core.WriteJSON(w, http.StatusOK, state.projectControllerRecord)
 }
 
 func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[projectControllerInput](r)
-	writer, err := s.requestWriter(r, input.Actor)
+	input := core.V2Body[core.ProjectControllerInput](r)
+	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 
-	session, statusSession, invalid := controllerSessions(r, input)
+	session, statusSession, invalid := core.ControllerSessions(r, input)
 	if invalid != "" {
-		writeError(w, r, apicode.InvalidProject, invalid)
+		core.WriteError(w, r, apicode.InvalidProject, invalid)
 		return
 	}
 
 	key := r.PathValue("key")
-	daemon := writer.provesProjectDaemon(key)
+	daemon := writer.ProvesProjectDaemon(key)
 	bindsController := session != nil || statusSession != nil
 	if bindsController && !daemon {
-		writeError(w, r, apicode.RoleHolderForbidden, controllerPublicationRefusal)
+		core.WriteError(w, r, apicode.RoleHolderForbidden, core.ControllerPublicationRefusal)
 		return
 	}
 	var revision *int64
 	if daemon {
 		parsed, err := strconv.ParseInt(string(input.Revision), 10, 64)
 		if err != nil || parsed < 0 || (parsed == 0 && bindsController) {
-			writeError(w, r, apicode.InvalidProject, "invalid controller publication revision")
+			core.WriteError(w, r, apicode.InvalidProject, "invalid controller publication revision")
 			return
 		}
 		revision = &parsed
@@ -233,14 +126,14 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	stored, err := s.storeProjectController(ctx, key, writer, session, statusSession, revision)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, stored)
+	core.WriteJSON(w, http.StatusOK, stored)
 }
 
-func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session, statusSession *string, revision *int64) (projectControllerRecord, error) {
-	tx, err := s.begin(ctx)
+func (s *server) storeProjectController(ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64) (projectControllerRecord, error) {
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return projectControllerRecord{}, err
 	}
@@ -255,13 +148,13 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	if revision != nil && before.Revision != nil {
 		if *revision < *before.Revision ||
 			(*revision == *before.Revision &&
-				(!stringPointersEqual(before.publishedSession, session) || !stringPointersEqual(before.publishedStatusSession, statusSession))) {
+				(!core.StringPointersEqual(before.publishedSession, session) || !core.StringPointersEqual(before.publishedStatusSession, statusSession))) {
 			return before.projectControllerRecord, nil
 		}
 	}
-	p0Changed := !stringPointersEqual(before.Session, session)
+	p0Changed := !core.StringPointersEqual(before.Session, session)
 	advanced := revision != nil && (before.Revision == nil || *revision > *before.Revision)
-	if !p0Changed && stringPointersEqual(before.StatusSession, statusSession) && !advanced {
+	if !p0Changed && core.StringPointersEqual(before.StatusSession, statusSession) && !advanced {
 		return before.projectControllerRecord, nil
 	}
 	var stored projectControllerRecord
@@ -287,7 +180,7 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	if !p0Changed {
 		return stored, tx.Commit(ctx)
 	}
-	event, err := s.appendEvent(ctx, tx, projectOwner(key).event(projectControllerChanged, writer.actor, projectControllerChange{
+	event, err := s.AppendEvent(ctx, tx, core.ProjectOwner(key).Event(projectControllerChanged, writer.Actor, projectControllerChange{
 		PreviousSession: before.Session, Session: stored.Session, WrittenAt: *stored.WrittenAt,
 	}))
 	if err != nil {
@@ -296,6 +189,6 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	if err := tx.Commit(ctx); err != nil {
 		return projectControllerRecord{}, err
 	}
-	s.publish(ctx, event)
+	s.Publish(ctx, event)
 	return stored, nil
 }
