@@ -92,6 +92,9 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 					t.Errorf("without a whole list %s is read as %d", project, got)
 				}
 			}
+			if named, err := projects.Named(t.Context()); err == nil {
+				t.Errorf("a list that is not whole is given as %v", named)
+			}
 		})
 	}
 }

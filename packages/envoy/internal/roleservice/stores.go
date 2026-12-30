@@ -106,9 +106,11 @@ type Marks interface {
 	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
 }
 
-// Projects says whether a project is public. It is Unknown while Dispatch does not say.
+// Projects says whether a project is public. It is Unknown while Dispatch does not say. Named lists each project
+// that was ever made private, so that one it does not list is public. It is an error while Dispatch does not say.
 type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
+	Named(ctx context.Context) ([]string, error)
 }
 
 // Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one

@@ -240,6 +240,17 @@ func (w projects) Public(_ context.Context, project string) rolelease.Answer {
 	return rolelease.Yes
 }
 
+func (w projects) Named(context.Context) ([]string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for project, public := range w.public {
+		if public == rolelease.Unknown {
+			return nil, fmt.Errorf("nobody can say whether %s is public", project)
+		}
+	}
+	return slices.Collect(maps.Keys(w.public)), nil
+}
+
 type notices struct{ *World }
 
 func (w notices) Store(_ context.Context, subject, id string, body []byte) error {

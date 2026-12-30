@@ -86,14 +86,45 @@ func TestAnEventIsCutForItsReader(t *testing.T) {
 	}
 }
 
-// An event of an older Dispatch does not say of which project a quoted reply is.
-func TestAQuotedReplyOfAnUnknownProjectIsCut(t *testing.T) {
-	s := plainScene(t)
-	a := agent(sessionA)
-	s.holds(a)
-	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`))
-	if s.read(a); len(s.copies) != 1 || strings.Contains(s.copies[0].Body, "elsewhere") {
-		t.Errorf("the holder reads %+v, want one copy without the quoted text", s.copies)
+// An event of an older Dispatch does not say of which project a quoted reply is, and no event says of which
+// projects the references are that its list left out.
+func TestWhatNamesNoProjectIsReadByAHolderThatSeesEachPrivateProject(t *testing.T) {
+	const (
+		quote  = `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`
+		listed = `{"title":"one","references_changed":[{"kind":"issue","id":"ACME-2"}]`
+		cut    = listed + `,"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`
+	)
+	for _, row := range []struct {
+		what    string
+		private map[string]rolelease.Answer
+		names   []string
+		whole   bool
+		copies  int
+	}{
+		{"no project is private", nil, []string{"ACME"}, true, 2},
+		{"a private project that the holder does not name", map[string]rolelease.Answer{"SECRET": rolelease.No}, []string{"ACME"}, false, 2},
+		{"a private project that the holder names", map[string]rolelease.Answer{"SECRET": rolelease.No}, []string{"ACME", "SECRET"}, true, 2},
+		{"a project that is public again", map[string]rolelease.Answer{"SECRET": rolelease.Yes}, []string{"ACME"}, true, 2},
+		{"nobody can say which projects are private", map[string]rolelease.Answer{"SECRET": rolelease.Unknown}, []string{"ACME"}, false, 0},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s, a := plainScene(t), agent(sessionA)
+			a.Projects = row.names
+			s.holds(a)
+			for project, public := range row.private {
+				s.world.Private(project, public)
+			}
+			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", quote))
+			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "issue.updated", cut))
+			if s.read(a); len(s.copies) != row.copies {
+				t.Fatalf("the holder reads %+v, want %d copies", s.copies, row.copies)
+			}
+			for i, want := range []string{"said elsewhere", "references_changed_truncated"}[:row.copies] {
+				if whole := strings.Contains(s.copies[i].Body, want); whole != row.whole {
+					t.Errorf("copy %d holds %q: %t, want %t: %s", i, want, whole, row.whole, s.copies[i].Body)
+				}
+			}
+		})
 	}
 }
 

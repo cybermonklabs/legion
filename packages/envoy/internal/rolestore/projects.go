@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -54,22 +55,46 @@ func (p *projects) Public(ctx context.Context, project string) rolelease.Answer 
 }
 
 func (p *projects) private(ctx context.Context, project string) (bool, error) {
-	synced, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
+	whole, err := p.whole(ctx)
 	if err != nil {
 		return false, err
-	}
-	if !synced.Listed || synced.Marker || synced.FromServer {
-		return false, errListNotWhole
 	}
 	own, err := p.read(ctx, project)
 	if err != nil || own.Listed && (!own.Marker || own.FromServer) {
 		return true, err
 	}
-	again, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
-	if err == nil && again != synced {
+	return false, p.still(ctx, whole)
+}
+
+func (p *projects) Named(ctx context.Context) ([]string, error) {
+	whole, err := p.whole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := p.list.Keys(ctx, ">")
+	if err == nil {
+		err = p.still(ctx, whole)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(keys, func(key string) bool { return key == bus.PrivateProjectsSyncedKey }), nil
+}
+
+func (p *projects) whole(ctx context.Context) (bus.SubjectRead, error) {
+	synced, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
+	if err == nil && (!synced.Listed || synced.Marker || synced.FromServer) {
 		err = errListNotWhole
 	}
-	return false, err
+	return synced, err
+}
+
+func (p *projects) still(ctx context.Context, whole bus.SubjectRead) error {
+	again, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
+	if err == nil && again != whole {
+		err = errListNotWhole
+	}
+	return err
 }
 
 func (p *projects) read(ctx context.Context, key string) (bus.SubjectRead, error) {
