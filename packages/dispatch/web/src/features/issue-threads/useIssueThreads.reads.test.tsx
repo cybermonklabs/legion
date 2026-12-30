@@ -2455,7 +2455,7 @@ test("with the issue's newest thread filtered out, Jump to latest takes the read
 });
 
 for (const connected of [true, false]) {
-  test(`Show more threads pressed ${connected ? "with" : "without"} a connection hands the focus on once the last page is in`, async () => {
+  test(`Show more pressed ${connected ? "with" : "without"} a connection hands the focus on once the last page is in`, async () => {
     const next = spyOn(api, "listCommentThreads").mockResolvedValue({
       before: null,
       remaining: 0,
@@ -2476,12 +2476,12 @@ for (const connected of [true, false]) {
         </main>
       );
       const user = userEvent.setup();
-      const more = await screen.findByRole("button", { name: "Show more threads" });
+      const more = await screen.findByRole("button", { name: "Show more" });
       if (connected) {
         act(() => more.focus());
         await user.keyboard("{Enter}");
       } else {
-        await pressWithoutConnection(user, more, "Show more threads");
+        await pressWithoutConnection(user, more, "Show more");
       }
       await waitFor(() => expect(more).not.toBeInTheDocument());
       expect(next).toHaveBeenCalledTimes(1);
