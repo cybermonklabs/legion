@@ -227,7 +227,7 @@ type RequestSpawn struct {
 	Start                StartWork
 	Readmission          Readmission
 	Unfinished           bool
-	UnfinishedGeneration uint64
+	UnfinishedGeneration *uint64
 	Place                *wakepace.Place
 }
 
@@ -1947,9 +1947,19 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
-	if spawn.Unfinished && (!m.claim.BootRelaunchOwed || m.claim.Locator != nil ||
-		spawn.UnfinishedGeneration != 0 && spawn.UnfinishedGeneration != m.claim.Generation) {
-		return nil
+	if spawn.Unfinished {
+		if m.claim.Locator != nil {
+			return nil
+		}
+		if generation := spawn.UnfinishedGeneration; generation != nil {
+			if *generation != m.claim.Generation || m.launchMet() {
+				return nil
+			}
+			owed, err := m.readBootRelaunch(ctx)
+			if err != nil || !owed {
+				return err
+			}
+		}
 	}
 	if !spawn.Exempt {
 		if err := m.stopHeldStart("spawn"); err != nil {

@@ -95,6 +95,7 @@ type Claim struct {
 	EndKeptTask                  bool
 	ProjectReleaseStopped        bool
 	BootRelaunchOwed             bool `json:"-"`
+	BootRelaunchCancelled        bool `json:"-"`
 	ServingGeneration            uint64
 	GivenEntry                   int64
 	ServedEntry                  int64

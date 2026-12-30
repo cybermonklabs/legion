@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -29,7 +30,7 @@ import (
 
 var _ supervise.Store = (*Store)(nil)
 
-const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
+const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
@@ -67,10 +68,11 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
-	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, ''), c.boot_relaunch_owed`
+	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimSelect = claimColumns + `
-	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
+const claimColumns = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed`
+const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
+const claimSelect = claimColumns + claimFrom
 
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	var over bool
@@ -574,7 +576,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_incarnation = excluded.process_ended_incarnation,
 		start_owed_generation = excluded.start_owed_generation,
 		native_task_start_binding = excluded.native_task_start_binding,
-		boot_relaunch_owed = excluded.boot_relaunch_owed,
+		boot_relaunch_owed = not $100::boolean and excluded.generation = claims.generation and not claims.over
+			and excluded.state in ('queued', 'launching') and excluded.locator is null and not excluded.release_stopped
+			and not ((claims.stopped_start_row <> 0 or excluded.stopped_start_row <> 0)
+				and excluded.last_start_row <= greatest(claims.stopped_start_row, excluded.stopped_start_row, 0))
+			and (claims.boot_relaunch_owed or
+				(excluded.boot_relaunch_owed and claims.state <> 'queued' and excluded.state = 'queued')),
 		-- Preparation has a narrow writer: a stale same-process snapshot must not erase it.
 		pod_replacement_operation = case when excluded.locator->>'incarnation' = claims.pod_replacement_incarnation
 			and excluded.locator#>>'{sandbox,podUid}' = claims.pod_replacement_pod_uid
@@ -638,7 +645,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
-		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed,
+		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled,
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -755,9 +762,27 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		return readClaims(ctx, tx, " where c.project = $1 and not c.over", project)
-	})
+	read := func(selection string) ([]supervise.Claim, error) {
+		return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
+			return queryClaims(ctx, tx, selection+" where c.project = $1 and not c.over order by c.token", project)
+		})
+	}
+	claims, err := read(claimSelect)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
+		return claims, err
+	}
+	var hasBootRelaunch bool
+	if checkErr := tx.QueryRow(ctx, `select exists (
+		select 1 from pg_attribute where attrelid = 'claims'::regclass
+		and attname = 'boot_relaunch_owed' and not attisdropped
+	)`).Scan(&hasBootRelaunch); checkErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("check the live claims schema: %w", checkErr))
+	}
+	if hasBootRelaunch {
+		return nil, err
+	}
+	return read(claimColumnsBeforeBootRelaunch + `, false` + claimFrom)
 }
 
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
@@ -1057,7 +1082,8 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 }
 
 func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, stop int64) error {
-	if _, err := tx.Exec(ctx, `update claims set stopped_start_row = $2
+	if _, err := tx.Exec(ctx, `update claims set stopped_start_row = $2,
+		boot_relaunch_owed = boot_relaunch_owed and last_start_row > $2
 		where token = $1 and stopped_start_row < $2`, string(token), stop); err != nil {
 		return fmt.Errorf("record start stop row %d for claim %s: %w", stop, token, err)
 	}

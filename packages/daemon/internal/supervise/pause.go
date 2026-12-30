@@ -25,6 +25,22 @@ func pauseHolding(deps *Deps, controller bool) (int64, bool) {
 	return pause, open && pause > 0
 }
 
+func (m *Machine) readBootRelaunch(ctx context.Context) (bool, error) {
+	c := &m.claim
+	if c.State != StateQueued || c.Locator != nil || c.Over || c.StopHolds() || c.ProjectReleased() || c.BootRelaunchCancelled {
+		return false, nil
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	row, found, err := m.deps.Store.ReadClaim(reading, c.Token)
+	if err != nil {
+		return false, fmt.Errorf("read the relaunch owed for %s: %w", c.Token, err)
+	}
+	c.BootRelaunchOwed = found && row.Generation == c.Generation && row.State == StateQueued && row.Locator == nil &&
+		!row.Over && !row.StopHolds() && !row.ProjectReleased() && row.BootRelaunchOwed
+	return c.BootRelaunchOwed, nil
+}
+
 func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
 
 func (m *Machine) pauseGate(ctx context.Context, waiting *wake, pause int64) error {

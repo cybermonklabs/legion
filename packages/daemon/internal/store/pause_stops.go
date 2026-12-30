@@ -130,21 +130,21 @@ func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStop
 	return true, nil
 }
 
-// PauseLaunch is the launch an ended pause owes a worker whose stop recorded launch_owed. Recorded
-// says the project keeps a record of the worker's issue, so the resume queues the worker's start
-// row; the daemon asks the launch of a worker whose issue has none.
+// PauseLaunch names a start owed by an ended pause. Recorded launches use the issue's outbox.
+// An unrecorded launch owes a wake on the claim at ClaimGeneration.
 type PauseLaunch struct {
-	Claim      claim.Token
-	Issue      string
-	Role       claim.Role
-	Tree       string
-	Generation uint64
-	Recorded   bool
+	Claim           claim.Token
+	Issue           string
+	Role            claim.Role
+	Tree            string
+	Generation      uint64
+	ClaimGeneration uint64
+	Recorded        bool
 }
 
 func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Token) ([]PauseLaunch, error) {
 	rows, err := tx.Query(ctx, `select distinct on (s.claim) s.claim, s.issue, s.role, s.project, i.key is not null,
-			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0)
+			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0), c.generation
 		from project_pause_stops s
 		join claims c on c.token = s.claim
 		left join issues i on i.key = s.issue
@@ -161,11 +161,12 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Tok
 		var l PauseLaunch
 		var token, role, project string
 		var recorded bool
-		var generation, treeRun int64
-		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun); err != nil {
+		var generation, treeRun, claimGeneration int64
+		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun, &claimGeneration); err != nil {
 			return nil, fmt.Errorf("read the launches pause %d owes: %w", pause, err)
 		}
 		l.Claim, l.Role = claim.Token(token), claim.Role(role)
+		l.ClaimGeneration = uint64(claimGeneration)
 		l.Recorded = recorded && claim.KeyOfProject(project, l.Issue)
 		if l.Recorded {
 			l.Generation = claim.StartGeneration(l.Role, l.Issue, l.Tree, uint64(generation), uint64(treeRun))

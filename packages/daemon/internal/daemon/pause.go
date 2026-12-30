@@ -115,7 +115,9 @@ func (p *projectPause) launchOwedWithNoStartRow(ended store.Pause, owed []store.
 		if launch.Recorded {
 			continue
 		}
-		p.supervisor.post(launch.Claim, supervise.RequestSpawn{Claim: launch.Claim})
+		p.supervisor.post(launch.Claim, supervise.RequestSpawn{
+			Claim: launch.Claim, Unfinished: true, UnfinishedGeneration: new(launch.ClaimGeneration),
+		})
 		p.log.Info("pause: the resume asks the launch its pause owes a worker whose issue has no record a start row could carry",
 			"pause", ended.ID, "claim", string(launch.Claim), "issue", launch.Issue)
 	}

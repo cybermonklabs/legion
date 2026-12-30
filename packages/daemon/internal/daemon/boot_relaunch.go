@@ -82,7 +82,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		launching.Add(1)
 		go func() {
 			defer launching.Done()
-			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true, UnfinishedGeneration: l.generation}
+			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true, UnfinishedGeneration: new(l.generation)}
 			if l.death {
 				ev = supervise.RecordedDeath{Claim: l.token, Generation: l.generation, Place: l.place}
 			} else {

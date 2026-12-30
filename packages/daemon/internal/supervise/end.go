@@ -24,7 +24,11 @@ func endFenced(c Claim, request RequestEnd) bool {
 }
 
 func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
-	if !m.claim.BootRelaunchOwed {
+	owed, err := m.readBootRelaunch(ctx)
+	if err != nil {
+		return err
+	}
+	if !owed {
 		return nothingToDo(m, ctx, ev)
 	}
 	return endSession(m, ctx, ev)
@@ -181,6 +185,7 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 		m.claim.MessageMarkAt = time.Time{}
 	}
 	m.claim.State, m.claim.BootRelaunchOwed = StateQueued, false
+	m.claim.BootRelaunchCancelled = true
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == askedStopEnd {

@@ -79,12 +79,14 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
   The gate holds it with no timer, and the claim's next decision ends the claim's session for the pause (`pauseGate` and `pauseStopDue`, `internal/supervise/pause.go`).
 
 Background work that a session still runs ends with its process.
-A stopped role's claim is `queued` with its session kept, and nothing of the pause is stored on the claim.
+A stopped role's claim is `queued` with its session kept.
 A pause stop can retire the phase task the claim held.
 A park, a close or a linger takes the issue out of the workflow, so the resume does not start it.
 The record shows `stopped` when the role's session ended or the claim stood queued, `failed` when the daemon has no claim for the role or its claim failed to start, and `cancelled` when resume cancelled a stop that still waited.
 When a worker's stop takes a parked launch, it records the launch it owes when it saves the claim's end.
-If resume has already committed, the stop queues the start in that transaction for an issue the project records, or asks the supervisor to launch it after commit for an issue the project does not record.
+Whichever transaction commits second, the resume or the stop, saves the start so it survives a daemon restart.
+For an issue the project records, that transaction queues the workflow start in the outbox.
+For an issue the project has no record of, it records the owed launch on the claim so the daemon can resume the same worker after a restart.
 A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon_records.go`), so the pause, its stop, the resume, a launch's ready and each failure after it read no such record.
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.
 
