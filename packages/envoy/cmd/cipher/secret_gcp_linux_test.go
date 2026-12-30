@@ -80,11 +80,14 @@ func init() {
 	case gcloudThroughCapability:
 		var auxv [][2]uintptr
 		if auxv, err = unix.Auxv(); err == nil {
-			err = fmt.Errorf("the launcher's exec had no AT_SECURE: its file capability gave it nothing, so the kernel kept its parent-death signal")
+			secure := false
 			for _, entry := range auxv {
 				if entry[0] == unix.AT_SECURE && entry[1] != 0 {
-					err = nil
+					secure = true
 				}
+			}
+			if !secure {
+				err = fmt.Errorf("the launcher's exec had no AT_SECURE: its file capability gave it nothing, so the kernel kept its parent-death signal (%s)", launcherCredentials())
 			}
 		}
 	default:
@@ -100,8 +103,43 @@ func init() {
 			err = syscall.Exec(sleep, []string{"sleep", "3600"}, os.Environ())
 		}
 	}
-	fmt.Fprintf(os.Stderr, "the stub gcloud's %s launcher: %v\n", how, err)
+	message := fmt.Sprintf("the stub gcloud's %s launcher: %v\n", how, err)
+	if pidFile := os.Getenv(gcloudStubPidFile); pidFile != "" {
+		_ = os.WriteFile(pidFile+".err", []byte(message), 0o600)
+	}
+	fmt.Fprint(os.Stderr, message)
 	os.Exit(1)
+}
+
+func launcherCredentials() string {
+	var facts [][]byte
+	if status, err := os.ReadFile("/proc/self/status"); err == nil {
+		for _, line := range bytes.Split(status, []byte("\n")) {
+			for _, name := range []string{"Uid:", "CapPrm:", "CapBnd:", "NoNewPrivs:"} {
+				if bytes.HasPrefix(line, []byte(name)) {
+					facts = append(facts, bytes.Join(bytes.Fields(line), []byte(" ")))
+				}
+			}
+		}
+	} else {
+		facts = append(facts, []byte(err.Error()))
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return string(bytes.Join(append(facts, []byte(err.Error())), []byte("; ")))
+	}
+	dir := filepath.Dir(self)
+	mount := []byte("no mount at " + dir)
+	if mounts, err := os.ReadFile("/proc/self/mountinfo"); err != nil {
+		mount = []byte(err.Error())
+	} else {
+		for _, line := range bytes.Split(mounts, []byte("\n")) {
+			if fields := bytes.Fields(line); len(fields) > 5 && string(fields[4]) == dir {
+				mount = line
+			}
+		}
+	}
+	return string(bytes.Join(append(facts, mount), []byte("; ")))
 }
 
 const gcloudTestBinaryPid = "AGENT_SECRETS_GCLOUD_TEST_BINARY_PID"
@@ -359,7 +397,8 @@ func requireGcloudEndsWithAgentSecretsUnder(t *testing.T, launcher string, attr 
 	})
 	if !seen {
 		helper.stop()
-		t.Fatalf("the stub gcloud (%s holds %d) and its child (%s holds %d) were never both seen running, %s before the test binary's deadline; the helper said %q", gcloud.PidFile, gcloud.Pid(), child.PidFile, child.Pid(), waitMargin(), helper.out.String())
+		said, _ := os.ReadFile(gcloud.PidFile + ".err")
+		t.Fatalf("the stub gcloud (%s holds %d) and its child (%s holds %d) were never both seen running, %s before the test binary's deadline; the helper said %q; the stub's launcher said %q", gcloud.PidFile, gcloud.Pid(), child.PidFile, child.Pid(), waitMargin(), helper.out.String(), said)
 	}
 	if err := helper.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
