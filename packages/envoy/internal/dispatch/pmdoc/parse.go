@@ -83,7 +83,7 @@ func blockParsers() []util.PrioritizedValue {
 }
 
 func Parse(markdown string) (*Node, error) {
-	return parseStamped(markdown, dropLeadingMark, NewWriteBudget())
+	return ParseWithBlockIDs(markdown, mintBlockID)
 }
 
 func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
@@ -142,8 +142,8 @@ func RenderingOutline(markdown string) (Outline, error) {
 	return outline, nil
 }
 
-func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, leading, budget, mintBlockID)
+func parseStamped(markdown string, budget *WriteBudget) (*Node, error) {
+	return parseStampedAt(markdown, fromStart, keepLeadingMark, budget, mintBlockID)
 }
 
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
@@ -153,11 +153,6 @@ func parseStampedAt(markdown string, at origin, leading leadingMark, budget *Wri
 	}
 	ensureBlockIDs(doc, mint)
 	return doc, nil
-}
-
-func ParseForWrite(markdown string, live *Node) (*Node, error) {
-	doc, _, err := ParseWritten(markdown, live)
-	return doc, err
 }
 
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
@@ -200,8 +195,8 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 	return doc, read, nil
 }
 
-func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return ParseFragmentHolding(markdown, opensDocument, budget, nil)
+func ParseFragment(markdown string, budget *WriteBudget) (*Node, error) {
+	return ParseFragmentHolding(markdown, false, budget, nil)
 }
 
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {

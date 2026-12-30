@@ -212,7 +212,7 @@ func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) s
 	if strings.HasPrefix(markdown, text.ByteOrderMark) {
 		parse = loneCRReader{name: "Parse, the mark kept", read: func(markdown string) loneCRReading {
 			SetBlockIDGenerator(counterBlockIDs())
-			tree, err := parseStamped(markdown, keepLeadingMark, NewWriteBudget())
+			tree, err := parseStamped(markdown, NewWriteBudget())
 			return loneCRReading{tree: tree, err: err}
 		}}.of(markdown)
 	}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package pmdoc
 
 import "sync/atomic"
@@ -6,7 +8,6 @@ var parseWork atomic.Uint64
 var renderWork atomic.Uint64
 var updateWork atomic.Uint64
 
-// scanWork holds the process total for tab, tilde delimiter, and HTML comment scans.
 var scanWork atomic.Uint64
 
 // ParseWork returns the process total of bytes on lines read while looking for an inline HTML
@@ -28,8 +29,6 @@ func RenderWork() uint64 { return renderWork.Load() }
 // the items counted here from ygo's work.
 func UpdateWork() uint64 { return updateWork.Load() }
 
-// findWork holds the process total of what a search for a quote reads again for its places: the 64-rune words of a text that checks
-// of the quote's marks read, and the bytes that the walk to the surroundings of its candidates passes.
 var findWork atomic.Uint64
 
 // ScanWork returns the bytes that scans read apart from ParseWork and RenderWork.
@@ -41,12 +40,20 @@ var findWork atomic.Uint64
 // count the bytes of these scans.
 func ScanWork() uint64 { return scanWork.Load() }
 
-// indexByteWork counts the bytes an IndexByte search reaches, including a match if it finds one.
-func indexByteWork(length, found int) uint64 {
-	return indexWork(length, found, 1)
+func countParseWork(bytes int) { parseWork.Add(uint64(bytes)) }
+
+func countRenderSearch(length, found int) { renderWork.Add(indexWork(length, found, 1)) }
+
+func countUpdateWork(items int) { updateWork.Add(uint64(items)) }
+
+func countScanWork(bytes int) { scanWork.Add(uint64(bytes)) }
+
+func countScanSearch(length, found, matchLength int) {
+	scanWork.Add(indexWork(length, found, matchLength))
 }
 
-// indexWork counts the bytes a search reaches through its match or, on a miss, to the end.
+func countFindWork(read int) { findWork.Add(uint64(read)) }
+
 func indexWork(length, found, matchLength int) uint64 {
 	if found < 0 {
 		return uint64(length)

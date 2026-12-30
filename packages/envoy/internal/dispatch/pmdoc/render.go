@@ -841,7 +841,7 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 }
 
 func asWritten(doc *Node) *Node {
-	return charactersWrittenTree(writtenTree(doc, true, true), true)
+	return charactersWrittenTree(writtenTree(doc, true, true))
 }
 
 func writtenTree(node *Node, lineBreaks, alike bool) *Node {
@@ -1004,13 +1004,10 @@ func attrsHoldNul(attrs map[string]any) bool {
 	return false
 }
 
-func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
-	if !literalBlocks && exchangeBodyOf(node.Type) == exchangeTextBody {
-		return node
-	}
+func charactersWrittenTree(node *Node) *Node {
 	children, kept := node.Children, true
 	for index, child := range children {
-		written := charactersWrittenTree(child, literalBlocks)
+		written := charactersWrittenTree(child)
 		if written == child {
 			continue
 		}

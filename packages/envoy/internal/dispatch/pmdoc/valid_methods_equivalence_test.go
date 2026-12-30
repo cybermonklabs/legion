@@ -5,19 +5,6 @@ import (
 	"testing"
 )
 
-func blockIDsIn(tree *Node) []string {
-	var ids []string
-	Walk(tree, func(node *Node) bool {
-		if node.Type != "doc" && !isInlineNodeType(node.Type) {
-			if id := node.ID(); id != "" {
-				ids = append(ids, id)
-			}
-		}
-		return true
-	})
-	return ids
-}
-
 func headingTitlesIn(tree *Node) []string {
 	var titles []string
 	for _, child := range tree.Children {

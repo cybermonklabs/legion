@@ -284,14 +284,6 @@ func TableIndexErrorFor(doc *Node, blockID, axis, index, problem string) error {
 	return tableIndexError(table, axis, index, problem)
 }
 
-func TableRowMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
-	valid, err := ValidateDocument(doc, "TableRowMarks")
-	if err != nil {
-		return nil, err
-	}
-	return valid.TableRowMarks(blockID, index)
-}
-
 func (d ValidDocument) TableRowMarks(blockID string, index int) ([]MarkRef, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("TableRowMarks")
@@ -307,14 +299,6 @@ func (d ValidDocument) TableRowMarks(blockID string, index int) ([]MarkRef, erro
 		return nil, tableIndexError(table, "row", strconv.Itoa(index), fmt.Sprintf("row index %d would remove the last remaining body row", index))
 	}
 	return marksInNodes(table.Children[index : index+1]), nil
-}
-
-func TableColumnMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
-	valid, err := ValidateDocument(doc, "TableColumnMarks")
-	if err != nil {
-		return nil, err
-	}
-	return valid.TableColumnMarks(blockID, index)
 }
 
 func (d ValidDocument) TableColumnMarks(blockID string, index int) ([]MarkRef, error) {
@@ -451,14 +435,6 @@ func padTable(table, out *Node, cut CutRows, budget *WriteBudget) error {
 	return nil
 }
 
-func DeleteTableRow(doc *Node, blockID string, index int) (*Node, error) {
-	valid, err := ValidateDocument(doc, "DeleteTableRow")
-	if err != nil {
-		return nil, err
-	}
-	return valid.DeleteTableRow(blockID, index)
-}
-
 func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("DeleteTableRow")
@@ -494,14 +470,6 @@ func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) 
 		return nil, err
 	}
 	return out, nil
-}
-
-func DeleteTableColumn(doc *Node, blockID string, index int) (*Node, error) {
-	valid, err := ValidateDocument(doc, "DeleteTableColumn")
-	if err != nil {
-		return nil, err
-	}
-	return valid.DeleteTableColumn(blockID, index)
 }
 
 func (d ValidDocument) DeleteTableColumn(blockID string, index int) (*Node, error) {
@@ -639,14 +607,6 @@ func listItemRemoval(parent *Node, textblockPath []int) (removePath []int, hoist
 		id := parent.ID()
 		return nil, false, fmt.Errorf(`%w: %w; delete {block:%q} removes the item with its content`, ErrSchema, ErrListItemContent, id)
 	}
-}
-
-func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, error) {
-	valid, err := ValidateDocument(doc, "MoveBlock")
-	if err != nil {
-		return nil, err
-	}
-	return valid.MoveBlock(blockID, target, after)
 }
 
 func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Node, error) {

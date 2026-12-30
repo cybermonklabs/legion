@@ -303,7 +303,7 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 }
 
 func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	doc, err := pmdoc.ParseFragment(question, false, budget)
+	doc, err := pmdoc.ParseFragment(question, budget)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}
@@ -393,7 +393,7 @@ func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*
 	if err != nil {
 		return nil, "the text cannot be written as document markdown: " + err.Error(), nil
 	}
-	doc, err := pmdoc.ParseFragment(markdown, false, budget)
+	doc, err := pmdoc.ParseFragment(markdown, budget)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, "", err
 	}

@@ -512,18 +512,6 @@ func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockV
 	return attrs
 }
 
-func TypedBlockAttributes(node *Node) []blockwire.BlockAttributeValue {
-	typ, ok := typedBlock(node.Type)
-	if !ok {
-		return nil
-	}
-	values, err := typedAttributeValues(node, typ)
-	if err != nil {
-		return nil
-	}
-	return values
-}
-
 func (a BlockAttributeSchema) InMarkdown() bool {
 	return a.Markdown == nil || *a.Markdown
 }

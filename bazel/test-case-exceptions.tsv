@@ -21658,7 +21658,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestASnippetMarksAMatchInsideHTML"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestASpliceAfterAListItemsTextWritesNoEmptyParagraph"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestAStagedElementOfAnExchangeIsDataAndCreatingItIsTheWriters"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestAStoredPlanTaskSizeIsKeptBeforeTheRaise"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestAStoredTextReadsAsAnotherSpellingOfTheSameTree"]	300	-
@@ -21737,7 +21736,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestBrowserListSpacingRefusesWhatItCannotRead"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestCRLFOffsetsCountTheStoredBytes"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestCanonicalRenderingIsUnchangedByExchangeSupport"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestCarriedAttributeListsAndMapsCountTowardTheHeap"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestCheckBlockPointersRefusesATargetItMayNotName"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion"]	300	-
@@ -21804,19 +21802,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestEveryNodeOfTheSchemaWeighsWhatItMakes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestEveryReaderReadsNulAsReplacement"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestEveryWriterKeepsAttributeValuesWithinYgosDepth"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeCarriesTheSpansTheEditorStores"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeHoldsEachBuiltInBlockAttributeToItsShape"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeInventoryCoversEverySchemaBlockAndAttribute"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeKeepsAHardBreakBeforeInlineHTML"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeKeepsCarriageReturnText"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeKeepsExactBodyLineEndings"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeMetadataIsDataNotAuthority"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeNamesTheFirstFaultyAttributeInByteOrder"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangePreservesAllIdentifiedStructuralNodes"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeReadsInlineContentBackAsItsCanonicalProjection"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeRenderParseRenderIsByteStable"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFencedCodeDropsAWhitespaceLineShortOfTheFenceIndent"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFencedCodeMayQuoteUnsupportedDirectiveSyntax"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindDecisionCardAnswersWhatTheParsedTreeHolds"]	300	-

@@ -233,7 +233,7 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	var tree *pmdoc.Node
 	var history [][]byte
 	for version := 1; version <= versions; version++ {
-		next, err := pmdoc.ParseForWrite(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
+		next, _, err := pmdoc.ParseWritten(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
 		if err != nil {
 			t.Fatalf("parse version %d: %v", version, err)
 		}

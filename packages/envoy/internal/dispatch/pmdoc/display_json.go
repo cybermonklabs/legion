@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
@@ -19,10 +18,6 @@ const DisplayCacheBytes = 64 << 20
 var displayCacheBound = sync.OnceValue(func() int64 {
 	return memorybudget.Share(memorybudget.Limit(), DisplayCacheBytes, memorybudget.Ceiling)
 })
-
-func DisplayTreeLongestKept() int {
-	return int(displayCacheBound()) - int(unsafe.Sizeof(displayCacheKey{})) - displayCacheEntryBytes
-}
 
 func TextSum(text string) [32]byte { return sha256.Sum256([]byte(text)) }
 
@@ -41,7 +36,7 @@ func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMess
 	if tree, held := displayCache().Get(key); held {
 		return tree
 	}
-	displayTreeBuilds.Add(1)
+	countDisplayTreeBuild()
 	tree := encodeDisplayTree(markdown, mode)
 	if tree == nil {
 		return nil
@@ -79,10 +74,6 @@ func PutStoredDisplayTree(sum [32]byte, mode DisplayMode, tree json.RawMessage) 
 	}
 	keepDisplayTree(displayCacheKey{sum: sum, mode: mode}, tree)
 }
-
-var displayTreeBuilds atomic.Uint64
-
-func DisplayTreeBuilds() uint64 { return displayTreeBuilds.Load() }
 
 const DisplayHighlightMark = "searchHighlight"
 

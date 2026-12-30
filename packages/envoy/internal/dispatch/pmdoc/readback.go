@@ -171,11 +171,6 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 
 type sameMisread struct{ id, differs string }
 
-func RefuseMisreadDocument(doc *Node) error {
-	_, misread, refused, err := documentMisread(doc)
-	return refuseMisread(misread, refused, err)
-}
-
 func RefuseMisreadWrite(before, after *Node, kept *WrittenReadBack) error {
 	misread, err := newMisread(before, after, 0, kept)
 	return refuseMisread(misread, nil, err)

@@ -69,7 +69,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
-				_, err := ParseFragment(markdown, false, budget)
+				_, err := ParseFragment(markdown, budget)
 				return err
 			}},
 		} {
@@ -103,13 +103,13 @@ func TestAWritesFragmentsShareOneElementBudget(t *testing.T) {
 	t.Parallel()
 	half := strings.Repeat("# a\n", MaxDocumentElements/4/2)
 	budget := NewWriteBudget()
-	if _, err := ParseFragment(half, false, budget); err != nil {
+	if _, err := ParseFragment(half, budget); err != nil {
 		t.Fatalf("the first half: %v", err)
 	}
 	if _, err := ParseInline(strings.Repeat("a ", 100), budget); err != nil {
 		t.Fatalf("an inline replacement beside it: %v", err)
 	}
-	if _, err := ParseFragment(half, false, budget); !errors.Is(err, ErrTooManyElements) {
+	if _, err := ParseFragment(half, budget); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("the second half: %v, want ErrTooManyElements", err)
 	}
 }

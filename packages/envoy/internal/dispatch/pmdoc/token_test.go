@@ -349,7 +349,7 @@ func FuzzTokenJSON(f *testing.F) {
 	f.Fuzz(func(t *testing.T, text, key, value, markKey, markValue string, number float64) {
 		tree := &Node{Type: "doc", Children: []*Node{
 			{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}, BlockID: Some("h1")}, Children: []*Node{{Type: "text", Text: value}}},
-			{Type: "paragraph", Attrs: decodeNodeAttrs("paragraph", map[string]any{key: value, "number": number}, false, false), Children: []*Node{{
+			{Type: "paragraph", Attrs: decodeNodeAttrs("paragraph", map[string]any{key: value, "number": number}, false), Children: []*Node{{
 				Type: "text",
 				Text: text,
 				Marks: []Mark{

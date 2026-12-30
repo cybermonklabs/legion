@@ -77,7 +77,7 @@ func FromJSON(b []byte) (*Node, error) {
 }
 
 func (j *jsonNode) toNode() *Node {
-	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
+	n := &Node{Type: j.Type, Attrs: nodeAttrsAsStored(j.Type, j.Attrs), Text: j.Text}
 	for _, m := range j.Marks {
 		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
 	}
@@ -85,6 +85,14 @@ func (j *jsonNode) toNode() *Node {
 		n.Children = append(n.Children, c.toNode())
 	}
 	return n
+}
+
+func nodeAttrsAsStored(nodeType string, raw map[string]any) Attrs {
+	attrs := decodeNodeAttrs(nodeType, raw, false)
+	if c, ok := nodeAttrCodecs[nodeType]; ok {
+		attrs.Core, attrs.carried = c.decode(raw, false, false)
+	}
+	return attrs
 }
 
 func loadSpliceFixtures(t *testing.T) []spliceFixture {

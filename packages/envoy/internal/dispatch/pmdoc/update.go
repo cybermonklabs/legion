@@ -108,7 +108,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	var childBuffer [8]normalizedChild
 	pchildren := appendPNodeContent(childBuffer[:0], want)
 	ychildren := frag.Children()
-	updateWork.Add(uint64(len(ychildren)))
+	countUpdateWork(len(ychildren))
 	left, right := 0, 0
 	limit := len(ychildren)
 	if len(pchildren) < limit {
@@ -168,7 +168,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 				run++
 			}
 			frag.Delete(txn, left, run)
-			updateWork.Add(uint64(run))
+			countUpdateWork(run)
 			if err := insertPChildren(txn, frag, left, pchildren[left:left+run], buffers); err != nil {
 				return err
 			}
@@ -180,14 +180,14 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	if len(ychildren) == 1 && len(pchildren) == 0 {
 		if text, ok := ychildren[0].(*crdt.YXmlText); ok {
 			length := text.Len()
-			updateWork.Add(uint64(length))
+			countUpdateWork(length)
 			text.Delete(txn, 0, length)
 			return nil
 		}
 	}
 	if deleteCount > 0 {
 		frag.Delete(txn, left, deleteCount)
-		updateWork.Add(uint64(deleteCount))
+		countUpdateWork(deleteCount)
 	}
 	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], buffers)
 }
@@ -252,7 +252,7 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 	if !single {
 		nodes = slices.Grow(slices.Clip(nodes), len(children))
 	}
-	updateWork.Add(uint64(len(children)))
+	countUpdateWork(len(children))
 	for _, child := range children {
 		if child.isText() {
 			text, err := createTypeFromTextNodes(txn, child.text)
@@ -332,7 +332,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 		return false
 	}
 	ychildren := element.Children()
-	updateWork.Add(uint64(len(ychildren)))
+	countUpdateWork(len(ychildren))
 	child := 0
 	for index := 0; index < len(node.Children); child++ {
 		if child >= len(ychildren) {
@@ -505,7 +505,7 @@ func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
 
 func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	children := element.Children()
-	updateWork.Add(uint64(len(children)))
+	countUpdateWork(len(children))
 	var childBuffer [8]normalizedChild
 	normalized := appendPNodeContent(childBuffer[:0], node.Children)
 	limit := len(children)
@@ -527,13 +527,10 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 	if err != nil {
 		return err
 	}
-	var current strings.Builder
 	for _, operation := range operations {
-		value, ok := operation.Insert.(string)
-		if !ok {
+		if _, ok := operation.Insert.(string); !ok {
 			return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
 		}
-		current.WriteString(value)
 	}
 
 	size := 0
@@ -548,10 +545,10 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 	for _, node := range want {
 		desired.WriteString(node.Text)
 	}
-	index, remove, insert := simpleDiff(current.String(), desired.String())
+	index, remove, insert := simpleDiff(TextInTransaction(ytext), desired.String())
 	if remove > 0 || insert != "" {
 		ytext.ApplyDelta(txn, replacement(ytext, want, index, remove, insert))
-		updateWork.Add(uint64(remove + len(insert)))
+		countUpdateWork(remove + len(insert))
 	}
 
 	actual, err := yTextDeltaInTransaction(ytext)
