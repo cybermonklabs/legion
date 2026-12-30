@@ -12,6 +12,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func hideContentOfUnseenIssues(t *testing.T, rig testserver.PersonalTokenRig) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "hide the asks of unseen issues, and the marks and answers on them", `
+		alter table asks enable row level security;
+		create policy asks_of_seen_issues on asks to dispatch_app
+			using (issue_key is null or exists (select from issues where issues.key = asks.issue_key));
+		alter table answer_agreements enable row level security;
+		create policy marks_on_seen_asks on answer_agreements to dispatch_app
+			using (exists (select from asks where asks.id = answer_agreements.ask_id));
+		alter table person_answers enable row level security;
+		create policy answers_to_seen_asks on person_answers to dispatch_app
+			using (exists (select from asks where asks.id = person_answers.ask_id));
+	`)
+}
+
+func askOf(t *testing.T, rig testserver.PersonalTokenRig, issue, person string) string {
+	t.Helper()
+	ask := testserver.OpenAskAs(t, rig.Handler, issue, "session-asking", "Which transport?")
+	apitest.HandAskOn(t, rig.Handler, ask, person, apitest.AccessOwner)
+	return ask
+}
+
 func requireSameAnswer(t *testing.T, owner, requests http.Handler, path, login string) {
 	t.Helper()
 	want := apitest.DispatchRequest(t, owner, http.MethodGet, path, nil, login)
@@ -29,7 +51,7 @@ func TestAnAnswerCarriesTheScopesOfItsReadersOwnTokenAlone(t *testing.T) {
 	own := apitest.MintPersonalToken(t, rig.Handler, apitest.AccessFull, "own", scopes)
 	other := apitest.MintPersonalToken(t, rig.Handler, apitest.AccessOwner, "other", scopes)
 	answered := func(issue string) string {
-		ask := rig.AskOf(t, issue, apitest.AccessFull)
+		ask := askOf(t, rig, issue, apitest.AccessFull)
 		tokenAnswer(t, rig.Handler, ask, own.Token, "session-answering", "Yes")
 		return ask
 	}
@@ -45,7 +67,7 @@ func TestAnAnswerCarriesTheScopesOfItsReadersOwnTokenAlone(t *testing.T) {
 	for _, path := range paths {
 		requireSameAnswer(t, owner, requests, path, apitest.AccessFull)
 	}
-	rig.HideContentOfUnseenIssues(t)
+	hideContentOfUnseenIssues(t, rig)
 	requireAnswers := func(what string, want map[string][]string) {
 		t.Helper()
 		for _, path := range paths {
@@ -91,11 +113,11 @@ func TestAnAgreementNamesItsReadersOwnTokenAlone(t *testing.T) {
 	own := apitest.MintPersonalToken(t, rig.Handler, apitest.AccessFull, "own", scopes)
 	other := apitest.MintPersonalToken(t, rig.Handler, apitest.AccessOwner, "other", scopes)
 	owner, requests := rig.On(t, rig.Database), rig.OnRequests(t)
-	rig.HideContentOfUnseenIssues(t)
+	hideContentOfUnseenIssues(t, rig)
 	const session = "session-agreeing"
 	asks := map[int64]string{}
 	marked := func(issue string) int64 {
-		ask := rig.AskOf(t, issue, apitest.AccessFull)
+		ask := askOf(t, rig, issue, apitest.AccessFull)
 		browserAnswer(t, rig.Handler, ask, apitest.AccessFull, "Yes", nil)
 		event := apitest.AnswerEventIDsOf(t, rig.Database, ask)[0]
 		asks[event] = ask

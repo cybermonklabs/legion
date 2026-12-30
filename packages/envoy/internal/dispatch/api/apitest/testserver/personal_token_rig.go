@@ -83,28 +83,6 @@ func (rig PersonalTokenRig) OnRequests(t *testing.T) http.Handler {
 	return rig.On(t, storetest.Request(t, rig.Database))
 }
 
-func (rig PersonalTokenRig) HideContentOfUnseenIssues(t *testing.T) {
-	t.Helper()
-	apitest.SeedExec(t, rig.Database, "hide the asks of unseen issues, and the marks and answers on them", `
-		alter table asks enable row level security;
-		create policy asks_of_seen_issues on asks to dispatch_app
-			using (issue_key is null or exists (select from issues where issues.key = asks.issue_key));
-		alter table answer_agreements enable row level security;
-		create policy marks_on_seen_asks on answer_agreements to dispatch_app
-			using (exists (select from asks where asks.id = answer_agreements.ask_id));
-		alter table person_answers enable row level security;
-		create policy answers_to_seen_asks on person_answers to dispatch_app
-			using (exists (select from asks where asks.id = person_answers.ask_id));
-	`)
-}
-
-func (rig PersonalTokenRig) AskOf(t *testing.T, issue, person string) string {
-	t.Helper()
-	ask := OpenAskAs(t, rig.Handler, issue, "session-asking", "Which transport?")
-	apitest.HandAskOn(t, rig.Handler, ask, person, apitest.AccessOwner)
-	return ask
-}
-
 func (rig PersonalTokenRig) Admit(t *testing.T, project, person string) {
 	t.Helper()
 	apitest.AccessWrite(t, rig.Database, "name "+person+" on "+project+"'s access list", func(tx pgx.Tx) error {
