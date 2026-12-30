@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,9 +10,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -517,7 +520,52 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	return provisionTask(ctx, checkout, run, issue, branch, log, false)
 }
 
+// ProvisionTaskAt opens an existing task workspace or creates it at revision. The name selects
+// a directory and Jujutsu workspace, independently of any delivery branch.
+func ProvisionTaskAt(ctx context.Context, run Runner, issue Workspace, name, revision string, log func(string), locker sync.Locker, origin ReviewOrigin) (Workspace, error) {
+	if !commitid.Valid(revision) {
+		return Workspace{}, fmt.Errorf("task workspace %s needs a full commit ID, got %q", name, revision)
+	}
+	if !located(issue) {
+		return Workspace{}, fmt.Errorf("task workspace %s has an invalid issue checkout %s", name, issue.Dir)
+	}
+	return provisionTaskCopy(ctx, ctx, run, issue, name, log, taskCheckout{revision: revision, locker: locker, origin: origin})
+}
+
+type taskCheckout struct {
+	revision string
+	locker   sync.Locker
+	origin   ReviewOrigin
+	restore  bool
+}
+
+// TaskCheckoutUnavailable names the requested revision when its assigned workspace cannot open.
+type TaskCheckoutUnavailable struct {
+	Revision string
+	Err      error
+}
+
+func (e *TaskCheckoutUnavailable) Error() string                    { return e.Err.Error() }
+func (e *TaskCheckoutUnavailable) Unwrap() error                    { return e.Err }
+func (e *TaskCheckoutUnavailable) CheckoutMismatchRevision() string { return e.Revision }
+
+func (start taskCheckout) openError(ctx context.Context, err error) error {
+	if start.revision == "" || ctx.Err() != nil {
+		return err
+	}
+	var layout workspaceLayoutError
+	var exit workspaceCommandExit
+	if errors.As(err, &layout) || errors.As(err, &exit) {
+		return &TaskCheckoutUnavailable{Revision: start.revision, Err: err}
+	}
+	return err
+}
+
 func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, branch string, log func(string), restore bool) (Workspace, error) {
+	return provisionTaskCopy(ctx, checkout, run, issue, branch, log, taskCheckout{restore: restore})
+}
+
+func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspace, branch string, log func(string), start taskCheckout) (Workspace, error) {
 	task, err := taskLocation(issue, branch)
 	if err != nil {
 		return Workspace{}, err
@@ -529,14 +577,14 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 		return Workspace{}, errors.New("the provision of a task's working copy names no log")
 	}
 	if _, err := guardWorkspace(task.Dir, task.Clone, false); err != nil {
-		return Workspace{}, err
+		return Workspace{}, start.openError(ctx, err)
 	}
 	if cloned, err := pathExists(filepath.Join(task.Clone, ".jj")); err != nil {
 		return Workspace{}, err
 	} else if !cloned {
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
-	if restore {
+	if start.restore {
 		if exists, err := pathExists(task.Dir); err != nil {
 			return Workspace{}, err
 		} else if !exists {
@@ -569,26 +617,32 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 	if exists {
 		checkedOut, err = CheckedOut(ctx, run, task)
 		if err != nil {
-			return Workspace{}, err
+			return Workspace{}, start.openError(ctx, err)
 		}
-		if restore && checkedOut {
+		if start.restore && checkedOut {
 			return task, removeCheckoutMarker(task.Dir)
 		}
-		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
-			return Workspace{}, err
+		if start.revision == "" || !checkedOut {
+			if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
+				return Workspace{}, start.openError(ctx, err)
+			}
 		}
 	}
 
-	lock := CloneLock(task.Clone)
-	if !lock.TryLock() {
-		log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; the working copy of %s waits for its lock", task.Clone, branch))
-		if err := lock.LockContext(ctx); err != nil {
-			return Workspace{}, err
+	store := &storeLock{locker: start.locker}
+	if start.locker == nil {
+		lock := CloneLock(task.Clone)
+		if !lock.TryLock() {
+			log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; the working copy of %s waits for its lock", task.Clone, branch))
+			if err := lock.LockContext(ctx); err != nil {
+				return Workspace{}, err
+			}
 		}
+		store.locker, store.held = lock, true
 	}
-	store := &storeLock{locker: lock, held: true}
+	store.lock()
 	defer store.unlock()
-	if restore && !exists {
+	if start.restore && !exists {
 		rows, err := readBookmark(ctx, run, task, task.Bookmark)
 		if err != nil {
 			return Workspace{}, err
@@ -599,7 +653,15 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
-			return Workspace{}, err
+			return Workspace{}, start.openError(ctx, err)
+		}
+		if start.revision != "" && !start.origin.IsZero() {
+			if err := prepareTaskRevision(ctx, run, task.Dir, start.revision, start.origin); err != nil {
+				if ctx.Err() != nil {
+					return Workspace{}, err
+				}
+				log(fmt.Sprintf("Reopening %s with its existing work; the requested revision %s could not be read: %v", task.Dir, start.revision, err))
+			}
 		}
 		if !checkedOut {
 			if present, err := creationRecorded(task.Dir); err != nil {
@@ -610,8 +672,12 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 				}
 			}
 		}
+	} else if start.revision != "" {
+		if err := registerTaskAt(ctx, run, task, start.revision, start.origin); err != nil {
+			return Workspace{}, err
+		}
 	} else {
-		if !restore {
+		if !start.restore {
 			if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--branch", exactName(task.Bookmark)); err != nil {
 				return Workspace{}, err
 			}
@@ -633,4 +699,42 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 		return Workspace{}, err
 	}
 	return task, nil
+}
+
+func registerTaskAt(ctx context.Context, run Runner, task Workspace, revision string, origin ReviewOrigin) (err error) {
+	if err := importTaskCommits(ctx, run, task.Clone); err != nil {
+		return err
+	}
+	found, err := runCheckedOnClone(ctx, run, task.Clone, "log", "-r", "present("+byCommitID(revision)+")", "--no-graph", "-T", "commit_id")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(found.Stdout) != revision {
+		if err := prepareTaskRevision(ctx, run, task.Dir, revision, origin); err != nil {
+			return err
+		}
+		gitDir := filepath.Join(task.Clone, ".git")
+		ref := "refs/remotes/legion-workspace/" + rand.Text()
+		if _, err := CacheGit(ctx, run, gitDir, "update-ref", ref, revision, strings.Repeat("0", len(revision))); err != nil {
+			return err
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), CommandTimeout)
+			defer cancel()
+			_, removeErr := CacheGit(cleanup, run, gitDir, "update-ref", "-d", ref, revision)
+			if removeErr == nil {
+				removeErr = importTaskCommits(cleanup, run, task.Clone)
+			}
+			err = errors.Join(err, removeErr)
+		}()
+		if err := importTaskCommits(ctx, run, task.Clone); err != nil {
+			return err
+		}
+	}
+	return registerWorkspace(ctx, run, task, revision, nil)
+}
+
+func importTaskCommits(ctx context.Context, run Runner, clone string) error {
+	_, err := runCheckedOnClone(ctx, run, clone, "git", "import", "--config=git.auto-local-bookmark=false")
+	return err
 }

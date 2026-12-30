@@ -3,14 +3,31 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestTaskLaunchKeepsPlacementOnlyInDispatch(t *testing.T) {
@@ -55,6 +72,241 @@ func TestTaskLaunchKeepsPlacementOnlyInDispatch(t *testing.T) {
 	if generation == 0 || localPlacement {
 		t.Fatalf("local custody has process generation %d and placement column %t, want a process generation with placement kept in Dispatch", generation, localPlacement)
 	}
+}
+
+func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	const repo, writer, dirty = "acme/widgets", "shared-writer", "unsaved issue edit\n"
+	layout := fixturegit.NewIssueLayout(t, claim.IssueBranch(custodyTestIssue), strings.ToLower(custodyTestIssue))
+	headA := layout.Push(layout.Commit("main", map[string]string{"a.txt": "A\n"}, "start A"), "source-a")
+	headB := layout.Push(layout.Commit("main", map[string]string{"b.txt": "B\n"}, "start B"), "source-b")
+	layout.Do(layout.Clone, "git", "fetch", "--quiet", "origin")
+	layout.Do(layout.Issue, "git", "switch", "-c", "operator-branch")
+	layout.Do(layout.Issue, "git", "commit", "--allow-empty", "-m", "Unpushed issue work")
+	sharedHead := layout.Do(layout.Issue, "git", "rev-parse", "HEAD")
+	if headA == headB || headA == sharedHead || headB == sharedHead {
+		t.Fatalf("fixture needs three distinct Git heads: A=%s B=%s shared=%s", headA, headB, sharedHead)
+	}
+	if err := os.WriteFile(filepath.Join(layout.Issue, "base.txt"), []byte(dirty), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	processes := nativeTaskPlacementTmux(t, st, r, layout, writer)
+	stateDir := filepath.Join(layout.Root, "state")
+	composer, err := prompts.New(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sup.store, r.sup.deps.Store, r.sup.deps.Runtime = st, st, processes
+	r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", hostWorkspaces: true, prompts: composer,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: ghrepo.MustParse(repo), DefaultBranch: "main"}, nil
+		}}
+	client := &nativeTaskPlacementClient{placements: make(map[string]report.Placement)}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+		outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
+	worktree := "worktree"
+	start := func(key string, role claim.Role, choice *string, revision string) (claim.Token, *runtime.Locator) {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, custodyTestIssue, key, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attemptID := fmt.Sprintf("00000000-0000-4000-8000-%012d", len(client.placements)+1)
+		if err := st.RecordTaskTake(ctx, take, attemptID); err != nil {
+			t.Fatal(err)
+		}
+		place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo, Revision: revision}
+		if choice != nil {
+			place.Workspace, place.PlaceKey = *choice, custodyTestIssue+"/"+key
+		}
+		client.placements[attemptID] = place
+		attempt := dispatch.WorkflowAttempt{ID: attemptID, TaskKey: key, TeamRun: take.TeamRun, Current: true,
+			Definition: dispatch.WorkflowTask{ID: key, Agent: key, Role: string(role), Repository: repo, Workspace: choice}}
+		snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+			Attempts: []dispatch.WorkflowAttempt{attempt}}
+		slot := dispatch.WorkflowTaskSlot{Key: key, TeamRun: take.TeamRun, Attempt: attemptID, LaunchReady: true, ReadinessRevision: 6}
+		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatalf("start task %s: %v", key, err)
+		}
+		launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, key, attemptID)
+		if err != nil || !found {
+			t.Fatalf("read native launch of %s: found=%t err=%v", key, found, err)
+		}
+		m, unpin, found, err := r.sup.MachineOf(ctx, launch.Claim)
+		if err != nil || !found {
+			t.Fatalf("read native claim of %s: found=%t err=%v", key, found, err)
+		}
+		defer unpin()
+		return launch.Claim, m.Claim().Locator
+	}
+	type receipt struct{ dir, head string }
+	startedProcesses := make(map[string]runtime.Locator)
+	readMarkers := make(map[string][2]string)
+	readStart := func(key string, role claim.Role, choice *string, revision string) receipt {
+		t.Helper()
+		token, loc := start(key, role, choice, revision)
+		if loc == nil || loc.Tmux == nil {
+			t.Fatalf("task %s has no tmux process: %+v", key, loc)
+		}
+		startedProcesses[key] = *loc
+		var started receipt
+		testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "process "+key+" to record its checkout", func() bool {
+			raw, err := os.ReadFile(filepath.Join(layout.Root, string(token)+".started"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			parts := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+			if len(parts) != 4 || !strings.HasSuffix(string(raw), "\n") || parts[0] == "" || parts[1] == "" {
+				return false
+			}
+			started = receipt{dir: parts[0], head: parts[1]}
+			readMarkers[key] = [2]string{parts[2], parts[3]}
+			return true
+		})
+		t.Logf("task %s started in pane %s, process %s, directory %s, HEAD %s",
+			key, loc.Tmux.Pane, loc.Incarnation, started.dir, started.head)
+		return started
+	}
+	shared := readStart(writer, claim.RoleImplementer, nil, "")
+	progress := filepath.Join(layout.Issue, "writer-progress")
+	testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "the issue's implementer to start writing before the shared attach", func() bool {
+		info, err := os.Stat(progress)
+		return err == nil && info.Size() > 0
+	})
+	attached := readStart("shared-check", claim.RoleTester, nil, "")
+	a := readStart("isolated-a", claim.RoleImplementer, &worktree, headA)
+	b := readStart("isolated-b", claim.RoleImplementer, &worktree, headB)
+	if shared != (receipt{layout.Issue, sharedHead}) || attached != shared {
+		t.Errorf("shared processes started at %+v and %+v, want %s at %s", shared, attached, layout.Issue, sharedHead)
+	}
+	if a.dir == b.dir || a.dir == shared.dir || b.dir == shared.dir {
+		t.Errorf("native placement used shared directory %q, A %q and B %q, want three distinct directories", shared.dir, a.dir, b.dir)
+	}
+	if a.head != headA || b.head != headB {
+		t.Errorf("native worktree heads A=%s B=%s, want A=%s B=%s", a.head, b.head, headA, headB)
+	}
+	if markersA, markersB := readMarkers["isolated-a"], readMarkers["isolated-b"]; markersA != [2]string{"A", "<absent>"} ||
+		markersB != [2]string{"<absent>", "B"} {
+		t.Errorf("isolated processes read markers A=%q B=%q, want A's marker only in A and B's marker only in B", markersA, markersB)
+	}
+	const missing = "dddddddddddddddddddddddddddddddddddddddd"
+	_, bad := start("unavailable", claim.RoleImplementer, &worktree, missing)
+	if bad != nil || client.mismatch != "unavailable" {
+		t.Errorf("unavailable checkout started %+v and reported a mismatch for %q, want no process and a mismatch for unavailable", bad, client.mismatch)
+	}
+	bProcess := startedProcesses["isolated-b"]
+	observed, err := processes.Probe(ctx, bProcess)
+	if err != nil || observed.Kind != runtime.Alive || observed.Locator.Incarnation != bProcess.Incarnation {
+		t.Errorf("the failed launch disturbed B's process %s: %+v (%v)", bProcess.Incarnation, observed, err)
+	}
+	before, err := os.Stat(progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "the original process to keep writing after the failed checkout", func() bool {
+		after, err := os.Stat(progress)
+		return err == nil && after.Size() > before.Size()
+	})
+	data, err := os.ReadFile(filepath.Join(layout.Issue, "base.txt"))
+	if branch := layout.Do(layout.Issue, "git", "symbolic-ref", "--short", "HEAD"); branch != "operator-branch" ||
+		layout.Do(layout.Issue, "git", "rev-parse", "HEAD") != sharedHead || err != nil || string(data) != dirty {
+		t.Errorf("shared checkout changed: branch %q, base.txt %q (%v), want operator-branch at %s with %q", branch, data, err, sharedHead, dirty)
+	}
+}
+
+func nativeTaskPlacementTmux(t *testing.T, st *store.Store, r *issueRig, layout *fixturegit.IssueLayout, writer string) runtime.Runtime {
+	t.Helper()
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(writer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := filepath.Join(layout.Root, "placement-worker")
+	script := `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dir) cd "$2" || exit 1; shift ;;
+    --boot-token-file) claim=${2##*/}; shift ;;
+    --) break ;;
+  esac
+  shift
+done
+dir=$(pwd -P) && head=$(git rev-parse HEAD) || exit 1
+a='<absent>'
+b='<absent>'
+if [ -e a.txt ]; then a=$(cat a.txt) || exit 1; fi
+if [ -e b.txt ]; then b=$(cat b.txt) || exit 1; fi
+printf '%s\n%s\n%s\n%s\n' "$dir" "$head" "$a" "$b" > ` + shellQuote(layout.Root) + `/"$claim.started"
+while :; do
+  if [ "$claim" = ` + shellQuote(string(token)) + ` ]; then
+    printf 'writing\n' >> writer-progress
+  fi
+  sleep 0.05
+done
+`
+	if err := execfile.Write(worker, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	socket := "legion-" + r.project
+	sockets := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), socket))
+	cfg := testConfig(t)
+	cfg.Project = strings.ToUpper(r.project)
+	cfg.StateDir = filepath.Join(layout.Root, "state")
+	cfg.WorkerStopTimeout = time.Second
+	env := tmuxBootEnviron(cfg.StateDir, "TMUX_TMPDIR="+sockets, "HOME="+layout.Root, "SHELL=/bin/sh", "LEGION_TMUX_PATH="+bin)
+	log := quietLogger()
+	p, err := prepare(cfg, log, overrides{environ: env, paneLegion: worker, getenv: getenvOf(map[string]string{"LEGION_OMP_PATH": worker})})
+	if err != nil {
+		t.Fatalf("prepare tmux daemon: %v", err)
+	}
+	p.stream = "tcp://127.0.0.1:0"
+	runner := workspace.NewRunnerIn(procgroup.NoReaper, fixturegit.Isolated(t, layout.Root).Env, workspace.CommandTimeout,
+		map[string]string{"jj": layout.JJ, "git": fixturegit.CompiledGit(t)})
+	p.provisionTask = func(ctx context.Context, issue string, repo ghrepo.Repository, task runtime.TaskWorktree) (string, error) {
+		located, err := workspace.Location(cfg.StateDir, repo, issue)
+		if err != nil {
+			return "", err
+		}
+		made, err := workspace.ProvisionTaskAt(ctx, runner, located, task.Name, task.Revision, func(string) {}, nil, workspace.ReviewOrigin{})
+		return made.Dir, err
+	}
+	started, err := openSupervision(t.Context(), cfg, log, *p, st, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+	if err != nil {
+		t.Fatalf("open tmux supervision: %v", err)
+	}
+	t.Cleanup(started.stop)
+	t.Cleanup(func() {
+		cmd := exec.Command(bin, "-L", socket, "kill-server")
+		cmd.Env = env
+		_ = cmd.Run()
+	})
+	return started.runtime
+}
+
+type nativeTaskPlacementClient struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	placements map[string]report.Placement
+	mismatch   string
+}
+
+func (c *nativeTaskPlacementClient) ConfirmTaskLaunch(_ context.Context, _ string, attempt string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	p, ok := c.placements[attempt]
+	if !ok || binding.Repository != p.Repository || binding.Revision != "" && binding.Revision != p.Revision {
+		return report.Confirmation{}, fmt.Errorf("unexpected placement confirmation for %s at %q", attempt, binding.Revision)
+	}
+	return report.Confirmation{Placement: &p, ReportWriteRoute: report.DurableWriteRoute}, nil
+}
+
+func (c *nativeTaskPlacementClient) EndTaskCheckoutMismatch(_ context.Context, launch claim.TaskLaunch, _ claim.TaskLaunchProof) (report.Retirement, error) {
+	c.mismatch = launch.Task
+	return report.Retirement{}, nil
 }
 
 type custodyPlacementClient struct{ taskConfirmationTestClient }

@@ -453,6 +453,34 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	return "", nil
 }
 
+func prepareTaskRevision(ctx context.Context, run Runner, dir, revision string, origin ReviewOrigin) error {
+	store, err := openReviewPreparation(ctx, run, dir, "", revision)
+	if err != nil {
+		return err
+	}
+	defer store.close()
+	args := []string{"rev-list", "--count", revision}
+	result, err := store.gitRun(ctx, store.objects, "", args...)
+	if err != nil || result.ExitCode == 0 {
+		return err
+	}
+	if origin.IsZero() {
+		return &MissingReviewHead{Head: revision, Err: commandFailure(args, result)}
+	}
+	tip, err := store.reviewFetchTip(ctx, "")
+	if err != nil {
+		return err
+	}
+	if err := store.fetchAbsentCommits(ctx, origin, []string{revision}, tip, 0); err != nil {
+		if strings.Contains(err.Error(), "not our ref "+revision) || strings.Contains(err.Error(), "couldn't find remote ref "+revision) {
+			return &MissingReviewHead{Head: revision, Err: err}
+		}
+		return err
+	}
+	_, err = store.gitOK(ctx, store.objects, "", args...)
+	return err
+}
+
 func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin ReviewOrigin, ids []string, have string, depth int) error {
 	err := store.fetchCommits(ctx, origin, reviewFetch{ids: ids, have: have, depth: depth})
 	var rejected *reviewNegotiatedFetchError
@@ -510,7 +538,9 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	if fetch.refetch {
 		args = append(args, "--refetch")
 	}
-	args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	if fetch.depth > 0 {
+		args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	}
 	if fetch.have != "" {
 		args = append(args, "--negotiation-tip="+fetch.have)
 	}

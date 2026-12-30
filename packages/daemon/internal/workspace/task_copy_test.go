@@ -70,6 +70,132 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 	}
 }
 
+func TestNativeTaskWorkspaceReopensWithoutChangingUnpushedWork(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name, path = "legion/WIDGETS-42.d", "exact.txt"
+	previous := pushRemoteBranch(t, run.remote, "task-source", "previous.txt")
+	at := pushRemoteBranch(t, run.remote, "task-source", path)
+	other := commitOf(t, issue.Clone, "main@origin")
+	if at == other {
+		t.Fatal("the requested and existing revisions must differ")
+	}
+	refs := func() string {
+		return runSetup(t, issue.Clone, "git", "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
+	}
+	packIndexes := func() []string {
+		t.Helper()
+		packs, err := filepath.Glob(filepath.Join(issue.Clone, ".git", "objects", "pack", "*.idx"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packs
+	}
+	origin := originWithHelper(run.remote, "")
+	origin.runner = packedTaskFetch{run}
+	beforePacks := packIndexes()
+	before := refs()
+	working, err := ProvisionTaskAt(ctx, run, issue, name, at, req.Log, nil, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := func() string {
+		return strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD"))
+	}
+	if got := head(); got != at {
+		t.Fatalf("new working copy starts at %s, want %s", got, at)
+	}
+	if got := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD^")); got != previous {
+		t.Fatalf("new working copy has parent %s, want the fetched parent %s", got, previous)
+	}
+	if got := refs(); got != before {
+		t.Fatalf("creating the task workspace changed Git branches or tags: before %q, after %q", before, got)
+	}
+	newPacks := 0
+	for _, index := range packIndexes() {
+		if slices.Contains(beforePacks, index) {
+			continue
+		}
+		newPacks++
+		objects := runSetup(t, issue.Clone, "git", "verify-pack", "-v", index)
+		if strings.HasPrefix(objects, other+" ") || strings.Contains(objects, "\n"+other+" ") {
+			t.Errorf("fetching the remote task transferred the shared main commit %s again", other)
+		}
+	}
+	if newPacks == 0 {
+		t.Fatal("the test saw no incoming Git pack to check for duplicated history")
+	}
+	runSetup(t, working.Dir, "git", "switch", "-c", "local-work")
+	runSetup(t, working.Dir, "git", "commit", "--allow-empty", "-m", "Unpushed work")
+	localHead := head()
+	const dirty = "local change after the commit\n"
+	file := filepath.Join(working.Dir, path)
+	if err := os.WriteFile(file, []byte(dirty), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const newFile = "second-input.txt"
+	next := pushRemoteBranch(t, run.remote, "task-source", newFile)
+	git := fixturegit.Isolated(t, t.TempDir())
+	if _, err := git.Try(working.Dir, "git", "cat-file", "-e", next+"^{commit}"); err == nil {
+		t.Fatalf("next revision %s is already local before the task reopens", next)
+	}
+	again, err := ProvisionTaskAt(ctx, run, issue, name, next, req.Log, nil, origin)
+	if err != nil || again.Dir != working.Dir {
+		t.Fatalf("reopen at %s: %+v (%v), want %s", next, again, err, working.Dir)
+	}
+	if data, err := git.Try(again.Dir, "git", "show", next+":"+newFile); err != nil || strings.TrimSpace(data) != "pushed from another clone" {
+		t.Errorf("the reopened task cannot read its newly requested revision %s: %q (%v)", next, data, err)
+	}
+	content, err := os.ReadFile(file)
+	if branch := strings.TrimSpace(runSetup(t, working.Dir, "git", "symbolic-ref", "--short", "HEAD")); branch != "local-work" ||
+		head() != localHead || string(content) != dirty || err != nil {
+		t.Fatalf("reopening changed the branch, unpushed head or dirty file: branch=%s head=%s file=%q (%v)", branch, head(), content, err)
+	}
+	if _, err := ProvisionTaskAt(ctx, run, issue, name, strings.Repeat("d", 40), req.Log, nil, ReviewOrigin{}); err != nil {
+		t.Errorf("an unavailable new revision interrupted reopen of the existing workspace: %v", err)
+	}
+}
+
+type packedTaskFetch struct{ Runner }
+
+func (r packedTaskFetch) Run(ctx context.Context, command Command) (Result, error) {
+	command.Argv = append([]string{command.Argv[0], "-c", "fetch.unpackLimit=1"}, command.Argv[1:]...)
+	return r.Runner.Run(ctx, command)
+}
+
+func TestNativeTaskWorkspaceReportsAnObstructedCopy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "legion/WIDGETS-42.blocked"
+	blocked, err := TaskLocation(issue, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const contents = "existing data at the task's path"
+	if err := os.WriteFile(blocked.Dir, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	head := commitOf(t, issue.Clone, "main@origin")
+	got, err := ProvisionTaskAt(ctx, run, issue, name, head, req.Log, nil, ReviewOrigin{})
+	var mismatch interface{ CheckoutMismatchRevision() string }
+	if got.Dir != "" || !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != head {
+		t.Errorf("opening the obstructed path returned %+v (%v), want a checkout mismatch at %s", got, err, head)
+	}
+	if data, err := os.ReadFile(blocked.Dir); err != nil || string(data) != contents {
+		t.Errorf("failed checkout changed the obstruction: %q (%v)", data, err)
+	}
+}
+
 func TestRestoreTaskCopiesCompletesAnInterruptedWorkspaceRegistration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

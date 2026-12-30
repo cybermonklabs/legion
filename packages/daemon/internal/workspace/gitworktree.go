@@ -284,11 +284,11 @@ func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, lo
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("read the workspace's git pointer, which a tree agent can write: %w", err)
+		return workspaceLayoutError{fmt.Errorf("read the workspace's git pointer, which a tree agent can write: %w", err)}
 	}
 	target, dir, err := gitPointerTarget(workspace.Dir, []byte(pointer))
 	if err != nil {
-		return err
+		return workspaceLayoutError{err}
 	}
 	present, err := pathExists(target)
 	if err != nil || present {
@@ -301,7 +301,7 @@ func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, lo
 	}
 	worktrees := filepath.Join(gitDir, "worktrees")
 	if filepath.Dir(target) != worktrees {
-		return fmt.Errorf("workspace %s's .git, which a tree agent can write, names %s outside the shared clone's %s; provisioning refuses to create or write it. Remove the workspace so the next provisioning adds it again", workspace.Dir, target, worktrees)
+		return workspaceLayoutError{fmt.Errorf("workspace %s's .git, which a tree agent can write, names %s outside the shared clone's %s; provisioning refuses to create or write it. Remove the workspace so the next provisioning adds it again", workspace.Dir, target, worktrees)}
 	}
 	head, err := restoredHead(ctx, run, workspace)
 	if err != nil {
