@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -46,7 +47,7 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 				strings.Contains(scan.Cond, "'issue'") {
 				issueTuples = true
 			}
-			if scan.Relation == "graph_tuples" && strings.Contains(scan.Cond, "from_id") && strings.Contains(scan.Cond, "'rank'") {
+			if scan.Relation == "graph_tuples" && strings.Contains(scan.Cond, "from_id") && strings.Contains(scan.Cond, "'"+graphstore.AttributePlace+"'") {
 				rankTuples = true
 			}
 		}
@@ -54,7 +55,7 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 			tb.Errorf("under %s the walk reads the tuples into the issue by no index of tuples into a node:\n%s", mode, explaintest.Outline(tb, plan))
 		}
 		if !rankTuples {
-			tb.Errorf("under %s the walk reads the ranks by no index of a node's own tuples:\n%s", mode, explaintest.Outline(tb, plan))
+			tb.Errorf("under %s the walk reads the places by no index of a node's own tuples:\n%s", mode, explaintest.Outline(tb, plan))
 		}
 		var posts float64
 		for _, read := range explaintest.ScanReads(tb, plan) {
@@ -69,7 +70,7 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 	}
 	controls := map[string]string{
 		"its issue read by an expression": strings.ReplaceAll(conversationWalk, `t.to_kind = 'issue' and t.to_id = $1`, `t.to_kind || '' = 'issue' and t.to_id = $1`),
-		"its rank read by an expression":  strings.ReplaceAll(conversationWalk, `v.kind = 'rank'`, `v.kind || '' = 'rank'`),
+		"its place read by an expression": strings.ReplaceAll(conversationWalk, `v.kind = 'place'`, `v.kind || '' = 'place'`),
 		"its replies read by an expression": strings.ReplaceAll(conversationWalk, `from comments r where r.reply_to = `,
 			`from comments r where coalesce(r.reply_to, r.answers) = `),
 	}
@@ -137,7 +138,7 @@ func seedRankedConversation(t *testing.T, ctx context.Context, tx pgx.Tx) map[st
 		ids[n.name] = n.id
 		exec("the node "+n.name, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
 			values ($1, $2, $1, 'project', 'proposed', '{}'::jsonb, $3, $4::jsonb, 0, 'CONV')`, n.kind, n.id, start.Add(n.at), conversationScaleAgent)
-		for _, value := range [][2]string{{"text", "The line " + n.name + "."}, {"rank", n.rank}, {"state", "proposed"}, {"visibility", "project"}, {"project", "CONV"}} {
+		for _, value := range [][2]string{{"text", "The line " + n.name + "."}, {graphstore.AttributePlace, n.rank}, {"state", "proposed"}, {"visibility", "project"}, {"project", "CONV"}} {
 			tuple(n.kind, n.id, value[0], "value", value[1], true)
 		}
 		tuple(n.kind, n.id, "of_issue", "issue", conversationScaleIssue, true)
@@ -148,7 +149,7 @@ func seedRankedConversation(t *testing.T, ctx context.Context, tx pgx.Tx) map[st
 	}
 	tuple("requirement", ids["moved"], "part_of", "comment", ids["other"], false)
 	tuple("requirement", ids["moved"], "part_of", "comment", ids["post"], true)
-	tuple("requirement", ids["moved"], "rank", "value", "b", true)
+	tuple("requirement", ids["moved"], graphstore.AttributePlace, "value", "b", true)
 	return ids
 }
 

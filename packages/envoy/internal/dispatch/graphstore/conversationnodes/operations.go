@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -46,9 +45,15 @@ const (
 )
 
 // NodeOperation is one op of a write. create takes kind, text, under (a check may leave it out and
-// stand under the first requirement it serves), serves and fields; text takes node and text; set
-// takes node and fields, serves or both, serves replacing the whole list and an empty field value
-// clearing the field; move takes node and under; settle, unsettle, delete and restore take node.
+// stand under the first requirement it serves), after, serves and fields; text takes node and text;
+// set takes node and fields, serves or both, serves replacing the whole list and an empty field
+// value clearing the field; move takes node, under and after; settle, unsettle, delete and restore
+// take node. after is the address of the node that stands right above the node's place under its
+// parent, or the parent's own address for the first place, a rejected or withdrawn node included,
+// since it stays on the page; a create without it stands after every node under the parent made
+// before it, and after each node an earlier op of the same write placed under that parent, and a
+// move without it after every node under the parent, but a move to the parent the node already
+// has, without it, changes nothing.
 // Every op but create may take the node's revision, and a revision that is not the node's current
 // one refuses the write. A text or set by a writer without approve that names none, where no
 // earlier op of the write named the node's revision, is refused the same way when it would replace
@@ -60,6 +65,7 @@ type NodeOperation struct {
 	Node     string            `json:"node,omitempty"`
 	Text     string            `json:"text,omitempty"`
 	Under    string            `json:"under,omitempty"`
+	After    string            `json:"after,omitempty"`
 	Serves   []string          `json:"serves,omitempty"`
 	Fields   map[string]string `json:"fields,omitempty"`
 	Revision string            `json:"revision,omitempty"`
@@ -103,6 +109,7 @@ type batch struct {
 	project string
 	at      time.Time
 	checked map[nodeKey]bool
+	placed  map[nodeKey]bool
 }
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
@@ -112,7 +119,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	if len(ops) == 0 || len(ops) > MaxOperations {
 		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
 	}
-	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}}
+	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{}}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
@@ -337,10 +344,6 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	if err != nil {
 		return key, err
 	}
-	position, err := b.nextRank(ctx, parent)
-	if err != nil {
-		return key, err
-	}
 	state := graphstore.StateProposed
 	if graphstore.MaySettleConversationNode(b.writer) {
 		state = graphstore.StateSettled
@@ -358,8 +361,15 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 		b.tuple(key, graphstore.TupleOfIssue, graphstore.KindIssue, b.issue, true),
 		b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true),
 		b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true),
-		b.tuple(key, graphstore.AttributeRank, graphstore.KindValue, position, true),
 	}
+	if op.After != "" || b.placed[parent] {
+		position, err := b.place(ctx, key, parent, under, op.After)
+		if err != nil {
+			return key, err
+		}
+		tuples = append(tuples, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
+	}
+	b.placed[parent] = true
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
 		tuples = append(tuples, b.tuple(key, name, graphstore.KindValue, fields[name], true))
 	}
@@ -380,7 +390,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 	var changes []graphstore.Tuple
 	switch op.Op {
 	case OpText:
-		if op.Under != "" || op.Serves != nil || op.Fields != nil {
+		if op.Under != "" || op.After != "" || op.Serves != nil || op.Fields != nil {
 			return refuse(apicode.NodeOperationInput, "text takes node, text and revision alone")
 		}
 		words, err := nodeText(op.Text)
@@ -391,7 +401,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			changes = append(changes, b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true))
 		}
 	case OpSet:
-		if op.Under != "" || op.Text != "" || op.Serves == nil && op.Fields == nil {
+		if op.Under != "" || op.After != "" || op.Text != "" || op.Serves == nil && op.Fields == nil {
 			return refuse(apicode.NodeOperationInput, "set takes node, fields or serves, and revision alone")
 		}
 		fields, err := checkFields(key.kind, op.Fields, values, false)
@@ -415,7 +425,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		}
 	case OpMove:
 		if op.Text != "" || op.Serves != nil || op.Fields != nil {
-			return refuse(apicode.NodeOperationInput, "move takes node, under and revision alone")
+			return refuse(apicode.NodeOperationInput, "move takes node, under, after and revision alone")
 		}
 		parent, err := b.parseSource(key, op.Under)
 		if err != nil {
@@ -434,18 +444,26 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		if err != nil {
 			return err
 		}
+		stays := false
 		for _, was := range placed {
 			if was.ToKind == parent.kind && was.ToID == parent.id {
-				return nil
+				stays = true
+				continue
 			}
 			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
 		}
-		position, err := b.nextRank(ctx, parent)
+		if stays && op.After == "" {
+			return nil
+		}
+		position, err := b.place(ctx, key, parent, op.Under, op.After)
 		if err != nil {
 			return err
 		}
-		changes = append(changes, b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true),
-			b.tuple(key, graphstore.AttributeRank, graphstore.KindValue, position, true))
+		if !stays {
+			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true))
+		}
+		changes = append(changes, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
+		b.placed[parent] = true
 	}
 	if len(changes) == 0 {
 		return nil
@@ -568,23 +586,61 @@ func (b *batch) parseSource(key nodeKey, address string) (nodeKey, error) {
 	if address == "" {
 		return nodeKey{}, refuse(apicode.NodeOperationInput, "the %s needs under, the address of its source", key.kind)
 	}
-	if node, ok := parseNodeAddress(address); ok {
+	if node, ok := b.treeNode(address); ok {
 		return node, nil
+	}
+	return nodeKey{}, needs()
+}
+
+func (b *batch) treeNode(address string) (nodeKey, bool) {
+	return treeNodeOf(b.issue, address)
+}
+
+func treeNodeOf(issue, address string) (nodeKey, bool) {
+	if node, ok := parseNodeAddress(address); ok {
+		return node, true
 	}
 	ref, ok := text.ParseRef(address, text.Origins{})
 	if !ok || ref.Block != "" || ref.Document != "" {
-		return nodeKey{}, needs()
+		return nodeKey{}, false
 	}
 	switch ref.Kind {
 	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
-		if ref.IssueKey != b.issue {
-			return nodeKey{}, needs()
+		if ref.IssueKey != issue {
+			return nodeKey{}, false
 		}
 	case graphstore.KindConstraint:
 	default:
-		return nodeKey{}, needs()
+		return nodeKey{}, false
 	}
-	return nodeKey{kind: ref.Kind, id: ref.ID}, nil
+	return nodeKey{kind: ref.Kind, id: ref.ID}, true
+}
+
+// AfterNode is the node a write's after names in issue's conversation tree, other than the
+// parent the write names: a requirement, a check, a constraint, or an ask, a comment or a message
+// of issue, deleted or not, that every reader of the issue sees (its graph row is of the project's
+// visibility, with no parties). ok is false for any other address. Whether the node stands right
+// under the parent is graphstore.PlaceRank's to answer.
+func AfterNode(ctx context.Context, q store.Queryer, issue, after string) (kind, id string, ok bool, err error) {
+	named, ok := treeNodeOf(issue, after)
+	if !ok {
+		return "", "", false, nil
+	}
+	if ok, err = seenByEveryReader(ctx, q, named); err != nil || !ok {
+		return "", "", false, err
+	}
+	return named.kind, named.id, true, nil
+}
+
+func seenByEveryReader(ctx context.Context, q store.Queryer, node nodeKey) (bool, error) {
+	var shown bool
+	if err := q.QueryRow(ctx, `
+		select exists (select from graph_nodes n
+			where n.kind = $1 and n.id = $2 and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0)
+	`, node.kind, node.id, graphstore.VisibilityProject).Scan(&shown); err != nil {
+		return false, fmt.Errorf("read who sees the %s %s: %w", node.kind, node.id, err)
+	}
+	return shown, nil
 }
 
 func servedRequirements(kind string, addresses []string, create bool) ([]string, error) {
@@ -722,10 +778,39 @@ func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[strin
 	return values, nil
 }
 
-func (b *batch) nextRank(ctx context.Context, parent nodeKey) (string, error) {
-	var last string
-	if err := b.tx.QueryRow(ctx, graphstore.SiblingRankSQL, b.issue, parent.kind, parent.id).Scan(&last); err != nil {
-		return "", fmt.Errorf("read the ranks under %s/%s: %w", parent.kind, parent.id, err)
+func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after string) (string, error) {
+	refused := refuse(apicode.UnderInput, "%s", AfterRefused("a "+key.kind, under, after))
+	place := graphstore.TreePlace{ParentKind: parent.kind, ParentID: parent.id}
+	if after != "" {
+		if named, ok := b.treeNode(after); ok && named == parent {
+			place.AfterKind, place.AfterID = parent.kind, parent.id
+		} else {
+			kind, id, ok, err := AfterNode(ctx, b.tx, b.issue, after)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "", refused
+			}
+			place.AfterKind, place.AfterID = kind, id
+		}
 	}
-	return rank.Between(last, ""), nil
+	position, found, err := graphstore.PlaceRank(ctx, b.tx, place, key.kind, key.id, b.at)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", refused
+	}
+	return position, nil
+}
+
+// AfterRefused is the refusal of an after that names no node standing right under the node under
+// names, for a write of what ("an ask", "a requirement"). A malformed address, a missing node, a
+// node of another issue or under another node, the node itself and a node the writer cannot read
+// get the same words, so the refusal cannot show which.
+func AfterRefused(what, under, after string) string {
+	return fmt.Sprintf("after %s names no node that stands right under %s and that you can read: name %s itself, "+
+		"which writes %s first under it, or by its dispatch:// address a node that stands right under it, "+
+		"which writes %s right after that node", after, under, under, what, what)
 }

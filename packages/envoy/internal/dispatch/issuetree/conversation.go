@@ -43,7 +43,7 @@ type ConversationPage struct {
 const (
 	kindRequirement = "requirement"
 	kindCheck       = "check"
-	attributeRank   = "rank"
+	attributePlace  = graphstore.AttributePlace
 	tupleOfIssue    = "of_issue"
 )
 
@@ -191,7 +191,7 @@ var conversationWalk = `with recursive owned as materialized (
 	) held
 	left join lateral (
 		select case when v.asserted then v.to_id end as rank from graph_tuples v
-		where v.from_kind = w.kind and v.from_id = w.id and v.kind = '` + attributeRank + `' and v.to_kind = '` + graphstore.KindValue + `'
+		where v.from_kind = w.kind and v.from_id = w.id and v.kind = '` + attributePlace + `' and v.to_kind = '` + graphstore.KindValue + `'
 		order by v.seq desc limit 1
 	) ranked on true
 ), placement as (
@@ -199,7 +199,7 @@ var conversationWalk = `with recursive owned as materialized (
 	from graph_tuples o
 	left join lateral (
 		select max(p.seq) as seq from graph_tuples p
-		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind in ('` + graphstore.TuplePartOf + `', '` + attributeRank + `')
+		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind in ('` + graphstore.TuplePartOf + `', '` + attributePlace + `')
 	) moved on true
 	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + tupleOfIssue + `' and o.from_kind in ('` + kindRequirement + `', '` + kindCheck + `')
 )
@@ -621,7 +621,7 @@ func conversationAttributes(n *displaymodel.IssueTreeNode, stored, values []byte
 		}
 		for key, value := range held {
 			switch key {
-			case graphstore.AttributeText, attributeRank, graphstore.AttributeVisibility, graphstore.AttributeState,
+			case graphstore.AttributeText, attributePlace, graphstore.AttributeVisibility, graphstore.AttributeState,
 				graphstore.AttributeProject, graphstore.AttributeParties:
 				continue
 			}
@@ -632,7 +632,7 @@ func conversationAttributes(n *displaymodel.IssueTreeNode, stored, values []byte
 			n.Attributes[key] = text
 		}
 	}
-	if rank, ok := valueOf(values, attributeRank); ok {
+	if rank, ok := valueOf(values, attributePlace); ok {
 		n.Rank = &rank
 	}
 	return nil

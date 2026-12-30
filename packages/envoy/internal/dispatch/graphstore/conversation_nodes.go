@@ -26,12 +26,17 @@ const (
 	KindCheck       = "check"
 )
 
-// TupleOfIssue, TupleServes and AttributeRank are the tuples only a requirement or a check carries:
-// the issue it belongs to, a requirement a check serves, and its place among its siblings.
+// TupleOfIssue and TupleServes are the tuples only a requirement or a check carries: the issue it
+// belongs to and a requirement a check serves. AttributePlace is the place a write named for a node
+// of the conversation tree among its siblings (SiblingPlaceSQL): a requirement, a check, an ask or a
+// comment written with after. It is not the rank value an earlier release wrote on each
+// requirement and check in the order of a write's ops: no read takes that value, so such a node
+// stands at the time it was made, as a node written with no after does, also where a process of
+// that release writes it while a newer one serves.
 const (
-	TupleOfIssue  = "of_issue"
-	TupleServes   = "serves"
-	AttributeRank = "rank"
+	TupleOfIssue   = "of_issue"
+	TupleServes    = "serves"
+	AttributePlace = "place"
 )
 
 // IsConversationKind reports whether kind is a requirement or a check.
@@ -725,28 +730,3 @@ const NewestWritersSQL = `
 		limit 1
 	) newest
 	order by kinds.position`
-
-// SiblingRankSQL reads the greatest rank of the requirements and checks of issue $1 that stand
-// under the node $2/$3, "" where none does. It finds them through of_issue, a read into the issue
-// that the in-direction indexes of the tuple log cover, and reads each one's place and rank
-// through the out-direction indexes, never by what points at the parent.
-const SiblingRankSQL = `
-	select coalesce(max(placed.rank collate "C"), '')
-	from graph_tuples o
-	cross join lateral (
-		select v.to_id as rank, v.asserted
-		from graph_tuples v
-		where v.from_kind = o.from_kind and v.from_id = o.from_id and v.kind = '` + AttributeRank + `'
-		  and v.to_kind = '` + KindValue + `'
-		order by v.seq desc
-		limit 1
-	) placed
-	where o.to_kind = '` + KindIssue + `' and o.to_id = $1 and o.kind = '` + TupleOfIssue + `'
-	  and o.from_kind in ('` + KindRequirement + `', '` + KindCheck + `') and o.asserted
-	  and placed.asserted
-	  and coalesce((
-		select p.asserted from graph_tuples p
-		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind = '` + TuplePartOf + `'
-		  and p.to_kind = $2 and p.to_kind <> '` + KindValue + `' and p.to_id = $3
-		order by p.seq desc
-		limit 1), false)`

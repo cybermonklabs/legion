@@ -5,6 +5,7 @@ package asking
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -48,9 +49,11 @@ type Server interface {
 	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
 
 	// PlaceUnder reads, under the owner's lock that the transaction holds, the node of the issue's
-	// conversation tree that a new ask names as the node it is written under. It refuses an address
-	// that names no node of the issue that the reader may read, in the same words whatever the cause.
-	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under) (*asks.Under, error)
+	// conversation tree that a new ask names as the node it is written under, and with after the
+	// place key of the new ask askID, made at at, among the nodes right under it. It refuses an
+	// address that names no node of the issue that the reader may read, and an after that names no
+	// node right under it, in the same words whatever the cause.
+	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
 
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
