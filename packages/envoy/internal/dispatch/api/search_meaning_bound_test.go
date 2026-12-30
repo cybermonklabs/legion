@@ -1014,10 +1014,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 }
 
-var (
-	statementParameter = regexp.MustCompile(`\$[0-9]+`)
-	writtenLiteral     = regexp.MustCompile(`^ (?:null|'(?:[^']|'')*') `)
-)
+var writtenLiteral = regexp.MustCompile(`^ (?:null|'(?:[^']|'')*') `)
 
 func readsSentAs(reads map[string]string, sent string) (names []string) {
 	for statement, name := range reads {
