@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { addTourSteps("github-account", githubAccountTourSteps) }
+func init() { AddTourSteps("github-account", githubAccountTourSteps) }
 
 func githubAccountTourSteps() []TourStep {
 	return []TourStep{{

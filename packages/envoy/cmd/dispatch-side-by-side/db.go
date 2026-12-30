@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 func databaseURL(server, name string) (string, error) {
@@ -73,7 +75,35 @@ func extensionsOf(ctx context.Context, address string) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+func withoutPassword(address string) (string, []string, error) {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return "", nil, errors.New("the database URL does not parse")
+	}
+	query := parsed.Query()
+	password, held := parsed.User.Password()
+	if query.Has("password") {
+		password, held = query.Get("password"), true
+		query.Del("password")
+		parsed.RawQuery = query.Encode()
+	}
+	if !held {
+		return address, nil, nil
+	}
+	if parsed.User != nil {
+		parsed.User = url.User(parsed.User.Username())
+	}
+	return parsed.String(), []string{"PGPASSWORD=" + password}, nil
+}
+
 func dumpInto(ctx context.Context, from, to string, installed []string) error {
+	from, password, err := withoutPassword(from)
+	if err != nil {
+		return err
+	}
+	if to, _, err = withoutPassword(to); err != nil {
+		return err
+	}
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err
@@ -84,8 +114,10 @@ func dumpInto(ctx context.Context, from, to string, installed []string) error {
 		arguments = append(arguments, "--exclude-extension="+extension)
 	}
 	dump := exec.CommandContext(ctx, "pg_dump", arguments...)
+	dump.Env = append(os.Environ(), password...)
 	dump.Stdout, dump.Stderr = writer, &dumpOut
 	restore := exec.CommandContext(ctx, "pg_restore", "--no-owner", "--no-acl", "--exit-on-error", "--dbname="+to)
+	restore.Env = append(os.Environ(), password...)
 	restore.Stdin, restore.Stderr = reader, &restoreOut
 	if err := restore.Start(); err != nil {
 		_ = reader.Close()
@@ -137,14 +169,14 @@ func prepareClone(ctx context.Context, pool *pgxpool.Pool) error {
 	return sidebyside.AlignIDs(ctx, pool)
 }
 
-func readChanges(ctx context.Context, pool *pgxpool.Pool, cursor *sidebyside.ChangeCursor) ([]sidebyside.ComparisonChange, error) {
+func readChanges(ctx context.Context, pool *pgxpool.Pool, cursor *sidebyside.ChangeCursor) ([]comparison.Change, error) {
 	logged, err := cursor.Next(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
-	changes := make([]sidebyside.ComparisonChange, 0, len(logged))
+	changes := make([]comparison.Change, 0, len(logged))
 	for _, row := range logged {
-		written := sidebyside.ComparisonChange{Table: row.Table, Op: row.Op, Xact: row.Xact}
+		written := comparison.Change{Table: row.Table, Op: row.Op, Xact: row.Xact}
 		if written.Old, err = decodeRow(row.Old); err != nil {
 			return nil, err
 		}
@@ -178,12 +210,12 @@ var eventNumbers = []string{
 	"word_questions.event_id", "word_records_cursor.event_id", "workflow_nodes.source_event", "workflow_tuples.source_event",
 }
 
-func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]sidebyside.ComparisonTable, error) {
-	shapes := map[string]sidebyside.ComparisonTable{}
-	shape := func(table string) sidebyside.ComparisonTable {
+func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]comparison.Table, error) {
+	shapes := map[string]comparison.Table{}
+	shape := func(table string) comparison.Table {
 		found, ok := shapes[table]
 		if !ok {
-			found = sidebyside.ComparisonTable{Name: table, Serial: map[string]string{}}
+			found = comparison.Table{Name: table, Serial: map[string]string{}}
 		}
 		return found
 	}
@@ -233,14 +265,14 @@ func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]sidebyside
 		join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]
 		where k.contype = 'f' and cardinality(k.conkey) = 1
 		union
-		select c.relname, a.attname::text, 'a transaction id'
+		select c.relname, a.attname::text, '`+comparison.TransactionIDs+`'
 		from pg_attribute a
 		join pg_class c on c.oid = a.attrelid
 		join pg_namespace n on n.oid = c.relnamespace
 		where n.nspname = 'public' and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
 		  and a.atttypid in ('xid'::regtype, 'xid8'::regtype)
 		union
-		select c.relname, a.attname::text, '`+sidebyside.ComparisonEventsTable+`.id'
+		select c.relname, a.attname::text, '`+comparison.EventsTable+`.id'
 		from pg_attribute a
 		join pg_class c on c.oid = a.attrelid
 		join pg_namespace n on n.oid = c.relnamespace
@@ -262,8 +294,8 @@ func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]sidebyside
 	return shapes, serials.Err()
 }
 
-func snapshot(ctx context.Context, pool *pgxpool.Pool, tables []string) ([]sidebyside.ComparisonChange, error) {
-	var rows []sidebyside.ComparisonChange
+func snapshot(ctx context.Context, pool *pgxpool.Pool, tables []string) ([]comparison.Change, error) {
+	var rows []comparison.Change
 	for _, table := range tables {
 		read, err := pool.Query(ctx, `select to_jsonb(t) from public.`+pgx.Identifier{table}.Sanitize()+` t`)
 		if err != nil {
@@ -280,7 +312,7 @@ func snapshot(ctx context.Context, pool *pgxpool.Pool, tables []string) ([]sideb
 				read.Close()
 				return nil, err
 			}
-			rows = append(rows, sidebyside.ComparisonChange{Table: table, Op: "INSERT", New: values})
+			rows = append(rows, comparison.Change{Table: table, Op: "INSERT", New: values})
 		}
 		read.Close()
 		if err := read.Err(); err != nil {
@@ -292,7 +324,7 @@ func snapshot(ctx context.Context, pool *pgxpool.Pool, tables []string) ([]sideb
 
 var owedTables = regexp.MustCompile(`(_queue|_owed|_pending)$|_owed_|_pending_`)
 
-func stillOwed(ctx context.Context, pool *pgxpool.Pool, changed []sidebyside.ComparisonChange) ([]string, error) {
+func stillOwed(ctx context.Context, pool *pgxpool.Pool, changed []comparison.Change) ([]string, error) {
 	tables := map[string]bool{}
 	for _, written := range changed {
 		if owedTables.MatchString(written.Table) {

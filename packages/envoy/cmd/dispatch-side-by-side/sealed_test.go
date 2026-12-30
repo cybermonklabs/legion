@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -40,11 +41,11 @@ func TestASealedTokenIsOpenedAndTheTokenItHoldsCompared(t *testing.T) {
 	baseMint, another, headMint := "ghu_"+strings.Repeat("16", 18), "ghu_"+strings.Repeat("99", 18), "ghu_"+strings.Repeat("77", 18)
 	key, other := strings.Repeat("k", 32), strings.Repeat("o", 32)
 	seal := func(token string) string { return sealedToken(t, key, "access", owner, token) }
-	stored := func(access any) []sidebyside.ComparisonChange {
-		return []sidebyside.ComparisonChange{{Table: "github_connections", Op: "INSERT", New: row("issuer", "https://accounts", "subject", "alice-id", "github_user_id", json.Number("4242"),
+	stored := func(access any) []comparison.Change {
+		return []comparison.Change{{Table: "github_connections", Op: "INSERT", New: row("issuer", "https://accounts", "subject", "alice-id", "github_user_id", json.Number("4242"),
 			"access_token", access)}}
 	}
-	shapes := map[string]sidebyside.ComparisonTable{"github_connections": {Name: "github_connections", Key: []string{"issuer", "subject"}}}
+	shapes := map[string]comparison.Table{"github_connections": {Name: "github_connections", Key: []string{"issuer", "subject"}}}
 	const column = "table github_connections column access_token"
 	for _, tc := range []struct {
 		name        string
@@ -66,15 +67,15 @@ func TestASealedTokenIsOpenedAndTheTokenItHoldsCompared(t *testing.T) {
 			t.Parallel()
 			run := onePlainRequest()
 			run.SetGitHubTokenKey([]byte(key))
-			namedOnly(t, run.Rows(0, shapes, stored(tc.left), stored(tc.right)), tc.want...)
+			namedOnly(t, run.Rows(shapes, stored(tc.left), stored(tc.right)), tc.want...)
 		})
 	}
 	t.Run("a minted token that later names another", func(t *testing.T) {
 		t.Parallel()
 		run := onePlainRequest()
 		run.SetGitHubTokenKey([]byte(key))
-		namedOnly(t, run.Rows(0, shapes, stored(seal(baseMint)), stored(seal(headMint))))
-		namedOnly(t, run.Rows(0, shapes, stored(seal(baseMint)), stored(seal(another))), column)
+		namedOnly(t, run.Rows(shapes, stored(seal(baseMint)), stored(seal(headMint))))
+		namedOnly(t, run.Rows(shapes, stored(seal(baseMint)), stored(seal(another))), column)
 	})
 }
 
@@ -119,8 +120,8 @@ func runQuestionMapPair(t *testing.T, left, right *stub, requests []sidebyside.R
 	t.Helper()
 	ctx := t.Context()
 	sides := [2]*sideServers{left.sideServers, right.sideServers}
-	sides[sidebyside.ComparisonHead].which = sidebyside.ComparisonHead
-	shapes, err := tableShapes(ctx, sides[sidebyside.ComparisonBase].pool)
+	sides[comparison.Head].which = comparison.Head
+	shapes, err := tableShapes(ctx, sides[comparison.Base].pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +184,26 @@ func TestAQuestionMapsTagOpensThroughTheRunnerAndComparesWhatItHolds(t *testing.
 			t.Fatal(err)
 		}
 		namedOnly(t, log.Differences, "header Etag")
+	})
+
+	t.Run("one state sealed for another credential", func(t *testing.T) {
+		t.Parallel()
+		left, right := newStub(t, ""), newStub(t, "")
+		others := bytes.Replace(aad, []byte("user:alice"), []byte("user:bob"), 1)
+		leftTag := sealedMap(t, key, aad, `{"d":"`+document+`","dr":4}`)
+		rightTag := sealedMap(t, key, others, `{"d":"`+document+`","dr":4}`)
+		left.tagKey, right.tagKey = key, key
+		serveQuestionMapAnswer(left, leftTag)
+		serveQuestionMapAnswer(right, rightTag)
+		withTagControl(t, left.sideServers, func(tag string) ([]byte, bool) { return aad, tag == leftTag })
+		withTagControl(t, right.sideServers, func(tag string) ([]byte, bool) { return others, tag == rightTag })
+		log, err := runQuestionMapPair(t, left, right, newRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(log.Differences) == 0 {
+			t.Error("a map sealed for alice on the base and for bob on the head is no difference")
+		}
 	})
 }
 
@@ -295,20 +316,20 @@ func TestRunnerComparisonPropagatesMissingAuthenticatedStateBeforeEquality(t *te
 			request := sidebyside.Request{Mount: route, Method: http.MethodGet, Target: strings.TrimPrefix(route, "GET ")}
 			answered := jsonAnswer(http.StatusOK, `{"items":[],"private":"private-body"}`)
 			answered.Header.Set("ETag", `"qm3.private-tag"`)
-			answered.questionMap = json.RawMessage(`{"d":"private-state","dr":4}`)
-			pair := [2]served{{answer: answered, list: []any{}}, {answer: answered, list: []any{}}}
+			answered.QuestionMapState, answered.QuestionMapAAD = json.RawMessage(`{"d":"private-state","dr":4}`), []byte("private-context")
+			pair := [2]served{{answer: answered}, {answer: answered}}
 			control := &runner{cmp: onePlainRequest(), log: newRunLog(nil)}
 			if err := control.compare(0, request, pair); err != nil || len(control.log.Differences) != 0 {
 				t.Fatal("the control pair with authenticated states did not compare equal")
 			}
-			pair[sidebyside.ComparisonHead].answer.questionMap = nil
+			pair[comparison.Head].answer.QuestionMapState = nil
 			run := &runner{cmp: onePlainRequest(), log: newRunLog(nil)}
 			err := run.compare(0, request, pair)
 			if err == nil || len(run.log.Differences) != 0 {
 				t.Fatal("missing authenticated state became equality or a difference row")
 			}
 			text := err.Error()
-			for _, secret := range []string{"private-tag", "private-body", "private-state"} {
+			for _, secret := range []string{"private-tag", "private-body", "private-state", "private-context"} {
 				if strings.Contains(text, secret) {
 					t.Fatal("the comparison error exposed a tag, response body or state")
 				}
