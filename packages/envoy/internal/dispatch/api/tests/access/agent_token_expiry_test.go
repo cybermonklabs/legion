@@ -351,7 +351,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 	kind := tokenKinds[0]
 	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "counts its round trips", kind.scopes, nil)
 	sent := new(storetest.SentStatements)
-	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	deps.System = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
 	deps.IdentityCache = identity.NewCache(clocktest.New(time.Now()))
 	served := testserver.DirectServer(deps)
 	hash := sha256.Sum256([]byte(minted.Token))
@@ -362,7 +362,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 		}
 	}
 	look()
-	backend := apitest.SingleConnectionBackend(t, ctx, deps.Store)
+	backend := apitest.SingleConnectionBackend(t, ctx, deps.System)
 	before := sent.RoundTripCount()
 	look()
 	trips := slices.DeleteFunc(sent.RoundTripsSince(before), func(trip storetest.RoundTrip) bool {
@@ -371,7 +371,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 	if len(trips) != 1 || len(trips[0].Statements) != 1 {
 		t.Errorf("a lookup whose text its connection prepared made %d round trips, want one of one statement: %+v", len(trips), trips)
 	}
-	if after := apitest.SingleConnectionBackend(t, ctx, deps.Store); after != backend {
+	if after := apitest.SingleConnectionBackend(t, ctx, deps.System); after != backend {
 		t.Errorf("backend %d follows the lookup on %d, want the same connection", after, backend)
 	}
 }
