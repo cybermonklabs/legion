@@ -116,7 +116,8 @@ export const moreThanOneRun = (experiment: string) =>
 /**
  * Whether `reason` is one of this reader's answers for `experiment` that names it already, so a
  * caller that names each experiment before its reason need not name it twice. Only these answers
- * name it: no other reason of the reader holds the experiment's ID.
+ * name it. Another reason of the reader can hold the ID as one of its words, as "MLflow refused
+ * the read" holds `read`, and still does not name the experiment.
  */
 export function answerNamesExperiment(reason: string, experiment: string): boolean {
   return (
