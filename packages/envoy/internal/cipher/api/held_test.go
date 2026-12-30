@@ -681,3 +681,41 @@ func TestAHeldPersonsMachineRegistersNoPaneSession(t *testing.T) {
 		t.Fatalf("the served pane registration left the rows %v; want %s", rows, session)
 	}
 }
+
+// TestAHeldPersonsPodGetsNoNewTokenLogin: a person's pod whose person Dispatch holds gets no new
+// machine login from POST /v1/launcher-credentials/token: 403 MEMBERSHIP_HELD, as a held
+// person's device-code login is refused (TestHeldDeviceCodeRedemptionIsRefused). The login names
+// the person as its operator, and R2 refuses each use of a machine login that does. The refusal
+// changes nothing: the pod's login from before the hold stays as it was, neither moved nor ended,
+// and its upkeep is served (TestHeldUpkeepIsServed). A service's token login, which names no
+// person, is asked nothing; and once Dispatch releases the person, the pod logs in again.
+func TestAHeldPersonsPodGetsNoNewTokenLogin(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{personPodPerson: projectaccess.MemberFull})
+	clock := &gateClock{}
+	rig := ciphertest.NewRig(t, ciphertest.WithPersonPod(personPodAccount, personPodService, personPodPerson),
+		ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
+	podLogins := func() string {
+		t.Helper()
+		return strings.Join(rigColumn(t, rig, `select id::text || ' ' || key_thumbprint || ' ' || expires_at::text || ' ' || coalesce(revoked_at::text, 'live')
+			from launcher_credentials where operator = $1 order by id`, personPodPerson), "; ")
+	}
+	personPodTokenLogin(t, rig, personPodUID)
+	before := podLogins()
+
+	dispatch.SetHeld(personPodPerson, true)
+	clock.pastCache()
+	status, body := rig.Req(t, http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{
+		"token":   rig.MintAccountPodToken(t, personPodAccount, personPodUID, 20*time.Minute),
+		"request": signMachineLoginRequest(t, newSigningKey(t), rig.URL, "", "people-ada", personPodService),
+	})
+	expectRefused(t, "the token login of a held person's pod", personPodPerson, status, body)
+	if after := podLogins(); after != before {
+		t.Fatalf("the held person's refused token login changed the pod's logins from %q to %q; want them as they were", before, after)
+	}
+	daemonTokenLogin(t, rig)
+
+	dispatch.SetHeld(personPodPerson, false)
+	clock.pastCache()
+	personPodTokenLogin(t, rig, personPodUID)
+}
