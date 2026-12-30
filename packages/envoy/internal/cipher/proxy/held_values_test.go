@@ -3,24 +3,35 @@ package proxy
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The one secret these rows grant: HELD_TOKEN, shared and agent-tier, so a session is granted it
@@ -362,4 +373,151 @@ func TestAStaleReleaseAtTheProxyAnswers503PolicyStale(t *testing.T) {
 		t.Fatalf("the refused release wrote %d grant.used rows; want none", got-used)
 	}
 	b.requireUnrevoked(t, grantID, "after the stale release,")
+}
+
+const roleReaderGroup = "reader-team@example.com"
+
+func newRoleReaderBroker(t *testing.T) (*heldBroker, *groupstest.Directory) {
+	t.Helper()
+	const account = "reader-box@sample-project.iam.gserviceaccount.com"
+	const role = "engineering"
+	st := storetest.Open(t)
+	directory := groupstest.New()
+	directory.Set(roleReaderGroup, heldSession)
+	name := policytest.TypeSecret(heldName, "group:"+roleReaderGroup, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	name.Tags[policy.TagRequesterRole] = role
+	local := memory.New(policytest.Proxied(name, heldKind))
+	loader := policytest.Loader(local)
+	loader.Groups = directory
+	loader.Profiles = policytest.Profiles(t, strings.Replace(heldFile, `["swap"]`, `["mint"]`, 1))
+	b := &heldBroker{st: st, local: local}
+	m := b.machine(t, policytest.Bound(t, loader, st, nil))
+	m.Groups, m.Chain.Groups = directory, directory
+	provider, err := google.New(google.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Subjects, err = identity.NewRegistry([]identity.Provider{provider}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.BoxRequesterRoles = map[identity.Account]string{{Kind: google.Kind, Address: account}: role}
+	m.Minters = map[string]requests.TypeMinter{
+		policy.TypeGoogleServiceAccount: {
+			Metadata: func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+				_, err := secrets.ParseValue(req.Type, req.Value)
+				return secrets.Metadata{}, err
+			},
+			Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				return secrets.Minted{Value: heldRealValue, Expires: time.Now().Add(time.Hour)}, nil
+			},
+		},
+	}
+	b.enrollmentID, b.key = ciphertest.InsertSession(t, st.Pool, heldSession)
+	ctx := t.Context()
+	var thumbprint string
+	if err := st.Pool.QueryRow(ctx, `select c.key_thumbprint from launcher_credentials c
+  join enrollments e on e.launcher_credential_id=c.id where e.id=$1`, b.enrollmentID).Scan(&thumbprint); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool.Exec(ctx, `update launcher_credentials set subject=$2, service=$3
+  where id=(select launcher_credential_id from enrollments where id=$1)`, b.enrollmentID,
+		google.PersonSubject(heldSession, account, thumbprint), "devbox"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool.Exec(ctx, `insert into person_signins (person, thumbprint, machine_account, issuer, subject)
+  values ($1,$2,$3,$4,$5)`, heldSession, thumbprint, account, "https://accounts.example.com", "test-account-id"); err != nil {
+		t.Fatal(err)
+	}
+	b.grants = &countedGrants{Machine: m}
+	b.rig = newRig(t, Options{Grants: b.grants, Clock: clocktest.New(time.Now())})
+	return b, directory
+}
+
+func TestRoleReaderAirlockDistinguishesAnUnreadGroupFromRevocation(t *testing.T) {
+	for _, scenario := range []string{"unread requester group", "revoked grant"} {
+		t.Run(scenario, func(t *testing.T) {
+			b, directory := newRoleReaderBroker(t)
+			grantID, password, placeholder := b.grant(t)
+			stand := newSocketStand(b.rig)
+			dialer := websocket.Dialer{
+				Proxy:           http.ProxyURL(&url.URL{Scheme: "http", User: url.UserPassword("agent", password), Host: b.addr}),
+				TLSClientConfig: &tls.Config{RootCAs: b.trust},
+			}
+			headers := http.Header{"Authorization": {"Bearer " + placeholder}}
+			socket, upgraded, err := dialer.DialContext(testwait.Context(t), "wss://"+boundHost+socketPath, headers)
+			if err != nil {
+				if upgraded != nil {
+					t.Fatalf("open the role reader WebSocket: HTTP %d: %v", upgraded.StatusCode, err)
+				}
+				t.Fatalf("open the role reader WebSocket: %v", err)
+			}
+			t.Cleanup(func() { _ = socket.Close() })
+			exchange(t, socket, websocket.TextMessage, "the grant is live")
+			entry := heldEntry(b.proxy, grantID)
+			if entry == nil {
+				t.Fatal("the proxy did not cache the live grant")
+			}
+			const target = boundHost + ":443"
+			before := len(b.requests())
+			if scenario == "unread requester group" {
+				directory.MarkStale(roleReaderGroup)
+				answer, body := b.requestRaw(http.MethodConnect, target, target, basic(password))
+				if answer.StatusCode != http.StatusServiceUnavailable || answer.Header.Get(codeHeader) != "ROSTER_UNAVAILABLE" ||
+					!strings.Contains(body, roleReaderGroup) || !strings.Contains(body, "try again") || len(b.requests()) != before {
+					t.Errorf("new CONNECT with an unread requester group = %d %s %q, reached service %d times; want 503 ROSTER_UNAVAILABLE naming the group and asking for a retry, and no upstream calls",
+						answer.StatusCode, answer.Header.Get(codeHeader), body, len(b.requests())-before)
+				}
+				b.watchTick(t)
+				survived := testwait.Until(t, "the open call watch to read the paused grant", func() (bool, bool) {
+					watch := b.proxy.carried
+					watch.mu.Lock()
+					defer watch.mu.Unlock()
+					grant := watch.watches[grantID]
+					if grant == nil {
+						return false, true
+					}
+					if grant.latest == nil {
+						return false, false
+					}
+					return grant.latest.cut == nil, true
+				})
+				if !survived {
+					testwait.Receive(t, "the upstream WebSocket to close after the unread-group watch", stand.ended)
+					joins := b.logs.linesAtLeast(t, joinMessage, 1)
+					t.Fatalf("the watch ended the open call with status %v while its requester group was unread; want it to keep carrying the call", joins[0].fields["status"])
+				}
+				exchange(t, socket, websocket.TextMessage, "the requester group is unread")
+				if heldEntry(b.proxy, grantID) != entry || cleared(entry) {
+					t.Fatal("the pause evicted the live grant")
+				}
+				b.requireUnrevoked(t, grantID, "with the requester group unread,")
+				directory.Set(roleReaderGroup, heldSession)
+				b.call(b.client(password), placeholder).served(t, "a new call when the requester group recovers")
+				return
+			}
+			if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID, nil); err != nil {
+				t.Fatalf("revoke the role grant: %v", err)
+			}
+			_, err = b.grants.AirlockConnection(t.Context(), password)
+			var ended *requests.EndedGrantError
+			if !errors.As(err, &ended) || ended.GrantID != grantID {
+				t.Fatalf("read the revoked grant: %v; want EndedGrantError for the grant", err)
+			}
+			b.watchTick(t)
+			testwait.Receive(t, "the upstream WebSocket to close after the real revoke", stand.ended)
+			joins := b.logs.linesAtLeast(t, joinMessage, 1)
+			if joins[0].fields["status"] != int64(http.StatusProxyAuthRequired) || joins[0].fields["grant"] != grantID {
+				t.Fatalf("the watch logged %v after revocation; want 407 for the grant", joins[0].fields)
+			}
+			if heldEntry(b.proxy, grantID) != nil || !cleared(entry) {
+				t.Fatal("the revoked grant still has held values")
+			}
+			answer, body := b.requestRaw(http.MethodConnect, target, target, basic(password))
+			refusedEnded(t, "new CONNECT after revoke", answer, body, "")
+			if len(b.requests()) != before {
+				t.Fatal("the revoked grant reached the upstream service")
+			}
+		})
+	}
 }
