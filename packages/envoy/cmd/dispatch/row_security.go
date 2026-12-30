@@ -45,6 +45,9 @@ func rowSecurity(ctx context.Context, args []string, databaseURL string, stdout,
 }
 
 func turnRowSecurityOn(ctx context.Context, database *store.Store, stdout, stderr io.Writer) (refused bool, err error) {
+	if err := store.RequireOneBuild(ctx, database.Pool, buildCommit); err != nil {
+		return false, fmt.Errorf("row security stays as it is: %w", err)
+	}
 	since, missing, err := database.TurnRowSecurityOn(ctx)
 	if err != nil {
 		return false, err

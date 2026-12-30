@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  `envoy-dispatch key-fill count` counts the rows whose stored keys are wrong or not complete, table by table, and writes nothing. It
+  runs on the primary or on a read replica once every step of the key fill has ended, and exits with 0 where no key is
+  wrong. `envoy-dispatch key-fill begin-again` has the fill walk again the steps that a server of an older release can
+  have written behind it, and the count names the tables where one has. Both refuse while a server of another build runs,
+  and so does `envoy-dispatch row-security on`.
+time: 2026-12-30T16:40:00Z

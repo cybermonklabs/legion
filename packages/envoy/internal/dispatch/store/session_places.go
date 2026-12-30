@@ -122,29 +122,36 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 	return nil
 }
 
-func placeSessionsIn(ctx context.Context, tx pgx.Tx, from []sessionPlace, page int64) (unfinished []sessionPlace, placed int64, err error) {
+// readSessionPlaces reads the next page of entries of each session: found are the sessions of which it notes a project, with
+// projects, and unfinished those that have more entries.
+func readSessionPlaces(ctx context.Context, q Queryer, from []sessionPlace, page int64) (found, projects []string, unfinished []sessionPlace, err error) {
 	sessions, at, entries := make([]string, len(from)), make([]*time.Time, len(from)), make([]int64, len(from))
 	for index, place := range from {
 		sessions[index], at[index], entries[index] = place.Session, place.At, place.Entry
 	}
-	if err := prepareBounded(ctx, tx, findSessionPlaces); err != nil {
-		return nil, 0, err
-	}
-	rows, err := tx.Query(ctx, findSessionPlaces, sessions, at, entries, page)
+	rows, err := q.Query(ctx, findSessionPlaces, sessions, at, entries, page)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, nil, err
 	}
-	var found, projects []string
 	var read sessionPlace
 	var project *string
-	if _, err := pgx.ForEachRow(rows, []any{&read.Session, &project, &read.At, &read.Entry}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&read.Session, &project, &read.At, &read.Entry}, func() error {
 		if project == nil {
 			unfinished = append(unfinished, read)
 		} else {
 			found, projects = append(found, read.Session), append(projects, *project)
 		}
 		return nil
-	}); err != nil || len(found) == 0 {
+	})
+	return found, projects, unfinished, err
+}
+
+func placeSessionsIn(ctx context.Context, tx pgx.Tx, from []sessionPlace, page int64) (unfinished []sessionPlace, placed int64, err error) {
+	if err := prepareBounded(ctx, tx, findSessionPlaces); err != nil {
+		return nil, 0, err
+	}
+	found, projects, unfinished, err := readSessionPlaces(ctx, tx, from, page)
+	if err != nil || len(found) == 0 {
 		return unfinished, 0, err
 	}
 	if err := prepareBounded(ctx, tx, placeFoundSessions); err != nil {

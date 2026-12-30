@@ -22,19 +22,21 @@ import (
 var ErrKeyFillsGone = errors.New("the key fill cannot read its progress or its pause")
 
 type keyFill struct {
-	table      string
-	over       string
-	statement  string
-	progress   string
-	firstUses  string
-	places     string
-	unsourced  string
-	counts     []string
-	around     aroundBatch
-	rowLimit   time.Duration
-	afterMarks bool
-	turn       string
-	writes     []string
+	table string
+	over  string
+	// picks is how statement begins: it reads the rows that the step has to change, as picked. KeyCounter reads them too.
+	picks, picked string
+	statement     string
+	progress      string
+	firstUses     string
+	places        string
+	unsourced     string
+	counts        []string
+	around        aroundBatch
+	rowLimit      time.Duration
+	afterMarks    bool
+	turn          string
+	writes        []string
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
@@ -44,10 +46,10 @@ var errSessionTupleMarkLeft = errors.New("a session tuple mark is left")
 func rowSecurityKeyFills() []keyFill { return RowSecurityClasses.keyFills() }
 
 func (l RowSecurityList) keyFills() []keyFill {
-	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
+	fills := []keyFill{{table: "agent_sessions", over: "events", picks: staleSessionsOfEvents, picked: "stale", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
-	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents, writes: []string{"writer_actor"}})
+	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", picks: titlesWithoutWriter, picked: "sources", statement: sessionTitleWritersOfEvents, writes: []string{"writer_actor"}})
 	seen := map[string]bool{"agent_sessions": true}
 	var add func(string)
 	add = func(name string) {
@@ -76,7 +78,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			fills = append(fills, receipt.authorsIn(name))
 		}
 		if name == "definitions" {
-			fills = append(fills, keyFill{table: name, progress: "definitions_answer_author", statement: projectsOfAnswers})
+			fills = append(fills, keyFill{table: name, progress: "definitions_answer_author", picks: answersWithoutProject, picked: "owed", statement: projectsOfAnswers})
 		}
 		fill := keyFill{table: name, rowLimit: table.FillRowLimit, unsourced: l.unsourcedRow(name)}
 		if len(table.CustomKeyColumns) != 0 {
@@ -223,7 +225,7 @@ func keyFillTableSetting(table string) string {
 	return "set local " + keyFillTable + " = '" + table + "'"
 }
 
-const sessionTitleWritersOfEvents = `
+const titlesWithoutWriter = `
 	with sources as materialized (
 		select title.ctid as row_place, title.session_id, title.title, title.titled_at, source.actor
 		from public.session_titles title
@@ -237,7 +239,9 @@ const sessionTitleWritersOfEvents = `
 			limit 1
 		) source
 		where title.ctid >= $1::tid and title.ctid < $2::tid and title.writer_actor is null
-	), changed as (
+	)`
+
+const sessionTitleWritersOfEvents = titlesWithoutWriter + `, changed as (
 		update public.session_titles title set writer_actor = source.actor
 		from sources source
 		where title.ctid = source.row_place and title.writer_actor is null
@@ -247,9 +251,7 @@ const sessionTitleWritersOfEvents = `
 	select count(*), count(*), 0 from changed
 `
 
-// projectsOfAnswers gives a definition whose keys are whole the project of the agent that answered it. The step of
-// definitions passes over such a row, which lacks that project where the answer came before the agent's use was recorded.
-const projectsOfAnswers = `
+const answersWithoutProject = `
 	with owed as materialized (
 		select definition.ctid as row_place, held.project_key as project
 		from public.definitions definition
@@ -257,7 +259,11 @@ const projectsOfAnswers = `
 		where definition.ctid >= $1::tid and definition.ctid < $2::tid
 			and definition.agent_answer is not null and definition.copied_project_keys is not null
 			and held.project_key is not null and not definition.copied_project_keys @> array[held.project_key]
-	), changed as (
+	)`
+
+// projectsOfAnswers gives a definition whose keys are whole the project of the agent that answered it. The step of
+// definitions passes over such a row, which lacks that project where the answer came before the agent's use was recorded.
+const projectsOfAnswers = answersWithoutProject + `, changed as (
 		update public.definitions definition set copied_project_keys = definition.copied_project_keys || owed.project
 		from owed
 		where definition.ctid = owed.row_place
@@ -291,7 +297,7 @@ func (r errorReceipt) ofAttempt(delivery, event string) string {
 // the delivery.
 func (r errorReceipt) authorsIn(table string) keyFill {
 	const unnamed = `delivery.error is not null and delivery.error_author is null`
-	return keyFill{table: table, progress: table + "_error_author", writes: []string{"error_author"}, unsourced: "t.error is not null and t.error_author is null", statement: `
+	picks := `
 	with named as materialized (
 		select delivery.ctid as row_place, delivery.error, receipt.actor, texts.projects
 		from public.` + table + ` delivery
@@ -318,7 +324,9 @@ func (r errorReceipt) authorsIn(table string) keyFill {
 			and (` + unnamed + ` and (receipt.actor is not null or array_position(delivery.copied_project_keys, '` + EveryProjectTarget + `') is null)
 				or not texts.projects <@ coalesce(delivery.copied_project_keys, '{}'))
 			and ` + plannedAsFewRows("delivery") + `
-	), changed as (
+	)`
+	return keyFill{table: table, progress: table + "_error_author", picks: picks, picked: "named", writes: []string{"error_author"},
+		unsourced: "t.error is not null and t.error_author is null", statement: picks + `, changed as (
 		update public.` + table + ` delivery set error_author = case when ` + unnamed + ` then named.actor else delivery.error_author end,
 			copied_project_keys = array(select distinct project from unnest(delivery.copied_project_keys || named.projects
 				|| case when ` + unnamed + ` and named.actor is null then array['` + EveryProjectTarget + `'] end) project)
@@ -334,7 +342,7 @@ func (r errorReceipt) authorsIn(table string) keyFill {
 // receipt with its keys, and a server from before error_author wrote such a one without the project of the error's author.
 // A mark for a missing source stays with the delivery, which loses it once the source is there.
 func (r errorReceipt) projectsFrom(table string) keyFill {
-	return keyFill{table: "events", over: table, progress: table + "_error_receipts", statement: `
+	picks := `
 	with owed as materialized (
 		select event.ctid as row_place, event.id, array_remove(delivery.target_project_keys, '` + NobodyTarget + `') as projects
 		from public.` + table + ` delivery
@@ -343,7 +351,8 @@ func (r errorReceipt) projectsFrom(table string) keyFill {
 			and event.payload ->> 'error' is not null
 			and not array_remove(delivery.target_project_keys, '` + NobodyTarget + `') <@ event.copied_project_keys
 			and ` + plannedAsFewRows("delivery") + `
-	), changed as (
+	)`
+	return keyFill{table: "events", over: table, progress: table + "_error_receipts", picks: picks, picked: "owed", statement: picks + `, changed as (
 		update public.events event set copied_project_keys = array(select distinct project from unnest(event.copied_project_keys || owed.projects) project)
 		from owed
 		where event.ctid = owed.row_place and event.id = owed.id

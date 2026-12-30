@@ -182,12 +182,14 @@ const newSessionsOfEvents = sessionEvents + `
 	select coalesce(array_agg(distinct named.session order by named.session), '{}') from named
 	where not exists (select from public.agent_sessions held where held.id = named.session)`
 
-const sessionsOfEvents = sessionEvents + `, stored as (
+const staleSessionsOfEvents = sessionEvents + `, stored as (
 		select session, coalesce(array_agg(project order by project) filter (where project <> ''), '{}') as projects from named group by session
 	), stale as materialized (
 		select stored.* from stored left join public.agent_sessions held on held.id = stored.session
 		where held.id is null or held.person is not null or not held.target_project_keys @> stored.projects
-	), written as (
+	)`
+
+const sessionsOfEvents = staleSessionsOfEvents + `, written as (
 		insert into public.agent_sessions as held (id, target_project_keys)
 		select session, projects from stale
 		on conflict (id) do update set person = null,

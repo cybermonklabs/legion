@@ -38,12 +38,22 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 	run("without a word", 2, []string{"row-security on", "row-security off", "row-security status"})
 	run("with another word", 2, []string{"row-security status"}, "maybe")
 
+	run("on a database that no server uses", 1, []string{"row security stays as it is: server_processes names no server"}, "on")
+	registerServer(t, database, countedServer, buildCommit, true)
 	missing := []string{"the database has no validated checks of the stored keys"}
 	run("on a new database", 1, append([]string{"row security stays off"}, missing...), "on")
 	run("after the refusal", 0, append([]string{"row security is off", "Dispatch finds open:", "a person has to:"}, missing...), "status")
 
 	exec(`update row_security_switch set turned_on_at = '2026-12-28T06:00:00Z'`)
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z", "run `envoy-dispatch row-security on` again"}, "status")
+	registerServer(t, database, olderServer, "another0commit", true)
+	run("beside a server of another build", 1, []string{"row security stays as it is: the server " + olderServer + " runs commit another0commit"}, "on")
+	run("after that refusal", 0, []string{"run `envoy-dispatch row-security on` again"}, "status")
+	exec(`update row_security_switch set turned_on_at = null`)
+	run("off, beside a server of another build", 1, []string{"row security stays as it is: the server " + olderServer + " runs commit another0commit"}, "on")
+	run("after the refusal that names the server", 0, []string{"row security is off"}, "status")
+	exec(`delete from server_processes where commit = 'another0commit'`)
+	exec(`update row_security_switch set turned_on_at = '2026-12-28T06:00:00Z'`)
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z"}, "on")
 	run("once it is finished", 0, []string{"row security has been on for less than 24 hours", "a person has to:", "no name in the database holds the project's key", "every message server runs a release"}, "status")
 

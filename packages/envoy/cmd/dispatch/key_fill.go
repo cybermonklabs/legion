@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
-const keyFillUsage = "key-fill: clear the stop of a key fill that stopped itself, once its cause is repaired, with " +
+const keyFillUsage = "key-fill: count the wrong keys of every table, and write nothing, with `envoy-dispatch key-fill count [--duty <the share of the time that it may read, 1 by default>]`; " +
+	"walk again what an older server can have written behind the fill with `envoy-dispatch key-fill begin-again`; clear the stop of a key fill that stopped itself, once its cause is repaired, with " +
 	"`envoy-dispatch key-fill clear-stop --stop <the text of key_fill_control.stopped_because> --repair <what was repaired>`; " +
 	"the fill stays paused until `update key_fill_control set paused = false`"
 
@@ -18,11 +21,21 @@ func keyFill(ctx context.Context, args []string, databaseURL string, stdout, std
 	flags.Usage = func() { fmt.Fprintln(stderr, keyFillUsage) }
 	stop := flags.String("stop", "", "the text of key_fill_control.stopped_because")
 	repair := flags.String("repair", "", "what was repaired")
-	if len(args) == 0 || args[0] != "clear-stop" {
+	duty := flags.Float64("duty", 1, "the share of the time that the count may read, above 0 and at most 1")
+	if len(args) == 0 {
 		flags.Usage()
 		return 2
 	}
 	if err := flags.Parse(args[1:]); err != nil {
+		return 2
+	}
+	switch {
+	case args[0] == "count" && flags.NArg() == 0 && *stop+*repair == "" && *duty > 0 && *duty <= 1:
+		return keyCounting{clock: clock.Real(), poll: keyCountPoll, limit: keyCountLimit, build: buildCommit, duty: *duty}.run(ctx, databaseURL, stdout, stderr)
+	case args[0] == "begin-again" && len(args) == 1:
+		return beginKeyFillAgain(ctx, databaseURL, buildCommit, stdout, stderr)
+	case args[0] != "clear-stop":
+		flags.Usage()
 		return 2
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*stop) == "" || strings.TrimSpace(*repair) == "" {
