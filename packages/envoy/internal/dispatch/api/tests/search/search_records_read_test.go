@@ -103,6 +103,7 @@ func memberNames(item map[string]json.RawMessage) []string {
 func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	createSixIssuesNaming(t, handler, "PAGE", "Quillbeacon")
 	from := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
 	to := from.Add(24 * time.Hour)
 	at := func(offset time.Duration) apitest.SeededSearchRecord {
