@@ -127,11 +127,11 @@ func TestRepositoryBranchRefreshSkipsFreshReadsAndRetriesStaleOnes(t *testing.T)
 		}
 	}
 	pass(1)
-	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '59 minutes' where repo = $1`, repo); err != nil {
+	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '23 hours' where repo = $1`, repo); err != nil {
 		t.Fatal(err)
 	}
 	pass(1)
-	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '61 minutes' where repo = $1`, repo); err != nil {
+	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '25 hours' where repo = $1`, repo); err != nil {
 		t.Fatal(err)
 	}
 	pass(2)
