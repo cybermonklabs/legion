@@ -1321,6 +1321,7 @@ func TestRecallDispositionRequiresEachPublicationField(t *testing.T) {
 }
 
 func TestPreparedRecallRequiresItsOwnAndRootIssues(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, key := range []string{"", "example-1", "EXAMPLE-0"} {
 		if err := checkPreparedRecallConfig(campaignConfig{RecallLauncher: true, RecallRootIssue: key}, dir); err == nil || !strings.Contains(err.Error(), "-recall-root-issue") {

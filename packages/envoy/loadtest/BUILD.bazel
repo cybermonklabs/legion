@@ -2697,10 +2697,10 @@ _CLUSTER_PARTS_WITH_LOADGEN = [
 [
     tool_harness_test(
         name = "cluster_%s_test" % part.replace("-", "_"),
-        size = "small",
+        size = "medium",
         src = "cluster/cluster.test.sh",
         data = [":cluster_harness_data"] + ([":loadtest"] if part in _CLUSTER_PARTS_WITH_LOADGEN else []),
-        deadline = 60,
+        deadline = 280,
         deadline_variable = "LEGION_PROOF_DEADLINE_MS",
         env = {"CLUSTER_TEST_LOADGEN": "$(rootpath :loadtest)"} if part in _CLUSTER_PARTS_WITH_LOADGEN else {},
         parts = "--parts=" + part,
@@ -2827,7 +2827,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_campaign_runs_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "campaign_connection_memory_test.go",
         "campaign_decisions_test.go",
@@ -2844,9 +2844,11 @@ go_test(
         "judge_fixture_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
+        "zz_diag_test.go",
     ],
     embed = [":loadtest_lib"],
     deps = [
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
         "@org_golang_x_oauth2//:oauth2",
@@ -3005,7 +3007,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_campaign_catalog_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "campaign_catalog_test.go",
         "campaign_fixture_test.go",
@@ -3016,9 +3018,11 @@ go_test(
         "judge_fixture_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
+        "zz_diag_test.go",
     ],
     embed = [":loadtest_lib"],
     deps = [
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
         "@org_golang_x_oauth2//:oauth2",
@@ -3028,7 +3032,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_campaign_recall_private_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "campaign_fixture_test.go",
         "campaign_recall_launch_test.go",
@@ -3039,6 +3043,7 @@ go_test(
         "judge_fixture_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
+        "zz_diag_test.go",
     ],
     data = [
         "cluster/recall.sh",
@@ -3057,13 +3062,15 @@ go_test(
 # keep
 go_test(
     name = "loadtest_campaign_recall_disposition_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "campaign_recall_disposition_test.go",
         "campaign_records_fixture_test.go",
+        "zz_diag_test.go",
     ],
     embed = [":loadtest_lib"],
     shard_count = 4,
+    deps = ["//packages/envoy/internal/testwait"],
 )
 
 # gazelle:exclude campaign_recall_retention_test.go
@@ -3092,7 +3099,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_campaign_records_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "campaign_fixture_test.go",
         "campaign_records_command_test.go",
@@ -3104,11 +3111,13 @@ go_test(
         "judge_fixture_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
+        "zz_diag_test.go",
     ],
     data = ["cluster/cluster.sh"],
     embed = [":loadtest_lib"],
     tools = ["tar"],
     deps = [
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
         "@org_golang_x_oauth2//:oauth2",

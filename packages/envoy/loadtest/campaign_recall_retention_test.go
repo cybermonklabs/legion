@@ -635,6 +635,7 @@ func recallLimitStage(t *testing.T, f *recallRetentionFixture) {
 }
 
 func TestCampaignGivesEachPreparedAttemptItsCheckLimitAndStop(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		dryRun bool
@@ -643,6 +644,7 @@ func TestCampaignGivesEachPreparedAttemptItsCheckLimitAndStop(t *testing.T) {
 		{name: "counted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			c := f.campaign
 			c.st.Config.DryRun = tc.dryRun
@@ -672,6 +674,7 @@ func (r *recallPlanTools) Loadgen(_ context.Context, args []string) (int, error)
 }
 
 func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		dryRun bool
@@ -680,6 +683,7 @@ func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFi
 		{name: "counted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			c := f.campaign
 			c.st.Config.DryRun, c.st.Config.RecallTime = tc.dryRun, campaignDuration(time.Hour)
