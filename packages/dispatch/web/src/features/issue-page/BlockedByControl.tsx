@@ -2,19 +2,22 @@ import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } fro
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
+import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageField } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
-import { FormActions, formBox } from "./IssueFieldForms";
+import { FormActions } from "./IssueFieldForms";
 import { PageButton } from "./PageButton";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
-import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
+
+const CLOSED = { id: "issue-blocked-by-closed", words: STATE_LINES.closed } as const;
 
 function issueKeysIn(value: string): readonly string[] {
   const keys = value
@@ -48,7 +51,6 @@ export function BlockedByControl({
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const isClosed = issue.closed_at !== null;
-  const closedId = isClosed ? "issue-blocked-by-closed" : undefined;
   useEffect(() => {
     if (editing) input.current?.focus();
   }, [editing]);
@@ -107,8 +109,11 @@ export function BlockedByControl({
           ref={editorLeft}
         >
           <input
-            {...formBox("issue-blocked-by-help", closedId)}
+            aria-describedby={
+              isClosed ? `issue-blocked-by-help ${CLOSED.id}` : "issue-blocked-by-help"
+            }
             aria-label={`Issues ${issue.key} waits on`}
+            {...heldField(isClosed)}
             className={`w-full rounded-[7px] border px-2 py-1 text-sm outline-none ${pageField}`}
             onChange={(event) => onDraft(event.target.value)}
             placeholder={`${issue.project}-12 ${issue.project}-13`}
@@ -117,7 +122,7 @@ export function BlockedByControl({
           />
           <FormActions
             cancel={close}
-            closedId={closedId}
+            refusal={isClosed ? CLOSED : undefined}
             saveLabel={write.pending ? ANSWER_LINES.saving_field : CONTROL_LABELS.save_blocked_by}
             saving={write.pending}
             waiting={write.pending}
@@ -126,6 +131,11 @@ export function BlockedByControl({
           <span className="sr-only" id="issue-blocked-by-help" {...pageChrome}>
             {HELP_LINES.blocked_by}
           </span>
+          {isClosed ? (
+            <span className="sr-only" id={CLOSED.id} {...pageChrome}>
+              {CLOSED.words}
+            </span>
+          ) : null}
           {}
           {write.unansweredLine !== undefined ? (
             <span className={`basis-full text-sm ${pageFailedText}`} role="alert" {...pageChrome}>
