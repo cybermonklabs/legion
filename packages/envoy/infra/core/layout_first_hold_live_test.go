@@ -150,7 +150,7 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 // the lanes cross one by one.
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
-	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}}
+	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"notifications.>", "private.>"}, Subscribe: []string{"_INBOX.>"}}}
 	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream)
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
