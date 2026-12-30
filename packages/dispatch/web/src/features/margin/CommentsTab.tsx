@@ -229,7 +229,6 @@ export function CommentsTab({
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsError,
   commentsFetching,
   commentsPending,
   expandedThreadKey,
@@ -245,20 +244,27 @@ export function CommentsTab({
   onAction,
   onEdit,
   onRetryAction,
-  onRetryAnsweredAsk,
   onRetryComments,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
   pendingActionIds,
-  foldedAskCount,
   selectedItemId,
   showResolved,
   viewerLogin,
   ...current
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
-  const { decisions, historicalAsks, needsYou, resolvedThreads, threads } = drawn;
+  const {
+    commentsError,
+    decisions,
+    foldedAskCount,
+    historicalAsks,
+    needsYou,
+    onRetryAnsweredAsk,
+    resolvedThreads,
+    threads,
+  } = drawn;
   const decided = commentsError
     ? []
     : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
