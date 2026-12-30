@@ -231,7 +231,7 @@ Ordinary Go tests of different packages run side by side, up to `--jobs`, and th
 The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
 An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
 By default each check invokes `go test` in that tree.
-The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
+The Bazel stall-notice and role-epoch targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
 A Go fault of a Quint model that the `faults` object of that declaration (`MODELS_GO_TEST_BINARY`) names runs the executable the object gives it in the same way, in the checkout's package directory rather than a patched tree, so its patch reaches the run only through that executable's build; other patched and fuzz tests, a test whose tags are not the declaration's `tags`, and the tests of a linked Lean model, use the source build.
 The object maps each such fault's name to its executable's path relative to `TEST_SRCDIR`, and the runner refuses, with `NORESULT` for each Go test its `go-tests` stage checks, whatever that test's tags, fuzz target or `run`, a declaration that does not decode as JSON into its fields, a name that is no fault of a property a Go test of the declared package checks, a path that is absolute or leaves `TEST_SRCDIR`, an object that leaves out such a fault, and an object in a declaration whose model, module and package name no Go test of the model it runs.
@@ -526,6 +526,7 @@ For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
 See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go) for a Go comparison.
+[`modelreplay/waya`](../../packages/envoy/modelreplay/waya/trace.go) gives each variable of the [way-a](way-a/) model a Go type, and shares the steps of one trace between several parts of the code.
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
 A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.
