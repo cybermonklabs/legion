@@ -25,7 +25,6 @@ export function isOnBehalfOf(value: unknown): value is string {
   );
 }
 
-/** The words of `member`. A program, and a session with no person behind it, has `full`. */
 export const TOKEN_MEMBERS = ["full", "limited"] as const;
 export type TokenMember = (typeof TOKEN_MEMBERS)[number];
 
@@ -60,8 +59,6 @@ export function contextId(sid: string, authority: EnvoyContextAuthority): string
   );
 }
 
-/** The JSON array that a context id hashes. `member` is its last element, and only an authority that
- *  has one gets that element. */
 export function contextText(sid: string, authority: EnvoyContextAuthority): Uint8Array {
   const { scope, projects, owner, on_behalf_of, member } = authority;
   const generation = authority.binding_generation;

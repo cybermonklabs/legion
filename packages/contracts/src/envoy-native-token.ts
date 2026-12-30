@@ -36,11 +36,7 @@ export const TOKEN_ANSWER_LIMITS = {
  *
  * `member` says whether the person behind the token sees every public project (`full`) or only the
  * projects that name them (`limited`). It is absent where the token's request did not ask for it or
- * where nobody can tell, and a reader then takes the person for limited. It is what Dispatch said when
- * the token was made, so nobody may act on it before a sign-in has compared it with what Dispatch says
- * then. The subject of a call holds the context id that the sign-in granted: a `member` in an authority
- * that fits such a subject has been compared. A reader that takes it straight from the check of a
- * token compares it itself.
+ * where nobody can tell, and a reader then takes the person for limited.
  */
 export interface TokenAnswer {
   readonly scope: string;

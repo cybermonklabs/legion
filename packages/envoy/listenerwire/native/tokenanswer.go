@@ -20,13 +20,9 @@ const notCanonical = "not the one text of what it holds"
 // error holds.
 //
 // Member says whether the person behind the token sees every public project (TokenMemberFull) or only
-// the projects that name them (TokenMemberLimited). A program, and a token with no person behind it,
-// has TokenMemberFull. It is "" where the token's request did not ask for it or where nobody can tell,
-// and a reader then takes the person for limited; the text then has no member. It is what Dispatch
-// said when the token was made, so nobody may act on it before a sign-in has compared it with what
-// Dispatch says then. The subject of a call holds the context id that the sign-in granted: a Member in
-// an authority that fits such a subject has been compared. A reader that takes it straight from the
-// check of a token compares it itself.
+// the projects that name them (TokenMemberLimited). It is "" where the token's request did not ask for
+// it or where nobody can tell, and a reader then takes the person for limited; the text then has no
+// member.
 //
 // Its text is one JSON object with no white space, with the members scope, read_only, approve_only,
 // projects, owner, binding_generation, on_behalf_of and member in this order. One authority has one

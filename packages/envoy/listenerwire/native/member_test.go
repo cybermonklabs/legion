@@ -9,20 +9,27 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const (
+	personRights  = `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0,"on_behalf_of":"person:alex@example.com"`
+	plainRights   = personRights + `}`
+	fullRights    = personRights + `,"member":"full"}`
+	limitedRights = personRights + `,"member":"limited"}`
+)
+
 var sessionRights = []struct{ name, text, contextID string }{
 	{
 		name:      "no_member",
-		text:      `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0,"on_behalf_of":"person:alex@example.com"}`,
+		text:      plainRights,
 		contextID: "0a2a7e82dbe06cfc1feb954b0f5d9d77e57f4406d5737e9f4a0c76960b3a6491",
 	},
 	{
 		name:      "full",
-		text:      `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0,"on_behalf_of":"person:alex@example.com","member":"full"}`,
+		text:      fullRights,
 		contextID: "1e60495568f76317c8ec64bc4859c219b8b765fe2d06b6cd60fbe6eff93ec690",
 	},
 	{
 		name:      "limited",
-		text:      `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0,"on_behalf_of":"person:alex@example.com","member":"limited"}`,
+		text:      limitedRights,
 		contextID: "e77b23a0c4cde8bad9f6f6afe29a0207673a3de7997ebd24d8d2ba600a8c546b",
 	},
 }
@@ -78,11 +85,11 @@ func TestAListenersRightsWithTheWordAreRefused(t *testing.T) {
 		name, text string
 		taken      bool
 	}{
-		{name: "no_member", text: `{"ceiling":` + ceiling + `}` + delegated + sessionRights[0].text + `}}`, taken: true},
+		{name: "no_member", text: `{"ceiling":` + ceiling + `}` + delegated + plainRights + `}}`, taken: true},
 		{name: "full_ceiling", text: `{"ceiling":` + ceiling + `,"member":"full"}}`},
 		{name: "limited_ceiling", text: `{"ceiling":` + ceiling + `,"member":"limited"}}`},
-		{name: "full_delegated", text: `{"ceiling":` + ceiling + `}` + delegated + sessionRights[1].text + `}}`},
-		{name: "limited_delegated", text: `{"ceiling":` + ceiling + `}` + delegated + sessionRights[2].text + `}}`},
+		{name: "full_delegated", text: `{"ceiling":` + ceiling + `}` + delegated + fullRights + `}}`},
+		{name: "limited_delegated", text: `{"ceiling":` + ceiling + `}` + delegated + limitedRights + `}}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,6 +99,22 @@ func TestAListenersRightsWithTheWordAreRefused(t *testing.T) {
 			require.Equal(t, row.taken, err == nil, "%v", err)
 			_, err = native.DecodeRoleRequestAuthority([]byte(row.text))
 			require.Equal(t, row.taken, err == nil, "%v", err)
+		})
+	}
+}
+
+func TestATrustedServiceStatesTheWordOfItsConfiguredRights(t *testing.T) {
+	t.Parallel()
+	caller := native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "daemon-a"}
+	configured, err := native.DecodeTokenAnswer([]byte(limitedRights))
+	require.NoError(t, err)
+	for _, stated := range sessionRights {
+		t.Run(stated.name, func(t *testing.T) {
+			t.Parallel()
+			authority, err := native.DecodeRoleRequestAuthority([]byte(`{"scope":` + stated.text + `}`))
+			require.NoError(t, err)
+			_, err = native.ValidateRoleAuthority(caller, authority, &configured)
+			require.Equal(t, stated.text == limitedRights, err == nil, "%v", err)
 		})
 	}
 }

@@ -41,8 +41,6 @@ func (a ContextAuthority) BindingGeneration() uint64 { return a.bindingGeneratio
 
 func (a ContextAuthority) OnBehalfOf() string { return a.onBehalfOf }
 
-func (a ContextAuthority) Member() string { return a.member }
-
 func ValidContextOwner(owner string) bool {
 	return contextOwnerPattern.MatchString(owner)
 }
@@ -90,8 +88,9 @@ func (a ContextAuthority) Check() error {
 	return nil
 }
 
-// ContextText is the JSON array that a context id hashes. Member is its last element, and only an
-// authority that has one gets that element.
+// ContextText is the JSON array of a with its projects as they stand; ContextID sorts them and names
+// each once before it hashes that array. The member is the last element, and only an authority that has
+// one gets it.
 func ContextText(sid string, a ContextAuthority) ([]byte, error) {
 	if err := a.Check(); err != nil {
 		return nil, err
