@@ -376,7 +376,7 @@ func searchTableByNames(ctx context.Context, q Queryer, table namesTable, names 
 	var broken error
 	err := readPages(ctx, q, table, table.judged(), page, func(row namesRow) {
 		report.Rows++
-		found, err := namesIn(row.json, names)
+		found, err := itemsNamedIn(row.json, names)
 		if err != nil {
 			broken = errors.Join(broken, fmt.Errorf("row %s: %w", strings.Join(row.key, " "), err))
 			return
@@ -413,7 +413,7 @@ func readSuspectsAgain(ctx context.Context, q Queryer, table namesTable, names *
 		if err != nil {
 			return err
 		}
-		found, err := namesIn(row.json, names)
+		found, err := itemsNamedIn(row.json, names)
 		if err != nil {
 			return err
 		}
@@ -521,9 +521,9 @@ func isActor(value map[string]any) bool {
 	return named && (kind == "user" || kind == "session" || kind == "system")
 }
 
-// namesIn finds each name of an item in a row's JSON: an id, an issue's key, a session, a project's key that stands alone,
+// itemsNamedIn finds each name of an item in a row's JSON: an id, an issue's key, a session, a project's key that stands alone,
 // and a pull request by its address or by a repository beside a number.
-func namesIn(row []byte, names *itemNames) ([]foundName, error) {
+func itemsNamedIn(row []byte, names *itemNames) ([]foundName, error) {
 	decoder := json.NewDecoder(bytes.NewReader(row))
 	decoder.UseNumber()
 	var values map[string]any

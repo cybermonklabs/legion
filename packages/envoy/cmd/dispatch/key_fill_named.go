@@ -31,9 +31,10 @@ func keyFillNamed(ctx context.Context, databaseURL string, stdout, stderr io.Wri
 		fmt.Fprintf(stderr, "key-fill: %v\n", err)
 		return 1
 	}
-	rows, unread, wrong := 0, 0, 0
+	rows, named, unread, wrong := 0, 0, 0, 0
 	for _, table := range report.Tables {
 		rows += table.Rows
+		named += table.Named
 		estimate := "PostgreSQL has not counted the table"
 		if table.Estimate >= 0 {
 			estimate = fmt.Sprintf("PostgreSQL expects %d", table.Estimate)
@@ -54,8 +55,8 @@ func keyFillNamed(ctx context.Context, databaseURL string, stdout, stderr io.Wri
 		fmt.Fprintf(stdout, "no row of these tables names an item of another project, so the search says nothing about them: %s\n", strings.Join(open, ", "))
 	}
 	fmt.Fprintf(stdout, "key-fill: %d rows of %d tables read, %d places with wrong keys, %d tables not read to their end\n", rows, len(report.Tables), wrong, unread)
-	if rows == 0 {
-		fmt.Fprintln(stderr, "key-fill: no table holds a row, so nothing is proven")
+	if named == 0 {
+		fmt.Fprintln(stderr, "key-fill: no row names an item of a project, so nothing is proven")
 		return 1
 	}
 	if !report.Clean() {

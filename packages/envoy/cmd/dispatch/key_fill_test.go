@@ -73,8 +73,8 @@ func TestKeyFillCommandNamesRowsThatLackTheProjectOfAnItem(t *testing.T) {
 
 	exec(`update key_fill_control set paused = false`)
 	exec(`update key_fills set started_at = now(), done_at = now()`)
-	run("with nothing to read", 1, "no table holds a row, so nothing is proven")
-	exec(`insert into projects (key, name) values ('ALPHA', 'Alpha'), ('BETA', 'Beta')`)
+	run("with nothing to read", 1, "no row names an item of a project, so nothing is proven")
+	exec(`insert into projects (key, name, default_assignee) values ('ALPHA', 'Alpha', 'alice'), ('BETA', 'Beta', 'alice')`)
 	exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
 		select p.key || '-1', p.key, 1, 'Work', 'todo', '{"kind":"user","id":"alice"}', 'm' from projects p where p.key in ('ALPHA', 'BETA')`)
 	exec(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('issue', 'ALPHA-1', 'issue', 'BETA-1', 'mentions')`)
