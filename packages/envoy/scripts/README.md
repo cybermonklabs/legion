@@ -1379,7 +1379,7 @@ It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUT
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
 `internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
 `internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/cipherclient`, `natscred`, `internal/bus`,
-`infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
+`infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census`, `infra/hubfile`, `infra/accountgate` and `infra/provider`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text

@@ -1,0 +1,163 @@
+package accountgate_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/infra/accountgate"
+	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsproof"
+)
+
+const moreAccounts = "  EXAMPLE_NEW {}\n" + accountgatetest.Accounts
+
+type stack struct {
+	*accountgatetest.Hub
+	t      *testing.T
+	last   accountgate.Passed
+	stores *accountgate.StoresJob
+	lines  []string
+}
+
+func newStack(t *testing.T) *stack {
+	t.Helper()
+	return &stack{Hub: accountgatetest.Start(t, nil), t: t}
+}
+
+func (s *stack) gate(accounts string, partition int) error {
+	s.t.Helper()
+	s.lines = nil
+	passed, err := accountgate.Gate(testwait.Context(s.t), s.Kubeconfig, accountgate.Request{
+		Hub:      accountgate.Hub{Namespace: accountgatetest.Namespace, StatefulSet: accountgatetest.StatefulSet, Service: accountgatetest.Service},
+		Accounts: accounts, RollPartition: partition, Stores: s.stores,
+		Job: accountgate.Job{Namespace: accountgatetest.JobNamespace, ServiceAccount: accountgatetest.JobAccount, Image: accountgatetest.Image, PodLabels: map[string]string{"example": "label"}},
+	}, s.last, clock.Real(), func(line string) { s.lines = append(s.lines, line) })
+	for _, line := range s.lines {
+		accountgatetest.RequireNoPrivate(s.t, line)
+	}
+	if err != nil {
+		require.Zero(s.t, passed, "a state beside an error")
+		accountgatetest.RequireNoPrivate(s.t, err.Error())
+		return err
+	}
+	s.last = passed
+	return nil
+}
+
+func (s *stack) requireCompared(text string) {
+	s.t.Helper()
+	require.NoError(s.t, s.gate(s.Digest(text), 0))
+	require.Equal(s.t, 1, s.Jobs(), "the Jobs that ran")
+	require.Equal(s.t, s.Digest(text), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+	require.Equal(s.t, "kept", s.Proofs(accountgatetest.Namespace)["other"])
+	require.Len(s.t, s.lines, 1)
+}
+
+func (s *stack) requireNothing(text string) {
+	s.t.Helper()
+	require.NoError(s.t, s.gate(s.Digest(text), 0))
+	require.Zero(s.t, s.Jobs(), "the Jobs that ran")
+	require.Equal(s.t, s.Digest(text), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+	require.Empty(s.t, s.lines)
+}
+
+func (s *stack) requireRefused(text string, words ...string) {
+	s.t.Helper()
+	err := s.gate(s.Digest(text), 0)
+	require.Error(s.t, err)
+	for _, word := range words {
+		require.ErrorContains(s.t, err, word)
+	}
+	require.NotContains(s.t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+}
+
+func (s *stack) storesJob(hash string, ended batchv1.JobConditionType) {
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "example-stores", Namespace: accountgatetest.Namespace}}
+	job.Spec.Template.Annotations = map[string]string{accountgate.StoresHashAnnotation: hash}
+	if ended != "" {
+		job.Status.Conditions = []batchv1.JobCondition{{Type: ended, Status: corev1.ConditionTrue}}
+	}
+	s.Put(job)
+}
+
+// A deploy compares where no proof stands, where the proof is of another file, and where the StatefulSet
+// is not the one of the last pass. With none of these it starts no Job and writes nothing.
+func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	first := s.File(accountgatetest.Accounts)
+	s.requireCompared(first)
+	s.requireNothing(first)
+	s.Requests()
+	s.requireNothing(first)
+	for _, request := range s.Requests() {
+		require.True(t, strings.HasPrefix(request, "GET "), request)
+	}
+
+	s.SetProof(natsproof.LayoutKey, "")
+	s.requireCompared(first)
+	s.SetProof(natsproof.LayoutKey, s.Digest(s.File(moreAccounts)))
+	s.requireCompared(first)
+	s.requireNothing(first)
+
+	second := s.File(moreAccounts)
+	require.NoError(t, accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, clock.Real()))
+	s.Roll(second, 0)
+	s.requireCompared(second)
+	s.requireNothing(second)
+}
+
+// The StatefulSet's change alone makes a deploy compare, though the proof fits: a proof that a transform
+// without the hook left, or that another program wrote. The first case says so. The key of the kinds goes
+// with the proof.
+func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.requireCompared(text)
+	s.SetProof(natsproof.ApartKey, "example")
+	s.requireNothing(text)
+	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
+
+	s.Roll(text, 0)
+	require.NoError(t, s.gate(s.Digest(text), 0))
+	require.Equal(t, 1, s.Jobs())
+	require.Len(t, s.lines, 2)
+	require.Contains(t, s.lines[0], "transform")
+	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
+
+	s.last = accountgate.Passed{}
+	s.requireCompared(text)
+}
+
+// A deploy compares where the Job that makes stores is not there, has not succeeded, or changes.
+func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
+	s.requireCompared(text)
+	s.requireCompared(text)
+	s.SetProof(natsproof.ApartKey, "example")
+	s.storesJob("first", "")
+	s.requireCompared(text)
+	s.storesJob("first", batchv1.JobFailed)
+	s.requireCompared(text)
+	s.storesJob("first", batchv1.JobComplete)
+	s.requireNothing(text)
+	s.stores.Hash = "second"
+	s.requireCompared(text)
+	s.storesJob("second", batchv1.JobComplete)
+	s.requireNothing(text)
+	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
+
+	s.Refuse("GET", "jobs", accountgatetest.Namespace, "example-stores", 403)
+	require.ErrorContains(t, s.gate(s.Digest(text), 0), "example-stores")
+}

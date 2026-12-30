@@ -8,7 +8,6 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/util/retry"
 
@@ -59,7 +58,10 @@ func Withdraw(ctx context.Context, kubeconfig, namespace string, now clock.Clock
 	}
 	bounded, cancel := now.WithTimeoutCause(ctx, withdrawBound, errWithdrawBound)
 	defer cancel()
-	err = withdraw(bounded, client, namespace)
+	err = withdraw(bounded, proofs{client.CoreV1().ConfigMaps(namespace)})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
 	if cause := context.Cause(bounded); err != nil && cause != nil {
 		err = cause
 	}
@@ -69,11 +71,6 @@ func Withdraw(ctx context.Context, kubeconfig, namespace string, now clock.Clock
 	return nil
 }
 
-func withdraw(ctx context.Context, client kubernetes.Interface, namespace string) error {
-	held := proofs{client.CoreV1().ConfigMaps(namespace)}
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Withdraw(ctx, held) })
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	return err
+func withdraw(ctx context.Context, held proofs) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Withdraw(ctx, held) })
 }

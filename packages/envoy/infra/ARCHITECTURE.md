@@ -28,6 +28,11 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
   The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
 
+- `accountgate` compares a hub's accounts in a deploy, with Envoy's `natsproof` and `natscensus`.
+  Its two halves share no access: the deploy reads and writes Kubernetes objects and reaches no server, and the Job reads the servers' monitoring ports, may only `get` and signs in nowhere.
+  The Job prints a digest and the deploy writes the proof, so an account that can start pods with the Job's identity can write no proof.
+  The Job finds the servers by the Endpoints of a Service and not by the pods, because its identity holds no right on pods.
+
 ## Component contracts
 
 - Resolve and validate inputs in a pure function, such as `host.resolveListener` or `gcp.newSettings`, before checking providers or registering resources.
@@ -72,6 +77,13 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
+
+- The provider's account gate compares after the hub's StatefulSet is written, and the hub component takes the proofs away before that write, by a resource hook.
+  A resource before the StatefulSet could not do it: it would run in each update, also in one that changes no server, and the proof would be gone with nothing to compare.
+  The hook does not run where Pulumi writes nothing, and its failure stops the write.
+  The gate's state is the StatefulSet's UID and generation at the last pass, not a hash of the template, because a template that comes back after another one is a new generation, and a server can still run what was between.
+  The Job that makes the stores shows by an annotation of its pod template what it was told to make, which cannot change in place, so the gate needs no record of its own to know that this work was done.
+  A roll that a setting holds passes without a comparison, since a deploy that failed there could not bring the change that ends the hold; the absent proof keeps the stores closed.
 
 - The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
   The level that they need comes from the records of `natslevel`: a caller names denies and rules, and never a number.

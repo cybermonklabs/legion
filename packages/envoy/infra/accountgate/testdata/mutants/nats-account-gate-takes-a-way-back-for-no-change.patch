@@ -1,0 +1,14 @@
+# nats-account-gate-takes-a-way-back-for-no-change: the state holds the revision of the pod template, so a template that came back after another one is not compared.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -43,7 +43,7 @@
+ }
+ 
+ func passedOf(hub *appsv1.StatefulSet) Passed {
+-	return Passed{UID: string(hub.UID), Generation: hub.Generation}
++	return Passed{UID: string(hub.UID) + hub.Status.UpdateRevision}
+ }
+ 
+ type server struct {

@@ -1,0 +1,14 @@
+# nats-account-gate-passes-over-another-stores-job: a Job that makes stores and shows another hash is not compared for.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -193,8 +193,5 @@
+ 	if ended, _ := endOf(job); ended.Type != batchv1.JobComplete {
+ 		return name + " has not succeeded", nil
+ 	}
+-	if job.Spec.Template.Annotations[StoresHashAnnotation] != stores.Hash {
+-		return name + " changes in this deploy", nil
+-	}
+ 	return "", nil
+ }

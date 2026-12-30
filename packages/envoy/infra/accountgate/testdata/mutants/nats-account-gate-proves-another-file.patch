@@ -1,0 +1,23 @@
+# nats-account-gate-proves-another-file: a hub whose servers run a file that is not the one of the deploy passes.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsOneJobOfItsOwn
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"context"
+-	"errors"
+ 	"fmt"
+ 	"regexp"
+ 
+@@ -157,9 +156,6 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if digest != g.request.Accounts {
+-		return errors.New("each server runs the accounts of the hub's file, and that file is not the one of this deploy: its digest is not the input accounts")
+-	}
+ 	after, err := g.hub(ctx)
+ 	if err != nil {
+ 		return err
