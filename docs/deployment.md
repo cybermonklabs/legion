@@ -1267,7 +1267,7 @@ matching `<NAME>_FILE` pointer, here `ENVOY_TOKEN_FILE` (`secretFiles`, `WriteSe
 
 The deployment's private-name rule file is a launch secret too, `LEGION_PRIVATE_NAME_RULES`, which
 the pane's `legion gh` reads through `LEGION_PRIVATE_NAME_RULES_FILE`. The daemon reads the file
-once at boot, from `private_name_rules_file` in `legion.yaml` or else
+at boot, from `private_name_rules_file` in `legion.yaml` or else
 `LEGION_PRIVATE_NAME_RULES_FILE` in its own environment, and hands its bytes to every launch. A
 pane keeps the copy its launch was handed, so a changed file reaches a pane after the daemon
 restarts and that pane launches again.

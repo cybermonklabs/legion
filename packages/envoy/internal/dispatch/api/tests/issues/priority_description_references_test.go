@@ -272,6 +272,19 @@ func (f *failingCommentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 
 func (*failingCommentReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (f *failingCommentReads) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		if failed := f.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL}); failed != ctx {
+			return failed
+		}
+	}
+	return ctx
+}
+
+func (*failingCommentReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*failingCommentReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
