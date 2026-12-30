@@ -191,6 +191,7 @@ The three share one module, which pins their dependency versions, and one image;
   A check-state round writes CI expiry, whole-read requests and supersession marks outside its publication fence, each in a lease-fenced transaction of its own.
   CI expiry and whole-read requests record what the CI record holds, and a head write locks the row before the issue's owner.
   Each supersession mark checks its schema directly before committing without making the round final, so an install after that mark still repeats the round before publication.
+  `internal/dispatch/store/storetest/outside_fence.txt` lists the functions that commit outside the fence of a callback; a test fails when it sees one that is missing there.
   The refs package receives the owner's transaction opener, and the outbox receives the API's boundary for its holder transaction that queues an undelivered comment, so neither depends on a document-service package or can move the check ahead of its commit.
   Decision migration work snapshots and zero-work counts name the effective schema; an install invalidates them even if no document edit was needed.
 
