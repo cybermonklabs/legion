@@ -611,19 +611,29 @@ func TestAnUncertainMoveLeavesAConfirmedRewritesListsToTheRegularStep(t *testing
 }
 
 // A forced push that the window applies after a later push with no force flag still confirms the
-// rewrite: the later push's mark left the lists of #7 and #8 stale, and the forced push, which
-// GitHub timed first, sends them to the regular file step without moving the invalidation again.
-// The catch-up allowance is spent before the pass.
+// rewrite of the lists read before its push time. The later push's mark left the lists of #7 and #8
+// stale. #7's list was read before the forced push, so the regular file step reads it again; #8's
+// list was read between the two pushes, so only the uncertain move dropped it, and it waits for the
+// catch-up allowance, which is spent before the pass.
 //
-// Fails where the earlier push time makes the window skip the forced push's mark: both lists then
-// wait for the allowance, up to an hour.
+// Fails where the earlier push time makes the window skip the forced push's mark, so #7's list
+// waits for the allowance too, or where the mark takes the later move's time as the rewrite's, so
+// #8's list is read past the allowance.
 func TestAForcePushAppliedAfterALaterUncertainMoveStillConfirmsTheRewrite(t *testing.T) {
 	t.Parallel()
 	r, g := codeOwnersRepairRig(t)
 	ctx := t.Context()
 	spendWindowCatchUpAllowance(t, r)
-	forced := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	later := forced.Add(time.Minute)
+	var now time.Time
+	if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_files
+		set read_at = case number when 7 then $1::timestamptz else $2::timestamptz end
+		where repo = 'acme/widgets' and number in (7, 8)`, now.Add(-10*time.Minute), now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	forced, later := now.Add(-5*time.Minute), now.Add(-time.Minute)
 	markWindowMove(t, r, true, &later)
 	var invalidated time.Time
 	if err := r.pool.QueryRow(ctx, `select invalidated_at from merge_window_base_force_pushes
@@ -638,15 +648,45 @@ func TestAForcePushAppliedAfterALaterUncertainMoveStillConfirmsTheRewrite(t *tes
 		where repo = 'acme/widgets' and base_ref = 'main'`).Scan(&after, &rewritten, &uncertain); err != nil {
 		t.Fatal(err)
 	}
-	if !after.Equal(invalidated) || rewritten == nil || !rewritten.Equal(invalidated) || !uncertain {
-		t.Fatalf("after the earlier forced push, main is invalidated at %v (was %v), rewritten at %v, uncertain %t; want the invalidation kept, rewritten at it and the later move still uncertain",
-			after, invalidated, rewritten, uncertain)
+	if !after.Equal(invalidated) || rewritten == nil || !rewritten.Equal(forced) || !uncertain {
+		t.Fatalf("after the earlier forced push, main is invalidated at %v (was %v), rewritten at %v, uncertain %t; want the invalidation kept, rewritten at the forced push's time %v and the later move still uncertain",
+			after, invalidated, rewritten, uncertain, forced)
 	}
 	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
 		t.Fatalf("the pass after both pushes: %v", err)
 	}
+	if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{2, 1}) {
+		t.Errorf("with the catch-up allowance spent, the files of #7 and #8 were read %v times after the earlier forced push was applied last; want [2 1]", got)
+	}
+}
+
+// A confirmed rewrite that an earlier release recorded, before the rewrite's time had a column or
+// during a roll, still sends the lists read before it to the regular file step: the lists of #7
+// and #8, which the upgrade to saved file lists left to the catch-up allowance, are read again with
+// the allowance spent.
+//
+// Fails where the reads take a confirmed rewrite's time only from its own column, so both lists
+// wait for the allowance, up to an hour.
+func TestAConfirmedRewriteAnEarlierReleaseRecordedSendsSavedListsToTheRegularStep(t *testing.T) {
+	t.Parallel()
+	r, g := codeOwnersRepairRig(t)
+	ctx := t.Context()
+	migrateSavedWindowLists(t, r.pool)
+	spendWindowCatchUpAllowance(t, r)
+	tag, err := r.pool.Exec(ctx, `update merge_window_base_force_pushes
+		set invalidated_at = clock_timestamp(), uncertain = false, rewritten_at = null
+		where repo = 'acme/widgets' and base_ref = 'main' and bootstrap_at is not null`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("the upgrade to saved file lists left %d records of main; want 1", tag.RowsAffected())
+	}
+	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+		t.Fatalf("the pass after the earlier release's rewrite: %v", err)
+	}
 	if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{2, 2}) {
-		t.Errorf("with the catch-up allowance spent, the files of #7 and #8 were read %v times after the earlier forced push was applied last; want [2 2]", got)
+		t.Errorf("with the catch-up allowance spent, the files of #7 and #8 were read %v times after a confirmed rewrite an earlier release recorded; want [2 2]", got)
 	}
 }
 
