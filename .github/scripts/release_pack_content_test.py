@@ -324,13 +324,9 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     staging = Path(tmpdir_path) / f"staging-{pkg_dir.name}"
     staging.mkdir(exist_ok=True)
 
-    # Create isolated copy via tar with pipefail.
     subprocess.run(
-        ["bash", "-o", "pipefail", "-c",
-         "tar -cf -"
-         " --exclude=.git --exclude=node_modules"
-         ' -C "$1" . | tar -xf - --no-delay-directory-restore -C "$2"',
-         "_", str(work), str(isolated)],
+        ["rsync", "-a", "--exclude=.git", "--exclude=node_modules",
+         str(work) + "/", str(isolated) + "/"],
         check=True, capture_output=True)
 
     # Install from the lockfile so workspace symlinks point inside the
@@ -942,11 +938,8 @@ class PackContentControlTest(unittest.TestCase):
             shutil.rmtree(cls._installed)
         cls._installed.mkdir()
         subprocess.run(
-            ["bash", "-o", "pipefail", "-c",
-             "tar -cf -"
-             " --exclude=.git --exclude=node_modules"
-             ' -C "$1" . | tar -xf - --no-delay-directory-restore -C "$2"',
-             "_", str(work), str(cls._installed)],
+            ["rsync", "-a", "--exclude=.git", "--exclude=node_modules",
+             str(work) + "/", str(cls._installed) + "/"],
             check=True, capture_output=True)
         subprocess.run(
             ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
@@ -1093,11 +1086,8 @@ class PackContentControlTest(unittest.TestCase):
             shutil.rmtree(source_only)
         source_only.mkdir()
         subprocess.run(
-            ["bash", "-o", "pipefail", "-c",
-             "tar -cf -"
-             " --exclude=.git --exclude=node_modules"
-             ' -C "$1" . | tar -xf - --no-delay-directory-restore -C "$2"',
-             "_", str(work), str(source_only)],
+            ["rsync", "-a", "--exclude=.git", "--exclude=node_modules",
+             str(work) + "/", str(source_only) + "/"],
             check=True, capture_output=True)
         for pb in source_only.glob(
                 ".github/scripts/release-pack-prebuild-*.sh"):
