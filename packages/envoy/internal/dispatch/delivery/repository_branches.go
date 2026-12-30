@@ -119,10 +119,12 @@ func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, unt
 	return nil
 }
 
-// recordProjectRepositoryIDs records GitHub's id of repo, from its repository read, for each project
+// recordProjectRepositoryIDs records GitHub's id of repo, from a GitHub answer that names repo, for each project
 // that names repo as its default repository or as an issue's own. A recorded id never changes, so
 // a rename keeps it and a repository that later reuses the name is not the project's.
 func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo string, id int64) error {
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
+	defer cancel()
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin recording the GitHub id of %s: %w", repo, err)
@@ -130,7 +132,7 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 	defer rollbackOnItsOwnContext(ctx, tx)
 	_, err = tx.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
 		select n.project, lower($1), nullif($2::bigint, 0) from (select key from projects where lower(default_repo) = lower($1)
-			union select project_key from issues where lower(repo) = lower($1)) n(project)
+			union select project_key from issues where lower(repo) = lower($1)) n(project) order by n.project
 		on conflict (project, repo) do update set repository_id = excluded.repository_id, recorded_at = excluded.recorded_at
 		where project_repository_ids.repository_id is null and excluded.repository_id is not null`, repo, id)
 	if err != nil {

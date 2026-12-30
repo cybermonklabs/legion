@@ -225,6 +225,50 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 	}
 }
 
+func TestARecordTimeReadRecordsTheForksGitHubIDAndCreditsTheParentsPullRequestAtOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 5)
+	if _, err := pool.Exec(ctx, `delete from project_repository_ids where repo = $1`, forkRepo); err != nil {
+		t.Fatal(err)
+	}
+	const sha = "51515151515151515151515151515151515151a5"
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	forkReads := serveForkOf(t, fake, forkRepo, parentRepo)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{parentPullJSON(51, "Fix the popup", "legion/"+issue, sha, "open")})
+	})
+
+	client := fake.newTestClient()
+	recorded := func() int64 {
+		t.Helper()
+		var id int64
+		if err := pool.QueryRow(ctx, `select coalesce((select repository_id from project_repository_ids
+			where project = $1 and repo = $2), 0)`, deliveryProject, forkRepo).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	if _, err := NewAttributor().ReadCommitPulls(ctx, pool, client, nil, forkRepo, sha, time.Now()); err != nil {
+		t.Fatalf("read the fork's commit read-only: %v", err)
+	}
+	if id := recorded(); id != 0 {
+		t.Fatalf("a read-only read recorded GitHub id %d for %s", id, forkRepo)
+	}
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, sha, time.Now()); err != nil {
+		t.Fatalf("read through the fork's commit: %v", err)
+	}
+	row, stored := readParentRow(t, ctx, pool, parentRepo, 51)
+	if id := recorded(); id != testRepositoryID(forkRepo) || !stored || creditedTo(row.issueKey) != issue || !row.complete {
+		t.Fatalf("after the first write %s holds GitHub id %d for %s (want %d), and (%s, 51) is stored %v, credited to %s, complete %v; want it credited to %s",
+			deliveryProject, id, forkRepo, testRepositoryID(forkRepo), parentRepo, stored, creditedTo(row.issueKey), row.complete, issue)
+	}
+	if reads := forkReads.Load(); reads != 2 {
+		t.Fatalf("the two reads made %d reads of %s, want one each, the read that names its parent", reads, forkRepo)
+	}
+}
+
 func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

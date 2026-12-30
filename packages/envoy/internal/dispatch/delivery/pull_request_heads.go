@@ -3077,15 +3077,16 @@ func RepositoryUnreadable(err error) bool {
 // ReadThroughCommitPulls teaches Dispatch the pull requests GitHub names for one commit
 // (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and writes each one's head row, so a result
 // recorded at the head of a pull request no event has reached Dispatch for stands at it at once.
-// It is its two halves in turn: ReadCommitPulls asks GitHub and answers the rows, and
-// StoreCommitPulls writes them. It answers how many rows it wrote and whether any pull request
-// it saw has sha as its head (atHead). A repository the App cannot read writes nothing and comes
-// back as the App's own error, which each caller logs at Info and carries on from (api/results.go's
-// readThroughPullRequests): the answer about that result stands as its stored rows leave it.
+// It is its two halves in turn: ReadCommitPullsForWrite asks GitHub, records repoFull's GitHub id
+// and answers the rows, and StoreCommitPulls writes them. It answers how many rows it wrote and
+// whether any pull request it saw has sha as its head (atHead). A repository the App cannot read
+// writes nothing and comes back as the App's own error, which each caller logs at Info and carries
+// on from (api/results.go's readThroughPullRequests): the answer about that result stands as its
+// stored rows leave it.
 //
-// Record-time repair calls this. A results read calls ReadCommitPulls and StoreCommitPulls in turn
-// for a writer (api/results_comparison.go's readThroughHead), or ReadCommitPulls alone for a
-// read-only caller, passing the answer to the rest of its own request (HeadAnswers.Add).
+// Record-time repair calls this. A results read calls ReadCommitPullsForWrite and StoreCommitPulls
+// in turn for a writer (api/results_comparison.go's readThroughHead), or ReadCommitPulls alone for
+// a read-only caller, passing the answer to the rest of its own request (HeadAnswers.Add).
 //
 // atHead reports whether a retained pull request heads the commit. If no retained
 // row heads the commit, the results reader may hold the read until a head is stored
@@ -3108,7 +3109,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
-	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, nil, repoFull, sha, now)
+	pulls, readErr := a.ReadCommitPullsForWrite(ctx, pool, client, nil, repoFull, sha, now)
 	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
 	if err == nil {
 		err = readErr
@@ -3116,14 +3117,18 @@ func (a *Attributor) ReadThroughCommitPulls(
 	return written, pulls.AtHead, err
 }
 
-// CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls): the
-// head row each pull request GitHub named would be written as, in the order GitHub named them,
-// whether any pull request it keeps has the commit as its head (AtHead; see readThroughRowKey),
-// and whether GitHub named any pull request whose base repository is missing or differs from the
-// repository read (OtherBase), even if it keeps no row for that pull request. A writer's read
-// stores the rows (StoreCommitPulls). A read-only caller's read passes them to the rest of its own
-// request (HeadAnswers.Add), whose reads of the results path lay them on the stored rows
-// (Branches.ApplyCommitOnBranch among them), so both reads answer alike.
+// CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls or
+// Attributor.ReadCommitPullsForWrite): the head row each pull request GitHub named would be
+// written as, in the order GitHub named them, whether any pull request it keeps has the commit as
+// its head (AtHead; see readThroughRowKey), and whether GitHub named any pull request whose base
+// repository is missing or differs from the repository read (OtherBase), even if it keeps no row
+// for that pull request. A writer reads them with ReadCommitPullsForWrite to store them
+// (StoreCommitPulls). A read-only caller's read (ReadCommitPulls) passes them to the rest of its
+// own request (HeadAnswers.Add), whose reads of the results path lay them on the stored rows
+// (Branches.ApplyCommitOnBranch among them). The two reads answer alike, except where the issue's
+// project has not recorded the repository's GitHub id yet: the writer's read records it from the
+// answer before it attributes, so it can credit the rows, and the read-only read records nothing,
+// so it does not.
 type CommitPulls struct {
 	Heads     []PullRequestHead
 	AtHead    bool
@@ -3131,10 +3136,11 @@ type CommitPulls struct {
 	stamped   bool
 }
 
-// ReadCommitPulls is the read half of ReadThroughCommitPulls, and writes nothing: it asks GitHub
-// for the pull requests of one commit (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and answers the
-// head row each one would be written as. An attribution that fails answers the rows attributed
-// before it with its error, so a writer's read still stores those.
+// ReadCommitPulls is the read-only form of ReadCommitPullsForWrite, and writes nothing: it asks
+// GitHub for the pull requests of one commit (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and
+// answers the head row each one would be written as. An attribution that fails answers the rows
+// attributed before it with its error, so a writer's read (ReadCommitPullsForWrite) still stores
+// those.
 //
 // Each row is attributed through all five sources, the commit messages included (attributeHead),
 // exactly as the envelope writer attributes one. Attributing from fewer and calling it complete
@@ -3174,6 +3180,22 @@ type CommitPulls struct {
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
+	return a.readCommitPulls(ctx, pool, client, messages, repoFull, sha, now, false)
+}
+
+// ReadCommitPullsForWrite is ReadCommitPulls for a caller that stores the rows: before it
+// attributes them, it records GitHub's id of repoFull from the answer (recordAnsweredRepositoryID),
+// so a project that has not recorded it yet credits the rows at this first read.
+func (a *Attributor) ReadCommitPullsForWrite(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
+) (CommitPulls, error) {
+	return a.readCommitPulls(ctx, pool, client, messages, repoFull, sha, now, true)
+}
+
+func (a *Attributor) readCommitPulls(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
+	recordRepositoryID bool,
+) (CommitPulls, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
 		return CommitPulls{}, err
@@ -3185,6 +3207,9 @@ func (a *Attributor) ReadCommitPulls(
 	payloads, err := fetchCommitPullPayloads(ctx, a.waits, client, owner, repo, sha)
 	if err != nil {
 		return CommitPulls{}, err
+	}
+	if recordRepositoryID {
+		recordAnsweredRepositoryID(ctx, pool, payloads, repoFull)
 	}
 	var pulls CommitPulls
 	var parentLookupErr error
@@ -3240,6 +3265,25 @@ func (a *Attributor) ReadCommitPulls(
 		pulls.Heads = append(pulls.Heads, head)
 	}
 	return pulls, parentLookupErr
+}
+
+func recordAnsweredRepositoryID(ctx context.Context, pool *store.Pool, payloads []pullRequestPayload, repoFull string) {
+	for _, payload := range payloads {
+		id := int64(0)
+		switch {
+		case strings.EqualFold(payload.Base.Repo.FullName, repoFull):
+			id = payload.Base.Repo.ID
+		case payload.Head.Repo != nil && strings.EqualFold(payload.Head.Repo.FullName, repoFull):
+			id = payload.Head.Repo.ID
+		}
+		if id <= 0 {
+			continue
+		}
+		if err := recordProjectRepositoryIDs(store.WithoutBeforeCommit(ctx), pool, repoFull, id); err != nil {
+			slog.Warn("dispatch: save a repository's GitHub id", "repo", repoFull, "error", err)
+		}
+		return
+	}
 }
 
 // StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls

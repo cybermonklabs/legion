@@ -186,7 +186,6 @@ send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjs
   '{key: $k, name: "Parent pull requests", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
 pass setup "created the project $project"
-record_fixture_repository_id "$project" "$fork" "$fork_id"
 
 printf 'The parent-pull-requests acceptance run of a pull request of a fork'"'"'s parent.\n' >"$work/spec.md"
 run setup "create the issue" issue --project "$project" --title "A pull request of a fork's parent" \

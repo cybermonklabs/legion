@@ -28,8 +28,9 @@ func (s *Server) ResultsNow() time.Time {
 	return time.Now()
 }
 
-// branchWrite is what a writer's results read records a repository's default branch through. The
-// server holds the pool and the broker for the process; its Branches cache holds neither.
+// branchWrite is what a writer's results read records a repository's default branch and GitHub id
+// through. The server holds the pool and the broker for the process; its Branches cache holds
+// neither.
 func (s *Server) BranchWrite() *delivery.BranchWrite {
 	if s.Deps.Store == nil {
 		return nil
@@ -645,8 +646,7 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	}
 	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
 		read := &reads[index]
-		read.pulls, read.err = c.server.Deps.Attributor.ReadCommitPulls(
-			fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, read.repo, read.sha, c.server.ResultsNow())
+		read.pulls, read.err = c.readCommitPulls(fetchCtx, read.repo, read.sha, c.server.ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	fetched := make(map[[2]string]commitPullRead, len(reads))
@@ -950,8 +950,7 @@ func (c *ComparisonReader) discover(ctx context.Context, repo, sha, issue string
 
 func (c *ComparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
 	if !read.fetched {
-		return c.server.Deps.Attributor.ReadCommitPulls(
-			ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
+		return c.readCommitPulls(ctx, repo, sha, now)
 	}
 	for index := range read.pulls.Heads {
 		if read.pulls.Heads[index].CheckedAt != nil {
@@ -959,6 +958,14 @@ func (c *ComparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 		}
 	}
 	return read.pulls, read.err
+}
+
+func (c *ComparisonReader) readCommitPulls(ctx context.Context, repo, sha string, now time.Time) (delivery.CommitPulls, error) {
+	read := c.server.Deps.Attributor.ReadCommitPullsForWrite
+	if c.readOnly {
+		read = c.server.Deps.Attributor.ReadCommitPulls
+	}
+	return read(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
 }
 
 func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
