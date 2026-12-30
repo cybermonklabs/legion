@@ -378,6 +378,7 @@ type fakeWatchStream struct {
 	replayBlock   chan struct{}
 	hold          chan struct{}
 	holdAt        int
+	listAt        int
 }
 
 type fakeWatch struct {
@@ -424,8 +425,12 @@ func (w *fakeWatch) ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatc
 		s.listErrors = s.listErrors[1:]
 		return BuildWatchBatch{}, err
 	}
+	listed := len(s.events)
+	if s.listAt > 0 {
+		listed, s.listAt = s.listAt, 0
+	}
 	latest := map[string]BuildWatchObject{}
-	for _, e := range s.events {
+	for _, e := range s.events[:listed] {
 		var uid string
 		if e.object.Pod != nil {
 			uid = e.object.Pod.UID
@@ -438,7 +443,7 @@ func (w *fakeWatch) ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatc
 			latest[uid] = e.object
 		}
 	}
-	batch := BuildWatchBatch{Version: strconv.Itoa(len(s.events)), Snapshot: true}
+	batch := BuildWatchBatch{Version: strconv.Itoa(listed), Snapshot: true}
 	for _, uid := range slices.Sorted(maps.Keys(latest)) {
 		batch.Objects = append(batch.Objects, latest[uid])
 	}

@@ -36,8 +36,14 @@ type Kube struct {
 	WorkloadAPIVersion string
 }
 
+const kubeCallLimit = 60 * time.Second
+
 // NewKube is a client of the endpoint's API server in namespace, with tokens from tokens.
 func NewKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource) (*Kube, error) {
+	return newKube(endpoint, namespace, tokens, kubeCallLimit)
+}
+
+func newKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource, limit time.Duration) (*Kube, error) {
 	var pool *x509.CertPool
 	if len(endpoint.CAData) > 0 {
 		pool = x509.NewCertPool()
@@ -53,7 +59,7 @@ func NewKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource) (*K
 	}
 	transport := &oauth2.Transport{Source: tokens, Base: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
 	return &Kube{endpoint: endpoint, namespace: namespace,
-		client: &http.Client{Timeout: 60 * time.Second, Transport: transport},
+		client: &http.Client{Timeout: limit, Transport: transport},
 		stream: &http.Client{Transport: transport},
 	}, nil
 }

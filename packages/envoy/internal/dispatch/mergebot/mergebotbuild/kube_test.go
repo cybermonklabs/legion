@@ -6,10 +6,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -365,6 +367,56 @@ func TestBuildWorkersWatchOutlivesTheRequestTimeout(t *testing.T) {
 	})
 	if !errors.Is(err, io.EOF) || !slices.Equal(versions, []string{"first"}) {
 		t.Fatalf("a watch under a request timeout of one nanosecond delivered %v and returned %v; want the bookmark, then the stream's end", versions, err)
+	}
+}
+
+func TestBuildWorkersWatchGivesUpOnAnAnswerWithNoHeaders(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var asked []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Query().Get("resourceVersion"))
+		first := len(asked) == 1
+		mu.Unlock()
+		if first {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"next"}}}`+"\n")
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	k, err := newKube(Endpoint{Server: srv.URL, CAData: ca}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := mergebot.BuildWatchQuery{Resource: mergebot.BuildWatchPods, Label: "test.example/attempt"}
+	guard, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	err = k.Watch(guard, query, "cursor", func(batch mergebot.BuildWatchBatch) error {
+		t.Errorf("a watch with no answer delivered %+v", batch)
+		return nil
+	})
+	var timeout net.Error
+	if !errors.Is(err, mergebot.ErrBuildWatchNotOpened) || !errors.As(err, &timeout) || !timeout.Timeout() || guard.Err() != nil {
+		t.Fatalf("a watch whose answer gave no headers returned %v with the test's guard %v; want a timeout that it did not open, within its own limit", err, guard.Err())
+	}
+	var versions []string
+	err = k.Watch(t.Context(), query, "cursor", func(batch mergebot.BuildWatchBatch) error {
+		versions = append(versions, batch.Version)
+		return nil
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if !errors.Is(err, io.EOF) || !slices.Equal(versions, []string{"next"}) || !slices.Equal(asked, []string{"cursor", "cursor"}) {
+		t.Fatalf("the next watch delivered %v and returned %v after asking at %v; want the bookmark, then the stream's end, both asked at the same version", versions, err, asked)
 	}
 }
 

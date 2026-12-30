@@ -1098,6 +1098,63 @@ func TestBuildWatchKeepsAManagerDeleteThatCameWhileARestartReadTheJournal(t *tes
 	}
 }
 
+func TestBuildWatchKeepsAManagerDeleteThatCameAsTheRestartStarted(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.read()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	r.admit(plan)
+	r.read()
+	r.publish(plan, jobRun{objects: r.planObjects()})
+	if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobWorker)) != 1 || len(r.jr.kinds(BuildPodEnd)) != 1 {
+		t.Fatalf("control: the read after the worker copy and its succeeded pod: state %v (%s), copies %+v, pod ends %+v; want pending with both journaled",
+			read.State, read.Reason, r.jr.kinds(BuildJobWorker), r.jr.kinds(BuildPodEnd))
+	}
+	paused, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	free := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	var listed int
+	r.restartWithoutWaiting(func(*BuildTester) {
+		r.jr.mu.Lock()
+		r.jr.afterIntents = func() {
+			r.jr.mu.Lock()
+			r.jr.afterIntents = nil
+			r.jr.mu.Unlock()
+			close(paused)
+			<-release
+		}
+		r.jr.mu.Unlock()
+		r.mgr.fakeWatch.mu.Lock()
+		s := r.mgr.stream(BuildWatchJobs)
+		listed = len(s.events)
+		s.listAt = listed
+		r.mgr.fakeWatch.mu.Unlock()
+		r.finishJob(plan, jobRun{})
+		r.mgr.remove(r.jobName(plan))
+	})
+	r.mgr.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.active == 1 && s.ack >= listed+2 })
+	select {
+	case <-paused:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restarted tester did not read the runs that have no result")
+	}
+	state := r.mgr.streamState(BuildWatchJobs)
+	given := state.events[listed:]
+	if opened := state.starts[len(state.starts)-1]; opened != listed || len(given) != 2 || !given[0].object.Job.Complete || given[0].deleted || !given[1].deleted {
+		t.Fatalf("control: the restarted manager watch opened at %d and gave %+v; want it opened at %d and given the completion, then the delete", opened, given, listed)
+	}
+	if open := r.workers.streamState(BuildWatchJobs).active; open != 0 {
+		t.Fatalf("control: %d worker Job watches are open while the restart reads the journal; want none", open)
+	}
+	free()
+	r.awaitWatches(1)
+	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) || len(r.jr.kinds(BuildJobLost)) != 0 {
+		t.Fatalf("a restored run whose manager Job completed and was deleted as the restart opened its manager watch: state %v (%s), %d parts, losses %+v; want the plan's result read and its parts started",
+			read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildJobLost))
+	}
+}
+
 func TestBuildWatchKeepsAManagerCompletionAgainstAnOlderVersionItReplays(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
