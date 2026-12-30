@@ -11,6 +11,7 @@ import {
   editArtifact,
   getInbox,
   markThreadRead,
+  patchIssue,
   requestApproval,
   withOpenedAsk,
 } from "./api";
@@ -54,6 +55,8 @@ const OPTIONS = [
   { description: "The mirror asks again on its next cycle.", label: "Hand back at once" },
 ];
 const BLOCK = "lease-window";
+const LONG_TITLE =
+  "Move the ledger cluster to the mirror before the export window closes on Sunday";
 
 type Kind = "agent" | "answered" | "approval" | "decision" | "message" | "question" | "thread";
 
@@ -142,7 +145,7 @@ async function seedQuestion(replies: number, project = true): Promise<Seeded> {
   const issue = await createIssue({ project: "FOOT", title: "Lease mirror" });
   const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
   await seedReplies(issue.key, ask.id, replies);
-  return { card: "article[data-ask-card]", row: ask.id };
+  return { card: "article[data-ask-card]", key: issue.key, row: ask.id };
 }
 
 async function seedThread(replies: number, project = true): Promise<Seeded> {
@@ -159,7 +162,7 @@ async function seedThread(replies: number, project = true): Promise<Seeded> {
       place % 2 === 0 ? asSession() : {}
     );
   }
-  return { card: "article[data-inbox-thread-card]", row: replyRowId(root.id) };
+  return { card: "article[data-inbox-thread-card]", key: issue.key, row: replyRowId(root.id) };
 }
 
 async function seedMessage(replies: number, project = true): Promise<Seeded> {
@@ -920,12 +923,13 @@ test("at 1440 px the head's first line stays at the top of the pane with the iss
   expect(Math.round(wide.height), "one 44 px line").toBe(44);
 });
 
-// SLOW(>=2s): an approval, a question and a thread seeded, then each head read with the list shown, hidden and at its widest.
-test("each kind's head names its kind with glyph and word at the top right where its first line has room, and with the glyph alone in the narrowest pane", async ({
+// SLOW(>=2s): an approval, a question and a thread seeded, then each head read with short and with long titles.
+test("each kind's head names its kind with glyph and word at the top right beside a short title, and gives the word's room to a long title, which keeps at least half the head", async ({
   page,
 }) => {
   const seeded = [await seedApproval(), await seedQuestion(2, false), await seedThread(2, false)];
   const words = ["Approval request", "Question", "Comment"];
+  const titles = ["Ledger cluster move", "Lease mirror", "Lease handover"];
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]"), "three items").toHaveCount(3);
@@ -941,9 +945,23 @@ test("each kind's head names its kind with glyph and word at the top right where
     await expect(kind, "the kind's word, shown or for a screen reader").toContainText(
       words[at] ?? "?"
     );
+    const title = line.locator("[data-card-issue-title]");
+    const wordsOf = (part: Locator) =>
+      part.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return range.getBoundingClientRect().width;
+      });
+    const word = kind.locator("[data-ask-kind-word]");
     return {
+      title: (await title.textContent()) ?? "",
+      titleWidth: (await title.boundingBox())?.width ?? 0,
+      titleWords: await wordsOf(title),
       width: (await line.boundingBox())?.width ?? 0,
-      word: (await kind.locator("[data-ask-kind-word]").boundingBox())?.width ?? 0,
+      word: (await word.boundingBox())?.width ?? 0,
+      wordRoom:
+        (await wordsOf(word)) +
+        (await kind.evaluate((mark) => Number.parseFloat(getComputedStyle(mark).columnGap) || 0)),
     };
   };
   for (const row of rows) {
@@ -963,7 +981,12 @@ test("each kind's head names its kind with glyph and word at the top right where
       await expect.poll(() => pane.locator("article").first().isVisible()).toBe(true);
     }
     const kind = await kindOf(row);
-    expect(kind.word, "the word with the list hidden").toBeGreaterThan(20);
+    const one = seeded.findIndex((seed) => seed.row === row);
+    expect(kind.title, "the whole short title with the list hidden").toBe(titles[one] ?? "?");
+    expect(
+      kind.word > 20 || kind.titleWidth - kind.titleWords < kind.wordRoom,
+      `with the list hidden the word is left out only where it has no room: ${JSON.stringify(kind)}`
+    ).toBe(true);
     await expect(
       pane.locator("[data-pane-head-second]"),
       "one head line holds the controls with the list hidden"
@@ -973,12 +996,29 @@ test("each kind's head names its kind with glyph and word at the top right where
   await headLine(pane.locator("article").first())
     .getByRole("button", { exact: true, name: "Show the list" })
     .click();
-  await dragDividerTo(page, 1440);
-  for (const row of rows) {
-    await selectRow(page, row);
-    const kind = await kindOf(row);
-    expect(kind.width, "the narrowest pane").toBeLessThan(30 * 16);
-    expect(kind.word, "the glyph alone in the narrowest pane").toBeLessThanOrEqual(1);
+  for (const [at, one] of seeded.entries()) {
+    await patchIssue(one.key ?? "", { title: `${LONG_TITLE}, part ${at + 1}` });
+  }
+  await page.reload();
+  for (const [shape, move] of [
+    ["beside the list", undefined],
+    ["in the narrowest pane", 1440],
+  ] as const) {
+    if (move !== undefined) await dragDividerTo(page, move);
+    for (const row of rows) {
+      await selectRow(page, row);
+      await expect
+        .poll(async () => (await kindOf(row)).word, {
+          message: `the kind gives its word's room to a long title ${shape}`,
+        })
+        .toBeLessThanOrEqual(1);
+      const kind = await kindOf(row);
+      expect(kind.title, `the long title is cut ${shape}`).toMatch(/…$/u);
+      expect(
+        kind.titleWidth / kind.width,
+        `the long title keeps at least half the head ${shape}`
+      ).toBeGreaterThanOrEqual(0.5);
+    }
   }
 });
 

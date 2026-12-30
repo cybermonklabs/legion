@@ -290,8 +290,9 @@ test("at 1024 px an approval's head keeps its kind in words beside a short issue
     .poll(
       () =>
         under.band.evaluate((band) => {
-          const title = band.querySelector("[data-card-issue-title]");
-          return (title?.getBoundingClientRect().width ?? 0) / band.getBoundingClientRect().width;
+          const width = (css: string) =>
+            band.querySelector(css)?.getBoundingClientRect().width ?? Number.NaN;
+          return width("[data-card-issue-title]") / width("[data-pane-head-line]");
         }),
       { message: "the long title keeps at least half the head" }
     )

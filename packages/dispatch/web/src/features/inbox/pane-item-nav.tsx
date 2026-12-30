@@ -1,3 +1,4 @@
+import { kindTakesCompact, wordsWidth } from "@legion/design/compositions";
 import {
   createContext,
   type MouseEvent,
@@ -190,26 +191,79 @@ function ListToggle({ hidden, onToggle }: { hidden: boolean; onToggle: () => voi
   );
 }
 
+function useKindInWords(
+  frame: RefObject<HTMLDivElement | null>,
+  { issue, kind }: DrawnHead["head"],
+  wide: boolean
+): boolean {
+  const [inWords, setInWords] = useState(true);
+  const title = issue?.issue?.title;
+  const named = title ?? issue?.document?.name ?? issue?.session?.name;
+  const kindName = kind?.kind;
+  useLayoutEffect(() => {
+    const head = frame.current;
+    const place = head?.querySelector("[data-ask-head-issue]");
+    const mark = head?.querySelector("[data-ask-kind]");
+    const glyph = mark?.querySelector("[data-ask-glyph]");
+    const word = mark?.querySelector("[data-ask-kind-word]");
+    if (!head || !place || !mark || !glyph || !word) return;
+    const measure = () => {
+      if (head.clientWidth === 0) return;
+      const placeWidth = place.getBoundingClientRect().width;
+      const titleBox = place.querySelector("[data-card-issue-title]");
+      const link = place.querySelector("a") ?? place;
+      const wordRange = document.createRange();
+      wordRange.selectNodeContents(word);
+      setInWords(
+        !kindTakesCompact({
+          controls: 0,
+          headGap: 0,
+          key: titleBox === null ? 0 : placeWidth - titleBox.getBoundingClientRect().width,
+          kind:
+            glyph.getBoundingClientRect().width +
+            (Number.parseFloat(getComputedStyle(mark).columnGap) || 0) +
+            wordRange.getBoundingClientRect().width,
+          outer: head.clientWidth,
+          sameLine: false,
+          showIssue: true,
+          title:
+            titleBox === null || title === undefined
+              ? wordsWidth(link, link.textContent ?? "")
+              : wordsWidth(titleBox, title),
+          width: placeWidth + mark.getBoundingClientRect().width,
+        })
+      );
+    };
+    measure();
+    const observer =
+      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(place);
+    document.fonts?.addEventListener("loadingdone", measure);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener("loadingdone", measure);
+    };
+  }, [frame, kindName, named, title, wide]);
+  return inWords;
+}
+
 function HeadSteps({
   drawn,
+  kindInWords,
   nav,
-  wide,
 }: {
   drawn: DrawnHead;
+  kindInWords: boolean;
   nav: PaneItemNav;
-  wide: boolean;
 }): ReactNode {
   const { kind } = drawn.head;
-  const worded: DrawnHead =
+  const fitted: DrawnHead =
     kind === undefined
       ? drawn
-      : { ...drawn, head: { ...drawn.head, kind: { ...kind, compact: false } } };
+      : { ...drawn, head: { ...drawn.head, kind: { ...kind, compact: !kindInWords } } };
   return (
-    <span
-      className={`flex shrink-0 items-center gap-1 ${wide ? "@max-[48rem]/askhead:[&_[data-ask-kind-word]]:sr-only" : "@max-[30rem]/askhead:[&_[data-ask-kind-word]]:sr-only"}`}
-      data-pane-head-steps=""
-    >
-      <HeadKindPlace drawn={worded} />
+    <span className="flex shrink-0 items-center gap-1" data-pane-head-steps="">
+      <HeadKindPlace drawn={fitted} />
       <ItemStepButtons className={dsGhostControl} next={nav.next} previous={nav.previous} />
       <ListToggle hidden={nav.listHidden} onToggle={nav.toggleList} />
     </span>
@@ -228,6 +282,7 @@ export function PaneItemHead({
   const nav = usePaneItemNav();
   const [line, setLine] = useState<HTMLDivElement | null>(null);
   const [wide, setWide] = useState(false);
+  const kindInWords = useKindInWords(frame, drawn.head, wide);
   useLayoutEffect(() => {
     if (line === null) return;
     const column = line.closest<HTMLElement>("[data-inbox-pane-content]");
@@ -259,7 +314,7 @@ export function PaneItemHead({
           {nav === null ? (
             <HeadKindPlace drawn={drawn} />
           ) : (
-            <HeadSteps drawn={drawn} nav={nav} wide={wide} />
+            <HeadSteps drawn={drawn} kindInWords={kindInWords} nav={nav} />
           )}
           <HeadRefusalPlace drawn={drawn} />
         </div>
