@@ -1,7 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
-ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
+ALONE = [
+    "TestAloneServerDSNProbe",
+    "TestSyncDeadlineIsRecordedOnTheRow",
+]
 
 go_library(
     name = "architecture",
@@ -40,6 +43,7 @@ go_library(
 go_test(
     name = "architecture_test",
     srcs = [
+        "alone_dsn_probe_test.go",
         "ci_checks_map_test.go",
         "importer_content_failure_test.go",
         "importer_line_endings_test.go",
