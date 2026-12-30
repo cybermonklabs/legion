@@ -3,7 +3,7 @@
 # must fail: TestAMigrationThatIsCutIsMadeWholeByTheNext
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -82,7 +82,7 @@
+@@ -83,7 +83,7 @@
  // made whole or not at all, and none holds up a sign-in at another copy for longer than its own query
  // takes. Where another copy has made one first, Migrate goes on with the next.
  func (d *Database) Migrate(ctx context.Context) error {

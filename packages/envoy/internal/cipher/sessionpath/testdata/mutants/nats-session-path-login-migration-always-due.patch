@@ -3,7 +3,7 @@
 # must fail: TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -75,7 +75,7 @@
+@@ -76,7 +76,7 @@
  		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
  	}
  	check := pgmigrate.CheckRecorded(migrations, recorded)

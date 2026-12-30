@@ -71,14 +71,11 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	if renewed.UpdatedAt <= 0 {
 		t.Fatalf("the refresh stamped no registration time on %s's record: %+v", claimant, renewed)
 	}
-	if renewed.WrittenAt != renewed.UpdatedAt {
-		t.Fatalf("the refresh stamped written_at %d beside UpdatedAt %d on %s's record, want the two equal", renewed.WrittenAt, renewed.UpdatedAt, claimant)
-	}
 	if !renewed.CredentialRecorded() {
 		t.Errorf("the refresh left credential_at %d beside UpdatedAt %d on %s's record, want the claim token's credential recorded", renewed.CredentialAt, renewed.UpdatedAt, claimant)
 	}
 	got := renewed
-	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
+	got.UpdatedAt, got.CredentialAt = 0, 0
 	want := session.SessionEntry{
 		SessionID:      claimant,
 		MachineID:      "shared-listener",
@@ -87,7 +84,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		BrokerToken:    true,
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt and WrittenAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
+		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
 			got, want)
 	}
 }

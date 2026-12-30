@@ -160,7 +160,7 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 
 func throughChain(t *testing.T, served *api.ServerForTest, reads *projectReads, name string, request *http.Request) (answer *httptest.ResponseRecorder, ran int, read int64) {
 	t.Helper()
-	route := tableRoute(t, name)
+	route := testserver.TableRoute(t, name)
 	route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 		ran++
 		w.WriteHeader(http.StatusNoContent)
