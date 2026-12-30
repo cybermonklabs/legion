@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -85,6 +86,7 @@ func TestAPublishedEventIsTimedFromItsCommitToTheBusesAnswer(t *testing.T) {
 }
 
 func TestAnExpiredCopysReceiptAndCommentShareOneCommitTime(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	kind, role := keptDeliveryKinds[0], "kept-delivery-timed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -119,6 +121,7 @@ func TestAnExpiredCopysReceiptAndCommentShareOneCommitTime(t *testing.T) {
 }
 
 type timedSender struct {
+	bustest.NoBatches
 	clock *clocktest.Fake
 	sent  chan string
 
@@ -326,7 +329,7 @@ func TestAnIntentsSendIsTimedToItsListenersAnswer(t *testing.T) {
 					fence.Delivered(sendSession)
 				}
 				fake.Advance(20 * time.Second)
-				return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
+				return model.IntentOutcome{Settled: true, State: model.IntentSent, Unsent: !row.delivered}, nil
 			}
 			sender := newTimedSender(fake)
 			testwait.Receive(t, "the intent's relay to settle", runChains(rig.deps, sender, []*chain{

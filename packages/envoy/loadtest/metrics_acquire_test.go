@@ -9,6 +9,7 @@ import (
 )
 
 func TestTheServedPoolWaitsReachTheReport(t *testing.T) {
+	t.Parallel()
 	registry := metrics.New()
 	pool := [2]string{"pool", "requests"}
 	registry.NewGaugeSetFunc("dispatch_db_pool_waiting", "Acquires of the pool in progress.", func() []metrics.GaugeSample {

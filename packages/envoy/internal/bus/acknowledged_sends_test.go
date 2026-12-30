@@ -26,7 +26,7 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 		observed = append(observed, elapsed)
 	})
 	items := batchItems(10)
-	w := client.WindowUntil(nil).(bus.BatchSender)
+	w := client.WindowUntil(nil)
 	for _, item := range items[:3] {
 		if err := testwait.Receive(t, "single send", w.PublishAsync(item)); err != nil {
 			t.Fatal(err)
@@ -37,7 +37,7 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 		t.Fatal("uncaptured send accepted")
 	}
 	bustest.SetStreamAllowsBatches(t, client.Conn, false)
-	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).(bus.BatchSender).PublishBatchAsync(t.Context(), items[7:]).Outcome); outcome.Err == nil {
+	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items[7:]).Outcome); outcome.Err == nil {
 		t.Fatal("disabled batch accepted")
 	}
 	mu.Lock()
@@ -59,7 +59,7 @@ func TestAnAcknowledgementIsTimedWhenTheBusReadsIt(t *testing.T) {
 	window := clocktest.New(time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
 	client := batchClient(t, proxy.URL(), bus.WithWindowClock(window))
 	client.ObserveAcknowledgedSends(func(time.Duration) { window.Advance(7 * time.Second) })
-	w := client.WindowUntil(nil).(bus.BatchSender)
+	w := client.WindowUntil(nil)
 	items := batchItems(7)
 	holder := contracts.LegacyAgentSubject("ses_acknowledged_at")
 	for i, row := range []struct {

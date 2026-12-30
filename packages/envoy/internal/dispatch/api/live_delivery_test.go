@@ -71,7 +71,7 @@ func (rig *timedSocketRig) write(t *testing.T) model.Event {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	event, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new(rig.key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(rig.key), Body: "Timed."},

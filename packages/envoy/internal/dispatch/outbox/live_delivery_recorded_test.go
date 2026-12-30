@@ -63,7 +63,7 @@ func TestTheBusPathHoldsTheEventsThisRecordMarkedPublished(t *testing.T) {
 			deps := Deps{Store: database, Publisher: newAcknowledgingPublisher(fake), Broker: broker, EventsPublished: counter, clock: fake.Now}
 			deps.lanes = newLanes(func() {})
 			holder := holding(t, deps).instance
-			pending, stopped, _, err := readBatch(ctx, deps)
+			pending, stopped, _, err := readBatch(ctx, deps, holder)
 			if err != nil || stopped || len(pending) != 2 {
 				t.Fatalf("the batch read %d events, stopped = %v, %v, want both events", len(pending), stopped, err)
 			}
@@ -149,7 +149,7 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 						return model.IntentOutcome{}, err
 					}
 					if *intent.EventID == silent.ID {
-						return model.IntentOutcome{Settled: true, State: unsent}, nil
+						return model.IntentOutcome{Settled: true, State: unsent, Unsent: true}, nil
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(sendSession)
@@ -271,7 +271,7 @@ func TestAnEventIsNotTimedWhenItsRetryIsSentBeforeItsRecord(t *testing.T) {
 	outbox := holding(t, deps)
 	deps = outbox.deps
 	deps.lanes = newLanes(func() {})
-	pending, stopped, _, err := readBatch(ctx, deps)
+	pending, stopped, _, err := readBatch(ctx, deps, outbox.instance)
 	if err != nil || stopped || len(pending) != 2 {
 		t.Fatalf("the batch read %d events, stopped = %v, %v, want both comments' events", len(pending), stopped, err)
 	}

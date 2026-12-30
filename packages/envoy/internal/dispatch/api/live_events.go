@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -641,7 +642,7 @@ func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 }
 
 type queuedLiveEvent struct {
-	wire       LiveEventFrame
+	wire       live.LiveEventFrame
 	epoch      <-chan struct{}
 	position   int64
 	createdAt  time.Time

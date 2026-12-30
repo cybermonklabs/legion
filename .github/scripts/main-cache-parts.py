@@ -31,12 +31,13 @@ PARTS = {
     'sessions': ('packages/daemon/internal/agentsession',),
     'envoy': ('packages/envoy',),
     'libraries': ('packages/envoy/internal',),
-    'scenarios': ('packages/envoy/scripts',),
+    'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
     'dispatch': ('packages/envoy/internal/dispatch',),
     'programs': ('packages/envoy/cmd',),
-    'server': ('packages/envoy/cmd/dispatch',),
+    'server': ('packages/envoy/cmd/dispatch', 'packages/envoy/internal/dispatch/telemetry'),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
+    'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
