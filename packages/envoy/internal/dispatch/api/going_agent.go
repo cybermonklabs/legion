@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -251,7 +253,8 @@ func goingAgentRefusal(code, format string, args ...any) *agentwire.Error {
 }
 
 func goingAgentFailed(call string, err error) *agentwire.Error {
-	return goingAgentRefusal(agentwire.CodeCallFailed, "%s: %v", call, err)
+	slog.Error("dispatch: the server could not answer an agent call", "call", call, "error", docs.LoggedFault(err))
+	return goingAgentRefusal(agentwire.CodeCallFailed, "the server could not answer the agent's %s request; its log names the fault", call)
 }
 
 func goingStaleLease(run string) *agentwire.Error {
