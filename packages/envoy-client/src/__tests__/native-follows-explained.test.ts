@@ -151,6 +151,19 @@ test("FO12: a topic that an own try without an answer brought is not told, and i
   expect(nextList(saved(state), 0)?.remove).toEqual(["T"]);
 });
 
+test("FO6: a topic that the host was told is on again, and that is gone, is told, though a follow of it waits without an answer", () => {
+  const sent = send(change(follows(["T"], 20), [follow("x", "X")]));
+  const lower = takeAnswer(sent.state, sent.call, changed(list(15)), 0, () => 0);
+  const restored = wholeListAfterMark(lower, [follow("t", "T")]);
+  expect(words(restored)).toEqual([[[], [elsewhere("T")], []]]);
+  const tried = reconnect(send(saved(restored)).state);
+  const on = saved(answer(tried, changed(list(16, ["T"]))));
+  expect(on.savedList?.topics).toEqual(["T"]);
+  const gone = answer(on, changed(list(17)));
+  expect(words(gone)).toEqual([[[elsewhere("T")], [], []]]);
+  expect(nextList(saved(gone), 0)?.add).toContain("T");
+});
+
 test.each([
   ["no follow", []],
   ["a waiting follow", [follow("f", "T")]],

@@ -84,7 +84,7 @@ function settle(
   if (!canClear) return;
   if (!turn.state.attempts.some((attempt) => attempt.kind === kind && attempt.call > call))
     lane(turn, kind, opened(pace, turn.now));
-  else if (!isClosed(pace, turn.now)) lane(turn, kind, answered(pace, turn.now));
+  else lane(turn, kind, answered(pace, turn.now));
 }
 
 /** @internal Of the answers to a read only a page that goes further ends a standstill, or one with mail that the host has not been asked about. */

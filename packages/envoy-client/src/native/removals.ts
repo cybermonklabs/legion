@@ -3,10 +3,14 @@ import type { TakenOff } from "./session-news";
 
 export type NamedList = Pick<SessionList, "log_id"> & { readonly list_seq: bigint | null };
 
-/** A topic that the service took off, by the queued notice that tells it and the newest list that named it. */
+/**
+ * A topic that the service took off, by the queued notice that tells it, the newest list that named it, and how many
+ * tries of a list had gone out when the last answer that names it came.
+ */
 export interface ToldRemoval {
   readonly notice: number;
   readonly list: NamedList;
+  readonly calls: number;
 }
 
 export type ToldRemovals = ReadonlyMap<string, ToldRemoval>;
@@ -19,23 +23,32 @@ export function newRemovals(told: ToldRemovals, takenOff: TopicsByReason): reado
   );
 }
 
-/** The newest notice that the host had saved when a call went out, and the newest one that was queued by then. */
+/** The newest notice that the host had saved when a call went out, and the number of that call where it is a list's. */
 export interface NewsMoment {
   readonly savedNews: number;
-  readonly heardNews: number;
+  readonly call?: number;
 }
 
 /**
- * The removals that stay told after an answer: those that it names, and those whose notice was saved only after its
- * call had gone out, unless a list that is newer than the removal has the topic again. A higher number of the same log
- * is newer, and so is the answer to each call that went out after the library had heard of the removal. A stored answer
- * to a try that itself added the topic ends each, whatever became of the topic there and whatever the log is called: the
- * service took the removal away with it.
+ * The removals that stay told after an answer. Those that it names stay, and one whose topic an open try adds stays as
+ * it is, since the answer to that try decides. Where its list has the topic, a removal stays unless that list is newer:
+ * by a higher number of the same log, or because its try went out after the last answer that named the removal had come.
+ * Where its list lacks the topic, a removal stays only if its notice was saved after the call had gone out. A stored
+ * answer to a try that itself added the topic ends each, whatever became of the topic there and whatever the log is
+ * called: the service took the removal away with it.
  */
 export function stillTold(
-  told: ToldRemovals,
+  {
+    told,
+    calls,
+    trying,
+  }: {
+    readonly told: ToldRemovals;
+    readonly calls: number;
+    readonly trying: ReadonlySet<string>;
+  },
   word: NamedList & Pick<SessionList, "taken_off"> & { readonly topics?: readonly string[] },
-  { savedNews, heardNews }: NewsMoment,
+  { savedNews, call = 0 }: NewsMoment,
   added: readonly string[] = []
 ): ToldRemovals {
   const { log_id, list_seq, taken_off, topics = [] } = word;
@@ -43,17 +56,16 @@ export function stillTold(
   const next = new Map<string, ToldRemoval>();
   for (const [topic, removal] of told) {
     if (added.includes(topic)) continue;
-    if (named.has(topic))
-      next.set(
-        topic,
-        list_seq === null || isOlder(word, removal.list)
-          ? removal
-          : { ...removal, list: { log_id, list_seq } }
-      );
+    if (named.has(topic) && trying.has(topic)) next.set(topic, removal);
+    else if (named.has(topic))
+      next.set(topic, {
+        ...removal,
+        calls,
+        ...(list_seq === null || isOlder(word, removal.list) ? {} : { list: { log_id, list_seq } }),
+      });
     else {
-      const isNewer = heardNews >= removal.notice || isOlder(removal.list, word);
-      if (savedNews < removal.notice && !(isNewer && topics.includes(topic)))
-        next.set(topic, removal);
+      const isNewer = call > removal.calls || isOlder(removal.list, word);
+      if (topics.includes(topic) ? !isNewer : savedNews < removal.notice) next.set(topic, removal);
     }
   }
   return next;

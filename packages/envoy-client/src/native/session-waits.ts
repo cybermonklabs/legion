@@ -75,7 +75,7 @@ function cutTo(wait: Wait, until: number): Wait {
 /** After an answer that settles the call: of its pauses only a wait that the service has named is left. */
 export function opened(before: Pace, now: number): Pace {
   const { hold, closedUntil } = before;
-  if (hold === "blocked") return before;
+  if (hold === "blocked") return answered(before, now);
   if (closedUntil === undefined || now >= closedUntil) return {};
   const wait = { since: now, missingSince: closedUntil, tries: 0, until: closedUntil };
   return { wait, closedUntil };
@@ -112,9 +112,11 @@ export function overtaken(before: Pace, nth: number, now: number, random: () => 
   return { ...before, wait: { ...pause, until: Math.max(until, before.closedUntil ?? now) } };
 }
 
-/** After an answer that leaves a later try of the same call open: the next silence begins now. */
-export function answered({ wait }: Pace, now: number): Pace {
-  return wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } };
+/** After an answer that leaves a later try of the same call open: the next silence begins now. It opens no closed lane. */
+export function answered(before: Pace, now: number): Pace {
+  const wait = before.wait && startAgain(before.wait, now);
+  if (isClosed(before, now)) return wait === undefined ? before : { ...before, wait };
+  return wait === undefined ? {} : { wait: { ...wait, tries: 0 } };
 }
 
 /** @internal After an answer that brings nothing: the call goes again as after any other, and the standstill goes on. */

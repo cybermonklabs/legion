@@ -416,6 +416,27 @@ describe("rule 10: a removal is told once", () => {
         expect(saved(next).savedList?.topics).toEqual(word.topics);
       });
 
+  for (const [what, seq, log] of [
+    ["from another log", 20, "l2"],
+    ["with a lower number", 13, "l1"],
+  ] as const)
+    for (const isStored of [true, false])
+      for (const isSaved of [true, false])
+        test(`an answer to a try that went out before the last word on the removal leaves it off, ${what}, ${isStored ? "stored" : "changed"}, the notice saved before that try: ${isSaved}`, () => {
+          const heard = tell(following(), 12);
+          const { state, call } = send(change(isSaved ? saved(heard) : heard, [follow("x", "X")]));
+          const again = tell(state, 14);
+          expect(words(again)).toEqual(words(state));
+          const word = list(seq, isStored ? ["T", "X"] : ["T"], log);
+          const taken = takeAnswer(again, call, (isStored ? stored : changed)(word), 0, () => 0);
+          const late = taken.hostQuestion === undefined ? taken : wholeListAfterMark(taken, []);
+          expect(words(late)).toEqual(words(state));
+          expect(saved(late).savedList?.topics).toEqual(isStored ? ["X"] : []);
+          const { state: next, call: later } = send(change(saved(late), [follow("y", "Y")]));
+          const back = takeAnswer(next, later, stored(list(15, ["T", "Y"], log)), 0, () => 0);
+          expect(words(back).at(-1)).toEqual(BACK);
+        });
+
   test("a list that names the removal once more does not bring the topic back, whenever its try went out", () => {
     const { state, call } = send(change(tell(following(), 12), [follow("x", "X")]));
     const next = takeAnswer(state, call, stored(without(3, ["X"])), 0, () => 0);
@@ -516,12 +537,14 @@ describe("rule 10: a removal is told once", () => {
       expect(saved(back).savedList?.topics).toEqual(["T"]);
     });
 
-  test("a newer list without the topic, to an earlier call, leaves it told", () => {
-    const { state, call } = send(change(following(), [follow("x", "X")]));
-    const next = takeAnswer(tell(state, 12), call, changed(list(13)), 0, () => 0);
-    expect(words(next)).toEqual([OFF]);
-    expect(words(tell(saved(next), 13))).toEqual([]);
-  });
+  for (const isSaved of [false, true])
+    test(`a newer list without the topic, to an earlier call, leaves it told, the notice saved before: ${isSaved}`, () => {
+      const { state, call } = send(change(following(), [follow("x", "X")]));
+      const heard = tell(state, 12);
+      const next = takeAnswer(isSaved ? saved(heard) : heard, call, changed(list(13)), 0, () => 0);
+      expect(words(next)).toEqual(isSaved ? [] : [OFF]);
+      expect(words(tell(saved(next), 13))).toEqual([]);
+    });
 
   test("the list that has it again is told by the comparison with what the host knows, unless an own wish explains it", () => {
     const quiet = beat(told(), 12);

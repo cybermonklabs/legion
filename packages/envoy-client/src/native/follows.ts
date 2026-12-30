@@ -284,7 +284,6 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     sentAt: now,
     ...(state.under.list === undefined ? {} : { over: state.under.list.context_id }),
     savedNews: state.savedNews,
-    heardNews: state.newsCount,
     signIn,
     debts: state.debts,
     start,
@@ -385,7 +384,7 @@ export function heartbeat(
   isEnding = false
 ): Follows {
   if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;
-  const told = stillTold(state.told, word, { ...sent, heardNews: sent.savedNews });
+  const told = stillTold(state, word, sent);
   const takenOff = newRemovals(told, word.taken_off).filter(
     ({ topic }) => !state.trying.has(topic)
   );
@@ -403,7 +402,11 @@ export function tell(
   { log_id, list_seq }: NamedList,
   { savedNews, add = [] }: Pick<ListMoment, "savedNews"> & { readonly add?: readonly string[] }
 ): Follows {
-  const removal = { notice: state.newsCount + 1, list: { log_id, list_seq } };
+  const removal = {
+    notice: state.newsCount + 1,
+    list: { log_id, list_seq },
+    calls: state.calls,
+  };
   const next = new Map([...told, ...removals.map(({ topic }) => [topic, removal] as const)]);
   const isOwed = (topic: string, notice: number): boolean =>
     told.has(topic) ||
