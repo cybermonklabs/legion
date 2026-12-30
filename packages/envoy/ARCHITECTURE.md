@@ -274,8 +274,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
-- A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
-  A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
+- A module declares a route as an operation in its operation package, without a handler, and binds it in its handler package.
+  The operation states its policy; the module's defaults fill each policy field it leaves at its zero value.
+  A row that no module has taken stays a route file in package `api`, and a frozen `/api/v1` row keeps its file there when a module binds its handler.
+  A new route is a `/api/v2` operation, and only a test hook is a new `/api/v1` file.
 
 - A named invocation binds one authenticated key owner's opaque id to a digest and a generation in Postgres.
   Its logical step keys address generation-scoped rows in the existing keyed-write engine, never the owner's plain-key rows.
@@ -997,7 +999,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
-  The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  Each server builds every module of the list once, and mounts only what the composition holds, so two servers of one process share no handler.
+  The composition refuses at start a route that two modules declare, a route with no handler, a row of package `api`'s table that it leaves out, and a route whose own declaration leaves its read class or its write scope undecided.
+  A frozen `/api/v1` row whose handler another module gives names it by a handler key, and the composition refuses at start a key that no module binds, that two modules bind or that no frozen row names.
+  A module's operation is served on Huma, once for each version of the API, behind the layers that a row of package `api` has; Huma reads no request and refuses none, since the server's decoder and its error writer do both.
+  The server runs each start refusal of the route table over the composed operations too, and refuses a module default that only an operation's own declaration may state.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
