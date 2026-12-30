@@ -82,7 +82,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 	var planned error
 	if input.Body != nil {
 		if input.InReplyToBlock != nil {
-			_, _, err := s.PlanReplyBlock(ctx, q, actor, refs.ItemMessage, message.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence)
+			_, _, err := s.PlanReplyBlock(ctx, q, actor, core.AnsweredMessage(message.ID), *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence)
 			if planned, err = deferredRefusal(err); err != nil {
 				return nil, err
 			}
