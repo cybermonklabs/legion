@@ -326,7 +326,8 @@ func messagesShadow(cut string) string {
 // dates holds a state the records cannot give (reason E): its state is the empty string and every
 // column a send or a Retry writes is its default (delivery the empty string; session_id,
 // envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
-// claimed_at is a sender's lease, which no record dates; it is null.
+// claimed_at is a sender's lease and holder_epoch the fence of a role's holder, which no record
+// dates; both are null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -349,7 +350,8 @@ func commentDeliveriesShadow(cut string) string {
 		d.project_key,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.error_author,
+		null::bigint as holder_epoch
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload
@@ -394,7 +396,8 @@ func PostsAttemptedTo(deliveries, post, session, since string) string {
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
 //     duplicate false.
-//   - claimed_at: a sender's lease, null.
+//   - claimed_at, holder_epoch, role_send_ended and publication_number: a sender's lease, the fence of
+//     a role's holder and what the next send to the role needs, null.
 func messageDeliveriesShadow(cut string) string {
 	return `select d.message_id as message_id,
 		d.attempt as attempt,
@@ -421,7 +424,10 @@ func messageDeliveriesShadow(cut string) string {
 		d.project_key, d.owner, d.parties,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.error_author,
+		null::bigint as holder_epoch,
+		null::boolean as role_send_ended,
+		null::bigint as publication_number
 	from public.message_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload

@@ -76,6 +76,14 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 	if err != nil {
 		return nil, err
 	}
+	target := core.MessageTarget(message.Target)
+	asked := s.servedRole(target) != ""
+	var by roleReplier
+	if asked {
+		if by, err = s.messageReplier(ctx, q, actor, "", message.ID, input.Attempt); err != nil {
+			return unansweredAtCall(err)
+		}
+	}
 	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
 		return nil, err
 	}
@@ -93,19 +101,26 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 			}
 		}
 	}
-	attempt, err := deliveryAttemptOf(ctx, q, deliveryAttemptSelect, message.ID, input.Attempt)
+	attempt, storedEpoch, err := deliveryAttemptOf(ctx, q, deliveryAttemptSelect, message.ID, input.Attempt)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.answerForRole(ctx, actor, by, func(now roleReplier) (superseded string, err error) {
+		by = now
+		epoch, _ := by.epochFor(target, attempt.SessionID, attempt.State, actor.ID, storedEpoch)
+		return s.checkRole(ctx, q, target, epoch)
+	}); err != nil {
+		return unansweredAtCall(err)
 	}
 	intentNamesActor, err := pendingIntentNamesSession(ctx, q, message, attempt, input.Attempt, actor.ID)
 	if err != nil {
 		return nil, err
 	}
-	if !attemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor {
+	if !attemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor && !asked {
 		return core.RuleAtCallOf(apicode.ReplyForbidden,
 			"the attempt names another session, and only the Envoy listener says whether this one holds the message's role or replaced that session"), nil
 	}
-	if err := replierRefusal(attempt, actor, roleHolderReply{}, core.MessageTarget(message.Target), intentNamesActor); err != nil {
+	if err := replierRefusal(attempt, actor, by.reply, target, intentNamesActor); err != nil {
 		return nil, err
 	}
 	if intentNamesActor {

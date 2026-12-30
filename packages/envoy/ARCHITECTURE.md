@@ -531,6 +531,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The layers a request meets and the judges the route runs for them come from one ordered table, so the route decides a step's rules in the order its write meets them.
   `judgeCallerRule` judges the caller rule of a step's route, for the kinds of rule that the judged routes declare; a check of a route with any other kind fails until that function judges the kind.
   The route judges in one read-only transaction and writes nothing.
+  At `DISPATCH_ROLE_DELIVERY=service` a step that answers an attempt for a role asks Envoy's role service who holds the role, as its write does.
   When a route leaves a missing target to its handler, the check stops target-row reads but still reads session ownership on the same transaction for an actor rule that the handler asks first.
   One function, `commandCallOf`, turns a tool's arguments into what the dispatch command sends for them, and no judge knows the forms an argument takes.
   It reads nothing, because it runs before any rule: a target named by anything but its id is looked up in the layer that resolves id prefixes, after the limited-token refusals and only on an owner that the caller reads.
