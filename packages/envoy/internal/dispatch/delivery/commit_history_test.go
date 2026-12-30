@@ -2614,7 +2614,11 @@ func TestAMergeWhoseHistoryIsRefusedForGoodStoresItsDeliveryRow(t *testing.T) {
 				issue = r.issues.own
 				r.h.retitle(issue + ": a long history")
 			}
-			pass := func() { r.legacyReconcile().runOnce(r.ctx) }
+			pass := func() {
+				reconcile := r.legacyReconcile()
+				reconcile.mergedHeadRecords = noHeadRecord{}
+				reconcile.runOnce(r.ctx)
+			}
 			if row.replays {
 				oweEnvelope(t, r.ctx, r.pool, "merge", contracts.GithubResourceSubject("acme", "gadgets", "pr", strconv.Itoa(r.h.number)),
 					string(mustMarshal(t, r.h.envelope(t, "closed"))), "a rate limit")
