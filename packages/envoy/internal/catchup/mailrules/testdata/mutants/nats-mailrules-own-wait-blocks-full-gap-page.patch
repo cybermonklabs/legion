@@ -3,6 +3,8 @@
 # must fail: TestAFullOwnGapRecordMakesRoomWhileOwnMailWaits
 --- a/packages/envoy/internal/catchup/mailrules/page.go
 +++ b/packages/envoy/internal/catchup/mailrules/page.go
-@@ -55,1 +55,1 @@
+@@ -55,3 +55,3 @@
+ 	}
 -	if (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == 32 && (f.NoList || f.SignInFirst || f.GapNoRoom) {
 +	if !f.OwnBlocked && (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == 32 && (f.NoList || f.SignInFirst || f.GapNoRoom) {
+ 		if f.RetryAfterMS <= 0 {

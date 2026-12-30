@@ -4,6 +4,7 @@ import "errors"
 
 // PageStep accounts for a copy or explicitly names why its number was passed.
 // AnswerBytes includes GapBytes, which is omitted when the gap ID is already on the page.
+// noted_fanout_gap passes a confirmed gap entry; noted_lost passes a missing interval.
 type PageStep struct {
 	Position    Position
 	Before      uint64
@@ -35,7 +36,8 @@ type Stretch struct {
 	valid     bool
 }
 
-// NewStretch checks each link and requires notedLost to cover every noted_lost step.
+// NewStretch checks each link and requires notedLost to cover every noted_lost interval.
+// A noted_fanout_gap needs coverage of its own number, not the copies below it.
 // notedLost belongs to this session's record under mailboxID.
 func NewStretch(session, mailboxID string, after, through Position, steps []PageStep, stop StretchStop, notedLost []NumberRange) (Stretch, error) {
 	if session == "" || mailboxID == "" || !validPosition(after) || !validPosition(through) {
@@ -57,6 +59,10 @@ func NewStretch(session, mailboxID string, after, through Position, steps []Page
 		case "lost", "fanout_gap":
 			if step.Gap == nil || step.Gap.Kind != "lost" || step.Gap.Session != session || step.Gap.MailboxID != mailboxID {
 				return Stretch{}, errors.New("mailrules: missing copy has no matching gap")
+			}
+		case "noted_fanout_gap":
+			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Fanout: &step.Position, Place: after.Seq, NotedLost: notedLost}) {
+				return Stretch{}, errors.New("mailrules: fan-out gap entry is not covered by noted ranges")
 			}
 		case "noted_lost":
 			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: after.Seq, NotedLost: notedLost}) {

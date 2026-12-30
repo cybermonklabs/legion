@@ -109,7 +109,7 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 }
 
 func validTopic(topic string) bool {
-	if topic == "" {
+	if topic == "" || len(topic) > native.SubjectMaxBytes {
 		return false
 	}
 	parts := strings.Split(topic, ".")

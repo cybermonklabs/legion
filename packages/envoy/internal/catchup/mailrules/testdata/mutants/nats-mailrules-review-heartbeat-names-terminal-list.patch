@@ -3,8 +3,9 @@
 # must fail: TestAHeartbeatNamesOnlyACountingList
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -301,3 +301,3 @@
- func countingList(list *List) bool {
--	return list != nil && listCounts(&ListEntry{Kind: list.Kind, TopicsMissing: list.TopicsMissing, OwnEnd: list.OwnEnd, BeforeMove: list.BeforeMove})
-+	return list != nil
+@@ -316,4 +316,3 @@
+ 	}
+-	entry := list.entry()
+-	return listCounts(&entry)
++	return true
  }

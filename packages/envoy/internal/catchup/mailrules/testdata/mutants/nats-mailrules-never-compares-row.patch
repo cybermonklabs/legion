@@ -3,12 +3,12 @@
 # must fail: TestAnOlderRowWaitsForFanoutWithoutAnotherRewrite
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -140,6 +140,9 @@
+@@ -183,6 +183,9 @@
  	if !f.RowKnown || !f.AllSlicesPlaced || (!f.RecordsCurrent && !f.BackupReached) {
- 		return ReconcileDecision{Status: "later"}
+ 		return ReconcileDecision{Status: "later"}, owedListGap{}, owedListGap{}
  	}
 +	if f.Finished != nil && f.RecordsCurrent {
-+		return ReconcileDecision{Status: "take", Entry: f.Finished}
++		return ReconcileDecision{Status: "take", Entry: f.Finished}, owedListGap{}, owedListGap{}
 +	}
  	rowCurrent := f.Row.LogID == f.LogID
  	row, rowPresent := RowEntry(f.Row, f.RowID, f.AtRow)

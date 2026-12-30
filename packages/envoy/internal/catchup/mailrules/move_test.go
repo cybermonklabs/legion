@@ -47,9 +47,6 @@ func TestWhichListIsTheFirstAfterAMove(t *testing.T) {
 			}
 		})
 	}
-	if !CopyAfterMove(7, 7) || CopyAfterMove(6, 7) || !CopyAfterMove(0, 0) {
-		t.Fatal("copy was judged by list number instead of move")
-	}
 }
 
 func TestAMoveThatCannotBeRead(t *testing.T) {

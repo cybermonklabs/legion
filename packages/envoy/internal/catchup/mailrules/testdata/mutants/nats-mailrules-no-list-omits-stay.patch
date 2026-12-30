@@ -3,8 +3,8 @@
 # must fail: TestEachAnswerNamesTheStayThatOwnsItsList
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -129,3 +129,3 @@
--			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
-+			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy * 0}
+@@ -146,3 +146,3 @@
+-			return ListDecision{Status: "no_list", LastWrite: f.LastWrite, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
++			return ListDecision{Status: "no_list", LastWrite: f.LastWrite, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy * 0}
  		}
  		current = nil

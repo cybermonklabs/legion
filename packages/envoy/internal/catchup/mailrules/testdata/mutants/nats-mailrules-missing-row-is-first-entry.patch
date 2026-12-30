@@ -3,8 +3,8 @@
 # must fail: TestAMissingFanoutRowNeedsAFirstEntryWitness
 --- a/packages/envoy/internal/catchup/mailrules/list_write.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_write.go
-@@ -163,3 +163,3 @@
+@@ -169,3 +169,3 @@
  	if rowID == "" {
--		return next.BeforeID != "" || next.FirstNumber != 0
+-		return (next.BeforeID != "" || next.FirstNumber != 0) && (began.LogID != next.LogID || next.Before >= began.LogSeq)
 +		return false
  	}

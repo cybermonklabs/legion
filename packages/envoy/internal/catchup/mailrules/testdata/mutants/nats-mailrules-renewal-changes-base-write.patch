@@ -3,8 +3,8 @@
 # must fail: TestAListWriteKeepsItsFirstWriteAcrossServiceCopies
 --- a/packages/envoy/internal/catchup/mailrules/list_write.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_write.go
-@@ -60,4 +60,4 @@
- 	if f.Renewal && f.Finished.LogID == f.LogID {
+@@ -66,4 +66,4 @@
+ 	if f.Renewal && f.Finished.LogID == f.LogID && f.Finished.Kind == f.Kind && (f.Kind == "list" || f.Kind == "handover") {
 -		entry.FirstWrite = firstWrite(f.Finished)
 +		entry.FirstWrite = f.WriteID
  		entry.OfWrite = f.Finished.OfWrite

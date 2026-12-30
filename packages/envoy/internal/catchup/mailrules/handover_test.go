@@ -52,6 +52,35 @@ func TestTheEndOfTheChainReadsAndNobodyElse(t *testing.T) {
 	}
 }
 
+func TestAReplacementIsHeldOnlyByAnotherSuccessor(t *testing.T) {
+	ordinary := []HandoverNode{{Session: "a", Name: 10, Known: true, OnNewPath: true}}
+	replacedBy := func(to string) []HandoverNode {
+		return []HandoverNode{{Session: "a", Name: 12, To: to, Known: true, OnNewPath: true}, {Session: to, Name: 11, Known: true, OnNewPath: true}}
+	}
+	for _, tc := range []struct {
+		name  string
+		nodes []HandoverNode
+		facts ReplacementFacts
+		want  ReplacementDecision
+	}{
+		{"ordinary_gone", ordinary, ReplacementFacts{}, ReplacementDecision{Status: "write"}},
+		{"ordinary_live", ordinary, ReplacementFacts{Live: true}, ReplacementDecision{Status: "later"}},
+		{"ordinary_presence_unread", ordinary, ReplacementFacts{PresenceUnread: true}, ReplacementDecision{Status: "later"}},
+		{"ordinary_suspended", ordinary, ReplacementFacts{Mark: "standing"}, ReplacementDecision{Status: "later"}},
+		{"another_successor_of_a_gone_session", replacedBy("c"), ReplacementFacts{}, ReplacementDecision{Status: "held", By: "c"}},
+		{"another_successor_of_a_live_session", replacedBy("c"), ReplacementFacts{Live: true}, ReplacementDecision{Status: "held", By: "c"}},
+		{"the_askers_stored_handover", replacedBy("b"), ReplacementFacts{HandoverStored: true}, ReplacementDecision{Status: "taken"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := tc.facts
+			facts.Proof, facts.Move, facts.Asker, facts.Chain = "same", "new", "b", FollowHandovers("a", tc.nodes)
+			if got := JudgeReplacement(facts); got != tc.want {
+				t.Fatalf("got %+v, want %+v from chain %+v", got, tc.want, facts.Chain)
+			}
+		})
+	}
+}
+
 func TestAHandoverEndsAtAnOlderOwnList(t *testing.T) {
 	for _, number := range []uint64{10, 12, 14} {
 		chain := []HandoverNode{

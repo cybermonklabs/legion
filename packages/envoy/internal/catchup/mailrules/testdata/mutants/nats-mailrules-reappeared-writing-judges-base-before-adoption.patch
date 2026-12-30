@@ -1,0 +1,11 @@
+# nats-mailrules-reappeared-writing-judges-base-before-adoption: a higher base is judged lost before the finished writing's reappeared place is adopted.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAReappearedFinishedWritingIsAdoptedBeforeItsBaseIsJudged/reappeared_number
+# must fail: TestAReappearedFinishedWritingIsAdoptedBeforeItsBaseIsJudged/written_back_number
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -250,3 +250,3 @@
+-	if f.Finished != nil && selected != nil && selected.WriteID == f.Finished.WriteID && rowPresent && row.WriteID == f.Finished.WriteID && (f.Finished.LogID != f.LogID || row.Number > f.Finished.Number) {
++	if f.Finished != nil && (f.Base == nil || f.Base.LogSeq <= f.Finished.Number) && selected != nil && selected.WriteID == f.Finished.WriteID && rowPresent && row.WriteID == f.Finished.WriteID && (f.Finished.LogID != f.LogID || row.Number > f.Finished.Number) {
+ 		out.Status, out.Entry = "take_over", &row
+ 		if f.Finished.LogID == f.LogID {

@@ -9,6 +9,7 @@ type List struct {
 	Name          uint64
 	ListID        string
 	WriteID       string
+	FirstWrite    string
 	OfWrite       string
 	Kind          string
 	ContextID     string
@@ -22,10 +23,25 @@ type List struct {
 	From          *LogPosition
 }
 
+func (list *List) entry() ListEntry {
+	return ListEntry{LogID: list.LogID, Number: list.Name, WriteID: list.WriteID, FirstWrite: list.FirstWrite, OfWrite: list.OfWrite, OfList: list.OfList, Kind: list.Kind, TopicsMissing: list.TopicsMissing, OwnEnd: list.OwnEnd, BeforeMove: list.BeforeMove}
+}
+
+// LastListWrite names the first writing of the session's last entry, not a handover's repeated list.
+// An empty result represents null at the validated rule boundary.
+func LastListWrite(entry *ListEntry) string {
+	if entry == nil {
+		return ""
+	}
+	return firstWrite(*entry)
+}
+
 // ListFacts supplies the reconciled list and the facts needed for a change.
 // FirstAfterMove is true until the first list of the current stay stands.
+// LastWrite names the last entry even when Current is nil; empty means no entry.
 type ListFacts struct {
 	Current         *List
+	LastWrite       string
 	LogID           string
 	NewListID       string
 	AllSlicesPlaced bool
@@ -43,9 +59,11 @@ type ListFacts struct {
 }
 
 // ListChange is an ordinary base-checked change, sign-in or session end.
+// LastWrite is empty for wire null; whole inputs have passed missing-field validation.
 type ListChange struct {
 	Base       *LogPosition
 	BaseWrite  string
+	LastWrite  string
 	Add        []string
 	Remove     []string
 	Saved      []string
@@ -59,6 +77,7 @@ type ListChange struct {
 // ListDecision says what to store only after the caller's conditional writes stand.
 type ListDecision struct {
 	Status     string
+	LastWrite  string
 	Write      bool
 	List       *List
 	Added      []string
@@ -97,6 +116,7 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 			next.TopicList = cloneTopics(current.TopicList)
 			next.Topics = nil
 			next.Kind = "session_end"
+			next.WriteID, next.FirstWrite = "", ""
 			out.Write = true
 			out.List = &next
 		}
@@ -107,26 +127,23 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 	}
 	var entry *ListEntry
 	if current != nil {
-		entry = &ListEntry{LogID: current.LogID, Number: current.Name, WriteID: current.WriteID, OfWrite: current.OfWrite, OfList: current.OfList, Kind: current.Kind, TopicsMissing: current.TopicsMissing, OwnEnd: current.OwnEnd, BeforeMove: current.BeforeMove}
+		converted := current.entry()
+		entry = &converted
 	}
 	base := listBaseAnswer(ListBaseFacts{LogID: f.LogID, BaseWrite: r.BaseWrite, Whole: r.Whole}, ListBaseDecision{Base: r.Base, Entry: entry, WholeWanted: f.WholeWanted})
 	switch base.Status {
 	case "changed":
 		answer := *current
-		if answer.Kind == "handover" && answer.OfList != 0 {
-			answer.Name = answer.OfList
-		}
-		if answer.Kind == "handover" {
-			answer.WriteID = HeartbeatListWrite(current)
-		}
+		answer.Name = listName(*entry)
+		answer.WriteID = listWriteName(*entry)
 		return ListDecision{Status: "changed", List: &answer, ContextID: answer.ContextID, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), BaseLost: f.BaseLost, Gap: ListAnswerGap("changed", f.BaseLost, false, f.Gap)}
 	case "no_list":
-		if !r.Whole {
+		if !r.Whole || r.LastWrite != f.LastWrite {
 			cameBy := f.CameBy
 			if current != nil && !current.BeforeMove && !f.FirstAfterMove {
 				cameBy = current.CameBy
 			}
-			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
+			return ListDecision{Status: "no_list", LastWrite: f.LastWrite, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
 		}
 		current = nil
 	}
@@ -157,15 +174,11 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 	if f.FirstAfterMove {
 		next.CameBy = f.CameBy
 	}
-	next.WriteID = ""
+	next.WriteID, next.FirstWrite = "", ""
 	next.ContextID = f.ContextID
 	next.Rights = f.Rights
 	if prior := f.Current; prior != nil {
-		number := prior.Name
-		if prior.Kind == "handover" && prior.OfList != 0 {
-			number = prior.OfList
-		}
-		next.CameBack = CameBack(prior.CameBack, prior.Rights, number, f.Rights, prior.LogID == f.LogID, f.FirstAfterMove)
+		next.CameBack = CameBack(prior.CameBack, prior.Rights, listName(prior.entry()), f.Rights, prior.LogID == f.LogID, f.FirstAfterMove)
 	}
 	if r.Start {
 		next.ListID = f.NewListID
@@ -208,10 +221,15 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 			continue
 		}
 		if verdict.Later {
-			out.Later = append(out.Later, topic)
 			if r.Whole && !out.NewSession && !slices.ContainsFunc(next.Waiting, func(w WaitingTopic) bool { return w.Topic == topic }) {
 				next.Waiting = append(next.Waiting, WaitingTopic{topic, f.At})
+				if topicBytes(next.TopicList) > 64000 {
+					next.Waiting = next.Waiting[:len(next.Waiting)-1]
+					out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
+					continue
+				}
 			}
+			out.Later = append(out.Later, topic)
 			continue
 		}
 		next.Waiting = slices.DeleteFunc(next.Waiting, func(w WaitingTopic) bool { return w.Topic == topic })
@@ -222,10 +240,7 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 		}
 		if !slices.Contains(next.Topics, topic) {
 			next.Topics = append(next.Topics, topic)
-			if topicBytes(next.TopicList) > 64000 {
-				if !r.Whole {
-					return ListDecision{Status: "list_too_large"}
-				}
+			if r.Whole && topicBytes(next.TopicList) > 64000 {
 				next.Topics = next.Topics[:len(next.Topics)-1]
 				out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
 				continue
@@ -283,10 +298,7 @@ func HeartbeatListSequence(list *List) *uint64 {
 	if !countingList(list) {
 		return nil
 	}
-	seq := list.Name
-	if list.Kind == "handover" && list.OfList != 0 {
-		seq = list.OfList
-	}
+	seq := listName(list.entry())
 	return &seq
 }
 
@@ -295,9 +307,13 @@ func HeartbeatListWrite(list *List) string {
 	if !countingList(list) {
 		return ""
 	}
-	return listWriteName(ListEntry{Kind: list.Kind, WriteID: list.WriteID, OfWrite: list.OfWrite})
+	return listWriteName(list.entry())
 }
 
 func countingList(list *List) bool {
-	return list != nil && listCounts(&ListEntry{Kind: list.Kind, TopicsMissing: list.TopicsMissing, OwnEnd: list.OwnEnd, BeforeMove: list.BeforeMove})
+	if list == nil {
+		return false
+	}
+	entry := list.entry()
+	return listCounts(&entry)
 }

@@ -1,0 +1,10 @@
+# nats-mailrules-no-list-forgets-last-write: no_list fails to name the session's last entry.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListFromBeforeAnOwnEndCannotUndoIt
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -145,3 +145,3 @@
+ 			}
+-			return ListDecision{Status: "no_list", LastWrite: f.LastWrite, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
++			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
+ 		}

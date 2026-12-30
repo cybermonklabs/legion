@@ -76,9 +76,6 @@ func FirstListAfterMove(f MoveFacts) MoveDecision {
 	return out
 }
 
-// CopyAfterMove excludes late copies of a previous stay by their move, not their list number.
-func CopyAfterMove(copyMove, currentMove uint64) bool { return copyMove == currentMove }
-
 // MoveAccessFacts distinguishes unread, missing, unknown, open and closed records.
 type MoveAccessFacts struct {
 	State        string

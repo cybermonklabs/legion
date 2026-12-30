@@ -15,7 +15,7 @@ func TestAnEqualBaseNamesTheListInForceNotItsLogReplacement(t *testing.T) {
 	entry := ListEntry{LogID: "l", Number: 2, WriteID: "A", Kind: "list"}
 	other := ListEntry{LogID: "l", Number: 2, WriteID: "B", Kind: "list"}
 	read := ListBaseRead{LogID: "l", Number: 2, Leader: true, Entry: &other, SessionMatches: true}
-	got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 2}, BaseWrite: "B", Newest: &entry, AtBase: &read})
+	got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 2}, BaseWrite: "B", Finished: &entry, AtBase: &read})
 	if got.Status != "changed" || !got.Gap || !got.OpenStart || got.WholeWanted != nil {
 		t.Fatalf("the log replacement authenticated another in-force list: %+v", got)
 	}
@@ -29,7 +29,7 @@ func TestALowerBaseIsReadBeforeAnEndCanAnswerNoList(t *testing.T) {
 	for _, kind := range []string{"list", "session_end", "move_end", "handover"} {
 		t.Run(kind, func(t *testing.T) {
 			entry := ListEntry{LogID: "l", Number: 8, WriteID: "new", Kind: kind, OwnEnd: kind == "handover"}
-			facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 3}, BaseWrite: "lost", Newest: &entry}
+			facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 3}, BaseWrite: "lost", Finished: &entry}
 			if got := ClassifyListBase(facts); got.Status != "read_base" || got.Gap {
 				t.Fatalf("answered before reading the lower base: %+v", got)
 			}
@@ -74,7 +74,7 @@ func TestALowerBaseUsesLeaderAndAllThreeServerEvidence(t *testing.T) {
 		{"unreadable", ListBaseRead{LogID: "l", Number: 3, Leader: true, Unavailable: true}, "unavailable", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 3}, BaseWrite: "old", Newest: &current, AtBase: &tc.read})
+			got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 3}, BaseWrite: "old", Finished: &current, AtBase: &tc.read})
 			if got.Status != tc.status || got.Gap != tc.gap || got.OpenStart != tc.gap || got.WholeWanted != nil {
 				t.Fatalf("read %+v answered %+v", tc.read, got)
 			}
@@ -103,7 +103,7 @@ func TestABaseAcrossRecoveryUsesThroughOrItsWrite(t *testing.T) {
 		{"unreadable", "previous", 2, &ListBaseRead{LogID: "new", Number: 3, Leader: true, Unavailable: true}, "unavailable", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ClassifyListBase(ListBaseFacts{LogID: "new", PreviousLogID: "previous", Through: tc.through, Base: &LogPosition{tc.log, 3}, BaseWrite: "same", Newest: &entry, AtBase: tc.read})
+			got := ClassifyListBase(ListBaseFacts{LogID: "new", PreviousLogID: "previous", Through: tc.through, Base: &LogPosition{tc.log, 3}, BaseWrite: "same", Finished: &entry, AtBase: tc.read})
 			if got.Status != tc.status || got.Gap != tc.gap || (got.Base != nil) != tc.kept || got.OpenStart != (tc.gap && tc.log == "older") {
 				t.Fatalf("recovery base: %+v", got)
 			}
@@ -190,7 +190,7 @@ func TestAnEqualLostBaseBeforeAnOwnEndNotesAGapThenNoList(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := ListEntry{LogID: "l", Number: 2, WriteID: "end", Kind: tc.kind, OwnEnd: tc.own, TopicsMissing: tc.noTopics}
 			base := LogPosition{"l", 2}
-			got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Newest: &entry, AtBase: &ListBaseRead{LogID: "l", Number: 2, Leader: true, AllServers: true}})
+			got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Finished: &entry, AtBase: &ListBaseRead{LogID: "l", Number: 2, Leader: true, AllServers: true}})
 			if got.Status != "no_list" || !got.Gap || !got.OpenStart || got.WholeWanted != nil {
 				t.Fatalf("terminal entry hid the lost base or counted as a list: %+v", got)
 			}

@@ -3,8 +3,10 @@
 # must fail: TestATakenOverIdentityJudgesItsBaseOnlyAfterAdoption
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -162,3 +162,4 @@
- 	if out.Status == "take_over" {
- 		out.BaseLost = false
-+		out.owedGap = out.owedGap.join(out.baseGap)
- 	} else {
+@@ -161,5 +161,6 @@
+ 		if out.Status == "take_over" {
+ 			out.BaseLost = false
++			gap = gap.join(baseGap)
+ 		} else {
+ 			gap = gap.join(baseGap)
+ 		}

@@ -6,5 +6,5 @@
 @@ -82,3 +82,3 @@
 -	if tooHigh && f.Start && !f.Whole && !f.OpenLostGap {
 +	if tooHigh {
- 		out.owedGap = out.owedGap.join(unknownListGap(f.Now))
+ 		gap = gap.join(unknownListGap(f.Now))
  	}

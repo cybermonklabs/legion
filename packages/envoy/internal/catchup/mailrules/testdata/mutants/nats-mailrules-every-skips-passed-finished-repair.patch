@@ -1,0 +1,15 @@
+# nats-mailrules-every-skips-passed-finished-repair: every answers no_list before repairing a finished entry fan-out passed without naming it.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPassedFinishedListIsRepairedBeforeEveryCanAnswerNoList/older_list/every
+# must fail: TestAPassedFinishedListIsRepairedBeforeEveryCanAnswerNoList/no_entry/every
+# must fail: TestAPassedFinishedListIsRepairedBeforeEveryCanAnswerNoList/another_log/every
+# must fail: TestAPassedFinishedListIsRepairedBeforeEveryCanAnswerNoList/finished_lost_from_log/every
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -316,5 +316,4 @@
+-	passedOver := f.RecordsCurrent && f.Finished != nil && passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, *f.Finished)
+ 	askWhole := out.WholeWanted != nil && out.WholeWanted.Every && (f.Base == nil || f.Base.LogID != f.LogID || f.Base.LogSeq == 0)
+-	if askWhole && (selected == nil || selected.LogID == f.LogID && !passedOver) {
++	if askWhole && (selected == nil || selected.LogID == f.LogID) {
+ 		out.Status = "no_list"
+ 		return out, gap, baseGap

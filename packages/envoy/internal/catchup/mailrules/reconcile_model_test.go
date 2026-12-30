@@ -177,7 +177,7 @@ func (s *listModel) advanceFanout() {
 		if entry.number != s.fanout {
 			continue
 		}
-		if ListPredecessorLost(modelID(s.row.generation), modelID(s.row.id), modelRuleEntry(entry)) {
+		if ListPredecessorLost(modelID(s.row.generation), modelID(s.row.id), LogPosition{modelID(1), 1}, modelRuleEntry(entry)) {
 			s.gap = true
 		}
 		s.row = entry
@@ -188,7 +188,7 @@ func (s *listModel) advanceFanout() {
 func (s listModel) take(i int, entry modelEntry) listModel {
 	s.programs[i] = modelProgram{}
 	mark := s.copy.wanted
-	if WholeWantedAfterList(&WholeWanted{}, modelRuleEntry(s.copy.finished), modelRuleEntry(entry), s.copy.pending.id == entry.id && !s.copy.pending.lost) == nil {
+	if kept, _ := WholeWantedAfterList(&WholeWanted{}, modelRuleEntry(s.copy.finished), modelRuleEntry(entry), s.copy.pending.id == entry.id && !s.copy.pending.lost); kept == nil {
 		mark = false
 	}
 	next := modelCopy{finished: entry, before: s.copy.finished, wanted: mark}
@@ -449,7 +449,7 @@ func (s listModel) successors() ([]listModel, int) {
 					wanted = &WholeWanted{Above: LogPosition{modelID(s.copy.wantedGeneration), uint64(s.copy.wantedAbove)}, Every: s.copy.wantedEvery}
 				}
 				position := LogPosition{modelID(request.generation), uint64(request.base)}
-				judged := ClassifyListBase(ListBaseFacts{LogID: list.LogID, Base: &position, BaseWrite: modelID(request.id), Newest: modelEntryPointer(s.copy.finished), Last: modelEntryPointer(s.last()), NewestRead: true, AtBase: &ListBaseRead{LogID: list.LogID, Number: uint64(request.base), Leader: true, AllServers: true, SessionMatches: true, Entry: s.at(request.base)}})
+				judged := ClassifyListBase(ListBaseFacts{LogID: list.LogID, Base: &position, BaseWrite: modelID(request.id), Finished: modelEntryPointer(s.copy.finished), Newest: modelEntryPointer(s.last()), NewestRead: true, AtBase: &ListBaseRead{LogID: list.LogID, Number: uint64(request.base), Leader: true, AllServers: true, SessionMatches: true, Entry: s.at(request.base)}})
 				n.gap = n.gap || judged.Gap
 				change := ChangeList(ListFacts{Current: &list, LogID: list.LogID, WholeWanted: wanted, AllSlicesPlaced: true}, ListChange{Base: judged.Base, BaseWrite: judged.BaseWrite}, nil)
 				if change.Write {

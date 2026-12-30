@@ -1,0 +1,9 @@
+# nats-mailrules-mailbox-recovery-keeps-old-maybe: recovery leaves maybe_up_to under the old mailbox identity instead of recording the current newest number.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMailboxRecoveryNotesTheCopiesThatOthersMayHaveHandled
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -74,3 +74,2 @@
+ 	out := record
+-	out.MaybeUpTo = MailboxSeq{MailboxID: f.MailboxID, Seq: f.Newest}
+ 	out.MailboxID = f.MailboxID

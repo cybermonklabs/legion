@@ -39,6 +39,7 @@ type Wr struct {
 	E                       Ent
 	K, G, A, Ab, Nt, Pr, Bn int8
 	BaseLost, EndedMark     int8
+	LateWhole              int8
 	Tried                   int8
 }
 
@@ -60,6 +61,8 @@ type Copy struct {
 // topics that it adds and removes, and whether its rights V name project R.
 type Req struct {
 	N, G, L, D, J     int8
+	LastWrite         int8
+	Late              int8
 	Ad, Rm            int16
 	Start, Whole, End int8
 	Pr, V             int8
@@ -68,6 +71,7 @@ type Req struct {
 // Prog saves N, G and J with the host's list so equal-number replacements remain distinguishable.
 type Prog struct {
 	N, G, L, D, J int8
+	LastWrite     int8
 	Ad, Rm        int16
 	Sa, Sm        int16
 	Up, Si, C     int8
@@ -81,6 +85,7 @@ type Prog struct {
 type Send struct {
 	E Ent
 	A int8
+	LateWhole int8
 }
 
 // St is one state: the log up to number Last under identity G, the records' copy C with its earlier
@@ -91,7 +96,7 @@ type Send struct {
 // and Nx the highest number that was told as lost. The last line counts what was used up.
 type St struct {
 	Last, N, G, R, Th int8
-	Log               [9]Ent
+	Log               [16]Ent
 	C                 Copy
 	H                 [8]Copy
 	NH                int8
@@ -196,6 +201,15 @@ func (s *St) add(e Ent) Ent {
 		s.Ns = 0
 	}
 	return e
+}
+
+func (s *St) store(e Ent, lateWhole int8) (Ent, fault) {
+	before := s.top()
+	e = s.add(e)
+	if lateWhole != 0 && e.K == 0 && (before.K == 1 || before.K == 3) && s.P[0].Up|s.P[1].Up == 0 {
+		return e, "REVIVED a late whole list undoes an end"
+	}
+	return e, ""
 }
 
 func (s *St) cuts() {

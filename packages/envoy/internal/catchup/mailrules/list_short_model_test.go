@@ -34,6 +34,7 @@ func shortRows(full bool) []shortRow {
 		shortRow{"g_handover_resume", bounds{log: 1, rec: 1, deep: 2, recdeep: 4, handovers: 1, ends: 1, resumes: 1, live: true, mail: 1}},
 		shortRow{"f_resume", bounds{log: 1, rec: 1, deep: 2, recdeep: 4, ends: 1, resumes: 1, mail: 1}},
 		shortRow{"f_backup", bounds{restores: 1, changes: 2, mail: 1}},
+		shortRow{"f_backup_closes", bounds{restores: 1, closes: 1}},
 		shortRow{"f_low_backup", bounds{restores: 1, changes: 2, mail: 1, lower: true}},
 		shortRow{"f_backupends", bounds{restores: 1, changes: 1, ends: 1, mail: 1}},
 		shortRow{"f_newlog", bounds{restorelog: 1, changes: 2, mail: 1}},
@@ -43,6 +44,10 @@ func shortRows(full bool) []shortRow {
 		shortRow{"f_late_one", bounds{log: 1, rec: 1, deep: 2, recdeep: 4, changes: 1, latesend: 1, mail: 1}},
 		shortRow{"f_late_two", bounds{log: 1, rec: 1, deep: 2, recdeep: 4, changes: 2, latesend: 1}},
 		shortRow{"f_late", bounds{log: 1, rec: 1, deep: 2, recdeep: 4, changes: 1, late: 1, unanswered: 1, mail: 1}},
+		shortRow{"f_late_whole_end", bounds{ends: 2, resumes: 1, late: 1}},
+		shortRow{"f_late_whole_end_handover", bounds{ends: 2, resumes: 1, late: 1, handovers: 1, live: true}},
+		shortRow{"f_late_whole_renewed_end", bounds{ends: 2, resumes: 1, late: 1, renewals: 1}},
+		shortRow{"f_late_whole_end_stopped_peer", bounds{ends: 2, resumes: 1, late: 1, stops: true}},
 		shortRow{"m_log2", bounds{log: 2, rec: 1, deep: 1, recdeep: 4, changes: 1, mail: 1}},
 		shortRow{"m_rec2", bounds{log: 1, rec: 2, deep: 1, recdeep: 4, changes: 1, mail: 1}},
 		shortRow{"m_rec8", bounds{log: 1, rec: 1, deep: 1, recdeep: 8, changes: 1, ends: 1, mail: 1}},
@@ -123,7 +128,7 @@ func TestListShortRuleModelV2(t *testing.T) {
 				bound.over = 30
 			}
 			t.Log("v3 switches: -four -cameback -nolist -outside -oneread -readend -listid -entryid -landgap -addtold -through -translate -byid -againlost -answergap -notnolist; current contract excludes ended answer gaps; rs-v-told rejects untold running endings except the two named cases")
-			t.Logf("bounds: two programs; %+v; nine retained log entries; sixteen list identities; six million states; 76 settlement rounds; each program judged with fan-out current, one round behind or stopped and with it alone, both or neither program running", bound)
+			t.Logf("bounds: two programs; %+v; %d retained log entries; sixteen list identities; six million states; 76 settlement rounds; each program judged with fan-out current, one round behind or stopped and with it alone, both or neither program running", bound, len(St{}.Log))
 			searchShortRule(t)
 		})
 	}

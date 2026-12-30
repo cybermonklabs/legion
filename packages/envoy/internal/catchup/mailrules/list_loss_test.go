@@ -117,8 +117,8 @@ func TestWholeWantedStaysAcrossAnOwnEnd(t *testing.T) {
 	}
 	finished := ListEntry{LogID: "l", Number: 2, WriteID: "old", Count: 2, Kind: "list"}
 	ended := ListEntry{LogID: "l", Number: 13, WriteID: "end", Count: 3, Kind: "session_end"}
-	if WholeWantedAfterList(wanted, finished, ended, true) != wanted {
-		t.Fatal("own end cleared the mark")
+	if mark, gap := WholeWantedAfterList(wanted, finished, ended, true); mark != wanted || gap != nil {
+		t.Fatal("own end cleared the mark or invented a finishing gap")
 	}
 }
 

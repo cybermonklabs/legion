@@ -1,0 +1,10 @@
+# nats-mailrules-own-end-keeps-first-write: an own end carries the prior list's first writing.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListFromBeforeAnOwnEndCannotUndoIt
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -118,3 +118,3 @@
+ 			next.Kind = "session_end"
+-			next.WriteID, next.FirstWrite = "", ""
++			next.WriteID = ""
+ 			out.Write = true

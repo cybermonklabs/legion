@@ -79,8 +79,8 @@ func TestAnInForceChangeKeepsTheMarkUntilItsFinishedWrite(t *testing.T) {
 	}
 	next := write.Entry
 	next.Number = 21
-	if WholeWantedAfterList(wanted, finished, next, true) != nil {
-		t.Fatal("finishing a proved program list kept the mark")
+	if mark, gap := WholeWantedAfterList(wanted, finished, next, true); mark != nil || gap == nil || *gap != 100 {
+		t.Fatal("finishing a proved program list kept the mark or omitted its gap")
 	}
 }
 
@@ -154,7 +154,7 @@ func TestAWholeListWriteWaitsAboveItsBaseAndTheMarkedNumber(t *testing.T) {
 func TestALostNumberDoesNotReplaceTheEveryFact(t *testing.T) {
 	entry := ListEntry{LogID: "l", Number: 10, WriteID: "old", Count: 1, Kind: "list"}
 	wanted := &WholeWanted{Every: true, Since: 100}
-	facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 20}, Newest: &entry, NewestRead: true, WholeWanted: wanted, Now: 200}
+	facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 20}, Finished: &entry, NewestRead: true, WholeWanted: wanted, Now: 200}
 	lost := ClassifyListBase(facts)
 	if !lost.Gap || lost.WholeWanted == nil || !lost.WholeWanted.Every || lost.WholeWanted.Above != (LogPosition{"l", 20}) {
 		t.Fatalf("number replaced every: %+v", lost)
@@ -178,7 +178,7 @@ func TestOnlyEveryAsksANullBaseForAWholeList(t *testing.T) {
 	for _, every := range []bool{false, true} {
 		for _, above := range []uint64{0, 20} {
 			wanted := &WholeWanted{Above: LogPosition{"l", above}, Every: every, Since: 100}
-			got := ClassifyListBase(ListBaseFacts{LogID: "l", Newest: &entry, NewestRead: true, WholeWanted: wanted})
+			got := ClassifyListBase(ListBaseFacts{LogID: "l", Finished: &entry, NewestRead: true, WholeWanted: wanted})
 			want := "changed"
 			if every {
 				want = "no_list"

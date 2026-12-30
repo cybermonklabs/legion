@@ -1,0 +1,13 @@
+# nats-mailrules-whole-ignores-last-write: a late whole list undoes a later terminal entry.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListFromBeforeAnOwnEndCannotUndoIt
+# must fail: TestAWholeListFromBeforeAHandoverRepeatingAnOwnEndCannotUndoIt
+# must fail: TestWholeListLastWriteNullMatchesOnlyNoEntry
+# must fail: TestAHandoverFromARenewedListHasItsOwnLastWriting
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -140,3 +140,3 @@
+ 	case "no_list":
+-		if !r.Whole || r.LastWrite != f.LastWrite {
++		if !r.Whole {
+ 			cameBy := f.CameBy
