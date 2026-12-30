@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -760,13 +762,26 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 			if errors.As(err, &stepFailed) != row.stepFailed || !row.want(err) {
 				t.Fatalf("Commit = %v (%T), want a BeforeCommitError: %t, and the error the row names", err, err, row.stepFailed)
 			}
-			if notSent := CommitWasNotSent(err); notSent != row.stepFailed {
-				t.Fatalf("CommitWasNotSent = %t, want %t for the returned commit outcome", notSent, row.stepFailed)
+			if !CommitStoredNothing(err) {
+				t.Fatalf("CommitStoredNothing(%v) = false, want true: PostgreSQL refused the COMMIT or never got it", err)
 			}
 			if rows := probeRows(t); rows != 0 {
 				t.Fatalf("the probe table holds %d rows after a commit that failed, want none", rows)
 			}
 		})
+	}
+}
+
+func TestACommitWithoutPostgresErrorProvesNothing(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{
+		context.Canceled,
+		io.ErrUnexpectedEOF,
+		&pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: pgerrcode.AdminShutdown},
+	} {
+		if CommitStoredNothing(err) {
+			t.Errorf("CommitStoredNothing(%v) = true, want false: the transaction may have committed", err)
+		}
 	}
 }
 
@@ -810,7 +825,7 @@ func TestAClientEndedBeforeCommitRollsBackWithoutRunningItsSteps(t *testing.T) {
 		t.Fatalf("Commit = %v (%T), want a wrapped cancellation with its original message", err, err)
 	}
 	var notSent *CommitNotSentError
-	if !errors.As(err, &notSent) || !CommitWasNotSent(err) {
+	if !errors.As(err, &notSent) || !CommitStoredNothing(err) {
 		t.Fatalf("Commit = %v (%T), want proof that COMMIT was never sent", err, err)
 	}
 	var stepFailed *BeforeCommitError

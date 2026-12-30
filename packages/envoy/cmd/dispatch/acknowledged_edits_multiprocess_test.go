@@ -1191,14 +1191,15 @@ func terminateBackend(t *testing.T, pair *dispatchPair, pid int32) {
 func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID string, roomAppends bool) func() {
 	t.Helper()
 	ctx := context.Background()
-	writers := "<>"
+	writers, failure := "<>", "perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(60)"
 	if roomAppends {
-		writers = "="
+		writers, failure = "=", "raise exception 'the test fails this commit of a row of document %', new.artifact_id"
 	}
 	if _, err := pair.database.Pool.Exec(ctx, `
 		create function fail_document_update_commit() returns trigger language plpgsql as $$
 		begin
-			raise exception 'the test fails this commit of a row of document %', new.artifact_id;
+			`+failure+`;
+			return null;
 		end
 		$$
 	`); err != nil {

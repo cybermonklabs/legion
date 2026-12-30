@@ -108,6 +108,15 @@ func (f *commitFailure) failTheWaitingCommit(t *testing.T) uint32 {
 	return pid
 }
 
+func (f *commitFailure) endTheWaitingCommitsSession(t *testing.T) {
+	t.Helper()
+	var ended bool
+	if err := f.database.Pool.QueryRow(context.Background(),
+		`select pg_terminate_backend($1)`, f.awaitWaitingCommit(t)).Scan(&ended); err != nil || !ended {
+		t.Fatalf("end the session whose commit waits: %t, %v", ended, err)
+	}
+}
+
 func (f *commitFailure) disarm(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -1062,7 +1071,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 			requireNoFailedVersionHeld(t, cursor, failedAt)
 		})
 
-		t.Run("a live write whose commit fails", func(t *testing.T) {
+		t.Run("a live write whose session ends at its commit", func(t *testing.T) {
 			pair := newProcessPair(t)
 			pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "B's first paragraph.\n")
 			service, artifactID := pair.taskA, pair.artifactID
@@ -1078,9 +1087,9 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 				}, model.Actor{Kind: "session", ID: "agent-session"}, nil)
 				written <- err
 			}()
-			failure.failTheWaitingCommit(t)
+			failure.endTheWaitingCommitsSession(t)
 			if err := testwait.Receive(t, "the live write to answer", written); err == nil {
-				t.Fatal("the live write whose commit failed answered no error")
+				t.Fatal("the live write whose session ended answered no error")
 			}
 			failure.disarm(t)
 			testwait.Receive(t, "task A's failed room to reach its eviction", evicting)

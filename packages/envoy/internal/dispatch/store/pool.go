@@ -2114,7 +2114,7 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 // back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
 // which errors.Is and errors.As reach and whose message it keeps. A step the caller's deadline
 // ended is still a COMMIT that never ran, though pgx reports the step's statement as sent. A caller
-// that must tell a write that may have landed from one that did not asks CommitWasNotSent.
+// that must tell a write that may have landed from one that did not asks CommitStoredNothing.
 type BeforeCommitError struct {
 	Err error
 }
@@ -2133,15 +2133,20 @@ func (e *CommitNotSentError) Error() string { return e.Err.Error() }
 
 func (e *CommitNotSentError) Unwrap() error { return e.Err }
 
-// CommitWasNotSent reports whether a Commit error proves that COMMIT was never sent.
-// Use it only on a returned COMMIT error, not an arbitrary statement error: a BeforeCommit
-// step can send SQL and still fail before COMMIT. Cancellation alone proves nothing about
-// whether COMMIT reached the server, and this proof does not authorize a retry. A COMMIT that
-// PostgreSQL received and refused stores nothing either, and is not reported here.
-func CommitWasNotSent(err error) bool {
+// CommitStoredNothing reports whether a Commit error proves that nothing of its transaction is
+// stored: COMMIT was never sent, or PostgreSQL answered it with an ERROR, as a deferred trigger that
+// raises or a cancel that arrives in time. PostgreSQL holds interrupts from before it records the
+// commit until it has released the transaction, so no such ERROR follows a commit. A FATAL proves
+// nothing, since a session that is ended while it waits for a synchronous standby has committed
+// already, and neither does a cancellation without PostgreSQL's answer.
+// Use it only on a returned COMMIT error, not an arbitrary statement error, whose transaction can
+// still commit. The proof does not authorize a retry.
+func CommitStoredNothing(err error) bool {
 	var notSent *CommitNotSentError
 	var stepFailed *BeforeCommitError
-	return errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err)
+	var refused *pgconn.PgError
+	return errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err) ||
+		errors.As(err, &refused) && refused.SeverityUnlocalized == "ERROR"
 }
 
 type beforeCommitKey struct{}

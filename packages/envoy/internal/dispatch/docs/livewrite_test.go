@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -177,6 +178,75 @@ func TestACanceledLostCommitAnswerStillReloadsTheDurableDocument(t *testing.T) {
 	testwait.Receive(t, "the room to fail for a sent COMMIT whose answer was canceled", failed)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "committed\n" {
 		t.Fatalf("reloaded document = %q (%v), want the committed text", got, err)
+	}
+}
+
+// A client leaves while PostgreSQL runs its edit's COMMIT, and another editor's write waits behind
+// that transaction. The server's cancel ends the COMMIT with an ERROR, so nothing of the edit is
+// stored: the room stands, and the write that waited is stored in it.
+//
+// Control: CommitStoredNothing without PostgreSQL's ERROR, and the room fails.
+func TestACommitCanceledAsItsClientLeavesKeepsTheRoomAndTheWriteBehindIt(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, httpServer.Close)
+	browser := connectWriter(t, httpServer.URL, artifactID, "alice")
+	if err := browser.AwaitText(t, peerMarkdown, "First.\n\nSecond.\n"); err != nil {
+		t.Fatal(err)
+	}
+	roomFailed := watchRoomFailed(t, service, artifactID)
+	failure := armCommitFailure(t, service.store, artifactID)
+
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(context.Background())
+		joined, ledger := service.Join(ctx, tx)
+		defer ledger.Discard()
+		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "Canceled words."}}, model.Actor{Kind: "user", ID: "leaver"}, nil); err != nil {
+			return err
+		}
+		return ledger.Commit(ctx)
+	})
+	committing := failure.awaitWaitingCommit(t)
+	stayed := make(chan error, 1)
+	go func() {
+		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Second.", With: "Stayed words."}}, model.Actor{Kind: "user", ID: "bob"}, nil)
+		stayed <- err
+	}()
+	testwait.Until(t, "the other editor's write to wait behind the commit", func() (int, bool) {
+		var waiting int
+		if err := service.store.Pool.QueryRow(context.Background(), `
+			select count(*) from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))
+		`, committing).Scan(&waiting); err != nil {
+			t.Fatalf("read the writes behind the commit: %v", err)
+		}
+		return waiting, waiting != 0
+	})
+	request.End()
+	if err := request.Answer(t, "the edit whose client left at its commit"); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("commit = %v, want PostgreSQL's answer to the server's cancel", err)
+	}
+	failure.disarm(t)
+	failure.freeLock(t)
+	if err := testwait.Receive(t, "the write behind the commit to answer", stayed); err != nil {
+		t.Errorf("the write of the editor who stayed answered %v, want it stored", err)
+	}
+	if roomFailed() {
+		t.Error("a COMMIT that PostgreSQL refused failed the shared room")
+	}
+	const want = "First.\n\nStayed words.\n"
+	if err := browser.AwaitText(t, peerMarkdown, want); err != nil {
+		t.Fatal(err)
+	}
+	requireRoomAnswers(t, browser, "the edit of the editor who stayed")
+	if stored := storedMarkdown(t, service.store, artifactID); stored != want {
+		t.Errorf("the store holds %q, want %q", stored, want)
 	}
 }
 
