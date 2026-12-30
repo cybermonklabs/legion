@@ -3046,9 +3046,8 @@ impl World {
     fn looks_beside(&self, state: &State, target: usize) -> Vec<(Vec<u8>, u8, String)> {
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
-        let is_over = |change: &races::Change, at: usize| spans.was_over(change, at);
-        let hits =
-            |look: &Looked, at: usize| all.hits(look, &races::Who { beside: &beside(Some(at)), is_over: &is_over });
+        let over = |change: &races::Change| spans.over(change);
+        let hits = |look: &Looked, at: usize| all.hits(look, &races::Who { beside: &beside(Some(at)), over: &over });
         let mut found = Vec::new();
         for with in spans.looks_of(target) {
             for ((place, kind), used_at) in &with.own_places {
