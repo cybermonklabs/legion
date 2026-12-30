@@ -3,12 +3,16 @@ import type { ProxyConfig } from "../../lib/config.ts";
 import { proxySession } from "../../lib/failure-report.ts";
 import { object, text } from "../dispatch/shape.ts";
 import { type DispatchRead, readAsDispatchOwner } from "../dispatch/transport.ts";
-import { dispatchDelivery, dispatchNotificationText } from "./dispatch-delivery.ts";
+import {
+  dispatchDelivery,
+  dispatchNotificationText,
+  type StoppedComment,
+} from "./dispatch-delivery.ts";
 import { dispatchProgress } from "./dispatch-progress.ts";
 import { records, row, scopeOf, timeline } from "./dispatch-source.ts";
 import { causeOf, dispatchWorkflow } from "./dispatch-workflow.ts";
 import { requireDispatchSession } from "./identity.ts";
-import type { FollowDue, FollowInspection } from "./types.ts";
+import type { FollowAction, FollowDue, FollowInspection } from "./types.ts";
 
 interface DispatchNotification {
   session(): string;
@@ -114,65 +118,67 @@ export function createDispatchInspector(
       return { delivered: delivery.delivered, ...(cause.reason === "unresolved" ? {} : { cause }) };
     }
     if (delivery.hold || !target) return { cause };
-    const retry = delivery.retry;
-    return {
-      cause,
-      action: {
-        type: "notify",
-        target,
-        ...(retry && { retryOf: deliveryAttemptRef(retry.ref, retry.attempt) }),
-        async send(sendMark, beforeWrite) {
-          if (sendMark !== mark) throw new Error("Dispatch follow-through operation mark changed");
-          const session = notification.session();
-          if (!session || target === `session:${session}`)
-            throw new Error("Dispatch follow-through requires a separate session recipient");
-          await notification.checkIdentity(session);
-          if (beforeWrite && !(await beforeWrite())) return;
-          if (retry) {
-            const written = row(
-              await notification.post(`/api/v1/comments/${retry.id}/deliveries`, {
-                actor: { kind: "session", id: session },
-                target,
-                delivery: retry.mode,
-              }),
-              "written delivery attempt"
-            );
-            if (
-              written.comment_id !== retry.id ||
-              written.target !== target ||
-              typeof written.attempt !== "number" ||
-              !Number.isSafeInteger(written.attempt) ||
-              written.attempt <= retry.attempt
-            )
-              throw new Error(
-                "Dispatch did not confirm a new attempt for this comment and recipient"
-              );
-            return deliveryAttemptRef(retry.ref, written.attempt);
-          }
+    const action = (retry?: StoppedComment): FollowAction => ({
+      type: "notify",
+      target,
+      ...(retry && {
+        retryOf: deliveryAttemptRef(retry.ref, retry.attempt),
+        retrySource: { comment: retry.ref, author: retry.author },
+      }),
+      async send(sendMark, beforeWrite) {
+        if (sendMark !== mark) throw new Error("Dispatch follow-through operation mark changed");
+        const session = notification.session();
+        if (!session || target === `session:${session}`)
+          throw new Error("Dispatch follow-through requires a separate session recipient");
+        await notification.checkIdentity(session);
+        if (beforeWrite && !(await beforeWrite())) return;
+        if (retry) {
           const written = row(
-            await notification.post(`${scope.path}/comments`, {
-              ask_id: scope.ask,
+            await notification.post(`/api/v1/comments/${retry.id}/deliveries`, {
               actor: { kind: "session", id: session },
-              mentions: [{ target }],
-              body: dispatchNotificationText(due.step, scope.item, mark, target),
+              target,
+              delivery: retry.mode,
             }),
-            "written comment"
+            "written delivery attempt"
           );
-          const author = object(written.author);
           if (
-            written.ask_id !== scope.ask ||
-            author?.kind !== "session" ||
-            author.id !== session ||
-            author.proven !== true
-          ) {
+            written.comment_id !== retry.id ||
+            written.target !== target ||
+            typeof written.attempt !== "number" ||
+            !Number.isSafeInteger(written.attempt) ||
+            written.attempt <= retry.attempt
+          )
             throw new Error(
-              "Dispatch did not confirm the follow-through comment as the proxy session"
+              "Dispatch did not confirm a new attempt for this comment and recipient"
             );
-          }
-          return scope.commentRef(written.id);
-        },
+          return deliveryAttemptRef(retry.ref, written.attempt);
+        }
+        const written = row(
+          await notification.post(`${scope.path}/comments`, {
+            ask_id: scope.ask,
+            actor: { kind: "session", id: session },
+            mentions: [{ target }],
+            body: dispatchNotificationText(due.step, scope.item, mark, target),
+          }),
+          "written comment"
+        );
+        const author = object(written.author);
+        if (
+          written.ask_id !== scope.ask ||
+          author?.kind !== "session" ||
+          author.id !== session ||
+          author.proven !== true
+        ) {
+          throw new Error(
+            "Dispatch did not confirm the follow-through comment as the proxy session"
+          );
+        }
+        return scope.commentRef(written.id);
       },
-    };
+    });
+    return delivery.retries?.length
+      ? { cause, retries: delivery.retries.map(action) }
+      : { cause, action: action() };
   };
 }
 

@@ -1,11 +1,12 @@
 import {
   activeEntry,
   cancelSending,
-  canSendFollowAction,
   claimHead,
   type FollowRuntime,
   type FollowSnapshot,
   finishClaim,
+  provenUnsentReceipt,
+  selectFollowAction,
 } from "./claims.ts";
 import {
   type FollowRecord,
@@ -60,12 +61,10 @@ async function recoverFollow(
       readError = error instanceof Error ? error.message : String(error);
     }
   }
-  const retryOf =
-    observed.action?.type === "notify" &&
-    entry.action_type === "notify" &&
-    observed.action.target === entry.action_target
-      ? observed.action.retryOf
-      : undefined;
+  const receipts = observed.retries
+    ?.map((action) => provenUnsentReceipt(entry, action))
+    .filter((receipt) => receipt !== undefined);
+  const retryOf = receipts?.length === 1 ? receipts[0] : undefined;
   const fields = observed.progress
     ? recordedProgress(pending, observed.progress, mode)
     : {
@@ -112,28 +111,26 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
   let actionResult: string | undefined;
   let actionError: string | undefined;
   let closingClaim = claim.id;
-  const proposed = observed.action;
+  const proposed = selectFollowAction(current.records, pending, observed);
   const recordedDelivery = previousDelivery(current.records, pending);
   if (
     !observed.progress &&
     !observed.delivered &&
     proposed &&
-    (proposed.type !== "notify" || !recordedDelivery) &&
-    canSendFollowAction(current.records, pending, proposed)
+    (proposed.type !== "notify" || !recordedDelivery)
   ) {
     observed = await runtime.inspect(pending, mark);
     if (observed.outOfScope) return { state: "inactive" };
     current = await runtime.read();
     active = activeEntry(current, claim.id, pending);
     if (!active) return { state: "inactive" };
-    const action = observed.action;
+    const action = selectFollowAction(current.records, pending, observed);
     if (
       !observed.progress &&
       !observed.delivered &&
       action?.type === proposed.type &&
       action.target === proposed.target &&
-      action.retryOf === proposed.retryOf &&
-      canSendFollowAction(current.records, pending, action)
+      action.retryOf === proposed.retryOf
     ) {
       const leaving = await runtime.append(
         {
@@ -143,6 +140,7 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
           mark,
           action_type: action.type,
           action_target: action.target,
+          ...(action.retrySource && { action_comment: action.retrySource.comment }),
         },
         active.latest
       );

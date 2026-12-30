@@ -40,7 +40,7 @@ export async function onRelatedPull(
         return (
           url?.origin === "https://github.com" &&
           `https://github.com${url.pathname}` === source.item.root &&
-          (!url.hash || url.hash === `#environment-${source.item.environmentId}`)
+          url.hash === `#environment-${source.item.environmentId}`
         );
       })
   );

@@ -63,6 +63,7 @@ export interface FollowAction {
   type: "notify" | "restart";
   target: string;
   retryOf?: string;
+  retrySource?: { comment: string; author?: string };
   send(mark: string, beforeWrite?: () => Promise<boolean>): Promise<string | undefined>;
 }
 
@@ -82,4 +83,5 @@ export interface FollowInspection {
   delivered?: string;
   cause?: FollowCause;
   action?: FollowAction;
+  retries?: readonly FollowAction[];
 }

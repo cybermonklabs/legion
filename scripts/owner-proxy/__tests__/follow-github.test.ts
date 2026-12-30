@@ -411,6 +411,50 @@ test.each([true, false])(
   }
 );
 
+test.each(["", "#environment-9", "#environment-8"])(
+  "a run owner's reply must identify the rejected environment (%j)",
+  async (anchor) => {
+    const after = "2026-03-02T20:11:00Z";
+    const adapter = fixture({
+      [runPath]: {
+        ...run(1, "completed", "failure"),
+        pull_requests: [
+          { number: 9, base: { repo: { url: "https://api.github.com/repos/example/deploy" } } },
+        ],
+      },
+      "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
+        { total_count: 0, workflow_runs: [] },
+      "/repos/example/deploy/pulls/9": { number: 9, user: { login: "deployer" } },
+      "/repos/example/deploy/issues/9/comments?per_page=100": [
+        {
+          id: 71,
+          user: { login: "deployer" },
+          created_at: after,
+          body: `I'll look at ${runUrl}${anchor}`,
+        },
+      ],
+    });
+    const due: FollowDue = {
+      ...deploymentDue,
+      step: "replacement_or_reply",
+      decision: {
+        ...deploymentDue.decision,
+        outcome: "rejected",
+        interval: {
+          lower: decided,
+          upper: "2026-03-02T20:10:00Z",
+          pending_receipt: `${runPath}/pending_deployments`,
+          reviewed_receipt: `${runPath}/approvals`,
+        },
+      },
+    };
+    const result = await adapter.inspectGitHub(due, "follow-27", config, true);
+    expect(result.progress).toEqual(
+      anchor === "#environment-8" ? { at: after, ref: `${pull}#issuecomment-71` } : undefined
+    );
+  }
+);
+
 test("a successful deployment job needs no restart even when a different workflow job failed", async () => {
   const adapter = fixture({
     [runPath]: run(1, "completed", "failure"),

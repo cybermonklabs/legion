@@ -1,4 +1,4 @@
-import { text } from "../dispatch/shape.ts";
+import { object, text } from "../dispatch/shape.ts";
 import {
   type DispatchEvent,
   type DispatchRow,
@@ -38,11 +38,19 @@ export function dispatchNotificationText(
   return `${words.request}\n\n${item}\n\n[owner-proxy follow ${mark} for ${target}]`;
 }
 
+export interface StoppedComment {
+  id: string;
+  mode: string;
+  ref: string;
+  attempt: number;
+  author?: string;
+}
+
 interface DeliveryObservation {
   delivered?: string;
   cause?: FollowCause;
   hold?: boolean;
-  retry?: { id: string; mode: string; ref: string; attempt: number };
+  retries?: StoppedComment[];
 }
 
 export async function dispatchDelivery(
@@ -121,31 +129,33 @@ export async function dispatchDelivery(
       }
     }
   }
-  let uncertainty: DeliveryObservation = {};
+  const retries: StoppedComment[] = [];
+  let cause: FollowCause | undefined;
+  let hold = false;
   for (const { post, ref, kind } of candidates) {
     const ownMark = text(post.body)?.split(/\r?\n/).includes(marker);
     const attempt = target.startsWith("session:") ? sessionDelivery(post, target, kind) : undefined;
     const state = attempt?.state;
     if (state === "sent") return { delivered: ref };
-    const cause = { reason: "message_not_delivered", evidence: ref } as const;
-    if (
-      ownMark &&
-      attempt?.retryMode &&
-      typeof post.id === "string" &&
-      !uncertainty.hold &&
-      !uncertainty.retry
-    ) {
-      uncertainty = {
-        cause,
-        retry: { id: post.id, mode: attempt.retryMode, ref, attempt: attempt.number },
-      };
+    const failure = { reason: "message_not_delivered", evidence: ref } as const;
+    if (ownMark && attempt?.retryMode && typeof post.id === "string") {
+      const author = object(post.author);
+      retries.push({
+        id: post.id,
+        mode: attempt.retryMode,
+        ref,
+        attempt: attempt.number,
+        author: author?.kind === "session" && author.proven === true ? text(author.id) : undefined,
+      });
+      cause ??= failure;
     } else if (ownMark || (attempt && !attempt.unsent)) {
-      uncertainty = { cause, hold: true };
-    } else if (state === "failed" && !uncertainty.hold && !uncertainty.retry) {
-      uncertainty = { cause };
+      hold = true;
+      cause = failure;
+    } else if (state === "failed") {
+      cause ??= failure;
     }
   }
-  return uncertainty;
+  return { cause, hold, retries };
 }
 
 function sessionDelivery(

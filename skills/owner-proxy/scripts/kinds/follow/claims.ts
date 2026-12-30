@@ -75,7 +75,20 @@ export async function cancelSending(
   return { state: "inactive" };
 }
 
-export function canSendFollowAction(
+export function provenUnsentReceipt(claim: FollowRecord, action: FollowAction) {
+  const source = action.retrySource;
+  if (
+    action.type === "notify" &&
+    claim.action_type === "notify" &&
+    claim.action_target === action.target &&
+    source &&
+    (claim.action_comment === source.comment ||
+      (claim.action_comment === undefined && source.author && claim.session === source.author))
+  )
+    return action.retryOf;
+}
+
+function canSendFollowAction(
   records: readonly FollowRecord[],
   pending: FollowDue,
   action: FollowAction
@@ -100,13 +113,23 @@ export function canSendFollowAction(
     return prior.decision.receipt === pending.decision.receipt && prior.step === pending.step;
   });
   if (!action.retryOf) return sending === undefined;
-  return (
-    !!sending &&
-    records.some(
-      (entry) =>
-        entry.type === "followed" &&
-        entry.claim_id === sending.id &&
-        entry.action_receipt === action.retryOf
-    )
+  if (!sending) return false;
+  const provenUnsent = provenUnsentReceipt(sending, action);
+  return records.some(
+    (entry) =>
+      entry.type === "followed" &&
+      entry.claim_id === sending.id &&
+      (entry.action_receipt === action.retryOf ||
+        (entry.action_receipt === undefined && provenUnsent !== undefined))
   );
+}
+
+export function selectFollowAction(
+  records: readonly FollowRecord[],
+  pending: FollowDue,
+  observed: FollowInspection
+) {
+  const candidates = observed.retries ?? (observed.action ? [observed.action] : []);
+  const eligible = candidates.filter((action) => canSendFollowAction(records, pending, action));
+  if (eligible.length === 1) return eligible[0];
 }

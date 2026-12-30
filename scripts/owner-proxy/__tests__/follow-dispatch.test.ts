@@ -488,18 +488,21 @@ test("a proven unsent proxy comment offers redelivery of the same mention", asyn
   };
   const reply = {
     ...comment,
+    author: { kind: "session", id: "agent-proxy", proven: true },
     body: `Please post your next action on this answer.\n\n${askRef}\n\n[owner-proxy follow ${mark} for session:agent-asker]`,
     deliveries: [failed],
   };
   const { inspect, operations } = fixture({ replies: [reply] });
   const result = await inspect(question, mark, config);
   const receipt = `${issueRef}/comment/${commentId}`;
-  expect(result.action).toMatchObject({
+  expect(result.retries).toHaveLength(1);
+  expect(result.retries?.[0]).toMatchObject({
     type: "notify",
     target: "session:agent-asker",
     retryOf: receipt,
+    retrySource: { comment: receipt, author: "agent-proxy" },
   });
-  expect(await result.action?.send(mark)).toBe(`${receipt}#delivery-attempt-2`);
+  expect(await result.retries?.[0]?.send(mark)).toBe(`${receipt}#delivery-attempt-2`);
   expect(operations).toEqual([
     ["identity", "agent-proxy"],
     [
@@ -515,9 +518,47 @@ test("a proven unsent proxy comment offers redelivery of the same mention", asyn
   const ambiguous = fixture({
     replies: [{ ...reply, deliveries: [{ ...failed, first_tried_at: after }] }],
   });
-  expect((await ambiguous.inspect(question, mark, config)).action).toBeUndefined();
+  expect(await ambiguous.inspect(question, mark, config)).toEqual({
+    cause: { reason: "message_not_delivered", evidence: receipt },
+  });
   expect(ambiguous.operations).toEqual([]);
 });
+
+test.each([false, true])(
+  "two marked reminders remain retry candidates only when both are conclusively unsent (%s)",
+  async (coverTried) => {
+    const coverId = "672a6884-ab89-4c56-8b92-190040000004";
+    const attempt = {
+      ...comment.deliveries[0],
+      state: "failed",
+      delivery: "btw",
+      stopped_at: after,
+    };
+    const proxy = {
+      ...comment,
+      body: `Please post your next action on this answer.\n\n${askRef}\n\n[owner-proxy follow ${mark} for session:agent-asker]`,
+      author: { kind: "session", id: "agent-proxy", proven: true },
+      deliveries: [attempt],
+    };
+    const coverCopy = {
+      ...proxy,
+      id: coverId,
+      author: cover,
+      deliveries: [
+        { ...attempt, comment_id: coverId, ...(coverTried && { first_tried_at: after }) },
+      ],
+    };
+    const { inspect, operations } = fixture({ replies: [proxy, coverCopy] });
+    const result = await inspect(question, mark, config);
+    expect(result.action).toBeUndefined();
+    expect(result.retries?.map(({ retryOf }) => retryOf)).toEqual(
+      coverTried
+        ? undefined
+        : [`${issueRef}/comment/${commentId}`, `${issueRef}/comment/${coverId}`]
+    );
+    expect(operations).toEqual([]);
+  }
+);
 
 test.each([false, true])(
   "an attempted manual-cover delivery holds the notification (later stopped attempt: %s)",
