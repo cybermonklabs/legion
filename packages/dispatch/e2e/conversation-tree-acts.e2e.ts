@@ -577,8 +577,10 @@ async function deleteThenUndo(page: Page, row: Locator): Promise<void> {
   await row.locator("[data-tree-bullet]").click();
   await page.locator('[data-tree-menu-act="delete"]').click();
   await expect
-    .poll(async () =>
-      (await row.count()) === 0 ? "gone" : await row.getAttribute("data-tree-state")
+    .poll(() =>
+      row.evaluateAll((rows) =>
+        rows[0] === undefined ? "gone" : rows[0].getAttribute("data-tree-state")
+      )
     )
     .toMatch(/^(deleted|gone)$/);
   await page.keyboard.press("Control+z");
