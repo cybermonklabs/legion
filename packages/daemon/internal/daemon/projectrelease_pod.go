@@ -183,9 +183,11 @@ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *rel
 	}
 	first := r.read(ctx, pod.sandbox.Issue)
 	r.noteRead(run, pod, first)
-	firstAsks, hold := r.asks(ctx, first, r.issueViews(pod.sandbox.Issue))
-	if firstAsks {
-		asked, err := r.ask(ctx, run, pod, hold)
+	asks, hold := r.asks(ctx, first, r.issueViews(pod.sandbox.Issue))
+	asked := false
+	if asks {
+		var err error
+		asked, err = r.ask(ctx, run, pod, hold)
 		if asked {
 			err = r.wait(ctx, run, pod)
 		}
@@ -195,28 +197,31 @@ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *rel
 		}
 	}
 	last := r.read(ctx, pod.sandbox.Issue)
-	lastAsks := false
-	if !firstAsks {
-		lastAsks, hold = r.asks(ctx, last, r.issueViews(pod.sandbox.Issue))
-	}
-	if lastAsks {
-		asked, err := r.ask(ctx, run, pod, hold)
-		if last.read && (asked || err != nil) {
-			r.noteRead(run, pod, last)
-		}
-		if asked {
-			err = r.wait(ctx, run, pod)
-		}
-		if err != nil {
-			r.leave(ctx, run, pod, err.Error())
-			return
-		}
-		if asked {
-			last = r.read(ctx, pod.sandbox.Issue)
+	if !asked {
+		asks, hold = r.asks(ctx, last, r.issueViews(pod.sandbox.Issue))
+		if asks {
+			var err error
+			asked, err = r.ask(ctx, run, pod, hold)
+			if last.read && (asked || err != nil) {
+				r.noteRead(run, pod, last)
+			}
+			if asked {
+				err = r.wait(ctx, run, pod)
+			}
+			if err != nil {
+				r.leave(ctx, run, pod, err.Error())
+				return
+			}
+			if asked {
+				last = r.read(ctx, pod.sandbox.Issue)
+			}
 		}
 	}
 	if ctx.Err() != nil {
 		return
+	}
+	if !asked && last.refusal != "" && !pod.roleCounted {
+		last = releaseRead{}
 	}
 	r.stopAndDelete(ctx, run, pod, last)
 }
