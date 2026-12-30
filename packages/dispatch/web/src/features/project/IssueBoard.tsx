@@ -734,8 +734,8 @@ export function IssueBoard({
   ].map((key) => keyText(key));
   const helpKeys = useActionKeys("global.help").map((key) => keyText(key));
   const dragInstructions = [
-    moveKeys.length === 0 ? "" : `Focus a card and press ${listed(moveKeys)} to move it.`,
-    helpKeys.length === 0 ? "" : `Press ${listed(helpKeys)} for keyboard shortcuts.`,
+    moveKeys.length === 0 ? "" : `Focus a card and press ${listed(moveKeys, "or")} to move it.`,
+    helpKeys.length === 0 ? "" : `Press ${listed(helpKeys, "or")} for keyboard shortcuts.`,
   ]
     .filter(Boolean)
     .join(" ");
