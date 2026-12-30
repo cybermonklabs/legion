@@ -11,11 +11,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -61,12 +63,74 @@ func openedHitCount(t *testing.T, database *store.Store, search string) int {
 	return count
 }
 
+var openedHitRoutes = []string{"POST /api/v1/search-records/{id}/opened-hits", "POST /api/v2/search-records/{id}/opened-hits"}
+
+type requestRoleRoutes struct {
+	http.Handler
+	store *store.Store
+	mu    sync.Mutex
+	roles *storetest.RequestRoles
+}
+
+func servedOnRequestRole(t *testing.T, database *store.Store, served *api.ServerForTest, names ...string) *requestRoleRoutes {
+	t.Helper()
+	deps := served.Deps
+	deps.Store = storetest.Request(t, database)
+	direct := testserver.DirectServer(deps)
+	t.Cleanup(func() { testserver.AwaitBackgroundWrites(t, direct) })
+	answers := map[string]http.HandlerFunc{}
+	for _, route := range api.ServerRoutesForTest(direct) {
+		answers[route.Method+" "+route.Pattern] = route.Handler
+	}
+	routes := &requestRoleRoutes{store: deps.Store, roles: &storetest.RequestRoles{}}
+	mux := http.NewServeMux()
+	var mounted []string
+	for _, route := range api.ServerRoutesForTest(served) {
+		name := route.Method + " " + route.Pattern
+		answer := answers[name]
+		if !slices.Contains(names, name) || answer == nil {
+			continue
+		}
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+			viewer, err := served.CallerViewer(r)
+			if err != nil {
+				t.Errorf("read what the caller of %s sees: %v", name, err)
+				return
+			}
+			routes.mu.Lock()
+			roles := routes.roles
+			routes.mu.Unlock()
+			answer(w, r.WithContext(roles.Watch(store.WithViewer(r.Context(), store.Viewer{
+				Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
+			}), name)))
+		}
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
+		mounted = append(mounted, name)
+	}
+	if len(mounted) != len(names) {
+		t.Fatalf("serve %v on the request pool, and the server has only %v of them", names, mounted)
+	}
+	routes.Handler = mux
+	return routes
+}
+
+func (routes *requestRoleRoutes) require(t *testing.T, when, role string) {
+	t.Helper()
+	routes.mu.Lock()
+	roles := routes.roles
+	routes.roles = &storetest.RequestRoles{}
+	routes.mu.Unlock()
+	roles.Require(t, when, role)
+}
+
 func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	seen := apitest.CreateInteractionIssue(t, handler, "SEEN", "Seen work", "").Key
 	hidden := apitest.CreateInteractionIssue(t, handler, "HIDDEN", "Hidden work", "").Key
-	for _, person := range []string{"alice", "bob", "dave"} {
+	const dave = "dave@example.com"
+	readers := []string{"alice", "bob", dave}
+	for _, person := range readers {
 		testserver.SeedMember(t, database, deps, person, "full", "")
 	}
 	const inSeen, inHidden = `{"projects":["SEEN"],"project_count":1}`, `{"projects":["HIDDEN"],"project_count":1}`
@@ -76,7 +140,7 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 		{"alice's search of every project", "alice", "{}", seen},
 		{"alice's search in SEEN", "alice", inSeen, seen},
 		{"bob's search in SEEN", "bob", inSeen, seen},
-		{"dave's search in SEEN", "dave", inSeen, seen},
+		{"dave's search in SEEN", dave, inSeen, seen},
 	}
 	seeded := make([]apitest.SeededSearchRecord, len(searches))
 	at := time.Now()
@@ -84,26 +148,22 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 		seeded[index] = apitest.SeededSearchRecord{At: at, CallerID: search.maker, Filters: search.filters, Kinds: []string{"issue"}, Ids: []string{search.hit}}
 	}
 	records := apitest.SeedSearchRecords(t, database, seeded...)
-	readers := []string{"alice", "bob", "dave"}
 	versions := []string{"/api/v1", "/api/v2"}
 
 	type asked struct{ version, reader, search string }
-	open := func(version, reader string, record int) *httptest.ResponseRecorder {
-		return openHit(t, handler, version, records[record], reader, uuid.NewString(), map[string]any{"kind": "issue", "id": searches[record].hit, "rank": 1})
-	}
-	missing := func(version, reader string) openedHitAnswer {
+	missing := func(on http.Handler, version, reader string) openedHitAnswer {
 		id := uuid.NewString()
-		response := openHit(t, handler, version, id, reader, uuid.NewString(), map[string]any{"kind": "issue", "id": seen, "rank": 1})
+		response := openHit(t, on, version, id, reader, uuid.NewString(), map[string]any{"kind": "issue", "id": seen, "rank": 1})
 		requireOpenedHitRefused(t, reader+"'s hit of a search that nobody made", response, apicode.SearchRecordNotFound)
 		return openedHitAnswerOf(t, response, id)
 	}
 	stored := make([]int, len(records))
-	answers := func(phase string) map[asked]openedHitAnswer {
+	answers := func(phase string, on http.Handler) map[asked]openedHitAnswer {
 		got := map[asked]openedHitAnswer{}
 		for _, version := range versions {
 			for _, reader := range readers {
 				for record, search := range searches {
-					response := open(version, reader, record)
+					response := openHit(t, on, version, records[record], reader, uuid.NewString(), map[string]any{"kind": "issue", "id": search.hit, "rank": 1})
 					if response.Code == http.StatusCreated {
 						stored[record]++
 					}
@@ -117,58 +177,65 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 		}
 		return got
 	}
-	requirePublic := func(phase string, got map[asked]openedHitAnswer) {
+	requireAnswers := func(phase string, got, want map[asked]openedHitAnswer) {
 		t.Helper()
 		for key, answer := range got {
-			want := apicode.SearchRecordNotYours
-			for _, search := range searches {
-				if search.name == key.search && search.maker == key.reader {
-					want = apicode.Code{}
-				}
-			}
-			if want.IsZero() && answer.Status != http.StatusCreated || !want.IsZero() && (answer.Status != want.Status() || !strings.Contains(answer.Body, want.Name())) {
-				t.Errorf("%s: %s %s opens a hit of %s and gets %d %s, want 201 for the maker and %s for everybody else",
-					phase, key.version, key.reader, key.search, answer.Status, answer.Body, apicode.SearchRecordNotYours.Name())
+			if answer != want[key] {
+				t.Errorf("%s: %s %s opens a hit of %s and gets %+v, want what they got with every project public and the policies off, %+v",
+					phase, key.version, key.reader, key.search, answer, want[key])
 			}
 		}
 	}
 
-	policiesOff := answers("every project public, the policies off")
-	requirePublic("every project public, the policies off", policiesOff)
-	storetest.TurnRowSecurityOn(t, database)
-	policiesOn := answers("every project public, the policies on")
-	requirePublic("every project public, the policies on", policiesOn)
-	for key, answer := range policiesOn {
-		if answer != policiesOff[key] {
-			t.Errorf("every project public: %s %s opens a hit of %s and gets %+v with the policies on and %+v with them off, want one answer",
-				key.version, key.reader, key.search, answer, policiesOff[key])
+	const off = "every project public, the policies off, on the owner's pool"
+	policiesOff := answers(off, handler)
+	for key, answer := range policiesOff {
+		want := apicode.SearchRecordNotYours
+		for _, search := range searches {
+			if search.name == key.search && search.maker == key.reader {
+				want = apicode.Code{}
+			}
+		}
+		if want.IsZero() && answer.Status != http.StatusCreated || !want.IsZero() && (answer.Status != want.Status() || !strings.Contains(answer.Body, want.Name())) {
+			t.Errorf("%s: %s %s opens a hit of %s and gets %d %s, want 201 for the maker and %s for everybody else",
+				off, key.version, key.reader, key.search, answer.Status, answer.Body, apicode.SearchRecordNotYours.Name())
 		}
 	}
+	requests := servedOnRequestRole(t, database, served, openedHitRoutes...)
+	requireAnswers("every project public, the policies on, on the owner's pool", answers("the policies on, on the owner's pool", handler), policiesOff)
+	requireAnswers("every project public, the policies on, on the request pool", answers("the policies on, on the request pool", requests), policiesOff)
+	requests.require(t, "every project public", store.OpenRole)
 
 	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
-	testserver.SeedMember(t, database, deps, "dave", "restricted", "SEEN")
+	testserver.SeedMember(t, database, deps, dave, "restricted", "SEEN")
 	shown := map[string][]bool{
 		"alice": {true, true, true, true, true},
 		"bob":   {false, false, true, true, true},
-		"dave":  {false, false, false, false, true},
+		dave:    {false, false, false, false, true},
 	}
-	private := answers("HIDDEN private")
+	private := answers("HIDDEN private, on the request pool", requests)
+	requests.require(t, "HIDDEN private", store.RequestRole)
+	owned := answers("HIDDEN private, on the owner's pool", handler)
+	requireAnswers("HIDDEN private, on the owner's pool, which reads every project", owned, policiesOff)
 	for _, version := range versions {
 		for _, reader := range readers {
-			none := missing(version, reader)
+			none := missing(requests, version, reader)
 			for record, search := range searches {
 				key := asked{version, reader, search.name}
 				got := private[key]
 				if !shown[reader][record] {
 					if got != none {
-						t.Errorf("HIDDEN private: %s %s opens a hit of %s, which they may not read, and gets %+v, want the answer to a search that nobody made, %+v",
-							version, reader, search.name, got, none)
+						t.Errorf("HIDDEN private, as %s: %s %s opens a hit of %s, which they may not read, and gets %+v, want the answer to a search that nobody made, %+v",
+							store.RequestRole, version, reader, search.name, got, none)
+					}
+					if owned[key] == none {
+						t.Errorf("control: %s %s gets for %s on the owner's pool the answer to a search that nobody made, so the check could not tell a hidden record from a shown one", version, reader, search.name)
 					}
 					continue
 				}
 				if got != policiesOff[key] {
-					t.Errorf("HIDDEN private: %s %s opens a hit of %s, which they may read, and gets %+v, want what they got while every project was public, %+v",
-						version, reader, search.name, got, policiesOff[key])
+					t.Errorf("HIDDEN private, as %s: %s %s opens a hit of %s, which they may read, and gets %+v, want what they got while every project was public, %+v",
+						store.RequestRole, version, reader, search.name, got, policiesOff[key])
 				}
 				if got == none {
 					t.Errorf("control: %s %s gets for %s, which they may read, the answer to a search that nobody made", version, reader, search.name)
@@ -180,7 +247,7 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 
 func TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	first := apitest.CreateInteractionIssue(t, handler, "SEEN", "First seen", "").Key
 	second := apitest.CreatedIssue(t, "the second seen issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "SEEN", "title": "Second seen", "spec": "Second seen."}, "alice")).Key
@@ -220,11 +287,11 @@ func TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker(t *testing.T) {
 	var openedRanks []int
 	var openedIDs []string
 	version := 0
-	open := func(phase string, rank int, id string) {
+	open := func(phase string, on http.Handler, rank int, id string) {
 		t.Helper()
 		path := []string{"/api/v1", "/api/v2"}[version%2]
 		version++
-		response := openHit(t, handler, path, search, "bob", uuid.NewString(), map[string]any{"kind": "issue", "id": id, "rank": rank})
+		response := openHit(t, on, path, search, "bob", uuid.NewString(), map[string]any{"kind": "issue", "id": id, "rank": rank})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("%s: bob opens %s at rank %d: %d %s, want 201", phase, id, rank, response.Code, response.Body.String())
 		}
@@ -238,53 +305,57 @@ func TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker(t *testing.T) {
 		}
 		requireOpenedHits(t, database, phase+": bob's hit of "+id+" at rank "+fmt.Sprint(rank), search, want...)
 	}
-	refuse := func(phase string) {
+	refuse := func(phase string, on http.Handler) {
 		t.Helper()
 		requireOpenedHitRefused(t, phase+": bob's second seen issue at the rank of the hidden one",
-			openHit(t, handler, "/api/v2", search, "bob", uuid.NewString(), map[string]any{"kind": "issue", "id": second, "rank": 2}), apicode.OpenedHitNotAtRank)
+			openHit(t, on, "/api/v2", search, "bob", uuid.NewString(), map[string]any{"kind": "issue", "id": second, "rank": 2}), apicode.OpenedHitNotAtRank)
 		requireOpenedHitRefused(t, phase+": alice's hit of bob's search",
-			openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": "issue", "id": first, "rank": 1}), apicode.SearchRecordNotYours)
+			openHit(t, on, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": "issue", "id": first, "rank": 1}), apicode.SearchRecordNotYours)
 		if count := openedHitCount(t, database, search); count != len(openedRanks) {
 			t.Fatalf("%s: the refused hits left %d opened hits, want %d", phase, count, len(openedRanks))
 		}
 	}
-	read := func(phase string, wholeIDs bool, logins ...string) {
+	read := func(phase string, wholeIDs bool) {
 		t.Helper()
 		for _, path := range []string{"/api/v1", "/api/v2"} {
-			for _, login := range logins {
-				answer := readSearchRecords(t, handler, path+"/search-records?"+window, login)
-				at := slices.IndexFunc(answer.Items, func(item searchRecordAnswer) bool { return item.ID == search })
-				if at < 0 {
-					t.Fatalf("%s: %s %s reads no record of bob's search among %v", phase, path, login, searchRecordIDs(answer))
-				}
-				record := answer.Items[at]
-				if got := ranks(record.Results); !slices.Equal(got, []int{1, 2, 3}) {
-					t.Errorf("%s: %s %s reads the results of bob's search at the ranks %v, want 1, 2 and 3", phase, path, login, got)
-				}
-				if got := ranks(record.OpenedHits); !slices.Equal(got, openedRanks) {
-					t.Errorf("%s: %s %s reads the opened hits of bob's search at the ranks %v, want %v, the number of each hit", phase, path, login, got, openedRanks)
-				}
-				if got := ids(record.OpenedHits); wholeIDs && !slices.Equal(got, openedIDs) {
-					t.Errorf("%s: %s %s reads the opened hits of bob's search as %v, want %v", phase, path, login, got, openedIDs)
-				}
+			answer := readSearchRecords(t, handler, path+"/search-records?"+window, "bob")
+			at := slices.IndexFunc(answer.Items, func(item searchRecordAnswer) bool { return item.ID == search })
+			if at < 0 {
+				t.Fatalf("%s: %s bob reads no record of his search among %v", phase, path, searchRecordIDs(answer))
+			}
+			record := answer.Items[at]
+			if got := ranks(record.Results); !slices.Equal(got, []int{1, 2, 3}) {
+				t.Errorf("%s: %s bob reads the results of his search at the ranks %v, want 1, 2 and 3", phase, path, got)
+			}
+			if got := ranks(record.OpenedHits); !slices.Equal(got, openedRanks) {
+				t.Errorf("%s: %s bob reads the opened hits of his search at the ranks %v, want %v, the number of each hit", phase, path, got, openedRanks)
+			}
+			if got := ids(record.OpenedHits); wholeIDs && !slices.Equal(got, openedIDs) {
+				t.Errorf("%s: %s bob reads the opened hits of his search as %v, want %v", phase, path, got, openedIDs)
 			}
 		}
 	}
 
-	open("the policies off", 2, hidden)
-	open("the policies off", 3, second)
-	refuse("the policies off")
-	read("the policies off", true, "bob", "alice")
-	storetest.TurnRowSecurityOn(t, database)
-	read("the policies on", true, "bob", "alice")
-	open("the policies on", 1, first)
-	refuse("the policies on")
-	read("the policies on", true, "bob", "alice")
+	const off = "the policies off, on the owner's pool"
+	open(off, handler, 2, hidden)
+	open(off, handler, 3, second)
+	refuse(off, handler)
+	read(off, true)
+	requests := servedOnRequestRole(t, database, served, openedHitRoutes...)
+	read("the policies on", true)
+	open("every project public, the policies on, on the request pool", requests, 1, first)
+	refuse("every project public, the policies on, on the request pool", requests)
+	requests.require(t, "every project public", store.OpenRole)
+	open("every project public, the policies on, on the owner's pool", handler, 2, hidden)
+	refuse("every project public, the policies on, on the owner's pool", handler)
+	read("the policies on", true)
 	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
-	open("HIDDEN private", 3, second)
-	refuse("HIDDEN private")
-	read("HIDDEN private", true, "alice")
-	read("HIDDEN private", false, "bob")
+	open("HIDDEN private, on the request pool", requests, 3, second)
+	refuse("HIDDEN private, on the request pool", requests)
+	requests.require(t, "HIDDEN private", store.RequestRole)
+	open("HIDDEN private, on the owner's pool", handler, 1, first)
+	refuse("HIDDEN private, on the owner's pool", handler)
+	read("HIDDEN private", false)
 }
 
 const searchOriginAskQuestion = "- [ ] <!-- -->\n\n# zqorigin follows the question task"
@@ -358,7 +429,7 @@ select origin.text, origin.pieces::text from q cross join r cross join txt cross
 
 func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	seenIssue := apitest.CreateInteractionIssue(t, handler, "SEEN", "Seen work", "").Key
 	hiddenIssue := apitest.CreateInteractionIssue(t, handler, "HIDDEN", "Hidden work", "").Key
 	for _, person := range []string{"alice", "bob"} {
@@ -396,19 +467,29 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 			}
 		}
 	}
-	storetest.TurnRowSecurityOn(t, database)
-	for _, login := range []string{"alice", "bob"} {
-		if got, want := encodedJSON(t, searchAnswerOf(t, handler, t.Context(), login)), encodedJSON(t, public[login]); got != want {
-			t.Errorf("every project public: %s's search with the policies on answers %s, want what it answered with them off, %s", login, got, want)
+	requests := servedOnRequestRole(t, database, served, "GET /api/v1/search/results")
+	pools := []struct {
+		name string
+		on   http.Handler
+	}{{"the owner's pool", handler}, {"the request pool", requests}}
+	for _, pool := range pools {
+		for _, login := range []string{"alice", "bob"} {
+			if got, want := encodedJSON(t, searchAnswerOf(t, pool.on, t.Context(), login)), encodedJSON(t, public[login]); got != want {
+				t.Errorf("every project public, the policies on, on %s: %s's search answers %s, want what it answered with them off, %s", pool.name, login, got, want)
+			}
 		}
 	}
+	requests.require(t, "every project public", store.OpenRole)
 	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
-	if got, want := encodedJSON(t, searchAnswerOf(t, handler, t.Context(), "alice")), encodedJSON(t, public["alice"]); got != want {
-		t.Errorf("HIDDEN private: alice, who sees every project, answers %s, want what she answered while every project was public, %s", got, want)
+	for _, pool := range pools {
+		if got, want := encodedJSON(t, searchAnswerOf(t, pool.on, t.Context(), "alice")), encodedJSON(t, public["alice"]); got != want {
+			t.Errorf("HIDDEN private, on %s: alice, who sees every project, answers %s, want what she answered while every project was public, %s", pool.name, got, want)
+		}
 	}
 
 	recorded, sent := storetest.WithOwnRequestStatements(t.Context())
-	bobs := searchAnswerOf(t, handler, recorded, "bob")
+	bobs := searchAnswerOf(t, requests, recorded, "bob")
+	requests.require(t, "HIDDEN private", store.RequestRole)
 	withoutRank := func(hit map[string]json.RawMessage) string {
 		kept := map[string]json.RawMessage{}
 		for name, value := range hit {
@@ -444,7 +525,7 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	origins := map[string]string{}
 	for name, statement := range map[string]string{"fenced": fenced, "leaky": leaky} {
 		var text, pieces *string
-		if err := deps.Store.Pool.QueryRow(bob, statement, arguments...).Scan(&text, &pieces); err != nil {
+		if err := requests.store.Pool.QueryRow(bob, statement, arguments...).Scan(&text, &pieces); err != nil {
 			t.Fatalf("read the %s origin of bob's ask as %s: %v", name, store.RequestRole, err)
 		}
 		if text == nil || pieces == nil {
