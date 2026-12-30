@@ -33,6 +33,7 @@ case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/c
 case $status in
   stops-on-term) exec sleep 30 ;;
   ignores-term) trap '' TERM; exec sleep 30 ;;
+  bazelisk) bash -c 'trap "exit 8" TERM; sleep 30 & wait' & client=$!; trap '' TERM; wait "$client"; exit ;;
 esac
 if [[ $status == 0 ]]; then
   printf '{"id":{"buildFinished":{}},"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}\n' >> "$events"
@@ -132,11 +133,16 @@ class BuildAndTestStep(unittest.TestCase):
             GITHUB_JOB="ci", LEGION_BASE_SHA="b" * 40, LEGION_BASE_KIND="pull-request", REGISTRY_MODE="head",
             REGISTRY_BASE_SHA="b" * 40, REGISTRY_HEAD_SHA=HEAD, TESTED_SHA=HEAD, LEGION_SELECTION_COMPLETE=HEAD,
             BAZEL_REPOSITORY_CACHE="", CI_TEST_HEAD=HEAD,
+            CI_DISK_FLOOR_BYTES="0", CI_DISK_FLOOR_INODES_PERCENT="0",
         )
 
     @classmethod
     def bash(cls, script, runner, **given):
         environment = dict(cls.environment, RUNNER_TEMP=str(runner), BEP_DIR=str(runner / "bazel-bep"), **given)
+        # Steps run in the tested checkout and call some of its scripts by a relative path.
+        checkout = runner / ".github"
+        if runner.is_dir() and not os.path.lexists(checkout):
+            checkout.symlink_to(ROOT / ".github")
         stopped = []
 
         def stop(reason):
@@ -435,6 +441,23 @@ class PackageResultsTest(LocalBuildStep):
                                      BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"))
         self.assertEqual(ran.returncode, 0, ran.stderr)
 
+    def test_package_check_runs_the_tested_checkouts_copy_even_when_the_base_lacks_it(self):
+        # The step runs the checker from its working directory, the tested checkout, as it ran this
+        # code when the code was in ci.yaml. The comparison base at GITHUB_WORKSPACE can predate it.
+        stream = COLD_STREAM.read_text().rstrip("\n")
+        base = self.temp / "base without the checker"
+        shutil.copytree(ROOT / ".github/scripts", base / ".github/scripts",
+                        ignore=shutil.ignore_patterns("ci-package-results.py"))
+        _, ran = self.build_and_test("checker of the tested checkout", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                     BAZEL_TEST_STREAM=stream, GITHUB_WORKSPACE=str(base))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        refusing = self.temp / "tested checker refuses"
+        shutil.copytree(ROOT / ".github/scripts", refusing / ".github/scripts")
+        (refusing / ".github/scripts/ci-package-results.py").write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
+        _, ran = self.build_and_test(refusing.name, labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required", BAZEL_TEST_STREAM=stream)
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertIn("::error::the tested copy ran", ran.stderr)
+
     def test_package_check_rejects_missing_start_and_premature_evidence(self):
         progress, fetch, start, *body = COLD_STREAM.read_text().splitlines()
         preamble = [progress, fetch]
@@ -693,6 +716,22 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), {
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_disk_under_the_floor_stops_bazel_and_fails_the_step_with_the_reason(self):
+        for client, step_exit in (("stops-on-term", 143), ("bazelisk", 8)):
+            with self.subTest(client):
+                runner, ran = self.build_and_test(f"disk floor {client}", BAZEL_EXIT_test_build=client,
+                                                  CI_DISK_FLOOR_BYTES=str(1 << 62))
+                self.assertEqual(ran.returncode, step_exit, ran.stderr)
+                self.assertTrue((runner / "test-build.args").exists(), "the watcher stopped the step before Bazel ran")
+                self.assertRegex(ran.stderr, r"(?m)^::error title=Runner disk below its floor::Bazel test-build was "
+                                             r"stopped because / had [0-9.]+ GiB and ")
+                self.assertEqual(budget(ran), [])
+                self.assertEqual(re.findall(r"^timeout: sending signal", ran.stderr, re.MULTILINE), [])
+                self.assertFalse((runner / "test.args").exists(), "a Bazel command started after the disk stop")
+                records = self.record(runner)
+                self.assertEqual(records["ci-failed-targets-test-build"][:2], ("build", "interrupted"))
+                self.assertEqual(records["ci-failed-targets"][1], "not_started")
 
     def test_required_workspace_guard_uses_the_ordinary_small_test_report(self):
         for status, records, failures in (
