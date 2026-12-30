@@ -340,6 +340,54 @@ func (s *editServer) replaceStored(t *testing.T, document editedDocument, state 
 	}
 }
 
+func emptyKeyColumns(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := database.Pool.Dedicated(ctx, "edit-time-empty-columns")
+	if err != nil {
+		t.Fatalf("connect to empty the key columns: %v", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `select tgrelid::regclass::text from pg_trigger where tgname = 'zz_row_security_stamp_unfilled' and tgparentid = 0`)
+		if err != nil {
+			return err
+		}
+		tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, table := range tables {
+			columns := store.RowSecurityClasses.KeyColumns(table)
+			if store.RowSecurityClasses[table].HasTargets() {
+				columns = append(columns, "copied_project_keys", "copied_owner_required", "copied_parties")
+			}
+			if _, err := tx.Exec(ctx, "update "+table+" set "+strings.Join(columns, " = null, ")+" = null"); err != nil {
+				return fmt.Errorf("empty %s: %w", table, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("empty the key columns: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "vacuum (analyze)"); err != nil {
+		t.Fatalf("vacuum after emptying the key columns: %v", err)
+	}
+	var documents, blocks int
+	if err := conn.QueryRow(ctx, `
+		select (select count(*) from artifacts where subject_project is not null or owner is not null),
+			(select count(*) from document_blocks where project_key is not null or owner is not null)
+	`).Scan(&documents, &blocks); err != nil {
+		t.Fatalf("count the filled key columns: %v", err)
+	}
+	if documents+blocks != 0 {
+		t.Fatalf("%d documents and %d blocks still have their keys", documents, blocks)
+	}
+}
+
 func (s *editServer) head(document editedDocument) (int64, error) {
 	var head int64
 	err := s.database.Pool.QueryRow(context.Background(),
