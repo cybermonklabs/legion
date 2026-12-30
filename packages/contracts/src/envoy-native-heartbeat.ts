@@ -24,7 +24,7 @@ export const HEARTBEAT_PAUSE_MAX_MS = 30_000;
 /** The service's wait after unreadable request mail; the valid presence is still stored. */
 export const HEARTBEAT_MAIL_RETRY_MS = 60_000;
 /** The most mailboxes, its own and those of replaced sessions, whose copies a program names. */
-export const HEARTBEAT_MAIL_MAX_MAILBOXES = 64;
+export const HEARTBEAT_MAIL_MAX_MAILBOXES = 65;
 
 export const HEARTBEAT_MAIL_STATES = ["known", "unknown"] as const;
 
