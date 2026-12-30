@@ -25,7 +25,9 @@ red() { echo "NAMED RED $1 of $T: $2"; echo "$1: $2" >> $S/REDS-$T; }  # a resul
 left=; for s in $WANT; do [ -e $(mark $s) ] || left="$left $s"; done; [ -n "$left" ] || { [ $N != Rp ] || exit 9; exit 0; }  # the full-size Job runs one named kit, so nothing can follow its round: it ends
 q() { local db=$1; shift; psql "$(python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' $db)" -v ON_ERROR_STOP=1 -At "$@"; }
 dsn() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' z_kept_$N; }
-serve() { local name=$1 bin=$2 port=$3; (cd /work/tmp/base/$A && env Z_DB=z_kept_$N Z_PORT=$port "${@:4}" timeout 31000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run '^TestTesterServe$' > $O/serve-$T-$name.log 2>&1) &
+later() { [ -e /work/tmp/$1/$A/core/search_as_of.go ]; }  # whether a tree has main's later layout, with the server's code in api/core and its tests in api/tests
+place() { later $1 && echo $A/tests/ztester || echo $A; }  # where a tree holds the tester's probe
+serve() { local name=$1 bin=$2 port=$3; (cd /work/tmp/base/$(place base) && env Z_DB=z_kept_$N Z_PORT=$port "${@:4}" timeout 31000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run '^TestTesterServe$' > $O/serve-$T-$name.log 2>&1) &
   for i in $(seq 900); do python3 -c "import urllib.request as r; r.urlopen('http://127.0.0.1:$port/_count', timeout=2)" 2>/dev/null && return 0; sleep 0.5; done; echo "PROVES NOTHING: server $name"; grep -a -m3 '^panic\|goexit\|_test.go:[0-9]*: ' $O/serve-$T-$name.log | cut -c1-300; tail -c 1500 $O/serve-$T-$name.log; rc=1; return 1; }
 down() { touch $Z_STOP; wait; rm -f $Z_STOP; }
 say() { stdbuf -oL sed "s/^/NAMED $1 /" | stdbuf -oL cut -c1-420; }
@@ -34,12 +36,12 @@ emit() { local f; for f; do [ -s $f ] && gzip -9c $f | base64 -w 3000 | awk -v n
 tabled() { { [ $TS = rank ] || [ -n "$P" ]; } && ls /work/tmp/$TS/packages/envoy/internal/dispatch/store/migrations/*_search_vectors.up.sql > /dev/null 2>&1; }  # whether the head that can have the table has it: its migration says so
 notable() { [ $(wc -w <<< "${PINS% ref=*}") = 3 ] && { echo "PROVES NOTHING: $1, and the second head of a pinned round is there for its table"; return 1; }; echo "NAMED NO TABLE: $1"; return 0; }
 generates() { grep -q '^func buildAsOfSyntheticCorpus' /work/tmp/$1/$A/as_of_meaning_cost_test.go 2>/dev/null; }  # whether a tree still has the generator that the whole rig stands on
-run() { local name=$1 bin=$2 test=$3; shift 3; (cd /work/tmp/$bin/$A && env "$@" timeout 14000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run "^$test\$" > $O/$name.log 2>&1); local c=$?
+run() { local name=$1 bin=$2 test=$3; shift 3; (cd /work/tmp/$bin/$(place $bin) && env "$@" timeout 14000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run "^$test\$" > $O/$name.log 2>&1); local c=$?
   echo "NAMED $name exit $c"; tr -d '\026' < $O/$name.log | grep -aE '^ZZ|zz?_[a-z_]+_test\.go:[0-9]+: |^panic|^--- ' | grep -av 'cloned from' | sed 's/^/NAMED /' | cut -c1-520 | head -40; [ $c = 0 ] || rc=1; return $c; }
 tree() { local side=$1 sha=$2 c t; git fetch -q --no-tags $URL $sha 2>/dev/null; git cat-file -e "$sha^{commit}" || { echo "PROVES NOTHING: no $sha"; return 1; }
   git worktree remove --force /work/tmp/$side 2>/dev/null; rm -rf /work/tmp/$side; git worktree prune
   t=$(git merge-tree --write-tree $B $sha | head -1) && c=$(mc $t $B $sha) || { echo "PROVES NOTHING: $sha conflicts with $B"; return 1; }
-  git worktree add -q /work/tmp/$side $c && { [ $side != base ] || (cd /work/tmp/base && fix_build); }; if ! generates $side; then cp $L/probe-serve/*_test.go /work/tmp/$side/$A/ || return 1; else overlay /work/tmp/$side || return 1; fi  # a head far ahead of the reference has no generator any more, and needs none
+  git worktree add -q /work/tmp/$side $c && { [ $side != base ] || (cd /work/tmp/base && fix_build); }; if later $side; then mkdir -p /work/tmp/$side/$(place $side) && cp $L/probe-main/ztester/*_test.go /work/tmp/$side/$(place $side)/ && cp $L/probe-main/core/*.go /work/tmp/$side/$A/core/ || return 1; elif ! generates $side; then cp $L/probe-serve/*_test.go /work/tmp/$side/$A/ || return 1; else overlay /work/tmp/$side || return 1; fi  # a head far ahead of the reference has no generator any more, and needs none
   if [ $side = final ] || [ $side = finaln ]; then python3 - /work/tmp/$side/$A/search_as_of.go <<'P' || return 1
 import re,sys
 p=sys.argv[1]; s=open(p).read()
@@ -52,13 +54,13 @@ import sys
 p=sys.argv[1]; s=open(p).read(); a='jsonb_to_recordset(l.built) as one(key text, parent_key text, priority smallint)'; assert s.count(a)==1, s.count(a); open(p,'w').write(s.replace(a, a+' where one.priority is not null'))
 P
   fi
-  if [ $side = exact ] || [ $side = exactn ]; then python3 - /work/tmp/$side/$A/search_as_of.go /work/tmp/$side/$A/search_meaning_before_arms.go <<'P' || { echo "PROVES NOTHING: the oracle's change does not fit"; return 1; }
+  if [ $side = exact ] || [ $side = exactn ]; then python3 - /work/tmp/$side/$A/search_as_of.go /work/tmp/$side/$A/search_meaning_before_arms.go /work/tmp/$side/$A/core/search_as_of.go /work/tmp/$side/$A/core/search_meaning_before_arms.go <<'P' || { echo "PROVES NOTHING: the oracle's change does not fit"; return 1; }
 import os,sys
 a='x.embedding <=> $9::vector'; held={p: open(p).read() for p in sys.argv[1:] if os.path.exists(p)}; fits=[p for p, s in held.items() if a in s]
 assert len(fits)==1 and held[fits[0]].count(a)==2, {p: s.count(a) for p, s in held.items()}; open(fits[0],'w').write(held[fits[0]].replace(a, '('+a+') + 0')); print('NAMED EXACT: the comparison is made exact in', os.path.basename(fits[0]))
 P
   fi
-  (cd /work/tmp/$side/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$side.test $D/api/ 2>&1 | head -20; exit ${PIPESTATUS[0]}) || { echo "PROVES NOTHING: $side does not build"; return 1; }
+  (cd /work/tmp/$side/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$side.test $D/api$(later $side && echo /tests/ztester)/ 2>&1 | head -20; exit ${PIPESTATUS[0]}) || { echo "PROVES NOTHING: $side does not build"; return 1; }
   echo "NAMED TREE $side: $sha merged with main $B: tree $t"; }
 migrate() { local tree=$1 dir=packages/envoy/internal/dispatch/store/migrations f; for f in $(comm -13 <(sort $S/built-migrations) <(ls /work/tmp/$tree/$dir | sort) | grep '\.up\.sql$'); do
     case $N$f in Rs*_search_vectors.up.sql) if grep -qx "$f" $S/applied 2>/dev/null && ! grep -qx "$f $(sha256sum < /work/tmp/$tree/$dir/$f | cut -c1-64)" $S/applied-text 2>/dev/null; then # the small database held an earlier text of this one
