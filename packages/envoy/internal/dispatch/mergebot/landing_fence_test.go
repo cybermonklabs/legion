@@ -294,6 +294,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			if g.check("head-3") != "success" {
 				t.Fatalf("setup: the former holder took head-3's success back itself: calls=%v", g.calls)
 			}
+			next.b.Now = afterTheLastSend
 			next.landSteps(t, g, 1)
 			if g.check("head-2") != "success" || g.check("head-3") != "failure" || landingFailure(t, r) == "" {
 				t.Fatalf("after the holder's step, head-2, which merged, has merge-bot %q and head-3 has %q, want success and failure; landing failure=%q journal=%v",
@@ -341,19 +342,20 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			r.landSteps(t, g, 2)
 			g.mu.Lock()
 			g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "Merge conflict"
+			g.stacks[2], g.pending = []int{2}, 0
 			g.mu.Unlock()
 			r.b.Stagings = moves.store(r.s, windowTakesTheLease(t, r))
 			r.landSteps(t, g, 1)
 			if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge-async #3 head-3"}) || g.check("head-4") == "success" {
 				t.Fatalf("the process that lost the lease merged %v and left head-4 %q, want no merge after the failed stack", merges, g.check("head-4"))
 			}
-			next.landSteps(t, g, 1)
+			next.landSteps(t, g, 4)
 			calls := slices.DeleteFunc(g.merges(), func(m string) bool { return m != "merge-async #3 head-3" })
 			d := departures(t, r, r.first(t).ID)
-			if len(calls) != 1 || g.check("head-2") != "failure" || g.check("head-3") != "failure" || d[2].reason != mergebot.LeftRefused ||
-				!strings.Contains(d[2].test, "GitHub failed the stack merge of #3") || d[3].reason != mergebot.LeftLayerBelow {
-				t.Fatalf("merges = %v, want one call for the stack; merge-bot of head-2 = %q and of head-3 = %q; departures %+v",
-					g.merges(), g.check("head-2"), g.check("head-3"), d)
+			if len(calls) != 1 || g.check("head-3") != "failure" || len(d) != 1 || d[3].reason != mergebot.LeftRefused ||
+				!strings.Contains(d[3].test, "GitHub failed the stack merge of #3") || !slices.Contains(g.merges(), "merge-async #2 head-2") || !landed(t, r) {
+				t.Fatalf("merges = %v, want one call for the stack, then #2 alone; merge-bot of head-3 = %q; departures %+v; staging=%+v",
+					g.merges(), g.check("head-3"), d, r.first(t))
 			}
 		})
 	}

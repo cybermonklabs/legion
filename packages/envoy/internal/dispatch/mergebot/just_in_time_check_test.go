@@ -487,12 +487,14 @@ func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 	for _, req := range g.requests {
 		req.status, req.reason = mergebot.StackMergeFailed, "Merge conflict"
 	}
+	g.stacks[2], g.pending = []int{2}, 0
 	g.mu.Unlock()
-	r.step(t)
-	d := departures(t, r, r.first(t).ID)[2]
-	if !landed(t, r) || landingFailure(t, r) != "" || g.check("head-2") != "failure" || g.check("head-3") != "failure" ||
-		!slices.Contains(g.merges(), "merge #4 head-4") || d.reason != mergebot.LeftRefused || !strings.Contains(d.test, "Merge conflict") {
-		t.Fatalf("failed stack merge: staging=%+v failure=%q head-2 %q head-3 %q merges=%v #2 departure=%+v",
+	stepUntilLanded(t, r, 4)
+	d := departures(t, r, r.first(t).ID)
+	if !landed(t, r) || landingFailure(t, r) != "" || g.check("head-2") != "success" || g.check("head-3") != "failure" ||
+		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3", "merge-async #2 head-2", "merge #4 head-4"}) ||
+		len(d) != 1 || d[3].reason != mergebot.LeftRefused || !strings.Contains(d[3].test, "Merge conflict") {
+		t.Fatalf("failed stack merge: staging=%+v failure=%q head-2 %q head-3 %q merges=%v departures=%+v; want #3, the layer the call named, to leave and #2 to merge alone",
 			r.first(t), landingFailure(t, r), g.check("head-2"), g.check("head-3"), g.merges(), d)
 	}
 }
