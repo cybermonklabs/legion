@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -444,7 +445,7 @@ const (
 
 type postgresProxy struct {
 	listener               net.Listener
-	network, address       string
+	postgres               *testdb.PlaintextEndpoint
 	armed                  atomic.Uint32
 	commitAnswerDropped    chan struct{}
 	statementArmed         atomic.Uint32
@@ -469,14 +470,18 @@ type postgresProxy struct {
 func newPostgresProxy(t *testing.T, deps core.Deps) *postgresProxy {
 	t.Helper()
 	config := deps.Store.Pool.Config().ConnConfig
+	config.DialFunc = nil
+	postgres, err := testdb.PlaintextObserverEndpoint(t.Context(), &config.Config)
+	if err != nil {
+		t.Fatalf("approve the test's Postgres for the proxy: %v", err)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the proxy to Postgres: %v", err)
 	}
-	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}),
+	proxy := &postgresProxy{listener: listener, postgres: postgres, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}),
 		messageHeld: make(chan struct{}), heldReleased: make(chan struct{}), readyHeld: make(chan struct{}), readyReleased: make(chan struct{}),
 		stopped: make(chan struct{}), closeAnswerDropped: make(chan struct{})}
-	proxy.network, proxy.address = pgconn.NetworkAddress(config.Host, config.Port)
 	proxy.served.Go(proxy.accept)
 	testcleanup.Add(t, func() {
 		_ = listener.Close()
@@ -549,7 +554,7 @@ func (p *postgresProxy) Serve(client net.Conn) {
 	if code == postgresCancelRequestCode || code>>16 != postgresProtocolMajor3 {
 		return
 	}
-	upstream, err := net.Dial(p.network, p.address)
+	upstream, _, err := p.postgres.Dial(context.Background())
 	if err != nil {
 		return
 	}
@@ -561,8 +566,10 @@ func (p *postgresProxy) Serve(client net.Conn) {
 	var pid atomic.Uint32
 	var dropping, splitting atomic.Bool
 	p.served.Go(func() {
-		defer func() { _ = client.Close() }()
 		p.Answer(upstream, client, &pid, &dropping, &splitting)
+		if !dropping.Load() {
+			_ = client.Close()
+		}
 	})
 	holdNext := false
 	for {
@@ -603,7 +610,7 @@ func (p *postgresProxy) Serve(client net.Conn) {
 			dropping.Store(true)
 			close(p.closeAnswerDropped)
 		}
-		if _, err := upstream.Write(message); err != nil {
+		if _, err := upstream.Write(message); err != nil || message[0] == 'X' {
 			return
 		}
 	}
