@@ -531,9 +531,13 @@ for (const scheme of SCHEMES) {
       await acts.evaluate(fill),
       `Edit in ${scheme} lights up, so this reads the fill`
     ).not.toBe(resting);
-    const held = page.locator('[data-row="held"]');
-    for (const name of ["Merge", "Discard"]) {
-      const button = held.getByRole("button", { exact: true, name });
+    await expect(page.getByRole("button", { exact: true, name: "Rebuild" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    for (const name of ["Merge", "Discard", "Publish", "Revert", "Rebuild"]) {
+      const button = page.getByRole("button", { exact: true, name });
+      await expect(button, `${name} is not held`).toHaveAttribute("aria-disabled", "true");
       const before = await button.evaluate(fill);
       await button.hover();
       expect(await button.evaluate(fill), `${name} in ${scheme} under the pointer`).toBe(before);
@@ -819,6 +823,30 @@ test("a radio and a switch show their state under forced colours", async ({
   }
   expect(unseen).toEqual([]);
 });
+
+for (const [width, face] of [
+  [1440, 28],
+  [390, 36],
+] as const) {
+  test(`at ${width} px a button that wraps breaks its words inside a narrow line, and the next one goes under it`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const line = page.locator('[data-case="wrapped-words"]');
+    const [frame, long, short] = await Promise.all(
+      [line, line.getByRole("button").first(), line.getByRole("button").last()].map((part) =>
+        part.evaluate((element) => {
+          const { bottom, height, right, top } = element.getBoundingClientRect();
+          return { bottom, height, right, top };
+        })
+      )
+    );
+    expect(long?.height, "the long words stand on one line").toBeGreaterThan(face);
+    expect(short?.height).toBe(face);
+    expect(long?.right).toBeLessThanOrEqual(frame?.right ?? 0);
+    expect(short?.top).toBeGreaterThanOrEqual(long?.bottom ?? 0);
+  });
+}
 
 test("each control stays inside its row in order on a narrow screen", async ({ page }) => {
   await open(page, 1440);

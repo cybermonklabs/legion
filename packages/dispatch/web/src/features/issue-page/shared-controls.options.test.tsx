@@ -2997,18 +2997,9 @@ function ClosingFieldForm({
   field: IssueField;
   shut: () => void;
 }): ReactNode {
-  const writes = useIssueHeaderWrites(fieldIssue, fieldState);
   const [closed, setClosed] = useState(false);
   closes.run = () => setClosed(true);
-  return (
-    <IssueFieldForms
-      field={field}
-      isClosed={closed}
-      issue={fieldIssue}
-      onClose={shut}
-      writes={writes}
-    />
-  );
+  return <OpenFieldForm field={field} isClosed={closed} onClose={shut} />;
 }
 
 test.each(FIELD_EDITORS)(

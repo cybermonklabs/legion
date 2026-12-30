@@ -1,8 +1,9 @@
 import { PaletteScope, TextButton } from "@legion/design/ui";
-import type { ReactNode, Ref } from "react";
+import type { ReactNode, RefObject } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,
@@ -25,7 +26,7 @@ export function IssueRouteControl({
   onEdit,
   writes,
 }: {
-  controlRef: Ref<HTMLButtonElement>;
+  controlRef: RefObject<HTMLButtonElement | null>;
   editing: boolean;
   isClosed: boolean;
   issue: IssueDetails;
@@ -34,6 +35,7 @@ export function IssueRouteControl({
 }): ReactNode {
   const route = isClosed ? (issue.route ?? "") : writes.drafts.route;
   const agentText = useAgentText(route);
+  const swapped = useFocusHandOff(() => controlRef.current);
   const routeSession = sessionOfAddress(route);
   const routeLabel = `Messages default to ${
     route === ""
@@ -43,7 +45,7 @@ export function IssueRouteControl({
         : agentText.sessionText(routeSession, undefined)
   }`;
   const routeControl = (name: ReactNode) => (
-    <span className="inline-flex max-w-full min-w-0">
+    <span className="inline-flex max-w-full min-w-0 any-pointer-coarse:min-w-11" ref={swapped}>
       <PaletteScope name="page">
         <TextButton
           aria-label={routeLabel}

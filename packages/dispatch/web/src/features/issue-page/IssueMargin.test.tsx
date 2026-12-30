@@ -98,7 +98,7 @@ import {
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand } from "./outline-fixtures";
-import { MARGIN_SECTION_NAMES } from "./page-structure";
+import { HELP_LINES, MARGIN_SECTION_NAMES } from "./page-structure";
 import {
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
@@ -5511,6 +5511,121 @@ test("a close made elsewhere leaves the focus on the blocked-by editor's Save wh
       ).toHaveAttribute("aria-disabled", "true")
     );
     expect(document.activeElement, "the close moved the focus off the busy Save").toBe(save);
+  } finally {
+    stopBlurring();
+    unmount();
+    restore();
+  }
+});
+
+test("a close made elsewhere refuses the open blocked-by editor's Save and holds its box, and both say why", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const { queryClient, unmount } = renderDetails();
+  const stopBlurring = emulateChromiumFocusFixup();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    const box = await screen.findByLabelText("Issues CORE-1 waits on");
+    await user.click(box);
+    await user.paste("CORE-3");
+    drawIssue(getIssue, queryClient, closedIssue);
+    const save = screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by });
+    await waitFor(() =>
+      expect(save, "the close left Save taking presses").toHaveAttribute("aria-disabled", "true")
+    );
+    expect(save, "a closed issue's Save says it is busy").not.toHaveAttribute("aria-busy");
+    expect(save).toHaveAccessibleDescription(STATE_LINES.closed);
+    expect(box).toHaveAccessibleDescription(`${HELP_LINES.blocked_by} ${STATE_LINES.closed}`);
+    await settleFocus();
+    expect(document.activeElement, "the close moved the caret out of the box").toBe(box);
+    await user.keyboard("9{Enter}");
+    await user.click(save);
+    expect(box, "a closed issue's box takes typing").toHaveValue("CORE-3");
+    expect(patchIssue, "a closed issue's Save sent the list").not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.cancel }));
+    expect(screen.queryByLabelText("Issues CORE-1 waits on")).toBeNull();
+  } finally {
+    stopBlurring();
+    unmount();
+    restore();
+  }
+});
+
+test("while a route is being saved the parent editor's Save waits for it and does not say it is busy", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const saved = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saved.promise);
+  const { unmount } = renderDetails();
+
+  try {
+    const routeName = "Messages default to no route";
+    await user.click(await screen.findByRole("button", { name: routeName }));
+    await user.type(screen.getByLabelText(PROPERTY_LABELS.route), "role:reviewer");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.set_parent }));
+    await user.type(screen.getByLabelText(PROPERTY_LABELS.parent), "CORE-2");
+    const save = screen.getByRole("button", { name: CONTROL_LABELS.save_parent });
+    expect(save, "the parent's Save says it is busy with the route").not.toHaveAttribute(
+      "aria-busy"
+    );
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveAccessibleDescription(STATE_LINES.other_change_saving);
+    await user.click(save);
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Messages default to role:reviewer" }));
+    expect(
+      screen.getByRole("button", { name: CONTROL_LABELS.save_route }),
+      "the route's own Save does not say it is busy"
+    ).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => saved.resolve({ ...issue, route: "role:reviewer" }));
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.set_parent }));
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-2" }, keyedAttempt)
+    );
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+test("a close that puts a role back where a refused session stood keeps the focus on the route's control", async () => {
+  const user = userEvent.setup();
+  const routed: IssueDetails = { ...issue, route: "role:reviewer" };
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue(routed);
+  patchIssue.mockRejectedValueOnce(new ApiError(400, { code: "INVALID_INPUT", error: "No." }));
+  const { queryClient, unmount } = renderDetails();
+  const stopBlurring = emulateChromiumFocusFixup();
+
+  try {
+    const byRole = "Messages default to role:reviewer";
+    await user.click(await screen.findByRole("button", { name: byRole }));
+    const box = screen.getByLabelText(PROPERTY_LABELS.route);
+    await user.clear(box);
+    await user.type(box, "session:0192f3ac-1111-4222-8333-444455556666");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("No.");
+    await settleFocus();
+    const bySession = screen.getByRole("button", { name: /^Messages default to (?!role:)/ });
+    expect(document.activeElement, "the refused change left the focus off the control").toBe(
+      bySession
+    );
+
+    drawIssue(getIssue, queryClient, { ...closedIssue, route: "role:reviewer" });
+    const control = await screen.findByRole("button", { name: byRole });
+    await settleFocus();
+    expect(document.activeElement, "the close dropped the focus of the route's control").toBe(
+      control
+    );
   } finally {
     stopBlurring();
     unmount();
