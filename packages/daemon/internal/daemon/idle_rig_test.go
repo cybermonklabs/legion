@@ -127,6 +127,7 @@ type idleRigOptions struct {
 	Clock                    supervise.Clock
 	Parents                  map[string]string
 	reviewedPulls            []string
+	answerGitHub             func(http.ResponseWriter, *http.Request) bool
 }
 
 type idleRigSeed struct {
@@ -591,12 +592,15 @@ func (r *idleWakeRig) github() string {
 		issue := r.issue(name)
 		pulls[idleRigPullNumber(issue.key)] = issue.key
 	}
-	return idleRigGitHub(r.owner(), pulls)
+	return idleRigGitHub(r.owner(), pulls, r.options.answerGitHub)
 }
 
-func idleRigGitHub(t *testing.T, pulls map[int]string) string {
+func idleRigGitHub(t *testing.T, pulls map[int]string, first func(http.ResponseWriter, *http.Request) bool) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if first != nil && first(w, req) {
+			return
+		}
 		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")
 		parts := strings.Split(rest, "/")
 		if req.Method == http.MethodGet && isRepository && len(parts) == 2 {
