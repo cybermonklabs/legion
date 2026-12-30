@@ -1037,24 +1037,58 @@ function uncoveredItem(
 }
 
 /**
- * An experiment with no membership row at all is NOT_FOUND, whatever the window. A label's key
- * names its rows; an ID names only the rows of the launcher's transcript path, as the item selects
- * them (`experimentScopeSql`).
+ * The item of an ID whose rows select no session (`requireExperiment`): each number its sessions
+ * give is null with `reason`. Its merges and grades are read by the ID alone, so they stand.
  */
-function requireExperiment(db: Database, experiment: string) {
-  const found = db
-    .query<{ found: 1 }, [string]>(
-      `SELECT 1 AS found FROM experiment_memberships WHERE experiment_id = ?1
-         AND (instr(?1, '/') > 0
-           OR EXISTS (SELECT 1 FROM json_each(evidence) WHERE value = 'experiment_path'))
-       LIMIT 1`
+function unmappedItem(facts: ItemFacts, reason: string): ItemFacts {
+  const unknown = known(null, reason);
+  const { durationsNs: _durations, ...kept } = facts;
+  return {
+    ...kept,
+    read: { reason },
+    cost: { usd: unknown, calls: { reason } },
+    others: {
+      hosts: [],
+      sessions: unknown,
+      usd: unknown,
+      tools: [],
+      tools_unknown: reason,
+      tools_work_unknown: null,
+    },
+    sources: {
+      ...facts.sources,
+      sessions: timedSource(facts.sources.sessions.observed_at, null, reason),
+      calls: timedSource(facts.sources.calls.observed_at, null, reason),
+    },
+  };
+}
+
+/**
+ * An experiment with no membership row at all is NOT_FOUND, whatever the window (API design, the
+ * refusals: "no session has the ID"). A label's key names its rows, and an ID the rows of the
+ * launcher's transcript path, as the item selects them (`experimentScopeSql`). Any other row of
+ * an ID, such as one kept from a repository's folder, proves that the experiment exists but selects
+ * no session (decision 10): until the pipeline maps an earlier launch to its sessions, they are
+ * unknown, and this gives the reason.
+ */
+function requireExperiment(db: Database, experiment: string): string | null {
+  const { found, launched } = db
+    .query<{ found: number; launched: number }, [string]>(
+      `SELECT EXISTS (SELECT 1 FROM experiment_memberships WHERE experiment_id = ?1) AS found,
+         instr(?1, '/') > 0 OR EXISTS (
+           SELECT 1 FROM experiment_memberships WHERE experiment_id = ?1
+             AND EXISTS (SELECT 1 FROM json_each(evidence) WHERE value = 'experiment_path')
+         ) AS launched`
     )
-    .get(experiment);
-  if (found === null)
+    .get(experiment) ?? { found: 0, launched: 0 };
+  if (!found)
     throw new ProblemError(
       "NOT_FOUND",
       `No session of the data set has the experiment ${experiment}.`
     );
+  return launched
+    ? null
+    : "no session of the data set has this ID's launcher transcript path, and the pipeline gives no mapping yet of an earlier launch's repositories and agent hosts to its sessions";
 }
 
 /**
@@ -1141,7 +1175,10 @@ export function readItemFromExperimentReader(
       const window = admittedWindow(selection.window, read);
       const item = readExperiment(model.db, read, { project }, options);
       const sessions = readSessions(model.db, read, member, item, window);
-      if (sessions.length === 0 && item.total.sessions === 0) requireExperiment(model.db, member);
+      const unmapped =
+        sessions.length === 0 && item.total.sessions === 0
+          ? requireExperiment(model.db, member)
+          : null;
       const callsReason = item.tools.state === "costed" ? null : item.tools.reason;
       // Unmeasured sessions are counted with the sessions (API design: "`total.unmeasured` comes
       // from the same read ... `sessions_unknown` is its reason too"), so while their records are
@@ -1323,20 +1360,21 @@ export function readItemFromExperimentReader(
         },
         ...coverageNotices(item.receipt.coverage, item.notes),
       };
+      const answered = unmapped === null ? facts : unmappedItem(facts, unmapped);
       // The label's issues are the label's ties; the top-level ID's are the project's issues, as
       // the project of its merges and grades (API design, "Membership and role, at the API
       // boundary": "the same scope bounds the hours and totals").
       return options.issues
         ? {
-            ...facts,
+            ...answered,
             issues: itemIssueSamples(
               model.db,
               read.receipt.generation,
-              facts,
+              answered,
               scope.kind === "label" ? { kind: "label", member } : { kind: "project", project }
             ),
           }
-        : facts;
+        : answered;
     },
     (coverage) => {
       if (selection.project !== null) requireProject(model.db, selection.project);

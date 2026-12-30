@@ -2178,11 +2178,41 @@ test("a label's session takes its issue from the labelled issue's tie, never fro
   expect([row.role, row.issue_key]).toEqual(["builder", "ACME-2"]);
 });
 
-test("the top-level item takes only the launcher's sessions: a row kept from a repository's folder is NOT_FOUND", async () => {
+test("the top-level item of an ID kept only from a repository's folder answers 200 with its sessions unknown and the reason, and an ID with no row at all is NOT_FOUND", async () => {
   using model = experimentModel();
   const path = "/api/v2/activity/experiments/exp-b";
-  const kept = await get(model, path, window);
-  expect([kept.status, kept.body.code]).toEqual([404, "NOT_FOUND"]);
+  const kept = await get(model, path, { ...window, include: "sessions" });
+  const unmapped =
+    "no session of the data set has this ID's launcher transcript path, and the pipeline gives no mapping yet of an earlier launch's repositories and agent hosts to its sessions";
+  expect(kept.status).toBe(200);
+  // The repository's row is evidence that the experiment exists, never a session of it.
+  expect(kept.body.total).toMatchObject({
+    sessions: null,
+    sessions_unknown: unmapped,
+    hours: null,
+    hours_unknown: unmapped,
+    open_ms: null,
+    open_ms_unknown: unmapped,
+    unmeasured: null,
+    tools: [],
+    tools_unknown: unmapped,
+  });
+  expect([kept.body.roles, kept.body.sessions]).toEqual([[], []]);
+  expect(kept.body.cost).toMatchObject({
+    usd: null,
+    usd_unknown: unmapped,
+    model_calls: null,
+    calls_unknown: unmapped,
+  });
+  expect(kept.body.others).toMatchObject({
+    sessions: null,
+    sessions_unknown: unmapped,
+    usd: null,
+    usd_unknown: unmapped,
+  });
+  expect((await itemSchema(model)).safeParse(kept.body).success).toBe(true);
+  const none = await get(model, "/api/v2/activity/experiments/exp-z", window);
+  expect([none.status, none.body.code]).toEqual([404, "NOT_FOUND"]);
   model.db.run(
     `UPDATE experiment_memberships SET evidence = '["experiment_path"]' WHERE experiment_id = 'exp-b'`
   );
