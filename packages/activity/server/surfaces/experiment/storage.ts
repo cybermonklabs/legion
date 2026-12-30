@@ -10,23 +10,24 @@ import type {
 import { publishExperimentHostProof } from "../../model/experiment-refusals";
 import { surfacePreparation } from "../../model/surface-steps";
 import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "../../sources/cut-guard";
-import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
+import {
+  proveExperimentToolReplica,
+  ReplicaCutError,
+  requireReplicaScope,
+  unavailableReplicaStatus,
+  withReplicaScope,
+} from "../../sources/replica";
 import {
   HostCoverageError,
   type HostCoverageRange,
   type Params,
   partsWithinFieldLimit,
   type StoreReader,
+  StoreResponseError,
   visibleSince,
 } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 
-/**
- * The Experiment surface keeps UTC-hour totals and timed facts for partial hours. It reads the
- * newest two days first, then fills earlier history. An incremental refresh rereads the UTC days
- * affected by tool changes and the costs of sessions with usage writes or resets, after checking
- * the selected hosts before and after the read.
- */
 export const experimentSurface = "experiment";
 
 export const migrations: readonly Migration[] = [
@@ -79,6 +80,13 @@ export const migrations: readonly Migration[] = [
     id: "experiment.014",
     sql: "CREATE TABLE experiment_held_call_hosts (host TEXT PRIMARY KEY) WITHOUT ROWID, STRICT;",
   },
+  {
+    id: "experiment.tool-cut.003",
+    sql: `
+      ALTER TABLE experiment_tool_hours ADD COLUMN observed_at INTEGER;
+      ALTER TABLE experiment_read_window ADD COLUMN tool_cut INTEGER;
+    `,
+  },
 ];
 
 export const hourMs = 3_600_000;
@@ -130,8 +138,7 @@ function decoder<S extends z.ZodType>(name: string, schema: S) {
   };
 }
 
-/** `YYYY-MM-DD HH:MM:SS` and `YYYY-MM-DD` in UTC: the view's day parameters. */
-const viewTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+const viewTime = (ms: number) => new Date(ms).toISOString();
 const viewDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 const sessionKeys =
@@ -147,11 +154,14 @@ const toolHours = (keyed: boolean) => `/* experiment:tools */
   WITH calls AS (
     SELECT host, session_id, class, started,
       toUnixTimestamp64Milli(started_at) AS started_ms,
-      greatest(started_ms, toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000) AS day_start,
-      greatest(day_start, {from:Int64}) AS s,
-      least(day_start + toInt64(round(seconds * 1000)), {to:Int64}) AS e
-    FROM events.tool_call_days_scoped(since = {since:String}, until = {until:String},
-      hosts = {hosts:Array(String)}, days = ${keyed ? "{days:Array(Date)}" : "[]"}, starts_only = false)${
+      greatest(started_ms, toUnixTimestamp64Milli(toDateTime64(day, 3, 'UTC')), {from:Int64}) AS s,
+      least(toUnixTimestamp64Milli(ended_at),
+        toUnixTimestamp64Milli(toDateTime64(day + 1, 3, 'UTC')), {to:Int64}) AS e
+    FROM events.tool_call_days_at_cut_v1(since = {since:String}, until = {until:String},
+      hosts = {hosts:Array(String)}, days = ${keyed ? "{days:Array(Date)}" : "[]"}, starts_only = false,
+      key_hosts = ${keyed ? "{keyHosts:Array(String)}" : "[]"},
+      key_sessions = ${keyed ? "{keySessions:Array(String)}" : "[]"},
+      observed_at = fromUnixTimestamp64Milli({observed:Int64}, 'UTC'))${
         keyed
           ? `\n    WHERE (host, session_id) IN (${sessionKeys}) AND (host, session_id, day) IN (${dayKeys})`
           : ""
@@ -187,12 +197,6 @@ const costHoursSql = (keyed: boolean) => `/* experiment:cost */
       WHERE host IN {hosts:Array(String)} AND loaded_at < fromUnixTimestamp64Milli({observed:Int64}))
   GROUP BY host, session_id, hour`;
 
-/**
- * What the batches loaded from `{since}` to `{observed}` changed: sessions with writes or resets,
- * the UTC days on which their tool calls hold time (as `events.tool_call_days_mv` splits a call
- * into at most 32 days from its start), and whether a full file reset can change time on any day
- * (`whole`). Usage-only changes add a session with no tool days. `days` holds day starts in milliseconds.
- */
 export const changesSql = `/* experiment:changes */
   WITH loaded AS (
     SELECT host, batch FROM transcripts.loads FINAL
@@ -201,28 +205,16 @@ export const changesSql = `/* experiment:changes */
   ), written AS (
     SELECT DISTINCT host, session_id FROM events.session_batches
     WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
-  ), call_days AS (
-    SELECT host, session_id, toDate(start) + arrayJoin(range(toUInt32(dateDiff('day', toDate(start),
-        toDate(if(finish > start, finish - toIntervalMillisecond(1), start))) + 1))) AS day
-    FROM (
-      SELECT host, session_id, assumeNotNull(started_at) AS start,
-        least(greatest(ifNull(ended_at, start), start), toDateTime64(toDate(start) + 32, 3, 'UTC')) AS finish
-      FROM transcripts.tool_calls
-      WHERE (host, session_id) IN (SELECT host, session_id FROM written)
-        AND (host, batch) IN (SELECT host, batch FROM loaded) AND started_at IS NOT NULL
-    )
   ), reset AS (
     SELECT host, session_id, max(isNull(scope)) AS whole FROM transcripts.resets
     WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
       AND (scope IS NULL OR scope = 'usage')
     GROUP BY host, session_id
   )
-  SELECT host, sessionId, groupUniqArrayIf(day, day >= 0) AS days, max(whole) AS whole FROM (
-    SELECT host, session_id AS sessionId, toInt64(-1) AS day, toUInt8(0) AS whole FROM written
-    UNION ALL SELECT host, session_id, toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000, 0
-      FROM call_days
-    UNION ALL SELECT host, session_id, toInt64(-1), whole FROM reset
-    UNION ALL SELECT DISTINCT host, session_id, toInt64(-1), toUInt8(0) FROM transcripts.usage
+  SELECT host, sessionId, emptyArrayInt64() AS days, max(whole) AS whole FROM (
+    SELECT host, session_id AS sessionId, toUInt8(1) AS whole FROM written
+    UNION ALL SELECT host, session_id, whole FROM reset
+    UNION ALL SELECT DISTINCT host, session_id, toUInt8(0) FROM transcripts.usage
       WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
   )
   GROUP BY host, sessionId`;
@@ -301,7 +293,7 @@ async function readPart(
     to,
     observed,
     since: viewTime(from),
-    until: viewTime(to - 1),
+    until: viewTime(to),
   };
   const [tools, costs] = await Promise.all([
     collect(store(toolHoursSql, params, decoder("tool hour", toolRow), signal, executionSeconds)),
@@ -340,8 +332,9 @@ async function readChanges(
           hosts,
           from,
           to,
+          observed,
           since: viewTime(Math.max(from, first)),
-          until: viewTime(Math.min(to, last + dayMs) - 1),
+          until: viewTime(Math.min(to, last + dayMs)),
           days: days.map(viewDay),
           keyHosts: part.map(({ host }) => host),
           keySessions: part.map(({ sessionId }) => sessionId),
@@ -379,13 +372,19 @@ async function readChanges(
   return { tools, costs };
 }
 
-function insertRows(db: Database, tools: readonly ToolRow[], costs: readonly CostRow[]) {
+function insertRows(
+  db: Database,
+  tools: readonly ToolRow[],
+  costs: readonly CostRow[],
+  observed: number
+) {
   const tool = db.query(
-    "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES (?, ?, ?, ?, ?, ?)"
+    `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls, observed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
   const slices = db.query("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, ?, ?)");
   for (const row of tools) {
-    tool.run(row.host, row.sessionId, row.hour, row.class, row.ms, row.calls);
+    tool.run(row.host, row.sessionId, row.hour, row.class, row.ms, row.calls, observed);
     slices.run(row.host, row.sessionId, row.hour, row.class, JSON.stringify(row.slices));
   }
   const cost = db.query(
@@ -400,10 +399,10 @@ function insertRows(db: Database, tools: readonly ToolRow[], costs: readonly Cos
 }
 
 /** Replaces the hours from the part's start to its end with the part's rows. */
-function writePart(db: Database, part: Part) {
+function writePart(db: Database, part: Part, observed: number) {
   for (const table of callTables)
     db.run(`DELETE FROM ${table} WHERE hour >= ? AND hour < ?`, [part.from, part.to]);
-  insertRows(db, part.tools, part.costs);
+  insertRows(db, part.tools, part.costs, observed);
 }
 
 const callTables = [
@@ -434,6 +433,161 @@ function readKeptHosts(db: Database) {
     .query<{ host: string }, []>("SELECT host FROM experiment_read_hosts ORDER BY host")
     .all()
     .map(({ host }) => host);
+}
+
+type ToolWindow = { from: number; to: number; toolCut: number | null };
+
+export function readToolWindow(db: Database) {
+  return db
+    .query<ToolWindow, []>(
+      `SELECT read_from AS "from", read_to AS "to", tool_cut AS toolCut
+       FROM experiment_read_window WHERE id = 1`
+    )
+    .get();
+}
+
+export interface SavedToolCuts {
+  generation: string;
+  from: number;
+  to: number;
+  toolCut: number;
+  hosts: { host: string; observations: (number | null)[] }[];
+}
+
+export function readSavedToolCuts(
+  db: Database,
+  hosts: readonly string[],
+  from: number,
+  to: number
+): SavedToolCuts | null {
+  const preparation = surfacePreparation(db, experimentSurface);
+  const window = readToolWindow(db);
+  const timedThrough = timedCallsThrough(db, preparation?.generation);
+  if (
+    preparation?.generation == null ||
+    window?.toolCut == null ||
+    window.toolCut !== preparation.observedAt ||
+    timedThrough === null
+  )
+    return null;
+  const { toolCut } = window;
+  const start = Math.max(from, window.from, preparation.completeFrom ?? from);
+  const end = Math.min(to, window.to, timedThrough, toolCut);
+  const observations = db.query<{ observed: number | null }, [string, number, number, number]>(
+    `SELECT DISTINCT CASE WHEN s.host IS NULL OR h.observed_at > ?4
+                          THEN NULL ELSE h.observed_at END AS observed
+     FROM experiment_tool_hours h LEFT JOIN experiment_tool_slices s USING (host, session_id, hour, class)
+     WHERE h.host = ?1 AND h.hour >= ?2 AND h.hour < ?3
+     UNION
+     SELECT NULL FROM experiment_tool_slices s LEFT JOIN experiment_tool_hours h USING (host, session_id, hour, class)
+     WHERE s.host = ?1 AND s.hour >= ?2 AND s.hour < ?3 AND h.host IS NULL
+     ORDER BY observed`
+  );
+  const kept = new Set(readKeptHosts(db));
+  return {
+    generation: preparation.generation,
+    from: start,
+    to: end,
+    toolCut,
+    hosts:
+      start >= end
+        ? []
+        : hosts
+            .filter((host) => kept.has(host))
+            .map((host) => ({
+              host,
+              observations: [
+                ...new Set([
+                  toolCut,
+                  ...observations
+                    .all(host, floorHour(start), end, toolCut)
+                    .map(({ observed }) => observed),
+                ]),
+              ],
+            })),
+  };
+}
+
+const validToolCutSql = `/* experiment:tool-cut */
+  SELECT count() AS rows
+  FROM events.tool_call_days_at_cut_v1(since = '1970-01-01', until = '1970-01-01',
+    hosts = {hosts:Array(String)}, days = [], starts_only = false,
+    key_hosts = [], key_sessions = [],
+    observed_at = fromUnixTimestamp64Milli({observed:Int64}, 'UTC'))`;
+const toolCutCount = z.object({ rows: integer.pipe(z.int().nonnegative()) });
+
+async function requireToolCut(
+  store: StoreReader,
+  hosts: readonly string[],
+  observed: number,
+  signal: AbortSignal
+) {
+  const rows = await collect(
+    store(validToolCutSql, { hosts, observed }, decoder("tool cut", toolCutCount), signal)
+  );
+  if (rows.length !== 1)
+    throw new ReplicaCutError("the store did not verify the Experiment tool observation");
+}
+
+export async function verifySavedToolCuts(
+  store: StoreReader,
+  cuts: SavedToolCuts | null,
+  signal: AbortSignal
+): Promise<ReadonlySet<string> | null> {
+  if (cuts === null) return null;
+  if (cuts.hosts.length === 0) return new Set();
+  try {
+    return await withReplicaScope(async () => {
+      await proveExperimentToolReplica(store, signal, true);
+      const verified = await Promise.all(
+        cuts.hosts.map(async ({ host, observations }) => {
+          try {
+            let oldest = cuts.toolCut;
+            for (const observed of observations) {
+              if (observed === null) return null;
+              oldest = Math.min(oldest, observed);
+            }
+            await requireToolCut(store, [host], cuts.toolCut, signal);
+            if (oldest < cuts.toolCut) await requireToolCut(store, [host], oldest, signal);
+            return host;
+          } catch {
+            signal.throwIfAborted();
+            return null;
+          }
+        })
+      );
+      await proveExperimentToolReplica(store, signal, true);
+      requireReplicaScope();
+      return new Set(verified.filter((host) => host !== null));
+    })();
+  } catch {
+    signal.throwIfAborted();
+    return null;
+  }
+}
+
+const cutRefused = (cause: unknown) =>
+  cause instanceof StoreResponseError && cause.clickHouseCode === 395;
+
+async function readWithToolReplica<Result>(
+  store: StoreReader,
+  hosts: readonly string[],
+  signal: AbortSignal,
+  read: () => Promise<Result>
+): Promise<Result> {
+  const check = hosts.length > 0 && store.proveReplica !== undefined;
+  try {
+    if (check) await proveExperimentToolReplica(store, signal);
+    const result = await read();
+    if (check) await proveExperimentToolReplica(store, signal);
+    return result;
+  } catch (cause) {
+    if (cutRefused(cause))
+      throw new ReplicaCutError("the store does not cover the Experiment tool observation", {
+        cause,
+      });
+    throw cause;
+  }
 }
 
 function checkExperimentHosts(
@@ -468,7 +622,13 @@ async function atCut<T>(
       { proven: false, hosts: open.map((host) => ({ host, status: "open_load" })), sessions: [] },
       range
     );
-  const result = await read();
+  const result = await read().then(
+    (value) => ({ value, ok: true as const }),
+    (cause: unknown) => {
+      if (!cutRefused(cause)) throw cause;
+      return { cause, ok: false as const };
+    }
+  );
   refuseCut(await guard.after(signal, { waitForOpenLoads: false }), range);
   const after = await hostLoads(store, hosts, signal);
   const overlapping = hosts.filter((host) => loadOverlaps(before.get(host), after.get(host)));
@@ -478,7 +638,8 @@ async function atCut<T>(
       0,
       range
     );
-  return result;
+  if (!result.ok) throw result.cause;
+  return result.value;
 }
 const floorDay = (ms: number) => Math.floor(ms / dayMs) * dayMs;
 
@@ -529,10 +690,11 @@ function changedDays(
   });
 }
 
-const keepWindow = (writer: Database, from: number, to: number) =>
+const keepWindow = (writer: Database, from: number, to: number, observed: number) =>
   writer.run(
-    "INSERT INTO experiment_read_window (id, read_from, read_to) VALUES (1, ?1, ?2) ON CONFLICT (id) DO UPDATE SET read_from = ?1, read_to = ?2",
-    [from, to]
+    `INSERT INTO experiment_read_window (id, read_from, read_to, tool_cut) VALUES (1, ?1, ?2, ?3)
+     ON CONFLICT (id) DO UPDATE SET read_from = ?1, read_to = ?2, tool_cut = ?3`,
+    [from, to, observed]
   );
 
 /**
@@ -569,29 +731,53 @@ export function refresh(
             hosts,
             range(from)
           );
-        const keptWindow =
-          db
-            .query<{ from: number; to: number }, []>(
-              `SELECT read_from AS "from", read_to AS "to" FROM experiment_read_window WHERE id = 1`
-            )
-            .get() ?? null;
-        const plan =
+        const keptWindow = readToolWindow(db);
+        const keptCut = keptWindow?.toolCut ?? null;
+        let plan =
           hosts.length === 0
             ? { fresh: true as const, from: cut.from }
             : planRead(
                 cut,
                 last,
-                timedCallsThrough(db, last?.generation) !== null &&
+                !resetCheckpoint &&
+                  keptCut !== null &&
+                  keptCut === last?.observedAt &&
+                  timedCallsThrough(db, last?.generation) !== null &&
                   hosts.join("\n") === kept.join("\n"),
                 keptWindow
               );
+        if (!plan.fresh && keptCut !== null) {
+          const retained = db
+            .query<{ oldest: number | null; unknown: number }, [number, number, number]>(
+              `SELECT min(observed_at) AS oldest,
+                 count(*) FILTER (WHERE observed_at IS NULL OR observed_at > ?3) AS unknown
+               FROM experiment_tool_hours WHERE hour >= ?1 AND hour < ?2`
+            )
+            .get(windowStart, cut.to, keptCut);
+          if (retained && retained.unknown > 0) {
+            plan = planRead(cut, last, false, keptWindow);
+          } else {
+            try {
+              if (store.proveReplica) await proveExperimentToolReplica(store, signal);
+              await requireToolCut(store, hosts, keptCut, signal);
+              if (retained?.oldest != null && retained.oldest < keptCut)
+                await requireToolCut(store, hosts, retained.oldest, signal);
+            } catch (cause) {
+              if (!cutRefused(cause)) throw cause;
+              plan = planRead(cut, last, false, keptWindow);
+            }
+          }
+        }
         const dropOld = (writer: Database) => {
           for (const table of callTables)
             writer.run(`DELETE FROM ${table} WHERE hour < ?`, [windowStart]);
         };
         if (plan.fresh) {
-          const part = await atCut(store, loadWait, hosts, range(plan.from), signal, () =>
-            readPart(store, hosts, plan.from, cut.to, observed, signal)
+          const { from } = plan;
+          const part = await readWithToolReplica(store, hosts, signal, () =>
+            atCut(store, loadWait, hosts, range(from), signal, () =>
+              readPart(store, hosts, from, cut.to, observed, signal)
+            )
           );
           const write: WriteGeneration = (writer, generation) => {
             for (const table of callTables) writer.run(`DELETE FROM ${table}`);
@@ -599,30 +785,26 @@ export function refresh(
             writer.run("DELETE FROM experiment_read_hosts");
             const host = writer.query("INSERT INTO experiment_read_hosts (host) VALUES (?)");
             for (const name of hosts) host.run(name);
-            writePart(writer, part);
-            keepWindow(writer, windowStart, cut.to);
+            writePart(writer, part, observed);
+            keepWindow(writer, windowStart, cut.to, observed);
             keepCallSnapshot(writer, generation, cut.to);
-            prove(writer, generation, plan.from);
+            prove(writer, generation, from);
             return undefined;
           };
-          return { write, completeFrom: plan.from, invalidates: true };
+          return { write, completeFrom: from, invalidates: true, replacesHistory: true };
         }
         const keptDays = db.query<{ day: number }, [string, string, number]>(
           `SELECT DISTINCT hour / ${dayMs} * ${dayMs} AS day FROM experiment_tool_hours
            WHERE host = ? AND session_id = ? AND hour >= ? ORDER BY day`
         );
-        const { changes, read } = await atCut(
-          store,
-          loadWait,
-          hosts,
-          range(windowStart),
-          signal,
-          async () => {
+        const { since } = plan;
+        const { changes, read, tail } = await readWithToolReplica(store, hosts, signal, () =>
+          atCut(store, loadWait, hosts, range(windowStart), signal, async () => {
             const changes = changedDays(
               await collect(
                 store(
                   changesSql,
-                  { hosts, since: plan.since, observed },
+                  { hosts, since, observed },
                   decoder("change", changeRow),
                   signal,
                   executionSeconds
@@ -645,8 +827,21 @@ export function refresh(
               observed,
               signal
             );
-            return { changes, read };
-          }
+            const tail =
+              keptWindow && cut.to > keptWindow.to
+                ? await readPart(
+                    store,
+                    hosts,
+                    Math.max(windowStart, floorHour(keptWindow.to)),
+                    cut.to,
+                    observed,
+                    signal
+                  )
+                : null;
+            if (tail === null && changes.every(({ days }) => days.length === 0))
+              await requireToolCut(store, hosts, observed, signal);
+            return { changes, read, tail };
+          })
         );
         return (writer, generation) => {
           dropOld(writer);
@@ -664,8 +859,9 @@ export function refresh(
             for (const day of days)
               for (const tool of tools) tool.run(host, sessionId, day, day + dayMs);
           }
-          insertRows(writer, read.tools, read.costs);
-          keepWindow(writer, windowStart, cut.to);
+          insertRows(writer, read.tools, read.costs, observed);
+          if (tail !== null) writePart(writer, tail, observed);
+          keepWindow(writer, windowStart, cut.to, observed);
           keepCallSnapshot(writer, generation, cut.to);
           prove(writer, generation, Math.max(windowStart, last?.completeFrom ?? windowStart));
           return undefined;
@@ -678,25 +874,28 @@ export function refresh(
         if (from >= to) return null;
         const hosts = checkExperimentHosts(generation, readKeptHosts(db));
         const observed = cut.observedAt ?? cut.to;
+        if (readToolWindow(db)?.toolCut !== observed || last?.observedAt !== observed) return null;
         const range = { from, to, observedAt: observed };
         const { part, unavailable } = await withReplicaScope(async () => {
           if (hosts.length > 0) await store.proveReplica?.(signal);
-          const part = await atCut(store, loadWait, hosts, range, signal, () =>
-            readPart(store, hosts, from, to, observed, signal)
+          const part = await readWithToolReplica(store, hosts, signal, () =>
+            atCut(store, loadWait, hosts, range, signal, () =>
+              readPart(store, hosts, from, to, observed, signal)
+            )
           );
           if (hosts.length > 0) await store.proveReplica?.(signal);
           return { part, unavailable: unavailableReplicaStatus() };
         }, "experimentHistory")();
         const write: WriteGeneration = (writer) => {
-          writePart(writer, part);
+          writePart(writer, part, observed);
           if (last && unavailable.length === 0)
             publishExperimentHostProof(writer, last, last, hosts, range);
           return undefined;
         };
         const completeFrom = from <= cut.from ? null : from;
-        if (unavailable.length > 0)
-          return { write, completeFrom, unavailableReplicaSources: unavailable };
-        return completeFrom === null ? write : { write, completeFrom };
+        const proof =
+          hosts.length === 0 ? "committed" : store.proveReplica ? { unavailable } : undefined;
+        return { write, completeFrom, proof };
       },
     },
   ];

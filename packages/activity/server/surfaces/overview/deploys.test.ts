@@ -10,16 +10,27 @@ import {
   versionControlEnvironment,
   versionControlIdentity,
 } from "@legion/test-fixtures/version-control-environment";
-import { migrate } from "../../model";
-import type { Params, StoreReader } from "../../sources/store";
-import type { ReadCut } from "../../sources/types";
+import { eventReplicaStatusSources } from "../../../shared/contract";
+import { migrate, surfacePreparation } from "../../model";
+import { createReader, type Params, type StoreReader } from "../../sources/store";
+import {
+  readyReplicaProjection,
+  replicaStatusRows,
+  storeAnswer,
+} from "../../sources/store.fixture";
+import type { ReadCut, Sources } from "../../sources/types";
 import { visibleRepositoriesSql } from "../../sources/visibility";
+import { registerSurfaces } from "../../surface-registry";
 import { type Git, mirrorPath, systemGit } from "../change-effect/mirror";
+import { migrations as pullsMigrations } from "../pulls/schema";
+import { queries as pullsQueries } from "../pulls/source";
+import { pullsStep } from "../pulls/storage";
 import {
   containedIn,
   currentDeploysSql,
   deploysMigrations,
   deploysStep,
+  deploysSurface,
   inFolder,
   mergeCommitsSql,
   type RepositoryReader,
@@ -265,6 +276,173 @@ const merge = (repo: string, number: number, commit: string): Merge => ({
   commit,
   receivedAt: at("12:00:00"),
 });
+
+test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as const)(
+  "a Pulls history preflight with %s keeps ordinary Pulls and Deploys refreshes",
+  async (fault) => {
+    const pull = { repo: widgets, number: 7 };
+    const openedAt = at("01:00:00");
+    const commit = "a".repeat(40);
+    const headers = { "X-ClickHouse-Server-Display-Name": "deploys-fixture" };
+    const historyRange = { from: cut.from, to: at("03:00:00"), observedAt: at("04:00:00") };
+    let phase: "initial" | "history" | "next" = "initial";
+    let checkingOwner = false;
+    let faultReplies = 0;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
+        let rows: readonly object[] = [];
+        if (sql.includes("FROM system.replicas")) {
+          const owner = sql.includes("'github_deliveries'");
+          if (phase === "next" && owner) checkingOwner = true;
+          rows = replicaStatusRows(
+            sql,
+            (name): Readonly<Record<string, string>> => {
+              if (phase !== "next" || !owner || name !== "events.github_deliveries") return {};
+              if (fault === "raw lag" && sql.includes("log_pointer")) {
+                faultReplies++;
+                return { log_pointer: "19" };
+              }
+              if (fault === "lost parts" && sql.includes("lost_part_count")) {
+                faultReplies++;
+                return { lost_part_count: "1" };
+              }
+              return {};
+            },
+            eventReplicaStatusSources.filter((name) => name !== "events.session_invalidations")
+          );
+        } else if (sql.includes("FROM events.activity_replica_status_v1")) {
+          if (checkingOwner && (fault === "projection refusal" || fault === "other replica")) {
+            faultReplies++;
+            const missing = fault === "other replica";
+            return new Response(missing ? "Code: 60. UNKNOWN_TABLE" : "Code: 497. ACCESS_DENIED", {
+              status: missing ? 404 : 403,
+              headers: {
+                ...headers,
+                ...(missing && { "X-ClickHouse-Server-Display-Name": "different-replica" }),
+                "X-ClickHouse-Exception-Code": missing ? "60" : "497",
+              },
+            });
+          }
+          rows = [
+            { ...readyReplicaProjection, github_ci: phase === "initial" ? "ready" : "unknown" },
+          ];
+        } else if (sql === pullsQueries.credits) {
+          rows = [
+            {
+              ...pull,
+              issueKey: phase === "next" ? "DEMO-2" : "DEMO-1",
+              project: "DEMO",
+              terminal: null,
+              terminalAt: null,
+            },
+          ];
+        } else if (sql === pullsQueries.newest) {
+          rows = [{ ...pull, newest: openedAt }];
+        } else if (sql === pullsQueries.listed.github) {
+          rows = [
+            {
+              ...pull,
+              kind: "pr",
+              id: "pull-opened",
+              action: "opened",
+              label: "Fixture pull request",
+              outcome: "open",
+              revision: commit,
+              reason: "",
+              at: openedAt,
+              mergedAt: null,
+              receivedAt: openedAt,
+            },
+          ];
+        } else if (sql === currentDeploysSql) {
+          rows = [
+            {
+              repo: widgets,
+              program: "fixture",
+              commit,
+              deployedAt: phase === "next" ? openedAt + 1 : openedAt,
+            },
+          ];
+        } else if (sql === visibleRepositoriesSql) {
+          rows = [{ repository: widgets }];
+        }
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+      },
+    });
+    const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
+    const root = await temp();
+    const model = registerSurfaces(
+      [
+        {
+          migrations: [...pullsMigrations, ...deploysMigrations],
+          refresh: () => [
+            pullsStep(store),
+            deploysStep({ store, git: readImmutableMirror, root, repository: reader([], {}) }),
+          ],
+          routes: () => [],
+        },
+      ],
+      store
+    ).openWriter(join(root, "pulls-and-deploys.sqlite"));
+    const sources: Sources = {
+      async *issues() {},
+      async *memberships() {},
+      async *activity() {},
+      async *intervals() {},
+      async *markers() {},
+      async coverage() {
+        return [];
+      },
+      async transcript() {
+        return [];
+      },
+      proveReplica: store.proveReplica,
+    };
+    const credits = model.db.query("SELECT issue_key FROM pulls_credit");
+    const deploys = model.db.query("SELECT newest_deploy FROM overview_deploy_repo");
+    const historyWarnings = model.db.query(
+      "SELECT source FROM replica_coverage_notices WHERE surface = 'pulls' ORDER BY source"
+    );
+    const proof = model.db.query("SELECT replica_proof_generation_id AS stamp FROM generation");
+    try {
+      await model.refresh(sources, historyRange, signal);
+      expect(credits.values()).toEqual([["DEMO-1"]]);
+      expect(deploys.values()).toEqual([[openedAt]]);
+      phase = "history";
+      await model.fillHistory(Date.now() + 30_000, signal);
+      const savedWarnings = historyWarnings.values();
+      expect(savedWarnings).toContainEqual(["events.github_deliveries"]);
+      expect(proof.get()).toEqual({ stamp: null });
+
+      phase = "next";
+      const after = await model.refresh(
+        sources,
+        { ...historyRange, observedAt: historyRange.observedAt + 1 },
+        signal
+      );
+      expect(faultReplies).toBeGreaterThan(0);
+      expect({
+        pulls: surfacePreparation(model.db, "pulls")?.generation,
+        deploys: surfacePreparation(model.db, deploysSurface)?.generation,
+        credits: credits.values(),
+        deployPayload: deploys.values(),
+      }).toEqual({
+        pulls: after.id,
+        deploys: after.id,
+        credits: [["DEMO-2"]],
+        deployPayload: [[openedAt + 1]],
+      });
+      expect(historyWarnings.values()).toEqual(savedWarnings);
+      expect(proof.get()).toEqual({ stamp: null });
+    } finally {
+      model.close();
+      await upstream.stop(true);
+    }
+  }
+);
 
 test("says which of the programs a merge affects run it, and leaves shared changes not known", async () => {
   const { mirrors, commits } = widgetsMirror;

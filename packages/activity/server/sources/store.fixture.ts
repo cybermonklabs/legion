@@ -58,6 +58,24 @@ export function replicaStatusRows(
   });
 }
 
+export const readyReplicaProjection = {
+  dispatch: "ready",
+  github_ci: "ready",
+  issue_timeline: "ready",
+  experiment_tool_days: "ready",
+  session_changes: "ready",
+  experiment_tool_days_at_cut: "ready",
+};
+
+const fixtureReplicaProjection = {
+  ...readyReplicaProjection,
+  dispatch: "unknown",
+  github_ci: "unknown",
+  issue_timeline: "unknown",
+  experiment_tool_days: "unknown",
+  experiment_tool_days_at_cut: "unknown",
+};
+
 /** Answers replica checks in HTTP fixtures without changing their domain data. */
 export function withReplicaFixture(
   fetch: (request: Request) => Response | Promise<Response>,
@@ -69,6 +87,10 @@ export function withReplicaFixture(
       const query = fields.get("query");
       if (typeof query === "string") {
         const sql = query.replaceAll("\r\n", "\n");
+        if (sql.includes("FROM events.activity_replica_status_v1"))
+          return storeAnswer(JSON.stringify(fixtureReplicaProjection), {
+            headers: { [backendHeader]: "fixture-replica" },
+          });
         if (sql.includes("FROM system.replicas")) {
           const rows = replicaStatusRows(sql, undefined, extraTables).map((row) =>
             JSON.stringify(row)

@@ -24,7 +24,7 @@ import {
   UnreadSessionsError,
   visibleSince,
 } from "./store";
-import { replicaStatusRows, storeAnswer } from "./store.fixture";
+import { readyReplicaProjection, replicaStatusRows, storeAnswer } from "./store.fixture";
 
 test("a key list splits into parts whose form field each stays within the store's limit", () => {
   const keys = Array.from(
@@ -393,35 +393,41 @@ async function withRecordingStore(
 }
 
 test("the fixed replica probe reads grade metadata while the store reader refuses raw grade rows", async () => {
-  const queries: string[] = [];
+  let requests = 0;
+  let gradeLagging = false;
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const query = String((await request.formData()).get("query"));
-      queries.push(query);
-      const rows = replicaStatusRows(query)
-        .map((row) => JSON.stringify(row))
-        .join("\n");
-      return storeAnswer(rows, { headers: { "X-ClickHouse-Server-Display-Name": "fixture" } });
+      requests++;
+      const rows = query.includes("FROM events.activity_replica_status_v1")
+        ? [readyReplicaProjection]
+        : replicaStatusRows(
+            query,
+            (table): Record<string, number> =>
+              gradeLagging && table === "events.graded_runs" ? { queue_size: 1 } : {}
+          );
+      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
+        headers: { "X-ClickHouse-Server-Display-Name": "fixture" },
+      });
     },
   });
   try {
     const signal = new AbortController().signal;
     const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
-    await withReplicaScope(async () => {
-      await expect(
-        Array.fromAsync(read("SELECT * FROM events.graded_runs", {}, decode, signal))
-      ).rejects.toThrow("the scoped grade read");
-      expect(queries).toEqual([]);
-      if (read.proveReplica === undefined) throw new Error("The reader has no replica probe.");
-      await read.proveReplica(signal);
-    })();
-    expect(queries).toHaveLength(2);
-    for (const query of queries) {
-      expect(query).toContain("FROM system.replicas");
-      expect(query).toContain("('events', 'graded_runs')");
-    }
+    await expect(
+      Array.fromAsync(read("SELECT * FROM events.graded_runs", {}, decode, signal))
+    ).rejects.toThrow("the scoped grade read");
+    expect(requests).toBe(0);
+    const prove = read.proveReplica;
+    if (prove === undefined) throw new Error("The reader has no replica probe.");
+    const check = withReplicaScope(() => prove(signal));
+    await check();
+    gradeLagging = true;
+    await expect(check()).rejects.toMatchObject({
+      reason: "replication is behind for events.graded_runs",
+    });
   } finally {
     await store.stop(true);
   }

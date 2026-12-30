@@ -17,6 +17,7 @@ import {
   writeSurfaces,
 } from "../../model/surface-steps";
 import { cutHostsSql } from "../../sources/cut-guard";
+import { withReplicaScope } from "../../sources/replica";
 import {
   type BoundParameters,
   type Recording,
@@ -30,7 +31,7 @@ import {
   StoreIncompleteError,
   type StoreReader,
 } from "../../sources/store";
-import { storeAnswer } from "../../sources/store.fixture";
+import { readyReplicaProjection, storeAnswer } from "../../sources/store.fixture";
 import { inline, runOn, storeTest } from "../../sources/store-fixture.test-helper";
 import { experimentModel, read } from "./read.fixture";
 import {
@@ -160,9 +161,10 @@ function fakeStore(answers: Answers, reads: Read[]): StoreReader {
       return;
     }
     if (sql === hostLoadsSql) return;
-    const label = sql.match(/^\s*\/\* (experiment:\w+) \*\//)?.[1] ?? sql;
+    const label = sql.match(/^\s*\/\* (experiment:[\w-]+) \*\//)?.[1] ?? sql;
     reads.push({ label, params });
-    for (const row of answers[label]?.(params) ?? []) yield decode(row);
+    const rows = answers[label]?.(params) ?? (label === "experiment:tool-cut" ? [{ rows: 0 }] : []);
+    for (const row of rows) yield decode(row);
   } as StoreReader;
 }
 
@@ -172,9 +174,9 @@ const changesRelations: Record<string, string> = {
     ('h1', 1, ${utc("2026-12-27T11:00:00Z")}), ('h1', 2, ${utc("2026-12-27T12:00:00Z")}),
     ('h1', 3, ${utc("2026-12-27T12:15:00Z")}), ('h2', 2, ${utc("2026-12-27T12:00:00Z")}))`,
   "events.session_batches": `values('host String, batch Int32, session_id String',
-    ('h1', 2, 'A'), ('h1', 2, 'B'), ('h1', 1, 'C'), ('h1', 3, 'D'), ('h2', 2, 'E'))`,
+    ('h1', 2, 'A'), ('h1', 2, 'B'), ('h1', 1, 'C'), ('h1', 3, 'B'), ('h1', 3, 'D'), ('h2', 2, 'E'))`,
   "transcripts.tool_calls": `values('host String, session_id String, batch Int32, started_at Nullable(DateTime64(3, \\'UTC\\')), ended_at Nullable(DateTime64(3, \\'UTC\\'))',
-    ('h1', 'B', 2, ${utc("2026-12-27T11:50:00Z")}, ${utc("2026-12-27T11:55:00Z")}),
+    ('h1', 'B', 3, ${utc("2026-12-27T11:50:00Z")}, ${utc("2026-12-27T11:56:00Z")}),
     ('h1', 'C', 1, ${utc("2026-12-26T09:00:00Z")}, ${utc("2026-12-26T09:05:00Z")}))`,
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
     ('h1', 2, 'A', NULL), ('h1', 2, 'A', 'usage'), ('h1', 2, 'B', 'usage'), ('h1', 2, 'G', 'usage'),
@@ -215,15 +217,19 @@ async function changesFixture() {
     const replay = replaySql((await Bun.file(file).json()) as Recording[]);
     return { read: replay.read, done: async () => replay.assertUsed() };
   }
-  const tq = Bun.which("tq");
-  if (!tq) throw new Error("Install tq and sign in to the transcript store to record.");
+  const clickhouse = process.env.ACTIVITY_CLICKHOUSE ?? Bun.which("clickhouse");
+  if (!clickhouse)
+    throw new Error("Set ACTIVITY_CLICKHOUSE to a local ClickHouse binary to record.");
   const recording = recordSql((sql, params) => {
     const run = Bun.spawnSync(
       [
-        tq,
-        "sql",
-        "--format",
+        clickhouse,
+        "local",
+        "--max_threads",
+        "2",
+        "--output-format",
         "JSONEachRow",
+        "--query",
         `${changesFixtureSql(sql, params)} SETTINGS max_execution_time=10`,
       ],
       { stdout: "pipe", stderr: "pipe", timeout: 25_000 }
@@ -296,20 +302,21 @@ function model() {
     "INSERT INTO experiment_memberships (experiment_id, host, session_id, started_at, evidence) VALUES ('x', 'h1', 'A', 0, 'path')"
   );
   db.run("INSERT INTO experiment_read_hosts (host) VALUES ('h1')");
-  db.run("INSERT INTO experiment_read_window (id, read_from, read_to) VALUES (1, ?, ?)", [
-    windowStart,
-    at("2026-12-27T12:00:00Z"),
-  ]);
-  db.run("INSERT INTO experiment_call_snapshot VALUES (?, ?)", ["g1", at("2026-12-27T12:00:00Z")]);
+  db.run(
+    "INSERT INTO experiment_read_window (id, read_from, read_to, tool_cut) VALUES (1, ?, ?, ?)",
+    [windowStart, to, to]
+  );
+  db.run("INSERT INTO experiment_call_snapshot VALUES (?, ?)", ["g1", to]);
   const slice = db.query("INSERT INTO experiment_tool_slices VALUES ('h1', ?, ?, 'git', ?)");
   const point = db.query("INSERT INTO experiment_cost_points VALUES ('h1', ?, ?, ?)");
   const tool = db.query(
-    "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES ('h1', ?, ?, 'git', ?, 1)"
+    `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls, observed_at)
+     VALUES ('h1', ?, ?, 'git', ?, 1, ?)`
   );
   const cost = db.query(
     "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES ('h1', ?, ?, ?, 0)"
   );
-  tool.run("A", hour("2026-12-25T11:00:00Z"), 5);
+  tool.run("A", hour("2026-12-25T11:00:00Z"), 5, to);
   cost.run("A", hour("2026-12-25T11:00:00Z"), 0.5);
   slice.run("A", hour("2026-12-25T11:00:00Z"), "[[0,5,1]]");
   point.run("A", hour("2026-12-25T11:00:00Z"), "[[0,0.5]]");
@@ -318,7 +325,7 @@ function model() {
     ["A", "2026-12-27T10:00:00Z", 200, 2],
     ["B", "2026-12-27T11:00:00Z", 300, 3],
   ] as const) {
-    tool.run(session, hour(iso), ms);
+    tool.run(session, hour(iso), ms, to);
     cost.run(session, hour(iso), usd);
     slice.run(session, hour(iso), JSON.stringify([[0, ms, 1]]));
     point.run(session, hour(iso), JSON.stringify([[0, usd]]));
@@ -361,17 +368,24 @@ async function prepare(
 }
 
 describe("an Experiment refresh after a kept read", () => {
-  const last = kept(at("2026-12-27T12:00:00Z"));
+  const last = kept(to);
 
-  test("reads again only the days and sessions that the batches loaded since that read wrote", async () => {
+  test("reads the complete tool window of a changed session and keeps other sessions' rows", async () => {
     const db = model();
     const reads: Read[] = [];
     const store = fakeStore(
       {
-        "experiment:changes": () => [
-          { host: "h1", sessionId: "A", days: [String(day27)], whole: 0 },
-        ],
+        "experiment:changes": () => [{ host: "h1", sessionId: "A", days: [], whole: 1 }],
         "experiment:tools": () => [
+          {
+            host: "h1",
+            sessionId: "A",
+            class: "git",
+            hour: hour("2026-12-26T10:00:00Z"),
+            ms: 100,
+            calls: 1,
+            slices: [[0, 100, 1]],
+          },
           {
             host: "h1",
             sessionId: "A",
@@ -432,24 +446,26 @@ describe("an Experiment refresh after a kept read", () => {
     expect(reads.map(({ label }) => label).sort()).toEqual([
       "experiment:changes",
       "experiment:cost",
+      "experiment:tool-cut",
       "experiment:tools",
     ]);
     const read = (label: string) => reads.find((r) => r.label === label)?.params;
     expect(read("experiment:changes")).toEqual({
       hosts: ["h1"],
-      since: at("2026-12-27T11:45:00Z"),
+      since: at("2026-12-27T12:00:00Z"),
       observed: cut.observedAt,
     });
     expect(read("experiment:tools")).toMatchObject({
       hosts: ["h1"],
       from: windowStart,
       to,
-      since: "2026-12-27 00:00:00",
-      until: "2026-12-27 12:14:59",
-      days: ["2026-12-27"],
-      keyHosts: ["h1"],
-      keySessions: ["A"],
-      keyDays: ["2026-12-27"],
+      observed: cut.observedAt,
+      since: "2026-12-25T12:00:00.000Z",
+      until: "2026-12-27T12:15:00.000Z",
+      days: ["2026-12-25", "2026-12-26", "2026-12-27"],
+      keyHosts: ["h1", "h1", "h1"],
+      keySessions: ["A", "A", "A"],
+      keyDays: ["2026-12-25", "2026-12-26", "2026-12-27"],
     });
     expect(read("experiment:cost")).toMatchObject({
       hosts: ["h1"],
@@ -482,7 +498,11 @@ describe("an Experiment refresh after a kept read", () => {
     const before = rows(db);
     await prepare(db, fakeStore({ "experiment:changes": () => [] }, reads), last);
 
-    expect(reads.map(({ label }) => label)).toEqual(["experiment:changes"]);
+    expect(reads.map(({ label }) => label)).toEqual([
+      "experiment:tool-cut",
+      "experiment:changes",
+      "experiment:tool-cut",
+    ]);
     expect(rows(db)).toEqual({
       tools: before.tools.filter(({ hour }) => (hour as number) >= windowStart),
       costs: before.costs.filter(({ hour }) => (hour as number) >= windowStart),
@@ -513,6 +533,8 @@ describe("an Experiment refresh after a kept read", () => {
     expect(reads.map(({ label }) => label).sort()).toEqual([
       "experiment:changes",
       "experiment:cost",
+      "experiment:tool-cut",
+      "experiment:tool-cut",
     ]);
     const { tools, costs } = rows(db);
     expect(tools).toContainEqual({
@@ -530,12 +552,13 @@ describe("an Experiment refresh after a kept read", () => {
     });
   });
 
-  test("file resets read every tool day and usage-only changes replace only cost", async () => {
+  test("rebuilds tool days after a newer revision replaces the current row and leaves usage-only tools alone", async () => {
     const db = model();
     const costHour = hour("2026-12-27T11:00:00Z");
     db.run(
-      "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES ('h1', 'F', ?, 'git', 400, 1), ('h1', 'G', ?, 'git', 500, 1)",
-      [costHour, costHour]
+      `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls, observed_at)
+       VALUES ('h1', 'F', ?, 'git', 400, 1, ?), ('h1', 'G', ?, 'git', 500, 1, ?)`,
+      [costHour, to, costHour, to]
     );
     db.run(
       "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES ('h1', 'F', ?, 1.75, 0), ('h1', 'G', ?, 2.75, 0)",
@@ -565,7 +588,7 @@ describe("an Experiment refresh after a kept read", () => {
       expect(changes).toEqual(
         expect.arrayContaining([
           { host: "h1", sessionId: "A", days: [], whole: 1 },
-          { host: "h1", sessionId: "B", days: [day27], whole: 0 },
+          { host: "h1", sessionId: "B", days: [], whole: 1 },
           { host: "h1", sessionId: "F", days: [], whole: 0 },
           { host: "h1", sessionId: "G", days: [], whole: 0 },
         ])
@@ -575,13 +598,19 @@ describe("an Experiment refresh after a kept read", () => {
     const toolReads = reads.filter((r) => r.label === "experiment:tools");
     expect(toolReads).toHaveLength(1);
     const tools = toolReads[0]?.params;
-    expect(tools).toMatchObject({ since: "2026-12-25 12:00:00", until: "2026-12-27 12:14:59" });
+    expect(tools).toMatchObject({
+      since: "2026-12-25T12:00:00.000Z",
+      until: "2026-12-27T12:15:00.000Z",
+      observed: cut.observedAt,
+    });
     const keySessions = (tools?.keySessions ?? []) as string[];
     const keyDays = (tools?.keyDays ?? []) as string[];
     expect(keySessions.map((session, i) => `${session} ${keyDays[i]}`).sort()).toEqual([
       "A 2026-12-25",
       "A 2026-12-26",
       "A 2026-12-27",
+      "B 2026-12-25",
+      "B 2026-12-26",
       "B 2026-12-27",
     ]);
     const cost = reads.find((r) => r.label === "experiment:cost")?.params;
@@ -610,6 +639,8 @@ describe("an Experiment refresh after a kept read", () => {
     expect(reads.map(({ label }) => label).sort()).toEqual([
       "experiment:changes",
       "experiment:cost",
+      "experiment:tool-cut",
+      "experiment:tool-cut",
     ]);
   });
 
@@ -949,18 +980,26 @@ test("an Experiment refresh whose window starts before the kept read's window re
   for (const next of [later("2026-12-27T12:30:00Z"), later("2026-12-27T12:45:00Z")]) {
     reads.length = 0;
     apply(await step.prepare(next, AbortSignal.timeout(5_000), context(kept(previous, "g"))));
-    expect(reads.map(({ label }) => label)).toEqual(["experiment:changes"]);
+    const retained = new Set([previous, second.observedAt]);
+    expect(reads.map(({ label }) => label)).toEqual([
+      ...[...retained].map(() => "experiment:tool-cut"),
+      "experiment:changes",
+      "experiment:tools",
+      "experiment:cost",
+    ]);
     expect(rows(db).tools).toEqual(read);
     previous = next.observedAt;
   }
 });
 
-test.each(["first read", "saved hours without call times"] as const)(
+test.each(["first read", "saved hours without call times", "legacy tool observation"] as const)(
   "an Experiment refresh with %s reads the newest two days and replaces saved calls",
   async (kind) => {
     const db = model();
-    const last = kind === "first read" ? null : kept(at("2026-12-27T12:00:00Z"));
-    if (last !== null) db.run("DELETE FROM experiment_call_snapshot");
+    const last = kind === "first read" ? null : kept(to);
+    if (kind === "saved hours without call times") db.run("DELETE FROM experiment_call_snapshot");
+    if (kind === "legacy tool observation")
+      db.run("UPDATE experiment_read_window SET tool_cut = NULL");
     const reads: Read[] = [];
     const store = fakeStore(
       {
@@ -1037,16 +1076,20 @@ test("experiment refresh binds whole milliseconds when the window starts inside 
 });
 
 const dayRows =
-  "host String, session_id String, class String, started UInt8, started_at DateTime64(3, 'UTC'), day Date, seconds Float64";
+  "host String, session_id String, class String, started UInt8, started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC'), day Date";
 const hourRows = inline(dayRows, [
-  "('h', 's', 'a', 1, '1970-01-01 01:00:00.100', '1970-01-01', 0.6)",
-  "('h', 's', 'b', 1, '1970-01-01 01:00:00.200', '1970-01-01', 0.1)",
-  "('h', 's', 'c', 1, '1970-01-01 01:00:00.550', '1970-01-01', 0.05)",
-  "('h', 's', 'd', 1, '1970-01-01 01:00:00.050', '1970-01-01', 0.15)",
+  "('h', 's', 'a', 1, '1970-01-01 01:00:00.100', '1970-01-01 01:00:00.700', '1970-01-01')",
+  "('h', 's', 'b', 1, '1970-01-01 01:00:00.200', '1970-01-01 01:00:00.300', '1970-01-01')",
+  "('h', 's', 'c', 1, '1970-01-01 01:00:00.550', '1970-01-01 01:00:00.600', '1970-01-01')",
+  "('h', 's', 'd', 1, '1970-01-01 01:00:00.050', '1970-01-01 01:00:00.200', '1970-01-01')",
 ]);
 
 async function toolHours(from: number, to: number, rows: string) {
-  const hours = await runOn(toolHoursSql, { "events.tool_call_days_scoped": rows }, { from, to });
+  const hours = await runOn(
+    toolHoursSql,
+    { "events.tool_call_days_at_cut_v1": rows },
+    { from, to }
+  );
   return hours
     .map(({ host, sessionId, class: kind, hour, ms, calls }) => ({
       host,
@@ -1077,8 +1120,8 @@ storeTest("experiment tool hours retain the measured totals for aligned windows"
 
 storeTest("experiment tool hours count a call that crosses midnight once", async () => {
   const rows = inline(dayRows, [
-    "('h', 's', 'a', 1, '1970-01-01 23:59:59.900', '1970-01-01', 0.1)",
-    "('h', 's', 'a', 0, '1970-01-02 00:00:00.000', '1970-01-02', 0.4)",
+    "('h', 's', 'a', 1, '1970-01-01 23:59:59.900', '1970-01-02 00:00:00.000', '1970-01-01')",
+    "('h', 's', 'a', 0, '1970-01-02 00:00:00.000', '1970-01-02 00:00:00.400', '1970-01-02')",
   ]);
   expect(await toolHours(86_399_850, 86_400_250, rows)).toEqual([
     { host: "h", sessionId: "s", kind: "a", hour: 82_800_000, ms: 100, calls: 1 },
@@ -1120,23 +1163,29 @@ test.each([
       port: 0,
       async fetch(request) {
         const query = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
-        if (query === cutHostsSql) return storeAnswer(JSON.stringify(committedHost("box-1")));
-        if (query === hostLoadsSql) return storeAnswer("");
+        const headers = { "X-ClickHouse-Server-Display-Name": "call-fixture" };
+        const answer = (row?: object) => storeAnswer(row ? JSON.stringify(row) : "", { headers });
+        if (query.includes("FROM events.activity_replica_status_v1"))
+          return answer(readyReplicaProjection);
+        if (query === cutHostsSql) return answer(committedHost("box-1"));
+        if (query === hostLoadsSql) return answer();
+        if (query.startsWith("/* experiment:tool-cut */")) return answer({ rows: 0 });
         if (query === changesSql)
-          return storeAnswer(
-            JSON.stringify({ host: "box-1", sessionId: "s0", days: [day27], whole: 0 })
-          );
+          return answer({ host: "box-1", sessionId: "s0", days: [], whole: 1 });
         if (query.startsWith("/* experiment:tools */"))
-          return storeAnswer(JSON.stringify(refuseCost ? { ...tool, ms: 4800 } : tool));
+          return answer(refuseCost ? { ...tool, ms: 4800 } : tool);
         if (!query.startsWith("/* experiment:cost */")) return new Response(null, { status: 400 });
-        if (!refuseCost) return storeAnswer(JSON.stringify(cost));
+        if (!refuseCost) return answer(cost);
         const changes = [
           { ...cost, usd: 9 },
           { ...cost, sessionId: "s1", usd: 6 },
         ];
-        const headers = summary === null ? undefined : { "X-ClickHouse-Summary": summary };
+        const responseHeaders = {
+          ...headers,
+          ...(summary === null ? {} : { "X-ClickHouse-Summary": summary }),
+        };
         return new Response(`${changes.map((row) => JSON.stringify(row)).join("\n")}\n`, {
-          headers,
+          headers: responseHeaders,
         });
       },
     });
@@ -1150,7 +1199,11 @@ test.each([
         [hour]
       );
       const steps = refresh(createReader({ TRANSCRIPT_STORE_URL: store.url.href }));
-      const publish = async (generation: string, end: number, previous: number | null) => {
+      const prepareAndPublish = async (
+        generation: string,
+        end: number,
+        previous: number | null
+      ) => {
         const prepared = await prepareSurfaces(
           db,
           surfaceGenerationRead(db, "experiment_memberships"),
@@ -1162,6 +1215,7 @@ test.each([
         db.transaction(() => writeSurfaces(db, prepared, generation, end, surfaceStepBudgetMs))();
         return prepared[0];
       };
+      const publish = withReplicaScope(prepareAndPublish);
       const costs = db.query(
         "SELECT session_id, usd, unpriced FROM experiment_cost_hours ORDER BY session_id"
       );
@@ -1262,6 +1316,10 @@ test.each(["open", "started"] as const)(
           ["box-3", "elsewhere"],
         ])
           yield decode({ host, sessionId, days: [day27], whole: 0 });
+        return;
+      }
+      if (sql.startsWith("/* experiment:tool-cut */")) {
+        yield decode({ rows: 0 });
         return;
       }
       callReads.push(hosts);
