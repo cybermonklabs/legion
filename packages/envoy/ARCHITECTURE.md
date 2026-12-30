@@ -486,7 +486,15 @@ The three share one module, which pins their dependency versions, and one image;
 - An open live view of Delivery or Legion follows its reader's access.
   Once an access epoch has ended, the hub reads what a subscriber sees now before it reads a view for that subscriber (`refreshSocketReaders` in `internal/dispatch/api/core/socket_delivery_privacy.go`), and the views, the writer and the event feed of one connection share that read (`LiveSocketReader`).
   A subscriber whose access gives another key moves to the view of that key and keeps the revisions that its page holds, so the page gets a delta that takes away what its reader lost.
-  A Delivery body that was read for one reader serves only the epoch that it was read in, because a key that stays the same does not show that the rows behind it stayed the same.
+  A Delivery body that was read for one reader keeps the values that decide who may see its rows (`deliveryInputs` in `internal/dispatch/api/core/delivery_inputs.go`), because a key that stays the same does not show that the rows behind it stayed the same.
+  Those values are read in the snapshot of the rows, so a change that commits while the body is made shows at the next comparison.
+  Once an epoch has ended, one read of the same values serves every kept body (`proveBodies`): a body whose values stayed serves the new epoch without a recompute, and any other is read again.
+  Each session and pull request of the window counts, and each member of every group, also where the body leaves it out, because a change can bring a row back and one hidden member hides a whole group.
+  The columns are those that give a session, its title, a pull request or a run to its readers; the ones that change with ordinary work are left out, because each such change would make every view again.
+  Where that read fails, no page gets a body of the ended epoch, and the hub reads the values again after five seconds while its other views go on.
+  A recompute that shows its reader nothing new keeps the bytes of the body, and the position that a page is told is read with its reader's access, so a page that a hidden change made again gets nothing.
+  A view that was read with other access than its key names ends the epoch, so a change of access that no notice told reaches the reader's other views as well.
+  A freshness frame is made for one connection: it counts the unfetchable pull requests that the reader sees, and a reader who misses a project gets a fixed text in place of the stored error and no time of the last event.
   Readers who see every row share a view that is read as the server, so before the hub keeps such a body it reads what each subscriber sees, and it drops the body and ends the epoch where one of them no longer sees every row.
   That check stops at the first subscriber whose viewer says that no project is private, so it costs one read while everything is public.
   The writer of a socket checks the epoch of each queued frame, because a frame can wait behind a slow client, and it answers the frames that it discards with one snapshot of the present body.

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -77,11 +78,16 @@ type projectedPage struct {
 
 func (world projectedView) open(t *testing.T, login string, view core.DeliveryLiveView) *projectedPage {
 	t.Helper()
-	served, caller := api.DeliveryHubServerForTest(world.rig.Hub), model.BrowserActor(login)
+	return world.openAs(t, model.BrowserActor(login), view)
+}
+
+func (world projectedView) openAs(t *testing.T, caller model.Actor, view core.DeliveryLiveView) *projectedPage {
+	t.Helper()
+	served := api.DeliveryHubServerForTest(world.rig.Hub)
 	epoch := api.ServerSocketAccessForTest(served).Epoch()
 	viewer, err := api.ServerViewerOfForTest(served, t.Context(), caller)
 	if err != nil {
-		t.Fatalf("read the projects %s sees: %v", login, err)
+		t.Fatalf("read the projects that %+v sees: %v", caller, err)
 	}
 	caller.Viewer = &viewer
 	frame := testserver.SubscribeFrame("p", view)
@@ -253,6 +259,48 @@ func TestALiveViewIsReadUnderTheOwnerRulesOfItsRoute(t *testing.T) {
 		}
 		if err := store.RequireOwnerRule(ctx, store.OwnerJudgesSpecForm); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 			t.Errorf("%s may use the rule %q, which no live view needs: %v", name, store.OwnerJudgesSpecForm, err)
+		}
+	}
+}
+
+func TestADeliveryViewIsReadForOneCredentialAlone(t *testing.T) {
+	t.Parallel()
+	for _, order := range [][]string{{"browser", "token"}, {"token", "browser"}} {
+		for _, noticed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("the %s first, the grant noticed %t", order[0], noticed), func(t *testing.T) {
+				t.Parallel()
+				world := newProjectedView(t)
+				callers := map[string]model.Actor{
+					"browser": model.BrowserActor(projectedReader),
+					"token":   {Kind: "session", Owner: new(projectedReader), Credential: &model.Credential{TokenID: uuid.NewString(), TokenName: "a token that lists no project"}},
+				}
+				now, pages := world.rig.Clock.Now(), map[string]*projectedPage{}
+				for _, who := range order {
+					pages[who] = world.openAs(t, callers[who], testserver.TimelineRange(now.Add(-48*time.Hour), now, ""))
+					if strings.Contains(string(pages[who].body), projectedKey) {
+						t.Fatalf("the %s is sent %s before the grant: %s", who, projectedKey, pages[who].body)
+					}
+				}
+				world.rig.SettleConnected(t)
+				world.rig.SettlePastQuiet(t)
+
+				testserver.SeedMember(t, world.rig.Database, world.rig.Deps, projectedReader, "full", "HIDE")
+				if noticed {
+					api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.rig.Hub)).Invalidate()
+				}
+				for number := 3; number < 6; number++ {
+					apitest.UpsertPR(t, world.rig.Database, apitest.HubPR(number, now.Add(-time.Duration(number)*time.Hour)))
+					world.rig.SettlePastQuiet(t)
+					pages["token"].take(t)
+					if body := string(pages["token"].body); strings.Contains(body, projectedKey) || !strings.Contains(body, fmt.Sprintf("feat: change %d", number)) {
+						t.Errorf("after change %d the token holds %s, want the change and nothing of HIDE, which the token does not see", number, body)
+					}
+				}
+				pages["browser"].take(t)
+				if body := string(pages["browser"].body); !strings.Contains(body, projectedKey) {
+					t.Errorf("the browser, which sees HIDE since the grant, holds %s, want it to name %s", body, projectedKey)
+				}
+			})
 		}
 	}
 }
