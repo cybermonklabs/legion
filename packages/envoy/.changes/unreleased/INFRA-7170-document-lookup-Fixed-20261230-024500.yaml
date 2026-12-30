@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An upload or a rename of a document of an issue or a project finds the document by its name or slug through an index. Before, each such lookup read every document that Dispatch holds. The document found and the slug given to a new one are unchanged.
+time: 2026-12-30T02:45:00Z
+custom:
+  Issue: INFRA-7170

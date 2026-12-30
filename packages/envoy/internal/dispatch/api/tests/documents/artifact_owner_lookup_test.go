@@ -1,0 +1,219 @@
+//go:build testhooks
+
+package documents_test
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+func TestAnUploadsLookupsReadOnlyTheirOwnersArtifacts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const owners, artifactsEach = 300, 10
+	apitest.SeedExec(t, database, "the projects", `
+		insert into projects (key, name, default_assignee)
+		select 'P' || n, 'Project ' || n, 'alice' from generate_series(1, $1::int) n`, owners)
+	apitest.SeedExec(t, database, "an issue in each project", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'P' || n || '-1', 'P' || n, 1, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n
+		from generate_series(1, $1::int) n`, owners)
+	apitest.SeedExec(t, database, "the artifacts of each issue, project and conversation", `
+		insert into artifacts (issue_key, project_key, session_id, slug, name, kind, created_by)
+		select owner.issue_key, owner.project_key, owner.session_id, 'note-' || held || '-md', 'note-' || held || '.md', 'file',
+		       '{"kind":"user","id":"alice"}'
+		from generate_series(1, $1::int) n
+		cross join lateral (values
+			('P' || n || '-1', 'P' || n, null),
+			(null, 'P' || n, null),
+			(null, null, 'session-' || n)) owner(issue_key, project_key, session_id)
+		cross join generate_series(1, $2::int) held`, owners, artifactsEach)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze artifacts"); err != nil {
+		t.Fatalf("analyze the seeded artifacts: %v", err)
+	}
+
+	issue := "P7-1"
+	for _, owner := range []struct {
+		name   string
+		target core.ArtifactTarget
+	}{
+		{"issue", core.ArtifactTarget{IssueKey: &issue}},
+		{"project", core.ArtifactTarget{Project: "P7"}},
+		{"conversation", core.ArtifactTarget{Session: "session-7"}},
+	} {
+		t.Run(owner.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the upload's transaction: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			upload := &explaintest.RecordedTx{Tx: tx}
+			if _, err := core.LookupArtifactByNameOrSlug(ctx, upload, owner.target, "note-3.md"); err != nil {
+				t.Fatalf("look up an artifact of the owner by its name: %v", err)
+			}
+			if slug, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, upload, owner.target, "new.md"); err != nil || slug != "new-md" {
+				t.Fatalf("the slug of a new artifact = %q, %v; want new-md", slug, err)
+			}
+			if len(upload.Sent) != 2 {
+				t.Fatalf("the two lookups sent %d statements, want one each: %v", len(upload.Sent), upload.Sent)
+			}
+			for _, statement := range upload.Sent {
+				for _, mode := range explaintest.PlanCacheModes {
+					plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+					reads := 0
+					for _, read := range explaintest.ScanReads(t, plan) {
+						if read.Relation != "artifacts" {
+							continue
+						}
+						reads++
+						if read.Node.Type == "Seq Scan" || read.RowsRead > artifactsEach {
+							t.Errorf("under %s: %s, want an index read of no more than the owner's %d:\n%s\n%s",
+								mode, read, artifactsEach, statement.SQL, plan)
+						}
+					}
+					if reads == 0 {
+						t.Errorf("under %s the plan reads no artifacts:\n%s\n%s", mode, statement.SQL, plan)
+					}
+				}
+			}
+		})
+	}
+}
+
+type uploadOwner struct {
+	name, key string
+	target    core.ArtifactTarget
+}
+
+type uploadAnswer struct {
+	found   string
+	deleted bool
+	next    string
+}
+
+func TestAnUploadsLookupsAnswerAsTheOwnerExpressionDoes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	apitest.SeedExec(t, database, "the projects", `
+		insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice'), ('OTHER', 'Other', 'alice')`)
+	apitest.SeedExec(t, database, "the issues", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'TEST-' || n, 'TEST', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n from generate_series(1, 2) n`)
+	apitest.SeedExec(t, database, "the same artifacts for each kind of owner", `
+		insert into artifacts (issue_key, project_key, session_id, slug, name, kind, created_by)
+		select owner.issue_key, owner.project_key, owner.session_id, held.slug, held.name, 'file', '{"kind":"user","id":"alice"}'
+		from (values ('TEST-1', 'TEST', null), (null, 'TEST', null), (null, null, $1::text)) owner(issue_key, project_key, session_id)
+		cross join (values
+			(1, 'notes-md-2', 'notes-md'),
+			(2, 'notes-md', 'notes.md'),
+			(3, 'agenda-md', 'minutes.md'),
+			(4, 'old-md', 'old.md')) held(n, slug, name)
+		order by held.n`, apitest.AgentSession)
+	apitest.SeedExec(t, database, "the deletions", `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		select id, now(), '{"kind":"user","id":"alice"}', 1 from artifacts where slug = 'old-md'`)
+	apitest.SeedExec(t, database, "the artifacts of one owner alone", `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values
+			('TEST-1', 'TEST', 'spec-md', 'spec.md', 'file', '{"kind":"user","id":"alice"}'),
+			('TEST-1', 'TEST', 'draft-md', 'draft.md', 'file', '{"kind":"user","id":"alice"}'),
+			(null, 'TEST', 'runbook-md', 'runbook.md', 'file', '{"kind":"user","id":"alice"}')`)
+	apitest.SeedExec(t, database, "a move to another issue under another slug", `
+		update artifacts set issue_key = 'TEST-2', slug = 'moved-md', name = 'moved.md' where ref_key = 'TEST-1/draft-md'`)
+
+	issue := func(name, key string) uploadOwner {
+		return uploadOwner{name, key, core.ArtifactTarget{IssueKey: &key}}
+	}
+	project := func(name, key string) uploadOwner {
+		return uploadOwner{name, key, core.ArtifactTarget{Project: key}}
+	}
+	conversation := func(name, session string) uploadOwner {
+		return uploadOwner{name, "agent/" + session, core.ArtifactTarget{Session: session}}
+	}
+	check := func(owner uploadOwner, name, reference string, want uploadAnswer) {
+		t.Run(owner.name+"/"+name, func(t *testing.T) {
+			requireUploadAnswer(t, database, owner, reference, want)
+		})
+	}
+
+	for _, owner := range []uploadOwner{
+		issue("issue", "TEST-1"),
+		project("project", "TEST"),
+		conversation("conversation", apitest.AgentSession),
+	} {
+		check(owner, "a name", "notes.md", uploadAnswer{found: "notes-md", next: "notes-md-3"})
+		check(owner, "a slug before an older artifact's name", "notes-md", uploadAnswer{found: "notes-md", next: "notes-md-3"})
+		check(owner, "a name under another slug", "minutes.md", uploadAnswer{found: "agenda-md", next: "minutes-md"})
+		check(owner, "a slug under another name", "agenda.md", uploadAnswer{next: "agenda-md-2"})
+		check(owner, "a deleted artifact", "old.md", uploadAnswer{found: "old-md", deleted: true, next: "old-md-2"})
+		check(owner, "a name of nothing", "absent.md", uploadAnswer{next: "absent-md"})
+	}
+
+	check(issue("issue", "TEST-1"), "its own artifact beside its project's key", "spec.md", uploadAnswer{found: "spec-md", next: "spec-md-2"})
+	check(project("project", "TEST"), "an artifact of its issue", "spec.md", uploadAnswer{next: "spec-md"})
+	check(issue("another issue", "TEST-2"), "an artifact of the first issue", "spec.md", uploadAnswer{next: "spec-md"})
+	check(project("project", "TEST"), "its own artifact", "runbook.md", uploadAnswer{found: "runbook-md", next: "runbook-md-2"})
+	check(issue("issue", "TEST-1"), "an artifact of its project", "runbook.md", uploadAnswer{next: "runbook-md"})
+	check(issue("issue", "TEST-1"), "an artifact that moved away", "draft.md", uploadAnswer{next: "draft-md"})
+	check(issue("another issue", "TEST-2"), "an artifact that moved here", "moved.md", uploadAnswer{found: "moved-md", next: "moved-md-2"})
+	check(project("another project", "OTHER"), "an artifact of the first project", "notes.md", uploadAnswer{next: "notes-md"})
+	check(issue("an unknown issue", "TEST-9"), "a name", "notes.md", uploadAnswer{next: "notes-md"})
+	check(project("an unknown project", "NONE"), "a name", "notes.md", uploadAnswer{next: "notes-md"})
+	check(conversation("an unknown conversation", "unknown"), "a name", "notes.md", uploadAnswer{next: "notes-md"})
+}
+
+func requireUploadAnswer(t *testing.T, database *store.Store, owner uploadOwner, reference string, want uploadAnswer) {
+	t.Helper()
+	ctx := t.Context()
+	const ofOwner = ` where coalesce(issue_key, project_key, 'agent/' || session_id) = $1`
+	refKey, wantErr := "", pgx.ErrNoRows
+	if want.found != "" {
+		refKey, wantErr = owner.key+"/"+want.found, nil
+	}
+	expressed, expressedErr := docs.ScanArtifact(database.Pool.QueryRow(ctx,
+		`select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+ofOwner+
+			` and $2 in (name, slug) order by slug = $2 desc limit 1`, owner.key, reference))
+	found, foundErr := core.LookupArtifactByNameOrSlug(ctx, database.Pool, owner.target, reference)
+	for _, answer := range []struct {
+		by       string
+		artifact model.Artifact
+		err      error
+	}{
+		{"the owner expression", expressed, expressedErr},
+		{"the upload's lookup", found, foundErr},
+	} {
+		if answer.artifact.RefKey != refKey || (answer.artifact.DeletedAt != nil) != want.deleted || !errors.Is(answer.err, wantErr) {
+			t.Errorf("%q by %s = %q (deleted at %v), %v; want %q (deleted: %t), %v",
+				reference, answer.by, answer.artifact.RefKey, answer.artifact.DeletedAt, answer.err, refKey, want.deleted, wantErr)
+		}
+	}
+	if !reflect.DeepEqual(found, expressed) {
+		t.Errorf("%q by the upload's lookup = %+v\nby the owner expression = %+v", reference, found, expressed)
+	}
+
+	next, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, database.Pool, owner.target, reference)
+	if err != nil || next != want.next {
+		t.Errorf("the slug of a new artifact %q = %q, %v; want %q", reference, next, err, want.next)
+	}
+	for _, slug := range []string{model.ArtifactSlug(reference), want.next} {
+		var taken bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select 1 from artifacts`+ofOwner+` and slug = $2)`, owner.key, slug).Scan(&taken); err != nil {
+			t.Fatalf("ask by the owner expression whether %s is taken: %v", slug, err)
+		}
+		if taken != (slug != want.next) {
+			t.Errorf("%s is taken by the owner expression = %t, want %t", slug, taken, slug != want.next)
+		}
+	}
+}
