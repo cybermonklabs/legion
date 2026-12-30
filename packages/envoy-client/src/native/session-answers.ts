@@ -145,10 +145,11 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     }
     restore(turn, refusal.mailbox_id);
     if (attempt.kind === "receipt") {
-      const isMoved = before !== turn.state.mailbox.store;
-      settle(turn, "receipt", attempt.call, isMoved);
+      const { store, otherStores } = turn.state.mailbox;
+      const isSettled = before !== store || otherStores === undefined;
+      settle(turn, "receipt", attempt.call, isSettled);
       const isOpen = turn.state.attempts.some(({ kind }) => kind === "receipt");
-      if (!isMoved && !isOpen)
+      if (!isSettled && !isOpen)
         lane(turn, "receipt", { ...turn.state.lanes.receipt, isElsewhere: true });
     }
     if (before === undefined) movedStore(turn);

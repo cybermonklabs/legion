@@ -479,6 +479,19 @@ describe("rule 5: a receipt names the newest message that the host handled, also
     expect(rig.calls("receipt")).toHaveLength(receipts);
   });
 
+  test("a page has named the mailbox before that answer does, and the next receipt goes at once", () => {
+    const rig = new Rig()
+      .start()
+      .answer("mail", page([copy(1)]))
+      .word("m1", "handled");
+    const { call } = rig.last("receipt");
+    moved(rig).answer("mail", page([], 0n, second));
+    expect(rig.last("receipt").call).toBe(call);
+    const refusal = { code: "other_mailbox", mailbox_id: "m2" } as const;
+    rig.event({ kind: "answer", call, answer: { request_id: "x", refusal } }).run();
+    expect(currentReceipt(rig)).toMatchObject({ mailbox_id: "m2", handled: first });
+  });
+
   const refusedByLeft = () => {
     const rig = new Rig().start().answer("mail", page([], 0n));
     ack(rig);
