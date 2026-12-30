@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,9 @@ const (
 	// speedFullShare is the least share of a loaded window's samples in which every run place
 	// works: otherwise the window measured fewer runs than the check names.
 	speedFullShare = 0.9
+	// speedGCPercent is the server's GOGC: Go's default, which production's server runs at, and
+	// not the memory harness's 25, which collects four times as often to read the heap tightly.
+	speedGCPercent = 100
 )
 
 // speedControlEnv, set to 1, runs c29's negative control: the server delays the fixed read by
@@ -228,7 +232,8 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 // in its form of version 85). With every run place of the server in use - 4 Deep runs of 4
 // people working at once, kept full by more runs queued, their decisions slow at the fake model
 // (speedModelDelay) - the p99 of one fixed server read, an issue, stays below twice its p99 with
-// no run working, and /livez answers each time in less than 1 s. Each window times the read at
+// no run working, and /livez answers each time in less than 1 s. The server collects at Go's
+// default GOGC, as production's does (speedGCPercent). Each window times the read at
 // least 500 times and for at least 3 s (timeWindow). The server holds as many issues as
 // production's largest project lists (5,000 of the 6,000 here), and each run reads them, a
 // search, the roster, and a spec of 1 MB with its newest comments. The test fails where fewer
@@ -239,7 +244,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	delayFile := filepath.Join(t.TempDir(), "fixed-read-delay")
 	s := prepareRunServer(t, runSeed{issues: 6000, targets: runBoundsPlaces, spec: 1_000_000, comments: 1000, roster: 15})
 	fixed := "/api/v2/issues/" + s.memory.issue
-	var env []string
+	env := []string{"GOGC=" + strconv.Itoa(speedGCPercent)}
 	if control {
 		env = append(env, runBoundsDelayPathEnv+"="+fixed, runBoundsDelayFileEnv+"="+delayFile)
 	}
