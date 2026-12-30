@@ -580,9 +580,10 @@ test.each([
   { anchor: "#environment-9", successor: false },
   { anchor: "#environment-8", successor: false },
   { anchor: "", successor: true },
+  { anchor: "", successor: true, capped: true },
 ])(
-  "rejected deployment uses a proven reply or replacement ($anchor, successor: $successor)",
-  async ({ anchor, successor }) => {
+  "rejected deployment uses a proven reply or replacement ($anchor, successor: $successor, capped: $capped)",
+  async ({ anchor, successor, capped }) => {
     const upper = "2026-03-02T20:10:00Z";
     const after = "2026-03-02T20:11:00Z";
     const adapter = fixture({
@@ -595,7 +596,7 @@ test.each([
       [`${commitCommentsPath}?per_page=100`]: [],
       "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
         {
-          total_count: 2,
+          total_count: capped ? 1000 : 2,
           workflow_runs: [
             { ...run(1, "in_progress"), id: 43, created_at: successor ? after : upper },
             { ...run(1, "in_progress"), id: 44, created_at: successor ? after : undefined },

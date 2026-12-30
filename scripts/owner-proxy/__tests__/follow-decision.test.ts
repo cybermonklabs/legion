@@ -59,6 +59,7 @@ function fixture(audit?: CommandResult) {
   let runReads = 0;
   const state = {
     waiting: true,
+    invalidPending: [] as unknown[],
     history: [priorReview],
     finalRun: { run_attempt: 2, head_sha: head },
   };
@@ -86,8 +87,9 @@ function fixture(audit?: CommandResult) {
       }
       if (path === pendingPath) {
         clock = state.waiting ? "2026-03-02T20:00:08.000Z" : "2026-03-02T20:04:08.000Z";
-        return Response.json(
-          state.waiting
+        return Response.json([
+          ...state.invalidPending,
+          ...(state.waiting
             ? [
                 {
                   environment,
@@ -95,8 +97,8 @@ function fixture(audit?: CommandResult) {
                   reviewers: [{ type: "User", reviewer: { id: 123, login: "owner" } }],
                 },
               ]
-            : []
-        );
+            : []),
+        ]);
       }
       throw new Error(`Unexpected GitHub read: ${path}`);
     },
@@ -128,6 +130,20 @@ async function pending(adapter: GitHubFollow) {
   expect(result.observation.receipt).toBe(`https://api.github.com${pendingPath}`);
   return result.observation;
 }
+
+test.each([9, 8])(
+  "an unreadable pending environment %s only blocks its own decision",
+  async (id) => {
+    const { adapter, state } = fixture();
+    state.invalidPending = [{ environment: { id } }];
+    const result = await adapter.probeDeploymentDecision(entry, config);
+    expect(result).toMatchObject(
+      id === 8
+        ? { state: "unknown", reason: expect.stringContaining("invalid deployment environment") }
+        : { state: "pending" }
+    );
+  }
+);
 
 test.each([
   { name: "with a document ID", documentId: "event?a/b", suffix: "#event%3Fa%2Fb" },

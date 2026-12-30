@@ -1,5 +1,5 @@
 import { field, stringField } from "../../lib/json.ts";
-import { type Environment, runOf } from "../deployments/api.ts";
+import { type Environment, runOf, workflowCursor, workflowPage } from "../deployments/api.ts";
 import { gateProof } from "../deployments/gate.ts";
 import type { AgentGitHub } from "./github-agent.ts";
 import {
@@ -133,15 +133,24 @@ export async function newerWorkflowRun(
   const created = encodeURIComponent(`>=${due.since}`);
   const branch = stringField(current, "head_branch");
   const origin = positiveId(field(field(current, "head_repository"), "id"));
-  const runs = await source.pages(
-    `/actions/workflows/${run.workflowId}/runs?created=${created}&per_page=100`,
-    "workflow_runs",
-    1000
-  );
+  const endpoint = `/actions/workflows/${run.workflowId}/runs?created=${created}&per_page=100`;
+  const cursor = workflowCursor();
+  const runs: unknown[] = [];
   const rejectedBy = due.decision.interval?.upper ?? due.since;
   let readFailure: { error: unknown } | undefined;
+  while (cursor.page !== null) {
+    try {
+      const { entries, failures } = await workflowPage(source, endpoint, cursor);
+      runs.push(...entries);
+      const problem = failures[0];
+      if (problem) readFailure ??= { error: new Error(problem) };
+    } catch (error) {
+      readFailure ??= { error };
+      break;
+    }
+  }
   for (const row of runs.reverse()) {
-    const createdAt = instant(row.created_at);
+    const createdAt = instant(field(row, "created_at"));
     if (!createdAt || !later(createdAt, run.created) || !later(createdAt, rejectedBy)) continue;
     try {
       const candidate = runOf(row);

@@ -1,5 +1,5 @@
 import { field, stringField } from "../../lib/json.ts";
-import { type Environment, pendingEnvironments } from "../deployments/api.ts";
+import { type Environment, pendingEnvironments, pendingGate } from "../deployments/api.ts";
 import type { GitHubDecisionCandidate } from "./github.ts";
 import type { AgentGitHub } from "./github-agent.ts";
 import { deploymentAudit } from "./github-deployment-audit.ts";
@@ -115,12 +115,15 @@ export async function deploymentDecision(
   const pendingReadAt = clock().toISOString();
   await verifyRun(source, identity);
 
-  const gates = pending.filter((gate) => gate.environment.id === environment.id);
-  if (gates.length > 1 || gates.some((gate) => gate.environment.name !== environment.name)) {
+  if (
+    pending.gates.some(
+      (gate) => gate.environment.id === environment.id && gate.environment.name !== environment.name
+    )
+  ) {
     throw new Error("GitHub returned a conflicting pending deployment environment");
   }
   const history = approvalRows(historyRows);
-  if (gates.length) {
+  if (pendingGate(pending, environment)) {
     return {
       state: "pending",
       observation: {
