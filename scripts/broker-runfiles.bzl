@@ -1,9 +1,16 @@
-"""List the broker test's workspace runfiles without building its binaries."""
+"""List the broker test's workspace runfiles and timed launcher without building its binaries."""
+
+_Launcher = provider(fields = ["files"])
+
+def _launcher_impl(_target, ctx):
+    return [_Launcher(files = getattr(ctx.rule.files, "_deadline", []))]
+
+_launcher = aspect(implementation = _launcher_impl)
 
 def _broker_runfiles_impl(ctx):
     info = ctx.attr.broker[DefaultInfo]
     providers = [info.default_runfiles, info.data_runfiles]
-    linked = []
+    linked = list(ctx.attr.broker[_Launcher].files)
     for runfiles in providers:
         for links in (runfiles.symlinks, runfiles.root_symlinks):
             linked.extend([link.target_file for link in links.to_list()])
@@ -15,7 +22,7 @@ def _broker_runfiles_impl(ctx):
 
 broker_runfiles = rule(
     implementation = _broker_runfiles_impl,
-    attrs = {"broker": attr.label(mandatory = True)},
+    attrs = {"broker": attr.label(mandatory = True, aspects = [_launcher])},
 )
 
 def _broker_links_fixture_impl(ctx):

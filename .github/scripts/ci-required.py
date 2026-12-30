@@ -99,7 +99,7 @@ def is_guide(path, package):
 
 def is_broker_input(path):
     return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
-        '.bazelversion', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
+        '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
@@ -146,6 +146,8 @@ def changed_inputs(base, head):
         build_changed |= boundary
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
+        if path in ('scripts/e2e/lib/BUILD', 'scripts/e2e/lib/BUILD.bazel', 'bazel/sh/timed_service.bzl'):
+            script_tests.add('broker_role_inputs_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
             if PurePosixPath(path).name in DESIGN_CONFIGS:

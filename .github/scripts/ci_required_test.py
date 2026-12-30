@@ -344,6 +344,27 @@ class RequiredTest(RequiredFixture):
                     self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
                     base = head
 
+    def test_broker_launcher_and_runfiles_declarations_select_their_checks(self):
+        selector = runpy.run_path(str(SCRIPT))
+        (self.root / 'bazel').unlink()
+        self.write('bazel/sh/BUILD.bazel')
+        self.write('scripts/e2e/lib/BUILD.bazel')
+        self.write('bazel/sh/deadline.sh')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path, tests in (
+                ('bazel/sh/deadline.sh', {'//scripts:dispatch_broker_role_test'}),
+                ('scripts/e2e/lib/BUILD.bazel', {'//scripts:broker_role_inputs_test'}),
+                ('bazel/sh/timed_service.bzl', {'//scripts:broker_role_inputs_test'}),
+                ('scripts/e2e/lib/unrelated.sh', set()),
+            ):
+                self.write(path, 'changed')
+                head = self.commit()
+                with self.subTest(path=path):
+                    inputs = selector['changed_inputs'](base, head)
+                    self.assertEqual(tests, selector['related_targets'](inputs[1], inputs[6], inputs[-1]))
+                base = head
+
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
         broker = '//scripts:dispatch_broker_role_test'
         self.results(f'source file //scripts:BUILD\nsh_test rule {broker}\nsh_test rule //scripts:other',
